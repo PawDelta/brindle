@@ -469,6 +469,65 @@ def test_person_confirmation_catches_a_read_marker_missed_before_subscription(in
     assert chat_cache.person(db, ORG, "cursor") == 2
 
 
+@pytest.mark.parametrize("failures, replace", [
+    pytest.param(1, False, marks=pytest.mark.variant(
+        "Only a successful second fetch proves the pending wake advances the read marker without reconnecting"
+    )),
+    (2, False),
+    pytest.param(2, True, marks=pytest.mark.variant("a late failure must spare a replacement socket")),
+])
+def test_person_wake_during_failed_fetch(failures, replace):
+    api = FakeApi(convs={"c_general": []})
+    db = DB()
+    original, replacement = FakeConnection([]), FakeConnection([])
+    fetching, release = asyncio.Event(), asyncio.Event()
+
+    async def notify(seq):
+        api.person.append({"seq": seq, "t": "read", "conv": "c_general", "read_seq": seq})
+        await link.handle(json.dumps({"type": "data", "event": {"org": ORG, "person": api.sub, "seq": seq}}))
+
+    class Link(ChatLink):
+        reads = 0
+
+        async def _server(self, fn, *args):
+            if fn == api.person_events:
+                self.reads += 1
+                if self.reads == 1:
+                    fetching.set()
+                    await release.wait()
+                    raise OSError("offline")
+                if self.reads == failures:
+                    await notify(3)
+                    if replace:
+                        self._conn = replacement
+                    raise ChatError(503, "unavailable")
+            return await super()._server(fn, *args)
+
+    link = Link(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario():
+        await link.refresh()
+        link._conn = original
+        await notify(1)
+        reader = link._person
+        await fetching.wait()
+        await notify(2)
+        release.set()
+        await reader
+        assert link._person is reader
+
+    asyncio.run(scenario())
+    assert link.reads == 2
+    assert chat_cache.person(db, ORG, "cursor") == (2 if failures == 1 else 0)
+    if failures == 1:
+        assert chat_cache.conv_row(db, ORG, "c_general")["read_seq"] == 2
+        assert not original.closed
+    elif not replace:
+        assert original.closed and link._dropped
+    else:
+        assert not replacement.closed and not link._dropped
+
+
 def test_f3_edit_recovery_a_failed_reread_is_made_up_after_a_restart_and_reconnect():
     """The page that holds an edit moves ``have`` past it before the message is read again: a read that
     failed was never made up, and the old text stayed in the cache (and its search) for good."""
