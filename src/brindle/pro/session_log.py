@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from brindle import bus, chat_cache, plan_outbox
+from brindle import bus, chat_cache, knowledge, plan_outbox
 from brindle.db import DB, Agent
 from brindle.redact import mask_data
 
@@ -484,6 +484,9 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                             (where, owner, LOG_DELETE)).fetchone()
                         delete_id = waiting["client_id"] if waiting else _queue(
                             db, before["org"], owner, root_id, LOG_DELETE, {})
+                # Decisions the session queued for the Library while it was public are withdrawn too; a
+                # switch back to public does not revive them (they stay recorded on this machine).
+                knowledge.cancel_session_decisions(c, root_id)
                 _save(c, root_id, private=1, conv="", pending="[]")
             org_now = (before["org"] if before else None) or (owed[0][0] if owed else None)
             delete_log = delete_log or bool(owed)

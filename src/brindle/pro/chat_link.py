@@ -470,17 +470,27 @@ class ChatApi:
 
         A repository's decision (no ``name``) goes only while a live channel of the org still links the
         repository its ``repo`` names, read again now: the link can be lost after the row was queued, and
-        a row naming no repository has no link. Otherwise it is refused (409 ``unlinked_repo``)."""
-        from brindle.pro import auth
+        a row naming no repository has no link. Otherwise it is refused (409 ``unlinked_repo``). And only
+        while the session that made it is not private (``knowledge.send_decision``, under the switch's lock):
+        a row the person's switch withdrew after this pass selected it is not sent."""
+        from brindle import knowledge
 
         if not body.get("name"):
             db = DB()
             try:
                 linked = chat_cache.repo_linked(db, self.org, body.get("repo"))
+                if not linked:
+                    raise ChatError(409, "unlinked_repo", "no live channel of the organization links this repository",
+                                    {})
+                return knowledge.send_decision(db, self.org, body.get("idempotency_key"),
+                                               lambda: self._create_decision(body))
             finally:
                 db.conn.close()
-            if not linked:
-                raise ChatError(409, "unlinked_repo", "no live channel of the organization links this repository", {})
+        return self._create_decision(body)
+
+    def _create_decision(self, body: dict) -> dict:
+        from brindle.pro import auth
+
         name = str(body.get("name") or "decision.md")
         made = self._request("POST", "/analysis-docs", auth.JSONBody({
             "scope": {"kind": "org", "id": self.org}, "title": str(body.get("title") or "Decision")[:120],
