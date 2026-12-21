@@ -2314,13 +2314,13 @@ export class DaemonClient {
   }
 
   /* A window of a conversation: the newest `limit`, or those before or after a seq. */
-  chatMessages(conv: string, query: { before?: number; after?: number; limit?: number } = {}) {
-    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/messages`, query);
+  chatMessages(conv: string, query: { before?: number; after?: number; limit?: number } = {}, account?: ChatAccount) {
+    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/messages`, { ...query, ...expectedAccount(account) });
   }
 
   /* A thread, filled from the server on open; `stale` when the server could not be asked. */
-  chatThread(conv: string, root: number, query: { before?: number; after?: number; limit?: number } = {}) {
-    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/threads/${root}`, query);
+  chatThread(conv: string, root: number, query: { before?: number; after?: number; limit?: number } = {}, account?: ChatAccount) {
+    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/threads/${root}`, { ...query, ...expectedAccount(account) });
   }
 
   chatPost(conv: string, send: ChatSendDTO, account?: ChatAccount) {
@@ -2355,8 +2355,8 @@ export class DaemonClient {
   }
 
   /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
-  chatLibraryLinks(doc: string) {
-    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`);
+  chatLibraryLinks(doc: string, account?: ChatAccount) {
+    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
   }
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
@@ -2439,8 +2439,8 @@ export class DaemonClient {
   }
 
   /* Search on this device's cache alone (`source: "device"`). */
-  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}) {
-    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query });
+  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}, account?: ChatAccount) {
+    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
   }
 
   chatDiscard(clientId: string, account?: ChatAccount) {
@@ -2469,13 +2469,13 @@ export class DaemonClient {
   /* a3: work requests and outside agents. Each waits on the server. Accepting starts a session under
      the restricted preset (`session`); `pending` (202) means the server could not be reached and
      nothing has started yet. An agent's token comes back once, from create and rotate. */
-  chatRequests(query: { role?: "assignee" | "sender"; open?: boolean; cursor?: string } = {}) {
+  chatRequests(query: { role?: "assignee" | "sender"; open?: boolean; cursor?: string } = {}, account?: ChatAccount) {
     return this.get<{ requests: ChatRequestDTO[]; more: boolean; cursor?: string | null }>("/chat/requests",
-      { role: query.role, open: query.open ? "true" : undefined, cursor: query.cursor });
+      { role: query.role, open: query.open ? "true" : undefined, cursor: query.cursor, ...expectedAccount(account) });
   }
 
-  chatRequest(request: string) {
-    return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`);
+  chatRequest(request: string, account?: ChatAccount) {
+    return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`, expectedAccount(account));
   }
 
   chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }, account?: ChatAccount) {
@@ -2510,13 +2510,13 @@ export class DaemonClient {
     return this.get<ChatWorkDTO>(`${chatConvPath(conv)}/work`, expectedAccount(account));
   }
 
-  chatSessionLog(owner: string, device: string, session: string, query: { via: string; after?: number }) {
+  chatSessionLog(owner: string, device: string, session: string, query: { via: string; after?: number }, account?: ChatAccount) {
     const path = [owner, device, session].map(encodeURIComponent).join("/");
-    return this.get<ChatLogDTO>(`/chat/sessions/${path}/log`, query);
+    return this.get<ChatLogDTO>(`/chat/sessions/${path}/log`, { ...query, ...expectedAccount(account) });
   }
 
-  chatSession(root: string) {
-    return this.get<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}`);
+  chatSession(root: string, account?: ChatAccount) {
+    return this.get<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}`, expectedAccount(account));
   }
 
   chatSessionTag(root: string, tag: string, account?: ChatAccount) {
