@@ -31,7 +31,7 @@ from brindle.db import DB
 from brindle.pro import live_docs
 
 PAGE = 100          # events per catch-up page (section 5.3)
-THREAD_PAGES = 10   # pages of a thread read from the server at once, at most
+THREAD_PAGES = 10   # default page budget for interactive thread reads
 DIRECTORY_KEPT_SECONDS = 30
 
 log = logging.getLogger(__name__)
@@ -39,17 +39,17 @@ log = logging.getLogger(__name__)
 
 def fill_thread(db: DB, org: str, conv: str, root: int, fetch: Callable[[int, int], dict],
                 keep: Callable[[dict, int], int | None], *, live: Callable[[], bool],
-                through: int | None = None) -> int:
+                through: int | None = None, max_pages: int = THREAD_PAGES) -> int:
     """Read thread ``root``'s replies from the server into the cache, a page at a time past the newest
     reply the cache holds, until reply ``through`` is cached (with none, until the server has no more),
-    and at most ``THREAD_PAGES`` pages. ``fetch(after, limit)`` reads a page; ``keep(page, asked)``
+    and at most ``max_pages`` pages. ``fetch(after, limit)`` reads a page; ``keep(page, asked)``
     applies it under the caller's own lock, ``asked`` being the log's ``have`` from before the read, and
     gives how many replies were new, or None to stop: it checks ``live()`` (``ChatLink.still_member``,
     taken when the reading began) under that lock first. Each page is read only while ``live()`` holds
     and the cache still has the conversation, and the reading stops once a page moves the cache no
     further. How many were new."""
     new = 0
-    for _ in range(THREAD_PAGES):
+    for _ in range(max_pages):
         row = chat_cache.conv_row(db, org, conv)
         if row is None or row.get("ended_at") or not live():
             break           # left, or removed, since the reading began: nothing more is read for it
@@ -1546,14 +1546,17 @@ class ChatLink:
 
         me = self.me.get("sub")
 
-        def for_me(e: dict) -> bool:
-            if e.get("t") == "thread" and isinstance(e.get("root"), int):    # a reply: to a session's question?
-                return session_log.asks_in(db, self.org, conv, e["root"], str(me))
+        def mentions_me(e: dict) -> bool:
             return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
                                                    for m in e.get("mentions") or [])
 
-        if not me or not any(for_me(e) for e in events):
+        if not me:
             return
+        if not any(mentions_me(e) for e in events):
+            # Pointers omit mentions, even for sessions new to the thread.
+            pointers = any(e.get("t") == "thread" and isinstance(e.get("root"), int) for e in events)
+            if not pointers or not session_log.has_channel_session(db, self.org, conv):
+                return
         live = self.still_member(conv)      # the membership these events were applied for
 
         def deliver() -> None:
@@ -1563,7 +1566,7 @@ class ChatLink:
 
             def fill(root: int, through: int) -> None:
                 # The channel's log holds only the reply's pointer: the thread is read, through the reply,
-                # for the question before it. Unread (offline), the cached replies are all there is to go by.
+                # for its mentions and the question before it. Offline, use the cached replies.
                 def keep(page: dict, asked: int) -> int | None:
                     with cache_lock:
                         if self._stopping or self.off or not live():
@@ -1574,8 +1577,10 @@ class ChatLink:
                         return got
 
                 try:
+                    # The channel cursor already passed this pointer. Allow even one reply per
+                    # page until its target is reached, stopping on lost membership or no progress.
                     fill_thread(mail_db, self.org, conv, root, lambda after, limit: self.api.thread(
-                        conv, root, after, limit), keep, live=live, through=through)
+                        conv, root, after, limit), keep, live=live, through=through, max_pages=through)
                 except Exception:  # noqa: BLE001 - the server could not be asked
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
 
