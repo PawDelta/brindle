@@ -334,6 +334,9 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
 
 def _queue(db: DB, org: str, owner: str, root_id: str, tail: str, body: dict) -> str:
     """One row written to the session's outbox doc. Its key (``client_id``)."""
+    if tail == "/status":
+        # Bind even a finish to the account receiving this row, after any offer changes.
+        body = {**body, **request_fields(db, root_id, org, owner)}
     key = uuid.uuid4().hex
     plan_outbox.queue_chat(db, owner, doc(org, root_id), (key, tail, body), kind="session")
     return key
@@ -1081,6 +1084,14 @@ def request_of(db: DB, root_id: str) -> dict[str, Any] | None:
     except ValueError:
         return None
     return got if isinstance(got, dict) and got.get("request") else None
+
+
+def request_fields(db: DB, root_id: str, org: str, sub: str) -> dict[str, str]:
+    """Only the accepting account may see the session's request and preset."""
+    made = request_of(db, root_id)
+    if not org or not sub or not made or (made.get("org"), made.get("sub")) != (org, sub):
+        return {}
+    return {key: made[key] for key in ("request", "preset") if made.get(key)}
 
 
 def session_for_request(db: DB, org: str, sub: str, request: str) -> str | None:

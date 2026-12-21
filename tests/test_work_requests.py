@@ -1102,6 +1102,26 @@ def _accepted_lead(accepting, monkeypatch) -> tuple[RequestsApi, str]:
     return api, root
 
 
+def test_session_association_is_visible_only_to_the_accepting_account(accepting, monkeypatch):
+    api, root = _accepted_lead(accepting, monkeypatch)
+    _, _, client, repo = accepting
+    db = DB()
+
+    def associations():
+        response = client.get(f"/v1/chat/sessions/{root}")
+        assert response.status_code == 200
+        assert session_log.queue_status(db, root, "start")
+        status = plan_outbox.chat_rows(db, api.sub, session_log.doc(api.org, root))[-1]["body"]
+        return [(item.get("request"), item.get("preset")) for item in (response.json(), status)]
+
+    assert associations() == [("req_1", "restricted")] * 2
+    for api.org, api.sub in ((ORG, "usr_maya"), ("org_other", "usr_me")):
+        signed_in(monkeypatch, api)
+        assert chat_cache.keep_conv(db, api.org, CONV, {"links": [chat_cache.repo_address(repo)]})
+        session_log.note_offered(db, root, api.org, CONV)
+        assert associations() == [(None, None)] * 2
+
+
 def _message_rows(db, api) -> list[dict]:
     return [r for conv in (CONV, OTHER) for r in plan_outbox.chat_rows(db, api.sub, f"{api.org}/{conv}")
             if r["tail"] == "/messages"]

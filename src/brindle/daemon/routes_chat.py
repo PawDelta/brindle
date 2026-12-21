@@ -721,14 +721,14 @@ def _local_root(db: DB, params: Params) -> str:
     return root_id
 
 
-def _session_dto(db: DB, root_id: str) -> dict:
+def _session_dto(db: DB, root_id: str, org: str, sub: str) -> dict:
     from brindle.pro import session_log
 
     row = session_log.row(db, root_id) or {}
     return ChatSessionDTO(root_id=root_id, tag=row.get("tag") or None, private=bool(row.get("private")),
                           offered=session_log.offered(db, root_id), log_delete=session_log.log_delete_state(db, root_id),
                           conv=row.get("conv") or None, state=session_log.state_of(db, root_id),
-                          request=row.get("request")).to_json()
+                          **session_log.request_fields(db, root_id, org, sub)).to_json()
 
 
 def chat_work(db: DB, params: Params, body: Body) -> dict:
@@ -788,7 +788,8 @@ def _plan_title(db: DB, doc: str, sub: str, link: Any) -> str | None:
 
 def chat_session_get(db: DB, params: Params, body: Body) -> dict:
     """The person's own session as Team chat holds it: its tag, private switch and state (``ChatSessionDTO``)."""
-    return _session_dto(db, _session_root(db, params))
+    org, sub, _ = _expected_account(db, params)
+    return _session_dto(db, _local_root(db, params), org, sub)
 
 
 def chat_session_private(db: DB, params: Params, body: Body) -> dict:
@@ -828,7 +829,7 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     with _cache_write(db, sub, link):
         if done.get("org"):
             _publish(db, done["org"], "session", root_id=root_id, session=root_id)
-        return _session_dto(db, root_id)
+        return _session_dto(db, root_id, org, sub)
 
 
 def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
@@ -847,7 +848,7 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
         session_log.set_tag(db, root_id, tag)
         if offered:
             _publish(db, org, "session", root_id=root_id, session=root_id)
-        return _session_dto(db, root_id)
+        return _session_dto(db, root_id, org, sub)
 
 
 PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: an instruction passed on, by account, message and session
