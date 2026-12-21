@@ -327,14 +327,18 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
 
 
 @pytest.fixture
-def existing_checkout(repo, monkeypatch):
-    """Exercise session lifecycle on the fixture checkout without creating or syncing a Git worktree."""
+def existing_checkout(repo, monkeypatch, tmp_path):
+    """Exercise session lifecycle without fetching or setting up a worktree: a request's claimed worktree
+    is made with git alone, as checkout_for makes it (locked with the claim), and taken up again by path."""
     workspace = sessions.workspaces.adopt_root(DB(), str(repo))
 
-    def checkout_for(db, repo_root, fresh=None, **kw):
-        if fresh:       # the request's claim, as a worktree made for it is stamped
-            git.set_worktree_value(workspace.path, *fresh)
-        return workspace
+    def checkout_for(db, repo_root, branch=None, worktree=None, claim=None, **kw):
+        if not claim:
+            return workspace
+        if not worktree:
+            worktree = str(tmp_path / f"wt-{claim[:8]}")
+            git.add_worktree(repo, worktree, branch, "HEAD", exclusive=claim)
+        return sessions.workspaces.adopt_root(db, worktree)
 
     monkeypatch.setattr(sessions.workspaces, "checkout_for", checkout_for)
     monkeypatch.setattr(sessions, "pull_main", lambda db, ws: [])
@@ -539,6 +543,10 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
         "A checkout made again at the retired reservation's path is not its own: its path proves nothing")),
     pytest.param("replaced_at_placement", marks=pytest.mark.variant(
         "A replacement after the claim was looked up, as the checkout is placed, must be caught there too")),
+    pytest.param("switched_at_placement", marks=pytest.mark.variant(
+        "The claimed worktree switched to another branch keeps its claim: the branch must be checked too")),
+    pytest.param("replaced_at_creation", marks=pytest.mark.variant(
+        "A replacement right after git made the worktree must not be the one that holds the claim")),
 ])
 def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
         accepting, monkeypatch, tmp_path, when):
@@ -549,9 +557,10 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
     api, launched, client, repo = accepting
     db, branch = DB(), "agent/planner-bot/req_1"
     mine = tmp_path / "mine"
+    add = git.add_worktree
 
     def dirty_checkout():
-        git.add_worktree(repo, mine, branch, "HEAD")
+        add(repo, mine, branch, "HEAD")
         (mine / "README.md").write_text("the person's unsaved work\n")
 
     if when == "accept":
@@ -575,18 +584,31 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         asyncio.run(link.drain_outbox())
         assert launched == [] and session_log.session_for_request(db, "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
-    elif when == "raced":
-        checks = sessions._launch_checks
+    elif when in ("raced", "replaced_at_creation"):
+        if when == "raced":
+            checks = sessions._launch_checks
 
-        def checkout_meanwhile(*args, **kwargs):      # runs after the branch check, before placing
-            dirty_checkout()
-            return checks(*args, **kwargs)
+            def checkout_meanwhile(*args, **kwargs):      # runs after the branch check, before placing
+                dirty_checkout()
+                return checks(*args, **kwargs)
 
-        monkeypatch.setattr(sessions, "_launch_checks", checkout_meanwhile)
+            monkeypatch.setattr(sessions, "_launch_checks", checkout_meanwhile)
+        else:
+            def replaced_once_made(root, path, *args, **kwargs):
+                nonlocal mine
+                how = add(root, path, *args, **kwargs)
+                if kwargs.get("exclusive"):       # the request's worktree, just made: put another in its place
+                    git.run(["worktree", "remove", "--force", "--force", str(path)], repo)
+                    mine = Path(path)
+                    dirty_checkout()
+                return how
+
+            monkeypatch.setattr(git, "add_worktree", replaced_once_made)
         client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
         assert launched == [] and session_log.session_for_request(db, "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
+        assert git.worktree_claim(repo, mine, None) is None      # the checkout there holds no claim
     else:
         monkeypatch.setattr(tmux, "agent_panes", lambda: [])
         _queue_accept(db, api, repo)
@@ -604,28 +626,35 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         mine = Path(made)
 
         def replace_checkout():     # removed, then the same branch checked out at the same path, and dirtied
-            git.run(["worktree", "remove", "--force", made], repo)
+            git.run(["worktree", "remove", "--force", "--force", made], repo)     # twice: it is locked
             dirty_checkout()
+
+        def switch_branch():     # the same worktree, now on another branch, with unsaved work
+            git.run(["checkout", "-q", "-b", "elsewhere"], made)
+            (mine / "README.md").write_text("the person's unsaved work\n")
 
         if when == "replaced":
             replace_checkout()
-        elif when == "replaced_at_placement":
-            place = sessions.workspaces.checkout_for
+        elif when in ("replaced_at_placement", "switched_at_placement"):
+            place, change = sessions.workspaces.checkout_for, (
+                replace_checkout if when == "replaced_at_placement" else switch_branch)
 
-            def replaced_first(*args, **kwargs):
-                replace_checkout()
+            def changed_first(*args, **kwargs):
+                change()
                 return place(*args, **kwargs)
 
-            monkeypatch.setattr(sessions.workspaces, "checkout_for", replaced_first)
+            monkeypatch.setattr(sessions.workspaces, "checkout_for", changed_first)
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
         if when == "own":
             root, = launched
             assert root != reserved and session_log.session_for_request(db, "req_1") == root
             assert db.get_workspace(db.get_agent(root).workspace_id).path == made
+            assert git.worktree_claim(repo, made, None) is None     # unlocked once recorded: removable as usual
             return
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())     # sends the failure the first one queued
         assert launched == [] and session_log.session_for_request(db, "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
+        assert db.workspace_by_path(made).branch == branch      # not taken up as the other branch's checkout
     assert (mine / "README.md").read_text() == "the person's unsaved work\n"
     assert all(a["status"] == "failed" for a in db.conn.execute("SELECT status FROM agents").fetchall())
 

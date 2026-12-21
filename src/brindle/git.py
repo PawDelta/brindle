@@ -1062,17 +1062,20 @@ def worktree_for_branch(root: str | Path, branch: str) -> str | None:
     return None
 
 
-def add_worktree(root: str | Path, path: str | Path, branch: str, start: str, *, exclusive: bool = False) -> str:
+def add_worktree(root: str | Path, path: str | Path, branch: str, start: str, *,
+                 exclusive: str | None = None) -> str:
     """Check out ``branch`` at ``path``. Reuses a local or remote branch of that
     name when one exists; otherwise creates it from ``start``.
-    Returns ``"existing"``, ``"remote"`` or ``"new"``. ``exclusive``: only ever a
-    new branch, which git refuses to make when the name is taken by then."""
+    Returns ``"existing"``, ``"remote"`` or ``"new"``. ``exclusive`` (a claim):
+    only ever a new branch, which git refuses to make when the name is taken by
+    then, in a worktree git locks with the claim as its reason as it makes it
+    (``worktree_claim``), so a checkout put there in its place never holds it."""
     elsewhere = worktree_for_branch(root, branch)
     if elsewhere:
         raise GitError(f"branch {branch!r} is already checked out at {elsewhere}")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     if exclusive:
-        run(["worktree", "add", "--no-track", "-b", branch, str(path), start], root)
+        run(["worktree", "add", "--lock", "--reason", exclusive, "--no-track", "-b", branch, str(path), start], root)
         return "new"
     if branch_exists(root, branch):
         run(["worktree", "add", str(path), branch], root)
@@ -1084,16 +1087,20 @@ def add_worktree(root: str | Path, path: str | Path, branch: str, start: str, *,
     return "new"
 
 
-def set_worktree_value(path: str | Path, key: str, value: str) -> None:
-    """Keep ``key`` in the linked worktree ``path``'s own config, which goes when the worktree is removed."""
-    run(["config", "extensions.worktreeConfig", "true"], path)
-    run(["config", "--worktree", key, value], path)
+def worktree_claim(root: str | Path, path: str | Path, branch: str | None) -> str | None:
+    """The lock reason of the linked worktree registered at ``path``, from one
+    read of git's own list, when it has ``branch`` checked out (None: whatever
+    it has); else None."""
+    for wt in list_worktrees(root):
+        if _paths.same(wt["worktree"], path):
+            locked = wt.get("locked")
+            on_branch = branch is None or wt.get("branch") == f"refs/heads/{branch}"
+            return locked if on_branch and locked not in (None, "true") else None
+    return None
 
 
-def worktree_value(path: str | Path, key: str) -> str | None:
-    """``key`` from the worktree ``path``'s own config; None when unset or unreadable."""
-    proc = run(["config", "--worktree", "--get", key], path, check=False)
-    return proc.stdout.strip() if proc.returncode == 0 else None
+def unlock_worktree(root: str | Path, path: str | Path) -> None:
+    run(["worktree", "unlock", str(path)], root)
 
 
 def install_attribution_hook(path: str | Path) -> None:
