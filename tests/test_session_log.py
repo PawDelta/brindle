@@ -100,7 +100,8 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
 
 
 @pytest.mark.parametrize("change", [
-    "none",
+    pytest.param("none", marks=pytest.mark.variant(
+        "catches suppression of a valid public hold through the real deferred callback")),
     pytest.param("shared", marks=pytest.mark.variant("made while private, offered before the publish runs")),
     pytest.param("moved", marks=pytest.mark.variant("the offer moved to another channel before the publish runs")),
     pytest.param("reoffered", marks=pytest.mark.variant("private and offered in the same channel again since")),
