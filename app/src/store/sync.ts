@@ -5,7 +5,7 @@
 
 import type { DaemonClient } from "../api/client";
 import { EventStream, type EventStreamOptions } from "../api/events";
-import type { ChatState } from "./chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "./chatAccount";
 import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
@@ -25,21 +25,17 @@ export interface Sync {
   idle(): Promise<void>;
 }
 
-function inboxOwner(chat: ChatState) {
-  return chat.on && chat.org && chat.me?.sub ? { gen: chat.gen, org: chat.org, sub: chat.me.sub } : null;
-}
-
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
-  let lastOwner: ReturnType<typeof inboxOwner> | undefined;
+  let lastOwner: ChatAccount | null | undefined;
   const busy = new BusyReads(() => store.getState());
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
     const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
-    const chatOwner = inboxOwner(chat);
+    const chatOwner = verifiedChatAccount(chat);
     lastOwner = chatOwner;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
@@ -117,10 +113,10 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   // read for the new owner, even if the previous owner's read is still running.
   const unsubscribe = store.subscribe(() => {
     if (lastOwner === undefined) return;
-    const owner = inboxOwner(store.getState().chat);
-    if (!owner || (owner.gen === lastOwner?.gen && owner.org === lastOwner.org && owner.sub === lastOwner.sub)) return;
-    lastOwner = owner;
-    if (!busy.holding) void refresh();
+    const { chat } = store.getState();
+    if (lastOwner && chatAccountFresh(chat, lastOwner)) return;
+    lastOwner = verifiedChatAccount(chat);
+    if (lastOwner && !busy.holding) void refresh();
   });
   stream.start();
 

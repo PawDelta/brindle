@@ -203,7 +203,7 @@ it("c2 pause holds a notification and raises it when the pause ends", () => {
     });
     const stop = watchInbox(store, { notify, count });
     snapshot();
-    const account = { on: true, org: "o_acme", conversations: [{ conv: "c_general" }] };
+    const account = { on: true, org: "o_acme" };
     store.dispatch({ type: "chat_state", state: { ...account, me: { notify: "all" } } });
     snapshot(mention(1)); // still connecting
     store.dispatch({ type: "chat_state", state: { ...account, me: { sub: "u_me" } } });

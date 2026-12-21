@@ -44,6 +44,27 @@ describe("chat_pages", () => {
     return { promise, finish };
   }
 
+  it("does not restore a removed conversation from a GET begun before the event", async () => {
+    const client = daemonWithChat().client();
+    const state = await client.chatState();
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state });
+    const first = pendingRead();
+    const second = pendingRead();
+    client.chatState = () => first.promise;
+    renderHook(() => useChatSync(client, store));
+    await act(async () => {});
+    client.chatState = () => second.promise;
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", kind: "chat.changed", id: 1, ts: 1, repo_root: null, root_id: null,
+      task_id: null, agent_id: null, workspace_id: null, payload: { org: state.org, what: "conv", conv, removed: true },
+    } }));
+    await act(async () => first.finish(state));
+    expect(store.getState().chat.convs[conv]).toBeUndefined();
+    await act(async () => second.finish(state));
+    expect(store.getState().chat.convs[conv]).toBeDefined();
+  });
+
   it("remembers the first account through an incomplete update before chat loads", async () => {
     const client = daemonWithChat().client();
     const state = await client.chatState();

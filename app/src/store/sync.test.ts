@@ -39,7 +39,7 @@ describe("startSync", () => {
     expect(store.getState()).toMatchObject({ synced: true, inbox: [] });
 
     daemon.data.inbox = [mention, waiting];
-    store.dispatch({ type: "chat_state", state: original });
+    store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
     await sync.idle();
     expect(badge).toBe(2);
     expect(bodies).toHaveLength(1);
@@ -105,7 +105,7 @@ describe("startSync", () => {
     const request = { kind: "chat_work_request", item_key: "chat-req:r", reason: "Work", inbox_group: "needs_you",
       chat: { key: "chat-req:r", org: original.org, conv: "c_general", request: "r", waiting: true } };
     daemon.data.inbox = [mention, request, waiting];
-    store.dispatch({ type: "chat_state", state: original });
+    store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
     await flush();
     await sync.idle();
     let finish!: (items: typeof daemon.data.inbox) => void;

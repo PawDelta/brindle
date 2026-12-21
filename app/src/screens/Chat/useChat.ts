@@ -27,12 +27,16 @@ export function useChatSync(client: DaemonClient | null, store: AppStore): void 
   useEffect(() => store.subscribe(() => setReread(store.getState().chat.reread)), [store]);
   const reads = useRef({ begun: 0, applied: 0 });
   useEffect(() => {
-    const { account, chatAccount: { generation } } = store.getState();
+    const { account, chatAccount: { generation }, chat: { removed } } = store.getState();
     if (!client || account?.signed_in === false) return;
     const mine = ++reads.current.begun;
     Promise.resolve().then(() => client.chatState()).then((state) => {
       // An earlier connecting response can advance chat.gen while this newer read is still valid.
-      if (mine < reads.current.applied || store.getState().chatAccount.generation !== generation) return;
+      const current = store.getState();
+      if (mine < reads.current.applied || current.chatAccount.generation !== generation) return;
+      // A removal asks for a new read. An older answer cannot grant that membership back.
+      if (current.chat.removed !== removed && state.conversations?.some((row) =>
+        !row.ended_at && current.chat.removed.has(row.conv) && (current.chat.reread !== reread || !removed.has(row.conv)))) return;
       reads.current.applied = mine;
       store.dispatch({ type: "chat_state", state });
     }, () => {

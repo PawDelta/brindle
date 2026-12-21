@@ -160,10 +160,10 @@ export function snapshotTicket(): number {
 }
 
 // Work requests and permission prompts have their own access rules. Message excerpts
-// require current membership even when the daemon is still serving its last good feed.
+// stay hidden after access is lost even when the daemon serves its last good feed.
 function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
   return !item.chat || (item.chat.org === chat.org && (item.kind === "chat_work_request"
-    || item.kind === "permission" || Object.hasOwn(chat.convs, item.chat.conv)));
+    || item.kind === "permission" || !chat.removed.has(item.chat.conv)));
 }
 
 export function reduce(state: AppState, action: Action): AppState {
@@ -171,7 +171,7 @@ export function reduce(state: AppState, action: Action): AppState {
   const chat = reduceChat(next.chat, action);
   // Either reducer can change the account. Compare once against the state before dispatch.
   if (chat.gen !== state.chat.gen) return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter((item) => !item.chat) };
-  if (chat.convs !== state.chat.convs && next.inbox.some((item) => !visibleInChat(item, chat))) {
+  if (chat.removed !== state.chat.removed && next.inbox.some((item) => !visibleInChat(item, chat))) {
     return { ...next, chat, inbox: next.inbox.filter((item) => visibleInChat(item, chat)) };
   }
   return chat === next.chat ? next : { ...next, chat };
