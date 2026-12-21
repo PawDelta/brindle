@@ -297,7 +297,8 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
 
 @pytest.mark.parametrize("race, raised", [
     ("sign_out_during_read", "chat_off"),
-    ("conv_dropped_during_read", "not_a_member"),
+    pytest.param("conv_dropped_during_read", "not_a_member", marks=pytest.mark.variant(
+        "Losing channel membership during staging must remove the copy even when the account stays signed in")),
     pytest.param("queue_fails", sqlite3.OperationalError, marks=pytest.mark.variant(
         "the insert raises rather than answering False: catches a cleanup that no longer deletes the copy")),
     ("row_exists", "conflict"),
@@ -404,6 +405,8 @@ def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch)
     assert pending() == [{**row, "state": "refused", "code": "forbidden"}]
     assert client.get(f"{channel}/threads/1").json()["pending"] == []
     outbox = f"/v1/chat/outbox/{K1}"
+    assert client.post(f"/v1/chat/outbox/{K2}/send", params={"conv": "c_general"}, json={}).status_code == 409
+    assert client.delete(f"/v1/chat/outbox/{K2}", params={"conv": "c_general"}).status_code == 409
     assert client.post(f"{outbox}/send", json={}).status_code == 202
     assert pending() == [row]
     plan_outbox.refuse_chat(db.conn, doc)
@@ -442,6 +445,33 @@ def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monk
     assert resent.status_code == 202 and resent.json() == edit.json()
     assert client.delete(f"/v1/chat/outbox/{delete.json()['client_id']}").is_success
     assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+
+
+def test_refused_same_key_actions_target_only_the_named_conversation(monkeypatch):
+    api = FakeApi(convs={"c_general": [], "c_general2": []})
+    link = signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    outbox = f"/v1/chat/outbox/{K1}"
+    target = {"conv": "c_general"}
+    for conv in api.log:
+        path = f"/v1/chat/conversations/{conv}/messages"
+        assert client.post(path, json={"client_id": K1, "text": conv}).status_code == 202
+        plan_outbox.refuse_chat(db.conn, f"{ORG}/{conv}")
+
+    resent = client.post(f"{outbox}/send", params=target, json={})
+    assert resent.status_code == 202 and resent.json()["conv"] == "c_general"
+    assert client.post(f"{outbox}/send", params=target, json={}).status_code == 409
+    plan_outbox.refuse_chat(db.conn, f"{ORG}/c_general")
+    assert client.post(f"{outbox}/send", json={}).status_code == 409
+    assert client.delete(outbox).status_code == 409
+    link._moved_on("c_general")  # Membership ended before the cache purge.
+    assert client.post(f"{outbox}/send", params=target, json={}).status_code == 403
+    assert client.delete(outbox, params=target).is_success
+    assert client.delete(outbox, params=target).status_code == 404
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
+    other, = client.get("/v1/chat/conversations/c_general2/messages").json()["pending"]
+    assert (other["text"], other["state"]) == ("c_general2", "refused")
 
 
 def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatch):
@@ -734,6 +764,7 @@ def test_withdrawn_write_delayed_creation(db, monkeypatch, removal):
     assert refused == ["not_a_member", "not_a_member"]
 
 
+@pytest.mark.variant("The first DM send must work before the creator receives the membership event")
 def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
     signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
     client = TestClient(Starlette(routes=CHAT_ROUTES))

@@ -330,7 +330,7 @@ def _queue(db: DB, org: str, sub: str, link: Any, conv: str, live: Callable[[], 
     with conversation_write(db, sub, link, conv, live):
         plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload))
         row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id)
-        if not row or row["tail"] != tail:
+        if not row or row["kind"] != "chat" or row["tail"] != tail:
             raise ServiceError("conflict", "this key belongs to another operation", 409)
         if row["state"] == "sent":
             return JSONResponse({"client_id": client_id, "conv": conv, "state": "sent"})
@@ -645,36 +645,47 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
     return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": "device"}
 
 
-def _outbox_row(db: DB, org: str, sub: str, client_id: str) -> dict:
-    row = plan_outbox.chat_row(db, sub, f"{org}/", client_id)
+def _outbox_row(db: DB, org: str, sub: str, params: Params) -> dict:
+    if "conv" in params:
+        row = plan_outbox.chat_row_in_doc(db, sub, f"{org}/{params['conv']}", params["client_id"])
+    else:
+        row = plan_outbox.chat_row(db, sub, f"{org}/", params["client_id"], unique=True)
     if row is None:
         raise ServiceError("not_found", "no such message waiting to be sent", 404)
+    message = row["kind"] == "chat" and re.fullmatch(r"/messages(?:/[1-9][0-9]*)?", row["tail"])
+    request = row["kind"] == "request" and row["tail"] == "/requests"
+    if row["state"] != "refused" or not (message or request):
+        raise ServiceError("conflict", "only a refused message or request can be changed", 409)
     return row
 
 
 def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
-    org, sub, _link_ = _expected_account(db, params)
-    row = _outbox_row(db, org, sub, params["client_id"])
-    if not plan_outbox.discard_chat(db, sub, row["doc"], row["client_id"]):
-        raise ServiceError("conflict", "only a message the server refused can be discarded", 409)
+    org, sub, link = _expected_account(db, params)
+    with _cache_write(db, sub, link, transaction=True):
+        row = _outbox_row(db, org, sub, params)
+        if not plan_outbox.discard_chat(db, sub, row["doc"], row["client_id"]):
+            raise ServiceError("conflict", "only a message the server refused can be discarded", 409)
     _publish(db, org, "pending", conv=row["doc"].split("/", 1)[1], client_id=row["client_id"])
     return {"removed": True}
 
 
 def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _expected_account(db, params)
-    row = _outbox_row(db, org, sub, params["client_id"])
-    conv = row["doc"].split("/", 1)[1]
-    if row["state"] == "refused":
+    memberships = link.write_memberships()
+    with _cache_write(db, sub, link, transaction=True):
+        row = _outbox_row(db, org, sub, params)
+        conv = row["doc"].split("/", 1)[1]
+        _conv(db, org, {"conv": conv})
+        if not memberships(conv):
+            raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
         outcome = plan_outbox.resend_chat(db, sub, row["doc"], row["client_id"])
         if outcome == "missing":
             # A refused file's copy is gone: nothing moves; the person attaches the file again.
             raise ServiceError("file_missing", "a file this message names is no longer on this machine; attach it again",
                                409)
-        if outcome == "moved":
-            row = {**row, "state": "waiting", "code": None}
-        else:       # no longer refused since it was read: discarded, or sent again by a double click
-            row = _outbox_row(db, org, sub, row["client_id"])
+        if outcome != "moved":
+            raise ServiceError("conflict", "this message is no longer refused", 409)
+        row = {**row, "state": "waiting", "code": None}
     _publish(db, org, "pending", conv=conv, client_id=row["client_id"])
     link.wake(conv)
     return JSONResponse(_pending_dto(conv, row), 202)

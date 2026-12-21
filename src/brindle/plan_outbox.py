@@ -5,7 +5,7 @@ import logging
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from uuid import uuid4
 
@@ -408,17 +408,19 @@ def queue_chat(db, owner, doc, item, *, kind="chat", launch=None):
                             json.dumps(launch) if launch else None)).rowcount > 0
 
 
-def chat_row(db, owner, prefix, client_id):
+def chat_row(db, owner, prefix, client_id, *, unique=False):
     """The chat row with ``client_id`` among the docs under ``prefix`` (``<org>/``), or None."""
-    row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND kind!='plan' AND client_id=? "
-                          "AND substr(doc, 1, ?)=? ORDER BY seq DESC LIMIT 1",
-                          (owner, client_id, len(prefix), prefix)).fetchone()
-    return _chat_row(row)
+    rows = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND kind!='plan' AND client_id=? "
+                           "AND substr(doc, 1, ?)=? ORDER BY seq DESC LIMIT ?",
+                           (owner, client_id, len(prefix), prefix, 2 if unique else 1)).fetchall()
+    if len(rows) > 1:
+        raise ServiceError("conflict", "name the conversation for this key", 409)
+    return _chat_row(rows[0]) if rows else None
 
 
 def chat_row_in_doc(db, owner, doc, client_id):
     """Read the same key queue_chat inserts, even if another conversation reused the client id."""
-    row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind='chat'",
+    row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan'",
                           (owner, doc, client_id)).fetchone()
     return _chat_row(row)
 
@@ -475,8 +477,7 @@ def resend_chat(db, owner, doc, client_id):
     ``"moved"``; ``"missing"`` when a file's copy is gone (nothing moves: the person attaches it anew);
     ``"none"`` when no such refused row."""
     conn = db.conn
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with nullcontext() if conn.in_transaction else db.tx():
         gone = missing_files(db, owner, doc, client_id)
         if gone:
             outcome = "missing"
@@ -491,10 +492,6 @@ def resend_chat(db, owner, doc, client_id):
                              "AND EXISTS(SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? "
                              "AND kind!='plan' AND state='waiting')", (owner, doc, *files, owner, doc, client_id))
             outcome = "moved" if claimed else "none"
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
     return outcome
 
 

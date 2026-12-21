@@ -105,10 +105,12 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
             <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
-              await sendChatPending(store, pending, () => client.chatSendAgain(pending.client_id, requireAccount()), fresh, "resend");
+              if (!conv) throw new Error("Missing conversation.");
+              await sendChatPending(store, pending, () => client.chatSendAgain(conv, pending.client_id, requireAccount()), fresh, "resend");
             })}>Send again</button>
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
-              await client.chatDiscard(pending.client_id, requireAccount());
+              if (!conv) throw new Error("Missing conversation.");
+              await client.chatDiscard(conv, pending.client_id, requireAccount());
               if (!fresh()) return;
               store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>
