@@ -117,18 +117,25 @@ describe("reduce: stream messages", () => {
 });
 
 describe("createAppStore", () => {
-  it.each([{ subject: "other" }, { org_id: "other" }])("invalidates chat once on a confirmed account switch %o", (change) => {
+  it.each([{ subject: "other" }, { org_id: "other" }, { signed_in: false }])("invalidates chat once on a confirmed account switch %o", (change) => {
     const store = createAppStore();
     const account = { signed_in: true, subject: "me", org_id: "team" };
     store.dispatch({ type: "account", account, began: 2 });
     store.dispatch({ type: "chat_state", state: { on: true, org: "team", me: { sub: "me" }, conversations: [{ conv: "c" }] } });
     store.dispatch({ type: "chat_open", conv: "c", root: 1 });
     const before = store.getState().chat;
+    const chatItem = { ...waiting, chat: { key: "chat:c:1", org: "team", conv: "c", seq: 1 } };
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [question, chatItem],
+      chatOwner: { org: "team", sub: "me", gen: before.gen } });
     const switched = { ...account, ...change };
     store.dispatch({ type: "account", account: switched, began: 1 });
     store.dispatch({ type: "account", account: { signed_in: true }, began: 3 });
     expect(store.getState().chat).toBe(before);
+    expect(store.getState().inbox).toEqual([question, chatItem]);
+    expect(store.getState().chatInboxSynced).toBe(true);
     store.dispatch({ type: "account", account: switched, began: 4 });
+    expect(store.getState().inbox).toEqual([question]);
+    expect(store.getState().chatInboxSynced).toBe(false);
     const cleared = store.getState().chat;
     expect(cleared.gen).toBeGreaterThan(before.gen);
     expect(cleared.reread).toBeGreaterThan(before.reread);

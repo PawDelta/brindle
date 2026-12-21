@@ -162,8 +162,8 @@ export function snapshotTicket(): number {
 export function reduce(state: AppState, action: Action): AppState {
   const next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
-  // Drop the previous account's rows immediately, including their badge contribution.
-  if (chat.gen !== next.chat.gen) return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter((item) => !item.chat) };
+  // Either reducer can change the account. Compare once against the state before dispatch.
+  if (chat.gen !== state.chat.gen) return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter((item) => !item.chat) };
   return chat === next.chat ? next : { ...next, chat };
 }
 
