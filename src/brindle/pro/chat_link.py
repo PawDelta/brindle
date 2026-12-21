@@ -1080,7 +1080,7 @@ class ChatLink:
             # A first start reads the person log from now: the bootstrap already says where it stands.
             chat_cache.set_person(db, self.org, "cursor", int(self.me.get("head") or 0))
         for conv in gone:
-            self._publish(db, "conv", conv=conv)
+            self._conversation_removed(db, conv)
         self._publish(db, "state")
         return gone, saved
 
@@ -1670,6 +1670,14 @@ class ChatLink:
 
         threading.Thread(target=deliver, name="brindle-chat-mail", daemon=True).start()
 
+    def _conversation_removed(self, db: DB, conv: str) -> None:
+        from brindle import inbox_team
+
+        sub = self.expected_sub or self.me.get("sub")
+        if sub:
+            inbox_team.forget_conv(db, sub, self.org, conv)
+        self._publish(db, "conv", conv=conv, removed=True)
+
     async def drop(self, conv: str) -> None:
         """The person left or was removed: nothing more is fetched for the conversation, and its cache
         is deleted before anything else happens to it (section 5.15)."""
@@ -1679,7 +1687,7 @@ class ChatLink:
 
         def forget(db: DB) -> None:
             chat_cache.forget_conv(db, self.org, conv)
-            self._publish(db, "conv", conv=conv)
+            self._conversation_removed(db, conv)
 
         await self._db(forget)
         await self._unsubscribe(conn, detached)
