@@ -1998,7 +1998,7 @@ def _acted(db: DB, org: str, sub: str, view: dict, session: str | None, provider
 
 
 def chat_agents(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     got = _server(link.api.agents)
     return ChatAgentsDTO(agents=[ChatAgentDTO.model_validate(a) for a in got.get("agents") or []]).to_json()
 
@@ -2009,26 +2009,26 @@ def _agent_reply(db: DB, org: str, got: dict) -> dict:
 
 
 def chat_create_agent(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     made = ChatCreateAgentDTO.model_validate(body).model_dump(exclude_none=True)
     return _agent_reply(db, org, _server(link.api.create_agent, made))
 
 
 def chat_patch_agent(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     change = ChatPatchAgentDTO.model_validate(body).model_dump(exclude_unset=True)
     return _agent_reply(db, org, _server(link.api.patch_agent, params["agent"], change))
 
 
 def chat_revoke_agent(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     got = _server(link.api.revoke_agent, params["agent"])
     _publish(db, org, "agents")
     return {"revoked": bool(got.get("revoked")), "requests_removed": int(got.get("requests_removed") or 0)}
 
 
 def chat_rotate_agent(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     return _agent_reply(db, org, _server(link.api.rotate_agent, params["agent"]))
 
 

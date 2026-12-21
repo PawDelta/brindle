@@ -197,6 +197,6 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     </div>)}
     {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={() => setReload(n => n + 1)}>Reload</button></div>}
     <p className="px-s2 text-xs text-ink-3">Every change is recorded with who made it and when.</p>
-    {chatAvailable && canControl && "chatAgents" in client && <OutsideAgents client={client as DaemonClient} channels={[]} canControl={canControl} />}
+    {chatAvailable && canControl && "chatAgents" in client && <OutsideAgents client={client as DaemonClient} org={state.org_id} actor={state.actor_sub} canControl={canControl} />}
   </section>;
 }
