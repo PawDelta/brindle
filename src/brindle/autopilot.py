@@ -48,13 +48,13 @@ import signal
 import subprocess
 import time
 from collections.abc import Iterable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
 from pathlib import Path
 
-from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, knowledge, paths, pidctl, spawn
+from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
+from brindle import bus, escapes, filelock, knowledge, paths, pidctl, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.milestone_carry import carry_after_push
 from brindle.profiles import load_profile
@@ -2881,43 +2881,77 @@ def audit_prompt(db: DB, ap: Autopilot, head: str, *, publication: bool = False)
     )
 
 
-def start_audit(db: DB, root_id: str, ws: Workspace, cfg: RepoConfig | None = None) -> Agent | None:
+def _end_audit(db: DB, root_id: str, auditor_id: str | None, ms: list[Milestone] | None = None) -> None:
+    """Return a goal whose audit can't run to running, only if it is still
+    auditing with the same auditor (and milestones): a block or a new audit
+    recorded meanwhile stands."""
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        current = db.get_autopilot(root_id)
+        if (current and current.state == "auditing" and current.auditor_id == auditor_id
+                and (ms is None or db.milestones(root_id) == ms)):
+            db.update_autopilot(root_id, state="running", auditor_id=None)
+
+
+def start_audit(db: DB, root_id: str, ws: Workspace | None, cfg: RepoConfig | None = None,
+                *, from_stop: bool = False) -> Agent | None:
     """Start the completion audit of ``ws``'s HEAD: a read-only reviewer whose
     verdict ``record_audit`` takes. None if one is already running or the
-    session isn't waiting on one."""
+    session isn't waiting on one. A stop also starts an audit whose launch
+    was missed, or returns the goal to running if its auditor died."""
     from brindle import agents
 
-    ap = db.get_autopilot(root_id)
-    head = _commit(ws, tracked_only=True)
-    if ap is None or ap.state != "auditing" or head is None:
-        return None
-    running = db.get_agent(ap.auditor_id) if ap.auditor_id else None
-    if running and running.result is None and running.status not in ("paused", "done") \
-            and agents.is_alive(running):
-        if ap.audit_sha == head:
+    # The check helper, merge and stop can run in separate processes. The
+    # claim covers spawn through publication of the auditor's ID.
+    key = hashlib.sha1(root_id.encode()).hexdigest()[:16]
+    with ExitStack() as launch:
+        try:
+            launch.enter_context(filelock.locked(brindle_home() / "locks" / f"audit-{key}.lock", blocking=False))
+        except BlockingIOError:
             return None
-        agents.close(db, running.id)
-    cfg = cfg or workspace_config(ws, session=True)
-    profile, _ = agents._review_choice(db, ws, None, cfg)
-    ms = db.milestones(root_id)
-    if not all(ready_to_publish(db, m) for m in ms):
+        ap = db.get_autopilot(root_id)
+        if ap is None or ap.state != "auditing":
+            return None
+        running = db.get_agent(ap.auditor_id) if ap.auditor_id else None
+        active = (running is not None and running.result is None and running.status not in ("paused", "done")
+                  and agents.alive_or_starting(running))
+        if from_stop and ap.auditor_id:
+            if not active:
+                _end_audit(db, root_id, ap.auditor_id)
+            return None
+        head = _commit(ws, tracked_only=True)
+        if ws is None or head is None:
+            if not active:
+                _end_audit(db, root_id, ap.auditor_id)
+            return None
+        if active and running is not None:
+            if ap.audit_sha == head or running.status == "starting" or not agents.is_alive(running):
+                return None
+            agents.close(db, running.id)
+        ms = db.milestones(root_id)
+        if not all(ready_to_publish(db, m) for m in ms):
+            return None
+        publication = any(m.status != "passed" for m in ms)
+        try:
+            cfg = cfg or workspace_config(ws, session=True)
+            profile, _ = agents._review_choice(db, ws, None, cfg)
+            prompt = audit_prompt(db, ap, head, publication=publication)
+            auditor = agents.spawn(db, ws, profile, prompt=prompt, parent_id=root_id,
+                                   mode="review", background_setup=True, agent_name="reviewer")
+        except Exception:
+            _end_audit(db, root_id, ap.auditor_id, ms)
+            raise
+        with db.tx() as c:
+            current = db.get_autopilot(root_id)
+            if (current and current.state == "auditing" and current.auditor_id == ap.auditor_id
+                    and db.milestones(root_id) == ms):
+                if publication:
+                    c.execute("INSERT OR REPLACE INTO agent_marks(agent_id,kind,value) VALUES(?,?,?)",
+                              (root_id, "publication_auditor", auditor.id))
+                db.update_autopilot(root_id, auditor_id=auditor.id, audit_sha=head, audit_ok=None)
+                bus.publish_agent(db, "autopilot.audit_started", root_id, auditor_id=auditor.id, sha=head)
+                return auditor
+        agents.close(db, auditor.id)
         return None
-    publication = any(m.status != "passed" for m in ms)
-    prompt = audit_prompt(db, ap, head, publication=publication)
-    auditor = agents.spawn(db, ws, profile, prompt=prompt, parent_id=root_id,
-                           mode="review", background_setup=True, agent_name="reviewer")
-    with db.tx() as c:
-        current = db.get_autopilot(root_id)
-        if (current and current.state == "auditing" and current.auditor_id == ap.auditor_id
-                and db.milestones(root_id) == ms):
-            if publication:
-                c.execute("INSERT OR REPLACE INTO agent_marks(agent_id,kind,value) VALUES(?,?,?)",
-                          (root_id, "publication_auditor", auditor.id))
-            db.update_autopilot(root_id, auditor_id=auditor.id, audit_sha=head, audit_ok=None)
-            bus.publish_agent(db, "autopilot.audit_started", root_id, auditor_id=auditor.id, sha=head)
-            return auditor
-    agents.close(db, auditor.id)
-    return None
 
 
 def record_accepted_decision(db: DB, root_id: str, decision: str) -> None:
@@ -3845,17 +3879,12 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
         except Exception:
             log.exception("couldn't start pending milestone checks for %s", agent.id)
     if ap.state == "auditing":
-        if ap.auditor_id:
-            auditor = db.get_agent(ap.auditor_id)
-            if auditor is None or auditor.status in ("paused", "done") or not agents.alive_or_starting(auditor) \
-                    or auditor.result is not None:
-                # Auditor was spawned but is no longer running (dead or crashed without verdict;
-                # one still starting isn't). Reset state to running so autopilot can recover.
-                db.update_autopilot(agent.id, state="running", auditor_id=None)
-                ap = db.get_autopilot(agent.id)
-            else:
-                return None
-        else:
+        try:
+            start_audit(db, agent.id, db.get_workspace(agent.workspace_id), from_stop=True)
+        except Exception:
+            log.exception("couldn't start the completion audit for %s", agent.id)
+        ap = db.get_autopilot(agent.id)
+        if ap is None or ap.state != "running":
             return None
     elif held(ap):
         now = time.time()

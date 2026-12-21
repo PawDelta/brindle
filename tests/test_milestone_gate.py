@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
-from brindle import autopilot, ci_client, cli, gates, git, mcp_server, pipeline, repos, tasks, workspaces
+from brindle import agents, autopilot, ci_client, cli, gates, git, mcp_server, pipeline, repos, tasks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
@@ -47,6 +47,12 @@ def session(db, repo, tmp_path, monkeypatch):
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     db.add_autopilot("boss")
     quiet_removal(monkeypatch)
+
+    def spawn(db_, home, profile, **kw):
+        add(db_, home, "auditor", "review", parent="boss", status="starting")
+        return db_.get_agent("auditor")
+
+    monkeypatch.setattr(agents, "spawn", spawn)
 
     def goal(*milestones: tuple) -> None:
         """(title, check[, repo alias]) per milestone."""
@@ -124,19 +130,56 @@ def test_failing_milestone_check_blocks_the_merge(db, repo, session):
 
 
 @pytest.mark.variant("a gated pass must be recorded at the merged sha, or the milestone re-runs after merge")
-def test_passing_milestone_check_merges_and_records_the_merged_sha(db, repo, session):
+@pytest.mark.parametrize("path", [
+    "manual",
+    pytest.param("failure", marks=pytest.mark.variant("a launch failure must leave the committed merge intact")),
+    pytest.param("automatic", marks=pytest.mark.variant("an automatic merge must release the drain lock before launching")),
+])
+def test_last_merge_starts_the_audit(db, repo, session, monkeypatch, path):
     goal, part, log = session
     goal(("Greeting file exists", ran(log, "greeting.txt")))
+    db.update_autopilot("boss", goal="Add a greeting")
     ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
+    launches = []
+    real_spawn = agents.spawn
+    real_lock = pipeline._file_lock
+    locked = set()
 
-    text = pipeline.merge(db, db.get_agent("boss"), ws)
+    @contextmanager
+    def watch_lock(name, *args, **kwargs):
+        with real_lock(name, *args, **kwargs):
+            locked.add(name)
+            try:
+                yield
+            finally:
+                locked.remove(name)
+
+    def spawn(db_, home, profile, **kw):
+        launches.append(set(locked))
+        if path == "failure":
+            raise agents.AgentError("cannot launch")
+        return real_spawn(db_, home, profile, **kw)
+
+    monkeypatch.setattr(pipeline, "_file_lock", watch_lock)
+    monkeypatch.setattr(agents, "spawn", spawn)
+
+    if path == "automatic":
+        monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+        db.update_agent("w-feat-a", pipeline="ready")
+        text, = pipeline.drain(db, ws.repo_root, ws.base_branch)
+    else:
+        text = pipeline.merge(db, db.get_agent("boss"), ws)
 
     assert text.startswith("Merged") and runs(log) == 1
     m = milestone(db, "Greeting file exists")
     head = git.out(["rev-parse", "HEAD"], repo)
     assert (m.status, m.passed_sha, m.checked_sha) == ("passed", head, head)
-    # Its only milestone passed: the goal moves on as check_milestone would move it (to its audit).
-    assert db.get_autopilot("boss").state == "auditing"
+    ap = db.get_autopilot("boss")
+    if path == "failure":
+        assert (ap.state, ap.auditor_id) == ("running", None)
+    else:
+        assert (ap.state, ap.auditor_id, ap.audit_sha) == ("auditing", "auditor", head)
+    assert launches == [set()]
 
 
 def test_untracked_file_the_check_would_see_blocks_the_merge(db, repo, session):

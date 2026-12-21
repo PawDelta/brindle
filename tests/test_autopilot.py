@@ -1498,7 +1498,6 @@ def test_passing_milestones_wait_for_the_completion_audit(db, root, repo, monkey
     out = autopilot.check_milestones(db, "boss", ws)
     assert "auditor" in out and "Tell the user" not in out
     assert db.get_autopilot("boss").state == "auditing"
-    assert autopilot.on_stop(db, agent, {}) is None   # the verdict wakes it up
 
     spawned = []
     monkeypatch.setattr(agents, "_launch", lambda db_, auditor, ws_, **kw: spawned.append(auditor))
@@ -1509,6 +1508,7 @@ def test_passing_milestones_wait_for_the_completion_audit(db, root, repo, monkey
     assert db.get_agent(auditor.id).agent == "reviewer"
     assert "Settings page" in spawned[0].task and f"{start}.." in spawned[0].task
     monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+    assert autopilot.on_stop(db, agent, {}) is None   # the verdict wakes it up
     assert autopilot.start_audit(db, "boss", ws) is None   # one auditor at a time
     assert len(spawned) == 1
     ap = db.get_autopilot("boss")
@@ -1783,6 +1783,49 @@ def test_stop_hook_delivery_is_not_the_person_answering(db, root):
     assert db.get_autopilot("boss").state == "blocked"
     agents.handle_hook(db, "boss", "prompt-submit", {"prompt": "SQLite"})
     assert db.get_autopilot("boss").state == "running"
+
+
+def test_stop_starts_missing_auditor_once(db, root, monkeypatch):
+    agent, ws = root
+    with_goal(db, checks=(exists("app.py"),))
+    autopilot.check_milestones(db, "boss", ws)
+    assert db.get_autopilot("boss").auditor_id is None
+    spawned = []
+
+    def spawn(db_, ws_, profile, **kw):
+        spawned.append("audit1")
+        if len(spawned) == 1:
+            # The check_milestone helper reaches its audit dispatch during spawn.
+            assert autopilot.start_audit(db_, "boss", ws_) is None
+        auditor = add_agent(db_, ws_, "audit1", mode="review", parent="boss", status="starting")
+        db_.update_agent(auditor.id, tmux_window="")
+        return auditor
+
+    monkeypatch.setattr(agents, "spawn", spawn)
+    monkeypatch.setattr(agents, "is_alive", lambda a: False)
+
+    assert autopilot.on_stop(db, agent, {}) is None
+    assert db.get_autopilot("boss").auditor_id == "audit1"
+    assert autopilot.on_stop(db, agent, {}) is None
+    assert autopilot.start_audit(db, "boss", ws) is None
+    assert spawned == ["audit1"]
+
+
+def test_failed_audit_launch_keeps_a_block_raised_during_spawn(db, root, monkeypatch):
+    agent, ws = root
+    with_goal(db, checks=(exists("app.py"),))
+    autopilot.check_milestones(db, "boss", ws)
+    assert db.get_autopilot("boss").state == "auditing"
+
+    def spawn(db_, ws_, profile, **kw):
+        autopilot.need_user(db_, "boss", "Credentials expired.")
+        raise RuntimeError("launch failed")
+
+    monkeypatch.setattr(agents, "spawn", spawn)
+    with pytest.raises(RuntimeError):
+        autopilot.start_audit(db, "boss", ws)
+    ap = db.get_autopilot("boss")
+    assert ap.state == "blocked"
 
 
 def test_auditor_liveness_recovery_on_stop(db, root, repo, monkeypatch):
