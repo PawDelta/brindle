@@ -327,10 +327,19 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
 
 
 @pytest.fixture
-def existing_checkout(repo, monkeypatch):
-    """Exercise session lifecycle on the fixture checkout without creating or syncing a Git worktree."""
+def existing_checkout(repo, monkeypatch, tmp_path):
+    """Exercise session lifecycle without fetching or setting up a worktree: a request's fresh worktree is
+    made on its new branch with git alone, as checkout_for makes it."""
     workspace = sessions.workspaces.adopt_root(DB(), str(repo))
-    monkeypatch.setattr(sessions.workspaces, "checkout_for", lambda db, repo_root, **kw: workspace)
+
+    def checkout_for(db, repo_root, branch=None, fresh=False, **kw):
+        if not fresh:
+            return workspace
+        path = tmp_path / "wt" / branch
+        git.add_worktree(repo, path, branch, "HEAD", exclusive=True)
+        return sessions.workspaces.adopt_root(db, str(path))
+
+    monkeypatch.setattr(sessions.workspaces, "checkout_for", checkout_for)
     monkeypatch.setattr(sessions, "pull_main", lambda db, ws: [])
 
 
@@ -519,6 +528,134 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
     asyncio.run(link.drain_outbox())
     assert launched == [] and session_log.session_for_request(DB(), ORG, "usr_me", "req_1") is None
     assert api.requests["req_1"]["state"] == "failed"
+
+
+@pytest.mark.parametrize("when", [
+    "accept",
+    pytest.param("queued", marks=pytest.mark.variant(
+        "A checkout made on the branch while an accept waits offline must be refused at the reservation")),
+    pytest.param("raced", marks=pytest.mark.variant(
+        "A checkout made after the branch check, before the worktree is placed, must not be adopted")),
+    pytest.param("retired", marks=pytest.mark.variant(
+        "The worktree a retired reservation left behind is never taken up again: the next start makes its own")),
+    pytest.param("swapped_at_creation", marks=pytest.mark.variant(
+        "A clone put at the path once git made the worktree must get nothing done in it, nor be registered")),
+    pytest.param("switched_after_placement", marks=pytest.mark.variant(
+        "The placed worktree switched to another branch before launch must not run the request")),
+    pytest.param("relative_links", marks=pytest.mark.variant(
+        "A worktree git links back by relative paths (worktree.useRelativePaths) is still the one it made")),
+])
+def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
+        accepting, monkeypatch, tmp_path, when):
+    """The request's generated branch gets a worktree of its own, made at the reservation: a checkout already
+    on that branch (here the person's, with unsaved work) is refused before the server accepts anything, or,
+    for an accept queued offline, before the session is reserved. No checkout is ever taken up again, not
+    even one an earlier attempt of this request made: a later attempt makes a new branch and worktree."""
+    api, launched, client, repo = accepting
+    db, branch = DB(), "agent/planner-bot/req_1"
+    mine = tmp_path / "mine"
+
+    def dirty_checkout():
+        git.add_worktree(repo, mine, branch, "HEAD")
+        (mine / "README.md").write_text("the person's unsaved work\n")
+
+    if when == "relative_links":
+        git.run(["config", "worktree.useRelativePaths", "true"], repo)
+        accepted = client.post("/v1/chat/requests/req_1/act",
+                               json={"action": "accept", "expect": "submitted", "repo": repo})
+        assert accepted.status_code == 200, accepted.text
+        assert launched == [accepted.json()["session"]]
+        return
+    if when == "accept":
+        dirty_checkout()
+        refused = client.post("/v1/chat/requests/req_1/act",
+                              json={"action": "accept", "expect": "submitted", "repo": repo})
+        assert refused.status_code == 409, refused.text
+        assert api.acts == [] and launched == [] and api.requests["req_1"]["state"] == "submitted"
+        assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE kind='request'").fetchone()
+    elif when == "queued":
+        def offline(*args):
+            raise chat_link.ChatError(503, "unavailable", "offline")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "act", offline)
+            assert client.post("/v1/chat/requests/req_1/act",
+                               json={"action": "accept", "expect": "submitted", "repo": repo}).status_code == 202
+        dirty_checkout()
+        link = signed_in(monkeypatch, api)
+        asyncio.run(link.drain_outbox())
+        asyncio.run(link.drain_outbox())
+        assert launched == [] and session_log.session_for_request(db, ORG, "usr_me", "req_1") is None
+        assert api.requests["req_1"]["state"] == "failed"
+    elif when != "retired":
+        if when == "raced":
+            checks = sessions._launch_checks
+
+            def checkout_meanwhile(*args, **kwargs):      # runs after the branch check, before placing
+                dirty_checkout()
+                return checks(*args, **kwargs)
+
+            monkeypatch.setattr(sessions, "_launch_checks", checkout_meanwhile)
+        elif when == "swapped_at_creation":
+            add = git.add_worktree
+
+            def swapped_once_made(root, path, *args, **kwargs):
+                nonlocal mine
+                how = add(root, path, *args, **kwargs)
+                if kwargs.get("exclusive"):     # moved aside outside git, and a clone on the branch put there
+                    mine = Path(path)
+                    os.rename(path, f"{path}-moved")
+                    git.run(["clone", "-q", str(repo), str(path)], tmp_path)
+                    git.run(["checkout", "-q", "-b", branch], path)
+                    (mine / "README.md").write_text("the person's unsaved work\n")
+                return how
+
+            monkeypatch.setattr(git, "add_worktree", swapped_once_made)
+        else:
+            place = sessions.workspaces.checkout_for
+
+            def switched_once_placed(*args, **kwargs):
+                nonlocal mine
+                ws = place(*args, **kwargs)
+                mine = Path(ws.path)
+                git.run(["checkout", "-q", "-b", "elsewhere"], ws.path)
+                (mine / "README.md").write_text("the person's unsaved work\n")
+                return ws
+
+            monkeypatch.setattr(sessions.workspaces, "checkout_for", switched_once_placed)
+        client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+        assert launched == [] and session_log.session_for_request(db, ORG, "usr_me", "req_1") is None
+        assert api.requests["req_1"]["state"] == "failed"
+        if when == "swapped_at_creation":
+            assert db.workspace_by_path(str(mine)) is None      # nothing registered, nor done, in the clone
+            assert not (mine / ".git" / "brindle-hooks").exists()     # no attribution hook put in it
+    else:
+        monkeypatch.setattr(tmux, "agent_panes", lambda: [])
+        _queue_accept(db, api, repo)
+
+        def cut_before_cli(*args, **kwargs):
+            raise Cut
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "_launch", cut_before_cli)
+            with pytest.raises(Cut):
+                asyncio.run(chat_link.active().drain_outbox())
+        reserved = json.loads(db.conn.execute(
+            "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
+        made = db.get_workspace(db.get_agent(reserved).workspace_id).path
+        mine = Path(made)
+        (mine / "README.md").write_text("the person's unsaved work\n")      # someone works in what was left
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+        root, = launched
+        ws = db.get_workspace(db.get_agent(root).workspace_id)
+        assert root != reserved and session_log.session_for_request(db, ORG, "usr_me", "req_1") == root
+        assert ws.path != made and ws.branch == f"{branch}-2"       # a new branch and worktree of its own
+        assert db.get_agent(reserved).status == "failed"
+        assert (mine / "README.md").read_text() == "the person's unsaved work\n"
+        return
+    assert (mine / "README.md").read_text() == "the person's unsaved work\n"
+    assert all(a["status"] == "failed" for a in db.conn.execute("SELECT status FROM agents").fetchall())
 
 
 @pytest.mark.variant("A repeated online Accept must return the original session without another server action")

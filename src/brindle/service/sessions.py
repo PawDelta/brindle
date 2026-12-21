@@ -737,7 +737,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           defer: bool = False, model: str | None = None, profile: str | None = None,
           preset: str | None = None, write_files: bool = False,
           before_launch: Callable[[], None] | None = None,
-          on_row: Callable[[Agent], None] | None = None) -> Started | Opened | Conflict:
+          on_row: Callable[[Agent], None] | None = None,
+          new_branch: bool = False) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -756,7 +757,9 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     docs/design/team-chat/spec.md 5.12). ``on_row``: called with the new session's
     agent once its row exists and before its CLI starts (a caller records the
     root there, so a stop after the launch can resume on it); if it raises, the
-    session is marked failed and nothing launches."""
+    session is marked failed and nothing launches. ``new_branch`` (with
+    ``branch``): the session gets a new worktree on a new branch, never a
+    checkout that is there already (workspaces.checkout_for)."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -771,7 +774,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
         if branch or worktree:
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
-                ws = workspaces.checkout_for(db, repo_root, branch=branch, worktree=worktree, deferred=deferred)
+                ws = workspaces.checkout_for(db, repo_root, branch=branch, worktree=worktree, deferred=deferred,
+                                             **({"fresh": True} if new_branch else {}))
             finish = deferred[0] if deferred else None
         else:
             with create_step("place_s"):

@@ -1062,14 +1062,18 @@ def worktree_for_branch(root: str | Path, branch: str) -> str | None:
     return None
 
 
-def add_worktree(root: str | Path, path: str | Path, branch: str, start: str) -> str:
+def add_worktree(root: str | Path, path: str | Path, branch: str, start: str, *, exclusive: bool = False) -> str:
     """Check out ``branch`` at ``path``. Reuses a local or remote branch of that
     name when one exists; otherwise creates it from ``start``.
-    Returns ``"existing"``, ``"remote"`` or ``"new"``."""
+    Returns ``"existing"``, ``"remote"`` or ``"new"``. ``exclusive``: only ever a
+    new branch, which git refuses to make when the name is taken by then."""
     elsewhere = worktree_for_branch(root, branch)
     if elsewhere:
         raise GitError(f"branch {branch!r} is already checked out at {elsewhere}")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    if exclusive:
+        run(["worktree", "add", "--no-track", "-b", branch, str(path), start], root)
+        return "new"
     if branch_exists(root, branch):
         run(["worktree", "add", str(path), branch], root)
         return "existing"
@@ -1248,6 +1252,32 @@ def list_worktrees(root: str | Path) -> list[dict[str, str]]:
     if cur:
         result.append(cur)
     return result
+
+
+def check_live_worktree(root: str | Path, path: str | Path, branch: str) -> None:
+    """Raise GitError unless the checkout at ``path`` is, as git there sees it now, the linked worktree
+    ``root``'s repository registered at ``path`` for ``branch``: ``path`` its top level, ``branch`` checked
+    out, the repository's own common directory, and a per-worktree directory of its own under that, which
+    points back at ``path``. An independent clone, another repository or a plain folder put there, or the
+    worktree switched to another branch, is refused. (Not proof against every change between calls: a
+    worktree git makes again at the same path for the same branch passes.)"""
+    wanted = f"refs/heads/{branch}"
+    try:
+        top, common, gitdir, head = out(["rev-parse", "--path-format=absolute", "--show-toplevel",
+                                         "--git-common-dir", "--absolute-git-dir",
+                                         "--symbolic-full-name", "HEAD"], path).splitlines()
+        own_common = out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)
+        # Absolute, or (worktree.useRelativePaths) relative to the per-worktree directory itself.
+        points_at = (Path(gitdir) / (Path(gitdir) / "gitdir").read_text().strip()).resolve()
+        expected_link = (Path(path) / ".git").resolve()
+    except (GitError, OSError, ValueError) as e:
+        raise GitError(f"{path} is not the worktree made for {branch!r}: {e}") from e
+    registered = any(_paths.same(wt["worktree"], path) and wt.get("branch") == wanted
+                     for wt in list_worktrees(root))
+    if not (registered and _paths.same(top, path) and head == wanted and _paths.same(common, own_common)
+            and _paths.same(Path(gitdir).parent, Path(own_common) / "worktrees")
+            and points_at == expected_link):
+        raise GitError(f"{path} is not the worktree made for {branch!r}")
 
 
 def set_base(root: str | Path, branch: str, base: str) -> None:
