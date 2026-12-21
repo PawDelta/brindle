@@ -532,6 +532,7 @@ def test_a3_a_second_accept_starts_nothing(accepting):
     assert [a for a in api.acts if a[1]["action"] == "accept"] == [("req_1", {"action": "accept", "expect": "submitted"})]
 
 
+@pytest.mark.variant("On a shared DB the sender must not see, or claim by Accept, the assignee's local session")
 def test_request_owner_on_a_shared_db_the_sender_neither_sees_nor_claims_the_assignees_session(accepting, monkeypatch):
     """Two accounts on one machine share brindle.db: the assignee's local session is theirs. Signed in as
     the request's sender, the request shows no session and an Accept is refused, not answered with it."""
