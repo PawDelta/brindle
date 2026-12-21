@@ -1405,6 +1405,74 @@ def test_late_link_shares_only_what_is_written_after_each_new_offer(tmp_path, mo
     assert logged_texts(db) == shared + ["after"]
 
 
+def _signed_in_again(db: DB, sub: str, on_since: float) -> None:
+    """Chat goes off for org_1 and comes on again at ``on_since`` for ``sub``, with the same channel."""
+    chat_cache.forget_org(db, "org_1")
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": sub}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    chat_cache.set_person(db, "org_1", "on_since", on_since)
+
+
+@pytest.mark.parametrize(("during", "before", "sub", "since"), [
+    pytest.param("_channel", 10, "usr_b", 20, marks=pytest.mark.variant(
+        "A channel chosen for one owner must not offer the session for the next, in that pass or a later one")),
+    pytest.param("_channel", 10, "usr_me", 100, marks=pytest.mark.variant(
+        "The same owner's new activation makes the session older than chat: the old choice is no consent")),
+    pytest.param("started_before_chat", 100, "usr_b", 20, marks=pytest.mark.variant(
+        "One owner's activation must not mark the session private for the next owner")),
+])
+def test_private_boundary_stale_offer_chosen_before_a_sign_in_change_is_discarded(
+        tmp_path, monkeypatch, during, before, sub, since):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch, created_at=50)
+    chat_cache.set_person(db, "org_1", "on_since", before)
+
+    def uploader() -> session_log.Uploader:
+        made = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+        made.org = "org_1"
+        return made
+
+    choose = getattr(session_log, during)
+
+    def choose_then_switch(*args):
+        chosen = choose(*args)
+        monkeypatch.setattr(session_log, during, choose)        # only this one choice is overtaken
+        _signed_in_again(db, sub, since)
+        return chosen
+
+    monkeypatch.setattr(session_log, during, choose_then_switch)
+    old = uploader()
+    for now in (1, 2):              # the pass under way, then the old link's next one
+        old.tick(now)
+        assert not session_log.offered(db, "root_1")
+    assert _waiting_status_events(db) == []
+    uploader().tick(3)              # the new sign-in's own pass decides
+    assert session_log.offered(db, "root_1") is (sub == "usr_b")
+
+
+@pytest.mark.variant("A pass that found no channel for one owner must not finish the offer the next owner just got")
+def test_late_link_stale_offer_check_leaves_the_next_owners_offer_open(tmp_path, monkeypatch):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch)
+    _link(db, "org_1", None)
+    live = lambda db: {"root_1": db.get_agent("root_1")}  # noqa: E731
+    old, new = (session_log.Uploader(lambda: db, live=live, holds=object()) for _ in range(2))
+    old.org = new.org = "org_1"
+    choose = session_log._channel
+
+    def choose_then_switch(*args):
+        chosen = choose(*args)
+        monkeypatch.setattr(session_log, "_channel", choose)
+        _signed_in_again(db, "usr_b", 0)
+        new.tick(1)
+        return chosen
+
+    monkeypatch.setattr(session_log, "_channel", choose_then_switch)
+    old.tick(1)
+    assert session_log.offered(db, "root_1")
+    assert _waiting_status_events(db) == ["start"]
+
+
 @pytest.mark.parametrize(("moved", "finish_fails"), [
     pytest.param(False, "", marks=pytest.mark.variant("The first offer waits until its boundary can be read")),
     pytest.param(True, "", marks=pytest.mark.variant("A failed move must not leave the old channel's offer "

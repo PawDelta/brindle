@@ -2003,7 +2003,7 @@ class ChatLink:
         from brindle.pro import session_log
 
         session_log.on_queued = self.wake_session
-        self.uploader.org = self.org
+        self.uploader.org, self.uploader.owner = self.org, self.expected_sub or self.me.get("sub")
         while self.live and not self._stopping:
             try:
                 await asyncio.to_thread(self.uploader.tick, self._clock())

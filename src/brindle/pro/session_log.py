@@ -129,6 +129,23 @@ def _owner(db: DB, org: str) -> str | None:
     return str(sub) if sub else None
 
 
+# (org, owner, owner token, activation): one account's Team chat, from when it came on until it goes off or
+# another account signs in. The same account back after either is another one.
+Account = tuple[str, str, "str | None", Any]
+
+
+def _account(db: DB, org: str) -> Account | None:
+    """Whose Team chat ``org``'s cache is now, or None when no one is signed in."""
+    with db.snapshot():
+        owner = _owner(db, org)
+        return (org, owner, chat_cache.owner_token(db, org), chat_cache.person(db, org, "on_since")) if owner else None
+
+
+def _stands(db: DB, account: Account | None) -> bool:
+    """Whether what was decided for ``account`` still holds (None: the caller decided for no account)."""
+    return account is None or _account(db, account[0]) == account
+
+
 def _is_shell(root: Agent | None) -> bool:
     return root is not None and root.provider == "shell"
 
@@ -239,7 +256,8 @@ def tell_session_changed(db: DB, org: str, root_id: str) -> None:
     bus.publish(db, "chat.changed", org=org, what="session", root_id=root_id, session=root_id)
 
 
-def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | None = None) -> bool:
+def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | None = None,
+                 account: Account | None = None) -> bool:
     """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
     offered there before (a ``start`` is due: the first offer, offered again, or in another organization or
     channel). A private session stays private.
@@ -252,10 +270,11 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
     ``address``: the session's repository address the uploader chose ``conv`` for (``_context``). The cache
     may have lost that channel since the choice (and retired the offer, ``chat_cache._retire_offers``): it is
     checked again in the transaction that records it, still linked to ``address`` with someone signed in,
-    and a choice that no longer holds records nothing."""
+    and a choice that no longer holds records nothing. Nor does one made for an ``account`` that is not the
+    organization's any more: the next owner, or the next activation, decides for itself."""
     with _lock(root_id):
         with db.tx() as c:
-            if _is_shell(db.get_agent(root_id)):
+            if _is_shell(db.get_agent(root_id)) or not _stands(db, account):
                 return False
             owner = _owner(db, org)
             if owner and _delete_refused(db, org, root_id, owner):
@@ -414,8 +433,10 @@ def _queued(root_id: str) -> None:
             log.debug("brindle: couldn't wake the chat link", exc_info=True)
 
 
-def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> bool:
-    """Queue a status row for an offered session. Whether one was queued."""
+def queue_status(db: DB, root_id: str, event: str, now: float | None = None, *,
+                 account: Account | None = None) -> bool:
+    """Queue a status row for an offered session, only while ``account`` (when given) stands. Whether one
+    was queued."""
     switches = _switches.get(root_id, 0)
     first = _offer(db, root_id, finishing=event == "finish")
     if first is None:
@@ -436,7 +457,8 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
             body = _private_finish(db, root_id, found, owner, keep_waiting=True)
             if body is None:
                 with db.tx() as c:
-                    _save(c, root_id, conv="")
+                    if _stands(db, account):
+                        _save(c, root_id, conv="")
                 return False
         elif found["tag"]:  # A rename may have committed while the body was being built.
             body["tag"] = found["tag"]
@@ -445,6 +467,8 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
         if "published" in found["sent"]:
             sent["published"] = found["sent"]["published"]      # what the server holds stays known
         with db.tx() as c:
+            if not _stands(db, account):
+                return False
             _queue(db, found["org"], owner, root_id, "/status", body)
             _save(c, root_id, sent=sent, status_at=now if now is not None else time.time(),
                   **({"conv": ""} if event == "finish" else {}))
@@ -1127,11 +1151,14 @@ def started_before_chat(found: dict[str, Any] | None, org: str, on_since: Any, c
     return metadata_only and isinstance(on_since, (int, float)) and created_at < on_since
 
 
-def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -> str | None:
+def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None],
+             account: Account | None = None) -> str | None:
     """The full check: the channel a live session is offered in, or None (private, scratch, no address,
-    no linked channel, started while chat was off, or anything unknown)."""
+    no linked channel, started while chat was off, or anything unknown). ``account``: whom it is for
+    (default: whoever is signed in now)."""
     from brindle import scratch
 
+    account = account or _account(db, org)
     root = db.get_agent(root_id)
     found = row(db, root_id)
     if root is None or _is_shell(root) or root.parent_id is not None or (found and found["private"]):
@@ -1139,15 +1166,18 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
     ws = db.get_workspace(root.workspace_id)
     if ws is None or scratch.is_scratch(ws.repo_root):
         return None
-    if started_before_chat(found, org, chat_cache.person(db, org, "on_since"), root.created_at):
+    on_since = account[3] if account else chat_cache.person(db, org, "on_since")
+    if started_before_chat(found, org, on_since, root.created_at):
         with db.tx() as c:     # started while chat was off: private without a switch
+            if not _stands(db, account):
+                return None     # that was another account's activation: its own pass looks again
             _save(c, root_id, private=1)
         tell_session_changed(db, org, root_id)
         return None
     if ws.repo_root not in addresses:
         addresses[ws.repo_root] = chat_cache.repo_address(ws.repo_root)
     address = addresses[ws.repo_root]
-    if not address or _owner(db, org) is None:
+    if not address or account is None:
         return None
     return _channel(db, org, address, found["conv"] if found else None)
 
@@ -1164,14 +1194,14 @@ def _live_roots(db: DB) -> dict[str, Any]:
     return out
 
 
-def _finish_offer(db: DB, root_id: str, now: float) -> None:
+def _finish_offer(db: DB, root_id: str, now: float, account: Account | None) -> None:
     # Retire a stale shell offer locally without publishing even a finish.
     with _lock(root_id):
         if _is_shell(db.get_agent(root_id)):
             with db.tx() as c:
                 c.execute("UPDATE chat_sessions SET conv='' WHERE root_id=?", (root_id,))
             return
-    queue_status(db, root_id, "finish", now)
+    queue_status(db, root_id, "finish", now, account=account)
 
 
 def finish_retired(db: DB, org: str, retired: list[tuple[str, str]]) -> None:
@@ -1215,33 +1245,47 @@ class Uploader:
         # its finish is queued: a failed drain is tried again up to that end, never to a later one.
         self._finish_ends: dict[str, tuple[tuple[Any, Any], int]] = {}
         self.org: str | None = None
+        # The person the link runs for (set by it; else the one its first pass finds). A link that outlives its
+        # account shares nothing for the next one, who has a link, and an uploader, of their own.
+        self.owner: str | None = None
 
     def tick(self, now: float) -> None:
-        """One pass over every local session, for the organization the link is signed in to."""
+        """One pass over every local session, for the account the link is signed in to. Each choice is for the
+        account the pass began with: once it signed out, or chat went off, the rest of the pass is dropped."""
         org = self.org
         if not org:
             return
         db = self._db_factory()
         try:
-            self._tick(db, org, now)
+            account = _account(db, org)
+            if account is None:
+                return
+            if self.owner is None:
+                self.owner = account[1]
+            if account[1] == self.owner:
+                self._tick(db, org, now, account)
         finally:
             if self._db_factory is DB:      # a connection of its own (a test's factory may share one)
                 db.conn.close()
 
-    def _tick(self, db: DB, org: str, now: float) -> None:
+    def _tick(self, db: DB, org: str, now: float, account: Account) -> None:
         holds = self._holds
         if holds is None:
             from brindle.daemon.holds import HOLDS as holds
         live = self._live(db)
         addresses: dict[str, str | None] = {}
         for root_id in live:
+            if not _stands(db, account):
+                return
             self._finish_ends.pop(root_id, None)     # running again: its next finish captures a new end
             try:
-                self._step(db, org, root_id, now, addresses, holds)
+                self._step(db, org, root_id, now, addresses, holds, account)
             except Exception:  # noqa: BLE001 - one session's trouble never stops the others
                 log.debug("brindle: a session's chat upload failed", exc_info=True)
         for (root_id,) in db.conn.execute("SELECT root_id FROM chat_sessions WHERE org=? AND conv!=''",
                                           (org,)).fetchall():
+            if not _stands(db, account):
+                return
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
                     self.drain_log(db, root_id)
@@ -1252,7 +1296,7 @@ class Uploader:
                     log.debug("brindle: a finishing session's last log events weren't queued", exc_info=True)
                     continue
                 try:
-                    _finish_offer(db, root_id, now)
+                    _finish_offer(db, root_id, now, account)
                 except ValueError:
                     with db.tx() as c:
                         _save(c, root_id, conv="")
@@ -1260,12 +1304,16 @@ class Uploader:
                 self._finish_ends.pop(root_id, None)
                 tell_session_changed(db, org, root_id)
 
-    def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any) -> None:
-        conv = _context(db, org, root_id, addresses)
+    def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any,
+              account: Account | None = None) -> None:
+        account = account or _account(db, org)
+        conv = _context(db, org, root_id, addresses, account)
         found = row(db, root_id)
+        if not _stands(db, account):
+            return
         if conv is None:
             if found and found["conv"]:
-                _finish_offer(db, root_id, now)
+                _finish_offer(db, root_id, now, account)
                 tell_session_changed(db, org, root_id)       # no longer offered
             return
         root = db.get_agent(root_id)
@@ -1274,19 +1322,19 @@ class Uploader:
         if ws is not None and ws.repo_root not in addresses:
             addresses[ws.repo_root] = chat_cache.repo_address(ws.repo_root)
         address = (addresses.get(ws.repo_root) if ws else None) or ""
-        if note_offered(db, root_id, org, conv, address=address):
-            queue_status(db, root_id, "start", now)
+        if note_offered(db, root_id, org, conv, address=address, account=account):
+            queue_status(db, root_id, "start", now, account=account)
             tell_session_changed(db, org, root_id)           # offered (again), with a tag that may not change
         else:
             sent = (row(db, root_id) or {}).get("sent") or {}
             state, milestone = state_of(db, root_id), _milestone(db, root_id)
             if milestone != sent.get("milestone"):
-                queue_status(db, root_id, "milestone", now)
+                queue_status(db, root_id, "milestone", now, account=account)
             elif state != sent.get("state") or plan_of(db, root_id) != sent.get("plan"):
                 # A plan shared after the session's start is named at the next pass (UC-17).
-                queue_status(db, root_id, "state", now)
+                queue_status(db, root_id, "state", now, account=account)
             elif now - float((row(db, root_id) or {}).get("status_at") or 0) >= RENEW_SECONDS:
-                queue_status(db, root_id, "renew", now)
+                queue_status(db, root_id, "renew", now, account=account)
         settle_permissions(db, root_id, holds)
         self.upload_log(db, root_id)
 

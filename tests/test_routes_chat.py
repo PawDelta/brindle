@@ -1517,6 +1517,71 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
         assert plan_outbox.chat_rows(db, sub, f"{ORG}/{conv}") == []
 
 
+@pytest.mark.parametrize("during, withdraw", [
+    pytest.param("people", "private", marks=pytest.mark.variant("made private while the people search is out")),
+    pytest.param("work", "unlinked", marks=pytest.mark.variant("its repository unlinked while Active work is read")),
+    pytest.param("file", "private", marks=pytest.mark.variant(
+        "made private after the approval was checked again, before the message naming the file is queued")),
+    pytest.param("people", "request", marks=pytest.mark.variant(
+        "a session kept to its work request loses that request, though it is still offered")),
+])
+def test_verb_ownership_post_authority_withdrawn_while_the_verb_waits_queues_no_message(
+        db, tmp_path, monkeypatch, during, withdraw):
+    """The authority a post started with is checked again in the transaction that queues it: whatever the verb
+    waited on in between (a server call, the owner's approval of a file), nothing goes out without it."""
+    from brindle import agents, chat_verbs, permissions
+    from brindle.daemon import routes_chat
+    from brindle.pro import session_log
+
+    conv = _verb_session(db, tmp_path, monkeypatch, [{"t": "message", "seq": 1, "id": "c:1", "at": 1, "by": ME,
+                                                      "text": "a work request"}])
+    (tmp_path / "plan.md").write_text("the plan\n")
+    args = {"channel": conv, "kind": "update", "text": "hi", "thread": f"chat:{conv}:1"}
+    if withdraw == "request":
+        session_log.record_request(db, "boss", "req1", conv, ORG, "restricted", seq=1, sub="usr_me")
+        permissions.set_session_preset("boss", "restricted")
+
+    def withdrawn() -> None:
+        if withdraw == "private":
+            session_log.set_private(db, "boss", True)
+        elif withdraw == "unlinked":
+            chat_cache.keep_conv(db, ORG, conv, {"links": []})
+        else:
+            db.set_mark("boss", session_log.REQUEST_MARK, None)
+
+    api = chat_link.active().api
+
+    def people(name, where):
+        if during == "people":
+            withdrawn()
+        return {"people": [{"handle": "bea", "sub": "usr_bea"}]}
+
+    def work(where):
+        withdrawn()
+        return {"people": [{"sub": "usr_bea", "sessions": [{"session": "s1", "tag": "cache"}]}]}
+
+    monkeypatch.setattr(api, "people", people, raising=False)
+    monkeypatch.setattr(api, "work", work, raising=False)
+    started = []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: "allow_once")
+    note = routes_chat.masked_note
+
+    def staged_then_withdrawn(text, names):
+        withdrawn()
+        return note(text, names)
+
+    if during == "file":
+        monkeypatch.setattr(routes_chat, "masked_note", staged_then_withdrawn)
+        chat_verbs.run(db, "boss", "team_post_message", {**args, "files": ["plan.md"]})
+        with pytest.raises(chat_verbs.VerbError):
+            started[0]()
+    else:
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", "team_post_message", {**args, "to": ["bea.cache" if during == "work" else "bea"]})
+    assert [r for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}") if r["tail"] == "/messages"] == []
+
+
 @pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
 def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
     """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
