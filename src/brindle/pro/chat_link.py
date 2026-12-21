@@ -1561,11 +1561,13 @@ class ChatLink:
         if self._epoch_of(conv) != epoch or conv not in self.members:
             return 0
         events = [e for e in page.get("events") or [] if isinstance(e, dict) and isinstance(e.get("seq"), int)]
-        have = int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
-        got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0),
-                                      floor=int(page.get("floor") or 0))
-        if got:
+        before = chat_cache.conv_row(db, self.org, conv) or {}
+        floor = int(page.get("floor") or 0)
+        got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0), floor=floor)
+        # Even an empty page can evict messages and their threads without moving have.
+        if got or floor > int(before.get("floor") or 0):
             row = chat_cache.conv_row(db, self.org, conv) or {}
+            have = int(before.get("have") or 0)
             new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()

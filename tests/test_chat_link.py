@@ -780,6 +780,23 @@ def _uncached_thread(conv: str) -> tuple[FakeApi, DB, ChatLink, dict, dict]:
     return api, db, link, stale, {"t": "edit", "seq": 3, "at": 3, "by": stale["by"], "target": 1, "root": 1}
 
 
+def test_floor_only_page_announces_expired_channel_and_thread_once():
+    from brindle import bus
+
+    conv = "c_general"
+    api, db, link, reply, _ = _uncached_thread(conv)
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    assert 1 in cached(db, conv) and chat_cache.messages(db, ORG, conv, thread=1)
+    before = bus.tail(db)[-1]["id"]
+    api.events = lambda conv, after, limit: {"events": [], "head": 2, "floor": 3, "more": False}
+    asyncio.run(link._since_joined(conv))
+    assert not cached(db, conv) and not chat_cache.messages(db, ORG, conv, thread=1)
+    [change] = bus.tail(db, before, kinds=("chat.changed",))
+    assert change["payload"] == {"org": ORG, "what": "message", "conv": conv, "seq": 2}
+    asyncio.run(link._since_joined(conv))  # The same floor is a no-op.
+    assert not bus.tail(db, change["id"], kinds=("chat.changed",))
+
+
 def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[dict]]:
     """A conversation the route's link is in, and 500 replies to its root the cache never read."""
     api = FakeApi(convs={conv: [message(conv, 1, "the reader")]})
