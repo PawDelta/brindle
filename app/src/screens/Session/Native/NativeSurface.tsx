@@ -11,6 +11,7 @@ import { DaemonContext } from "../../../api/context";
 import { DaemonError } from "../../../api/errors";
 import type { AgentDTO, InboxItemDTO } from "../../../api/schema";
 import type { ChatState } from "../../../store/chat";
+import { chatAccountFresh, verifiedChatAccount } from "../../../store/chatAccount";
 import { StoreContext } from "../../../store/useStore";
 import { quiet } from "../../../components/ui";
 import type { Recovery } from "../useContinue";
@@ -39,14 +40,19 @@ interface ReadOnlyProps { client: DaemonClient; owner: string; device: string; s
 
 const noUnsubscribe = () => () => {};
 
+function channelAllowsLog(chat: ChatState, via: string): boolean {
+  return chat.settings?.transcripts !== false && chat.convs[via] !== undefined;
+}
+
 /* Who is reading, and whether the channel still lets them: "" once the reader is signed out, chat is off,
    or the channel is gone from their list (removed, or it went private); else the identity this transcript
    was read as (sign-out and an organization switch bump `gen`). Supervisor transcripts switched off
    (settings.transcripts explicitly false) withdraws it too; settings that don't say leave it to the daemon.
    With no store (a screen on its own) the daemon alone decides. */
 function readerOf(chat: ChatState, via: string): string {
-  if (chat.settings?.transcripts === false) return "";
-  return chat.on && chat.convs[via] !== undefined ?`${via}|${chat.gen}|${chat.org ?? ""}|${chat.me?.sub ?? ""}` : "";
+  if (!channelAllowsLog(chat, via)) return "";
+  const account = verifiedChatAccount(chat);
+  return account ? JSON.stringify([via, account]) : "";
 }
 
 /* The transcript is read only while the reader's access holds, and is keyed by that access: when it is lost
@@ -90,6 +96,8 @@ export type LogState = "loading" | "loaded" | "failed" | "withdrawn";
    reader, drops what was read and abandons a page still on its way. A refusal part-way (401/403/404)
    clears what was read so far and reads "withdrawn". */
 export function useSessionLog({ client, owner, device, session, via }: Omit<ReadOnlyProps, "title">) {
+  const store = useContext(StoreContext);
+  const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const [events, setEvents] = useState<NativeEvent[]>([]);
   const [state, setState] = useState<LogState>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -98,12 +106,22 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
   const read = useCallback(async () => {
     // The newest read wins: an older one still running stops at its next page and adds nothing.
     const n = ++reading.current;
+    const fresh = () => {
+      if (n !== reading.current) return false;
+      if (!store) return true;
+      const chat = store.getState().chat;
+      return account && chatAccountFresh(chat, account) && channelAllowsLog(chat, via);
+    };
+    if (!fresh()) return;
     setState("loading");
     setError(null);
     try {
       for (;;) {
-        const page = await client.chatSessionLog(owner, device, session, { via, ...(head.current ? { after: head.current } : {}) });
-        if (n !== reading.current) return;
+        const query = { via, ...(head.current ? { after: head.current } : {}) };
+        const page = account
+          ? await client.chatSessionLog(owner, device, session, query, account)
+          : await client.chatSessionLog(owner, device, session, query);
+        if (!fresh()) return;
         const got = (page.events ?? []) as unknown as NativeEvent[];
         if (got.length) setEvents((was) => [...was, ...got.filter((e) => typeof e.seq !== "number" || e.seq > (was[was.length - 1]?.seq ?? 0))]);
         const next = page.head ?? head.current;
@@ -113,7 +131,7 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
       }
       setState("loaded");
     } catch (e) {
-      if (n !== reading.current) return;
+      if (!fresh()) return;
       if (e instanceof DaemonError && DENIED.has(e.status)) {
         // The daemon no longer lets this reader read it: what was read before goes with the access.
         head.current = 0;
@@ -125,7 +143,7 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
       setError(e instanceof Error ? e.message : String(e));
       setState("failed");
     }
-  }, [client, owner, device, session, via]);
+  }, [client, owner, device, session, via, store, account]);
   useEffect(() => {
     head.current = 0;
     setEvents([]);
