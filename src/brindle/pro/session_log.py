@@ -737,13 +737,17 @@ def publish_permission(db: DB, root_id: str, hold: dict[str, Any], offer: HoldOf
         _queued(root_id)
 
 
-def publish_permission_state(db: DB, root_id: str, request_id: str, state: str) -> None:
-    """``permission_state`` with the hold's id and ``answered`` or ``expired`` (section 5.13, item 2)."""
+def publish_permission_state(db: DB, root_id: str, request_id: str, state: str, *,
+                             account: Account | None = None) -> None:
+    """``permission_state`` with the hold's id and ``answered`` or ``expired`` (section 5.13, item 2), only
+    while ``account`` (when given) stands."""
     queued = 0
     with _lock(root_id):
         found = row(db, root_id)
         pending = _pending(found)
         with db.tx() as c:
+            if not _stands(db, account):
+                return
             if found is not None:
                 _save(c, root_id, pending=json.dumps([p for p in pending if p["id"] != request_id]))
             if offered(db, root_id):
@@ -753,7 +757,7 @@ def publish_permission_state(db: DB, root_id: str, request_id: str, state: str) 
         _queued(root_id)
 
 
-def settle_permissions(db: DB, root_id: str, holds: Any) -> int:
+def settle_permissions(db: DB, root_id: str, holds: Any, account: Account | None = None) -> int:
     """Each published request whose hold has left ``holds`` (``daemon.holds.Holds``) gets its
     ``permission_state``: ``answered`` when its hook took the person's answer, else ``expired``. How many."""
     settled = 0
@@ -761,7 +765,8 @@ def settle_permissions(db: DB, root_id: str, holds: Any) -> int:
         agent = p.get("agent")
         if isinstance(agent, str) and holds.held(agent, p["id"]) is not None:
             continue
-        publish_permission_state(db, root_id, p["id"], "answered" if holds.outcome(p["id"]) == "consumed" else "expired")
+        publish_permission_state(db, root_id, p["id"], "answered" if holds.outcome(p["id"]) == "consumed" else "expired",
+                                 account=account)
         settled += 1
     return settled
 
@@ -1288,7 +1293,7 @@ class Uploader:
                 return
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
-                    self.drain_log(db, root_id)
+                    self.drain_log(db, root_id, account)
                 except OSError:     # its transcript can't be read: nothing more is shared, the finish still goes
                     log.debug("brindle: a finishing session's transcript couldn't be read", exc_info=True)
                 except Exception:  # noqa: BLE001 - the last events couldn't be queued: the offer stays open
@@ -1299,7 +1304,8 @@ class Uploader:
                     _finish_offer(db, root_id, now, account)
                 except ValueError:
                     with db.tx() as c:
-                        _save(c, root_id, conv="")
+                        if _stands(db, account):
+                            _save(c, root_id, conv="")
                 self._followers.pop(root_id, None)
                 self._finish_ends.pop(root_id, None)
                 tell_session_changed(db, org, root_id)
@@ -1325,6 +1331,8 @@ class Uploader:
         if note_offered(db, root_id, org, conv, address=address, account=account):
             queue_status(db, root_id, "start", now, account=account)
             tell_session_changed(db, org, root_id)           # offered (again), with a tag that may not change
+        elif not _stands(db, account):
+            return      # refused as stale, not unchanged: the offer there now is another account's
         else:
             sent = (row(db, root_id) or {}).get("sent") or {}
             state, milestone = state_of(db, root_id), _milestone(db, root_id)
@@ -1335,10 +1343,10 @@ class Uploader:
                 queue_status(db, root_id, "state", now, account=account)
             elif now - float((row(db, root_id) or {}).get("status_at") or 0) >= RENEW_SECONDS:
                 queue_status(db, root_id, "renew", now, account=account)
-        settle_permissions(db, root_id, holds)
-        self.upload_log(db, root_id)
+        settle_permissions(db, root_id, holds, account)
+        self.upload_log(db, root_id, account=account)
 
-    def drain_log(self, db: DB, root_id: str) -> int:
+    def drain_log(self, db: DB, root_id: str, account: Account | None = None) -> int:
         """At a session's finish: every event still to share, through the transcript's end as it stands now,
         in as many batches as that takes, so nothing written since the last tick is left behind. Each batch
         is checked as a tick's is: once the session is private or no longer offered, nothing more goes. A drain
@@ -1356,14 +1364,15 @@ class Uploader:
             before = int((row(db, root_id) or {}).get("log_seq") or 0)
             if before >= end:
                 return queued
-            queued += self.upload_log(db, root_id, until=end)
+            queued += self.upload_log(db, root_id, until=end, account=account)
             if int((row(db, root_id) or {}).get("log_seq") or 0) <= before:     # refused or nothing read
                 return queued
 
-    def upload_log(self, db: DB, root_id: str, *, until: int | None = None) -> int:
+    def upload_log(self, db: DB, root_id: str, *, until: int | None = None, account: Account | None = None) -> int:
         """A native session's new transcript events, queued for its log; a terminal CLI's session has no
-        structured log and uploads status only. ``until``: read no event past this seq. How many events
-        were queued."""
+        structured log and uploads status only. ``until``: read no event past this seq. Nothing is queued,
+        and the saved position stays, once ``account`` (when given) no longer stands. How many events were
+        queued."""
         from brindle.daemon.routes_read import native_events_path
         from brindle.native import events as native_events
         from brindle.service.errors import ServiceError
@@ -1404,7 +1413,8 @@ class Uploader:
             # saved position past what was written meanwhile) since. Such a batch is discarded, never saved
             # over the newer position; the follower is read again from the saved one.
             now = row(db, root_id) or {}
-            if not offered(db, root_id) or int(now.get("log_seq") or 0) != since:
+            if (not _stands(db, account) or not offered(db, root_id)
+                    or int(now.get("log_seq") or 0) != since):
                 self._followers.pop(root_id, None)
                 return 0
             queued = _queue_events(db, root_id, events)

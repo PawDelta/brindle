@@ -993,6 +993,9 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
             with _cache_read(db, sub, link):
                 if _linked(db, org, ctx.root_id) != ctx.linked:
                     return None
+        fresh = _Ctx(db, org, sub, link, ctx.root_id, ctx.linked, ctx.request)
+        if ctx.linked is None and _request_mark(fresh) != ctx.request:
+            return None                 # what the owner answered was asked for another request
         repo_root = reqs[0].repo_root if reqs else None
         cfg = load_repo_config(repo_root)
         rules = permissions.all_rules(repo_root)
@@ -1001,14 +1004,21 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
             return None
     except (ServiceError, VerbError, OSError, ValueError):
         return None
-    return _Ctx(db, org, sub, link, ctx.root_id, ctx.linked, ctx.request)
+    return fresh
 
 
 def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any, bytes]]) -> str:
-    """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
+    """Allowed: each file masked and queued as a ``file`` row, then the message naming them. The session's
+    authority is checked in each of those transactions."""
     from brindle.daemon.routes_chat import masked_note, stage_file
 
-    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data, live=row["live"])
+    def live() -> bool:         # stage_file asks this in the transaction that writes the file's row
+        if not row["live"]():
+            return False
+        _check_authority(ctx, row["conv"])
+        return True
+
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data, live=live)
               for p, data in found]
     masked = [s["name"] for s in staged if s["masked"]]
     text = masked_note(payload["text"], masked)

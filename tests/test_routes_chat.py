@@ -1522,6 +1522,10 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
     pytest.param("work", "unlinked", marks=pytest.mark.variant("its repository unlinked while Active work is read")),
     pytest.param("file", "private", marks=pytest.mark.variant(
         "made private after the approval was checked again, before the message naming the file is queued")),
+    pytest.param("recheck", "private", marks=pytest.mark.variant(
+        "made private after the approval was checked again, before the file itself is staged")),
+    pytest.param("approval", "request", marks=pytest.mark.variant(
+        "its work request goes while the owner decides on a file: the offer still stands, so only the mark tells")),
     pytest.param("people", "request", marks=pytest.mark.variant(
         "a session kept to its work request loses that request, though it is still offered")),
 ])
@@ -1564,22 +1568,36 @@ def test_verb_ownership_post_authority_withdrawn_while_the_verb_waits_queues_no_
     monkeypatch.setattr(api, "work", work, raising=False)
     started = []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
-    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: "allow_once")
-    note = routes_chat.masked_note
+    monkeypatch.setattr(agents, "_hold_for_app",
+                        lambda *a, **kw: (withdrawn() if during == "approval" else None) or "allow_once")
+    note, recheck = routes_chat.masked_note, chat_verbs._still_allowed
 
     def staged_then_withdrawn(text, names):
         withdrawn()
         return note(text, names)
 
-    if during == "file":
-        monkeypatch.setattr(routes_chat, "masked_note", staged_then_withdrawn)
+    def rechecked_then_withdrawn(*a):
+        fresh = recheck(*a)
+        withdrawn()
+        return fresh
+
+    if during in ("file", "recheck", "approval"):
+        if during == "file":
+            monkeypatch.setattr(routes_chat, "masked_note", staged_then_withdrawn)
+        elif during == "recheck":
+            monkeypatch.setattr(chat_verbs, "_still_allowed", rechecked_then_withdrawn)
         chat_verbs.run(db, "boss", "team_post_message", {**args, "files": ["plan.md"]})
-        with pytest.raises(chat_verbs.VerbError):
+        if during == "approval":        # the recheck itself refuses: the lead is told, nothing raises
             started[0]()
+        else:
+            with pytest.raises(chat_verbs.VerbError):
+                started[0]()
     else:
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, "boss", "team_post_message", {**args, "to": ["bea.cache" if during == "work" else "bea"]})
-    assert [r for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}") if r["tail"] == "/messages"] == []
+    # A file staged before the withdrawal stays here, unsent: no message names it.
+    tails = [r["tail"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}")]
+    assert tails == (["/files"] if during == "file" else [])
 
 
 @pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
