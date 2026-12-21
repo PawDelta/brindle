@@ -881,10 +881,12 @@ def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path
 
 
 @pytest.mark.parametrize("legacy", [
-    pytest.param(False, id="current", marks=pytest.mark.variant(
+    pytest.param(None, id="current", marks=pytest.mark.variant(
         "A returning owner must resume the acknowledged head across intervening owners and devices")),
-    pytest.param(True, id="upgrade", marks=pytest.mark.variant(
+    pytest.param("registered", id="upgrade", marks=pytest.mark.variant(
         "Sign-out before the first post-upgrade append removes the only legacy counter")),
+    pytest.param("unmarked", id="no-marker", marks=pytest.mark.variant(
+        "A failed registration cache write leaves the install key as the only device identity at sign-out")),
 ])
 def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch, legacy):
     from brindle.native.events import EventLog
@@ -910,7 +912,11 @@ def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch, 
             session_log._save(c, "root_1", uploaded_seq=1, status_at=1)
         server.head = 1
         server.events.append({"text": "before"})
-        chat_cache.set_person(db, "org_1", "device_registered", f"usr_me:{server.device_id()}")
+        if legacy == "registered":
+            chat_cache.set_person(db, "org_1", "device_registered", f"usr_me:{server.device_id()}")
+        else:
+            device = chat_cache.device_id()
+            monkeypatch.setattr(server, "device_id", lambda: device)
     else:
         share(server, "before")
     log_file.record("assistant", text="waiting")
