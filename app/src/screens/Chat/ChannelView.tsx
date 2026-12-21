@@ -246,7 +246,7 @@ const inFront = () => typeof document === "undefined"
    outbox sends it on, so the mark clears on every machine. Shown while the app is behind another window,
    it waits until the app is in front again. With `root`, it is that thread's marker (the replies' own
    numbering), which the conversation's row does not hold: what was sent is kept here. */
-export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number) => void {
+export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number | null) => void {
   const store = useStore();
   const conv = row.conv;
   const { fresh, requireAccount } = useAccountGuard(conv);
@@ -300,8 +300,12 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conv, root]);
 
-  return (seq: number) => {
+  return (seq: number | null) => {
     const s = state.current;
+    if (seq === null) {
+      s.want = 0;
+      return;
+    }
     // The same end can still be unread after a failed PUT. flush checks acknowledgements and in-flight work.
     if (seq < s.want) return;
     s.want = seq;

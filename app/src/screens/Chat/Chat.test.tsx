@@ -527,9 +527,11 @@ describe("Chat event_reads", () => {
         page: { messages: [message(seq, `next ${seq}`, { root })], have: seq, head: seq, more: false } });
     });
     focus.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
     arrive(3);
     expect(list.scrollTop).toBe(0);
-    expect(reads).toEqual([]);
+    // With the thread open the adjacent channel still has its own visible end.
+    expect(reads.filter((r) => r.root === root)).toEqual([]);
     list.scrollTop = 300;
     await act(async () => { fireEvent.scroll(list); });
     expect(reads).toContainEqual({ seq: 3, root });
