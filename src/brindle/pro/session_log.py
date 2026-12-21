@@ -628,10 +628,14 @@ def _who(by: dict) -> tuple[str, str, str | None]:
 
 
 def _cached_message(db: DB, org: str, conv: str, seq: int, *, thread: int = 0) -> dict | None:
-    found = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=?",
+    # An edit leaves the old text in place until the link finishes its reread.
+    found = db.conn.execute("SELECT message FROM chat_messages m WHERE org=? AND conv=? AND thread=? AND seq=? "
+                            "AND kind='message' AND deleted=0 AND NOT EXISTS (SELECT 1 FROM chat_rereads r "
+                            "WHERE r.org=m.org AND r.conv=m.conv AND r.root=m.thread AND r.target=m.seq)",
                             (org, conv, thread, seq)).fetchone()
     try:
-        return json.loads(found[0]) if found and found[0] else None
+        message = json.loads(found[0]) if found and found[0] else None
+        return message if isinstance(message, dict) else None
     except ValueError:
         return None
 
@@ -661,6 +665,14 @@ def _question_before(db: DB, org: str, conv: str, root: int, thread_seq: int) ->
     return asked if asked.get("kind") == "question" else {}
 
 
+def _mentions(message: dict, me: str) -> dict[str, str]:
+    text = message.get("text")
+    if not isinstance(text, str) or not text:
+        return {}
+    return {m["session"]: text for m in message.get("mentions") or []
+            if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
+
+
 def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None,
                  fill: Callable[[int, int], Any] | None = None, live: Callable[[], bool] | None = None) -> int:
     """Newly applied events of a conversation: a message that mentions one of the person's own offered
@@ -684,9 +696,13 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
     queued = 0
     for e in events:
         asked = {}
+        thread = 0
         if e.get("t") == "message":
+            seq = e.get("seq")
+            if not isinstance(seq, int) or seq <= 0:
+                continue
             message = e
-            ref = f"chat:{e.get('id') or conv + ':' + str(e.get('seq'))}"
+            ref = f"chat:{e.get('id') or conv + ':' + str(seq)}"
         elif e.get("t") == "thread" and isinstance(e.get("root"), int):
             seq = int(e.get("thread_seq") or 0)
             if e["root"] <= 0 or seq <= 0:
@@ -696,7 +712,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                 # Once per thread, through its newest reply among these, so each finds the question before it.
                 fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
                                     if t.get("t") == "thread" and t.get("root") == e["root"]))
-            message = _cached_message(db, org, conv, seq, thread=e["root"]) or {}
+            thread = e["root"]
+            message = _cached_message(db, org, conv, seq, thread=thread) or {}
             asked = _question_before(db, org, conv, e["root"], seq)
             ref = f"chat:{conv}:{e['root']}:{seq}"
         else:
@@ -704,21 +721,30 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
 
         by = message.get("by") if isinstance(message.get("by"), dict) else e.get("by")
         by = by if isinstance(by, dict) else {}
-        kind, handle, tag = _who(by)
         notices = {}
         asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
         if asker.get("sub") == me and isinstance(asker.get("session"), str):
+            _, handle, _ = _who(by)
             notices[asker["session"]] = f"{handle} answered your question in its thread."
         # A direct mention gives the asker the reply itself instead of a second notice.
-        if isinstance(message.get("text"), str) and message["text"]:
-            for m in message.get("mentions") or []:
-                if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str):
-                    notices[m["session"]] = message["text"]
+        mentions = _mentions(message, me)
+        notices.update(mentions)
         for root_id, text in sorted(notices.items()):
-            if not root_id or (by.get("sub") == me and by.get("session") == root_id):
+            if not root_id or offered_channel(db, root_id) != (org, conv):
                 continue
-            if offered_channel(db, root_id) != (org, conv):
+            sender = by
+            if root_id in mentions:
+                # A previous delivery can block on a pane while the message or reply changes.
+                current = _cached_message(db, org, conv, seq, thread=thread)
+                if not current or (message.get("id") and current.get("id") != message["id"]):
+                    continue
+                text = _mentions(current, me).get(root_id, "")
+                if not text or not isinstance(current.get("by"), dict):
+                    continue
+                sender = current["by"]
+            if sender.get("sub") == me and sender.get("session") == root_id:
                 continue
+            kind, handle, tag = _who(sender)
             if not still() or _owner(db, org) != me:
                 return queued
             gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
