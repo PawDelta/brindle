@@ -1866,11 +1866,11 @@ def test_verb_read_finds_a_reply_past_the_first_page_of_a_long_thread(db, tmp_pa
 
     events = [{"t": "message", "seq": 1, "id": "c:1", "at": 1, "by": ME, "text": "m1"}]
     replies = [{"t": "message", "seq": s, "id": f"c:1:{s}", "root": 1, "at": s, "by": ME, "text": f"r{s}"}
-               for s in range(1, 251)]
+               for s in range(1, 1151)]
     conv = _verb_session(db, tmp_path, monkeypatch, events, thread=replies)
 
-    text = chat_verbs.run(db, "boss", "team_read", {"id": f"chat:{conv}:1:150"})
+    text = chat_verbs.run(db, "boss", "team_read", {"id": f"chat:{conv}:1:1050"})
 
     assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:1",
-                                                                                  f"chat:{conv}:1:150"]
-    assert chat_cache.thread_head(db, ORG, conv, 1) == 200      # read only through the reply, a page at a time
+                                                                                  f"chat:{conv}:1:1050"]
+    assert chat_cache.thread_head(db, ORG, conv, 1) == 1100     # stop on the page containing the reply
