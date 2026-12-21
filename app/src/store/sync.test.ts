@@ -17,12 +17,17 @@ function setup() {
 }
 
 describe("startSync", () => {
+  const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" } } as const;
+  const other = { on: true, org: "o_acme", me: { sub: "u_other", notify: "all" } } as const;
+  const signedOut = { on: false, why_off: "signed_out" };
   it.each([
-    ["sign-out", { on: false, why_off: "signed_out" }],
-    ["same-org switch", { on: true, org: "o_acme", me: { sub: "u_other", notify: "all" } }],
-  ] as const)("keeps only non-chat updates from a read spanning %s", async (_, next) => {
+    ["sign-out", original, signedOut],
+    ["same-org switch", original, other],
+    ["initial sign-out", null, signedOut],
+    ["connecting to known account", { on: true, org: "o_acme" }, other],
+  ] as const)("keeps only non-chat updates from a read spanning %s", async (_, start, next) => {
     const { daemon, client, store, sync } = setup();
-    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" } } });
+    if (start) store.dispatch({ type: "chat_state", state: start });
     await flush();
     await sync.idle();
     const bodies: string[] = [];
@@ -31,16 +36,26 @@ describe("startSync", () => {
     let finish!: (items: typeof daemon.data.inbox) => void;
     vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     vi.spyOn(client, "snapshot").mockResolvedValueOnce([root]);
-    const read = sync.refresh();
-    store.dispatch({ type: "chat_state", state: next });
-    finish([waiting, {
+    const mention = {
       kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
       excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
-    }]);
+    } as const;
+    const fresh = { ...mention, excerpt: "current account" };
+    daemon.data.inbox = [fresh];
+    const read = sync.refresh();
+    store.dispatch({ type: "chat_state", state: next });
+    let first: ReturnType<typeof store.getState> | undefined;
+    onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
+    finish([waiting, mention]);
     await read;
     expect.soft(bodies.join(" ")).not.toContain("private excerpt");
     expect.soft(badge).toBe(1);
-    expect(store.getState()).toMatchObject({ workspaces: [root], inbox: [waiting] });
+    expect.soft(first).toMatchObject({ workspaces: [root], inbox: [waiting] });
+    if (start !== original) {
+      if (!next.on) store.dispatch({ type: "chat_state", state: other });
+      await sync.idle();
+      expect(store.getState().inbox).toEqual([fresh]);
+    }
   });
 
   it.each(["plan offer", "visual answer", "visual dismiss", "visual read", "plan verdict"])("does not restore a settled %s from an older refresh", async (action) => {

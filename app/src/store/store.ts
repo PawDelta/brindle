@@ -99,7 +99,8 @@ export type Action =
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
-  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number; chatGen?: number }
+  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
+      chatOwner?: { gen: number; org: string; sub: string } | null }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -186,9 +187,12 @@ function reduceApp(state: AppState, action: Action): AppState {
       if (action.inbox !== undefined) {
         // A visual settled after these reads began stays out; one settled before is the engine's to say.
         const since = action.since ?? state.lastEventId;
-        // A change of person invalidates only the chat part of an in-flight Inbox read.
-        const currentChat = action.chatGen === undefined || action.chatGen === state.chat.gen;
-        inbox = inbox.filter((i) => (!i.chat || currentChat)
+        // Sync sends null for a read begun without an identity. Only locally supplied
+        // snapshots omit the owner. An unowned read still updates the rest of the Inbox.
+        const owner = action.chatOwner;
+        const { chat } = state;
+        const currentChat = owner && chat.on && owner.gen === chat.gen && owner.org === chat.org && owner.sub === chat.me?.sub;
+        inbox = inbox.filter((i) => (!i.chat || owner === undefined || (currentChat && i.chat.org === owner.org))
           && (!i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since)));
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
       }

@@ -46,7 +46,7 @@ describe("stale_notifications", () => {
     const refresh = (me: ChatMeDTO) => {
       store.dispatch({ type: "chat_state", state: { on: true, org: "o_team", me, conversations: [row] } });
       // Both accounts follow the same thread, each in its own Inbox snapshot.
-      store.dispatch({ type: "snapshot", workspaces: [], chatGen: store.getState().chat.gen, inbox: [{
+      store.dispatch({ type: "snapshot", workspaces: [], inbox: [{
         kind: "chat_thread_reply", reason: "", item_key: "thread",
         chat: { key: "thread", org: "o_team", conv: row.conv, root: 1 },
       }] });

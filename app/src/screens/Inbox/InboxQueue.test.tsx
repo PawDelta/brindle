@@ -542,7 +542,8 @@ describe("the Inbox queue", () => {
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me", tag: "migrate" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
-    const { daemon, onNavigate, sync } = mount(items);
+    const { daemon, onNavigate, sync, store } = mount(items);
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
     await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
     // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
@@ -566,7 +567,7 @@ describe("the Inbox queue", () => {
     expect(within(chatRow("chat_answer")).getByText("the cache is warm", { selector: "[data-field=body]" })).toBeTruthy();
     fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: false, name: /supervisors/ }));
     expect([...document.querySelectorAll<HTMLElement>("[data-testid=chat-row]")].map((r) => r.dataset.kind)).toEqual(["permission"]);
-    expect(localStorage.getItem("brindle.inbox.filter")).toBe("yours");
+    expect(localStorage.getItem("brindle.inbox.filter:u_me")).toBe("yours");
 
     // Without chat the sender controls disappear, so both sections must be visible.
     daemon.data.inbox = [review, progress];
@@ -606,7 +607,7 @@ describe("the Inbox queue", () => {
       store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_other" } } });
       store.dispatch({ type: "chat_state", state });
       // Restore the same card in the new generation before React commits the switch.
-      store.dispatch({ type: "snapshot", workspaces: [root, worker], inbox: daemon.data.inbox, chatGen: store.getState().chat.gen });
+      store.dispatch({ type: "snapshot", workspaces: [root, worker], inbox: daemon.data.inbox });
       release();
     });
     expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);
