@@ -1839,31 +1839,44 @@ def drain(db: DB, repo_root: str, base: str | None, reviewer: Agent | None = Non
     ``reviewer`` is the agent running this code, whose session a removal
     must not take down. Returns one line per branch handled."""
     lines: list[str] = []
+    audits: list[tuple[str, Workspace]] = []
     key = hashlib.sha1(f"{repo_root}\0{base or ''}".encode()).hexdigest()[:16]
     with _file_lock("drain-" + key):
         while True:
             ready = ready_branches(db, repo_root, base)
             if not ready:
-                return lines
+                break
             # Branches that become ready while these merge are picked up by
             # the next round, synced onto whatever tip the round left.
             for worker, ws in merge_order(ready):
-                lines.append(_finish(db, worker, ws, reviewer))
+                lines.append(_finish(db, worker, ws, reviewer, audits))
+    for root_id, home in audits:
+        if note := _start_merge_audit(db, root_id, home):
+            gates.tell(db, root_id, f"[brindle] {note}")
+    return lines
 
 
-def _finish(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None) -> str:
+def _finish(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None,
+            audits: list[tuple[str, Workspace]] | None = None) -> str:
     """Merge one ready branch and settle what the result means for its worker
     and its supervisor. Under the branch's lock from the first look at its
     state: a branch that stopped being ready since it was listed (its worker
     reported new commits, a supervisor merged it by hand) is left alone."""
+    pending: list[tuple[str, Workspace]] = [] if audits is None else audits
     with merge_lock(ws.id), gates.marker("merge-run", ws.id):
         current = db.get_agent(worker.id)
         if current is None or current.pipeline not in ("ready", "sync_wait"):
             return f"Skipped {ws.branch}: no longer ready."
-        return _finish_locked(db, current, ws, reviewer)
+        text = _finish_locked(db, current, ws, reviewer, pending)
+    if audits is None:
+        for root_id, home in pending:
+            if note := _start_merge_audit(db, root_id, home):
+                text += " " + note
+    return text
 
 
-def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None) -> str:
+def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None,
+                   audits: list[tuple[str, Workspace]] | None = None) -> str:
     parent_id = worker.parent_id
     parent = db.get_agent(parent_id) if parent_id else None
     try:
@@ -1892,11 +1905,11 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
               f"checks{usually}, for {sha[:8]}. Nothing to do: brindle merges it when they pass, "
               "and tells you either way.", worker.id)
 
-    text = _try_merge(db, parent, ws, conflicting, waiting_on_checks)
+    text = _try_merge(db, parent, ws, conflicting, waiting_on_checks, audits)
     if text.startswith("Not merged. "):
         # A gate failed on an approved branch. That has been a flaky check
         # often enough (#186) to try once more before anyone is asked.
-        text = _try_merge(db, parent, ws, conflicting, waiting_on_checks)
+        text = _try_merge(db, parent, ws, conflicting, waiting_on_checks, audits)
     if text.startswith((ALREADY_MERGED, GONE)):
         if db.get_agent(worker.id):
             db.update_agent(worker.id, pipeline=None)   # reported when it merged; nothing to add
@@ -1962,9 +1975,9 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
 
 
 def _try_merge(db: DB, parent: Agent | None, ws: Workspace, conflicting: list[str],
-               waiting_on_checks=None) -> str:
+               waiting_on_checks=None, audits: list[tuple[str, Workspace]] | None = None) -> str:
     try:
-        return merge(db, parent, ws, conflicts_out=conflicting, waiting_on_checks=waiting_on_checks)
+        return merge(db, parent, ws, conflicts_out=conflicting, waiting_on_checks=waiting_on_checks, audits=audits)
     except workspaces.WorkspaceError as e:   # one branch's trouble mustn't stall the others
         return f"Not merged: {e}"
 
@@ -2251,8 +2264,18 @@ def busy_worker(db: DB, ws: Workspace, exclude_id: str | None) -> Agent | None:
     return None
 
 
+def _start_merge_audit(db: DB, root_id: str, home: Workspace) -> str:
+    try:
+        autopilot.start_audit(db, root_id, home)
+    except Exception:
+        log.exception("couldn't start the completion audit after merging for %s", root_id)
+        return "The completion audit couldn't start. Call check_milestone to try again."
+    return ""
+
+
 def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
-          conflicts_out: list[str] | None = None, waiting_on_checks=None) -> str:
+          conflicts_out: list[str] | None = None, waiting_on_checks=None, *,
+          audits: list[tuple[str, Workspace]] | None = None) -> str:
     """Sync the branch with its base, run the merge gates, and merge. The
     reply starts with "Merged" on success, else "Not merged: ...". Merging is
     idempotent: a branch that already merged at its current commit gets
@@ -2266,15 +2289,21 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     worker's says so (``tasks.merge_hunk_warning``), read before it lands.
     A branch whose task serves a goal milestone also passes that milestone's
     check on the merged code (``brindle.milestone_gate``); a slow one runs
-    once before the base lock too, so the lock is held only for a re-run."""
+    once before the base lock too, so the lock is held only for a re-run.
+    A drain supplies ``audits`` to start those audits after it releases its lock."""
     from brindle import tasks
 
+    pending: list[tuple[str, Workspace]] = [] if audits is None else audits
     with merge_lock(ws.id):
         gate = None if _settled(db, ws) else milestone_gate.for_branch(db, ws)
         early = milestone_gate.early(db, ws, gate) if gate else None
         with base_lock(ws.repo_root, ws.base_branch):
             drift = tasks.merge_hunk_warning(db, ws)
-            text = _merge(db, caller, ws, squash, conflicts_out, waiting_on_checks, early)
+            text = _merge(db, caller, ws, squash, conflicts_out, waiting_on_checks, early, pending)
+    if audits is None:
+        for root_id, home in pending:
+            if note := _start_merge_audit(db, root_id, home):
+                text += " " + note
     if text.startswith("Merged"):
         from brindle import usage_events
 
@@ -2308,7 +2337,8 @@ def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
 
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
            conflicts_out: list[str] | None = None, waiting_on_checks=None,
-           early: milestone_gate.Early | None = None) -> str:
+           early: milestone_gate.Early | None = None,
+           audits: list[tuple[str, Workspace]] | None = None) -> str:
     settled = _settled(db, ws)
     if settled:
         return settled
@@ -2405,8 +2435,10 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     recorded = False
     if gate is not None and not gate.waiting:
         try:
-            note, recorded = milestone_gate.after_merge(db, gate, outcome, target, cfg)
+            note, recorded, audit_home = milestone_gate.after_merge(db, gate, outcome, target, cfg)
             text += note
+            if audit_home is not None and audits is not None:
+                audits.append((gate.root_id, audit_home))
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
     if home is not None and old_target is not None:
