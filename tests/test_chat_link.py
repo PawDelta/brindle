@@ -2733,13 +2733,14 @@ def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch
         link.members.add(conv)
 
     join()
+    original_membership = link.still_member(conv)
     path = chat_cache.files_dir(ORG, conv) / "staged.txt"
     path.parent.mkdir(parents=True)
     data = b"staged"
     path.write_bytes(data)
     doc = f"{ORG}/{conv}"
-    staged = {"path": str(path), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", staged), kind="file")
+    body = {"path": str(path), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", body), kind="file")
     plan_outbox.queue_chat(db, server.sub, doc, ("post", "/messages", {"files": ["draft"]}))
 
     def locked(path, **kw):
@@ -2756,6 +2757,7 @@ def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch
 
     monkeypatch.setattr(api, "upload_file", upload)
     plan_outbox.deliver_chat(db, server.sub, doc, lambda tail, body: api.outbox_send(conv, tail, body))
+    assert not original_membership() and conv in link.members
     assert plan_outbox.chat_row_in_doc(db, server.sub, doc, "draft")["state"] == "refused"
     chat_cache.sweep_files(db)
     assert not path.exists()
