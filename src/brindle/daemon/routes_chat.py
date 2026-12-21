@@ -28,6 +28,7 @@ from brindle import chat_cache, plan_outbox, private_file
 from brindle.daemon.routes_actions import _endpoint
 from brindle.db import DB
 from brindle.service.dto import (
+    CHAT_TEXT_MAX,
     ChatActDTO,
     ChatActedDTO,
     ChatAddMembersDTO,
@@ -435,7 +436,11 @@ def _send_payload(send: ChatSendDTO) -> dict:
 def masked_note(text: str, names: list[str]) -> str:
     """``text`` saying which of its files had secrets masked (spec.md 5.16), so every reader is told: the
     server keeps no such flag on a file. The app's file card reads this line (MessageAttachments.tsx)."""
-    return f"{text}\n\n({', '.join(names)}: secrets were masked before upload)" if names else text
+    result = f"{text}\n\n({', '.join(names)}: secrets were masked before upload)" if names else text
+    if len(result) > CHAT_TEXT_MAX:
+        raise ServiceError("too_large", f"Shorten the message by {len(result) - CHAT_TEXT_MAX} characters "
+                           "to leave room for the attachment notice.", 413)
+    return result
 
 
 def chat_send(db: DB, params: Params, body: Body) -> Any:
