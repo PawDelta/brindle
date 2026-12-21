@@ -761,7 +761,7 @@ describe("the Inbox queue", () => {
         sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
     // The Inbox of the person signed in to Team chat on this device.
     const signedIn = async (sub: string) => {
-      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub, handle: sub }, conversations: [] };
+      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub, handle: sub }, conversations: [{ conv: "c_general" }] };
       const got = mount([mention], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
       act(() => { got.store.dispatch({ type: "chat_state", state }); });
       await waitFor(() => expect(screen.getByTestId("inbox-filter")).toBeTruthy());

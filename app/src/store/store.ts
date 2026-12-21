@@ -162,8 +162,12 @@ export function snapshotTicket(): number {
 // Work requests and permission prompts have their own access rules. Message excerpts
 // stay hidden after access is lost even when the daemon serves its last good feed.
 function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
-  return !item.chat || (item.chat.org === chat.org && (item.kind === "chat_work_request"
-    || item.kind === "permission" || !chat.removed.get(item.chat.org)?.has(item.chat.conv)));
+  if (!item.chat) return true;
+  const { org, conv } = item.chat;
+  if (org !== chat.org) return false;
+  if (item.kind === "chat_work_request" || item.kind === "permission") return true;
+  // A reset clears the removal history. The next complete list still excludes revoked excerpts.
+  return !chat.removed.get(org)?.has(conv) && (!chat.membershipsKnown || Object.hasOwn(chat.convs, conv));
 }
 
 export function reduce(state: AppState, action: Action): AppState {

@@ -515,6 +515,58 @@ def test_inbox_removal(db, library, daemon, monkeypatch, bootstrap):
                for e in bus.tail(db, before, kinds=("chat.changed",)))
 
 
+@pytest.mark.parametrize("reset", [
+    pytest.param("off", marks=pytest.mark.variant("chat off purges the org while keeping the same link")),
+    pytest.param("return", marks=pytest.mark.variant("a new sign-in replaces the link for the same account")),
+])
+def test_inbox_reset(db, library, daemon, monkeypatch, reset):
+    from test_chat_link import ChatLink, FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import AccountLink
+
+    api = FakeApi(org="o_acme", convs={"c_general": []})
+    api.sub = ME
+    account = AccountLink(make=lambda org: ChatLink(api, FakeTransport()))
+    monkeypatch.setattr(ChatLink, "start", lambda self: None)
+    library.items = [
+        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat-req:r_9", "work_request", request="r_9", waiting=True),
+        _chat_item("chat-perm:s_1:p_2", "permission", session="s_1", id="p_2", waiting=True),
+        _chat_item("chat:c_general:6", "mention", org="o_other"),
+    ]
+    call = library.call
+    snapshots = []
+
+    async def restart():
+        try:
+            await account._switch((api.org, ME), "first")
+            await account.link.refresh()
+            api.members["c_general"] = False
+            if reset == "off":
+                await account.link.switched_off("chat_off")
+            else:
+                await account._switch((api.org, ME), "second")
+            await account.link.refresh()
+        finally:
+            await account.stop()
+
+    def held_feed(method, path, body, token):
+        response = call(method, path, body, token)
+        asyncio.run(restart())
+        monkeypatch.setattr(library, "call", lambda *a, **kw: (503, {}))
+        inbox_team.poll(db)
+        snapshots.append(_inbox(daemon))
+        return response
+
+    assert inbox_team.poll(db)
+    monkeypatch.setattr(library, "call", held_feed)
+    inbox_team.poll(db)
+    [offline] = snapshots
+    for rows in (offline, _inbox(daemon)):
+        assert {r["item_key"] for r in rows if r.get("chat")} == {
+            "chat-req:r_9", "chat-perm:s_1:p_2", "chat:c_general:6"}
+
+
 def test_read_actor_must_match_the_account_supplying_the_token(db, library, daemon, monkeypatch):
     key = "chat:c_general:4"
     library.items = [_chat_item(key, "mention")]
