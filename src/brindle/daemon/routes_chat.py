@@ -706,14 +706,8 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
 # -- s2: supervisors' sessions -------------------------------------------------------------------------
 
 
-def _session_root(db: DB, params: Params) -> str:
-    """The person's own local session the path names: a session's root agent on this machine. Team chat
-    off refuses first, as every chat route does (UC-92), before the path or the body is read."""
-    _expected_account(db, params)
-    return _local_root(db, params)
-
-
 def _local_root(db: DB, params: Params) -> str:
+    """The person's own interactive root on this machine, after the route checks the account."""
     root_id = params.get("root", "")
     agent = db.get_agent(root_id) if root_id else None
     if agent is None or agent.parent_id is not None or agent.mode != "interactive":
@@ -967,9 +961,17 @@ def chat_session_log(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_session_log_delete(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _expected_account(db, params)
-    root_id = _session_root(db, params)
-    _server(link.api.log_delete, root_id)
+    from brindle.pro import session_log
+
+    org, sub, link = _expected_account(db, params)
+    root_id = _local_root(db, params)
+    # Wait for any append in flight. A batch already selected by deliver_chat
+    # rechecks its waiting row under this same lock before it can append.
+    with session_log._lock(root_id):
+        if _account(db) != (org, sub, link):
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+        _server(link.api.log_delete, root_id)
+        session_log.confirm_log_delete(db, root_id, org, sub)
     return {"deleted": True}
 
 
