@@ -1370,7 +1370,7 @@ class ChatLink:
         async with self._serial(conv):
             have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
             try:
-                page = await self._server(self.api.events, conv, have, PAGE)
+                page = await self._read_page(conv, epoch, have)
             except Exception as e:  # noqa: BLE001 - a failed confirmation may be the only read of the head
                 if isinstance(e, ChatError) and (e.code == "not_a_member" or e.status == 404):
                     got = _REMOVED
@@ -1380,10 +1380,9 @@ class ChatLink:
                         await self._reconnect(conn)
                     return
             else:
-                self.stats["fetches"] += 1
                 try:
                     await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
-                    got = await self._take_page(conv, epoch, page, have)
+                    got = await self._take_page(conv, epoch, page)
                 except ChatError as e:
                     if e.code != "not_a_member" and e.status != 404:
                         raise
@@ -1422,7 +1421,7 @@ class ChatLink:
                             continue
                         return applied
                     try:
-                        page = await self._server(self.api.events, conv, have, PAGE)
+                        page = await self._read_page(conv, epoch, have)
                     except Exception as e:
                         if not self._transient_read(e) or not live():
                             raise
@@ -1433,8 +1432,7 @@ class ChatLink:
                         self._again.discard(conv)
                         used_wake = owed = True
                         continue
-                    self.stats["fetches"] += 1
-                    got = await self._take_page(conv, epoch, page, have)
+                    got = await self._take_page(conv, epoch, page)
             except ChatError as e:
                 if e.code != "not_a_member" and e.status != 404:
                     raise
@@ -1448,6 +1446,13 @@ class ChatLink:
                 return applied
             applied += got
         return applied
+
+    async def _read_page(self, conv: str, epoch: tuple[int, int], have: int) -> dict | None:
+        """Keep the membership lookahead inside the same recovery path as the first fetch.
+        None means the removal stands."""
+        page = await self._server(self.api.events, conv, have, PAGE)
+        self.stats["fetches"] += 1
+        return None if await self._removed(conv, epoch, page, have) else page
 
     async def _removed(self, conv: str, epoch: tuple[int, int], page: dict, after: int) -> bool:
         """A removal can belong to a previous membership. Look ahead for the rejoin before
@@ -1470,11 +1475,11 @@ class ChatLink:
             self.stats["fetches"] += 1
         return False
 
-    async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict, have: int) -> Any:
+    async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict | None) -> Any:
         """A fetched page applied, then what its events leave to read again: the same for a catch-up and
-        for the read after a subscription is confirmed. ``have`` is what the cache had before the page.
+        for the read after a subscription is confirmed.
         How many events were applied, or ``_REMOVED``."""
-        if await self._removed(conv, epoch, page, have):
+        if page is None:
             return _REMOVED
         got = await self._db(self._apply, conv, epoch, page)
         if not got:

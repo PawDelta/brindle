@@ -106,13 +106,31 @@ it.each(["replacement before the write response", "later revision with the rule 
   expect(screen.getByRole("alert")).toBeTruthy();
 });
 
+it.each(["Edit", "Remove"])("preserves a teammate's replacement during %s", async action => {
+  const { client, rules } = library();
+  const scope = { kind: "org" } as const;
+  await client.chatPutRule("first", { text: "Original", scope });
+  openRules(client);
+  const button = await screen.findByRole("button", { name: `${action} first` });
+  await client.chatPutRule("first", { text: "Replacement", scope });
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  if (action === "Edit") {
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Local edit" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save rule" })); });
+  }
+  expect(rules.get("first")?.text).toBe("Replacement");
+  expect(screen.getByRole("alert")).toBeTruthy();
+});
+
 it("does not restore a removed rule when only a cached snapshot is available", async () => {
   const rule = { name: "first", text: "Original", scope: { kind: "org" } };
   let present = true;
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
     if (init?.method === "DELETE") present = false;
     else if (init?.method === "PUT") present = true;
-    else if (new URL(String(input)).searchParams.get("fresh") === "1") {
+    else if (!present && new URL(String(input)).searchParams.get("fresh") === "1") {
       return Response.json({ error: { code: "library_unavailable", message: "offline" } }, { status: 502 });
     }
     return Response.json({ rules: present ? [rule] : [], version: present ? 1 : 2 });
