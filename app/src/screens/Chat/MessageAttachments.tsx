@@ -4,13 +4,15 @@
    (client.chatLibraryLinks); until then, and when that read fails, the message's own snapshot (title and
    kind) is shown and Open is offered, since the Library itself still decides what the person may read. */
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useContext, useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import { FileIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useLibraryDocChanges } from "../../store/libraryReader";
+import { StoreContext } from "../../store/useStore";
 import { LibraryCard } from "./LibraryCard";
 
 export interface MessageAttachmentsProps {
@@ -60,6 +62,8 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
 
 function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
   const { doc } = shown;
+  const store = useContext(StoreContext);
+  const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<ChatLibraryLinkDTO>();
   const link = { ...shown, ...details };
@@ -68,11 +72,12 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   useEffect(() => {
     let live = true;
     setDetails(undefined);
-    sharedChatLibraryLinks(client, doc, generation).then((got) => {
-      if (live) setDetails(got.links.find((l) => l.doc === doc));
+    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
+    sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
+      if (live && chatAccountFresh(store.getState().chat, account)) setDetails(got.links.find((l) => l.doc === doc));
     }, () => undefined);
     return () => { live = false; };
-  }, [client, doc, generation]);
+  }, [client, doc, generation, store, account]);
   const ask = () => {
     setAsked(true);
     setError(null);

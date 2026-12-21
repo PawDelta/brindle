@@ -759,13 +759,13 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const [addresses, setAddresses] = useState<Record<string, string>>({});
   const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
   useEffect(() => {
-    if (!on || !client || !org || !sub) return;
+    if (!on || !client || !org || !sub || !currentAccount()) return;
     let current = true;
-    client.chatRepos().then(
-      (got) => { if (current) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
-      () => { if (current) setAddresses({}); });
+    client.chatRepos({ org, sub }).then(
+      (got) => { if (current && currentAccount()) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
+      () => { if (current && currentAccount()) setAddresses({}); });
     return () => { current = false; };
-  }, [client, on, roots, org, sub]);
+  }, [client, on, roots, org, sub, currentAccount]);
   if (!on) return null;
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
   const channels = rows.filter((r) => r.type === "channel");
