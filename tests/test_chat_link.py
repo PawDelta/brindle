@@ -702,7 +702,7 @@ def test_opening_a_long_thread_reads_no_more_pages_once_the_person_left_the_conv
         if leave == "removed":
             chat_cache.forget_conv(db, ORG, conv)   # removed while the first page was read (section 5.15)
         else:
-            link._moved_on(conv)                    # drop() has begun: its row is deleted after the unsubscribe
+            link._moved_on(conv)                    # drop() has begun; the database thread hasn't deleted its row yet
             if leave == "rejoined":
                 link.members.add(conv)
         later = [r for r in replies if r["seq"] > after]
@@ -1215,6 +1215,42 @@ class HeldUnsubscribeConnection(FakeConnection):
             self.holding.set()
             await self.release.wait()
         await super().send(text)
+
+
+def test_drop_purges_and_publishes_before_blocked_unsubscribe_and_preserves_rejoin():
+    from brindle import bus
+
+    conv, db = "c_general", DB()
+    api = FakeApi(convs={conv: [message(conv, 1, "old")]})
+    conn = HeldUnsubscribeConnection()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        link._conn = conn
+        await link.refresh()
+        await link._catching[conv]
+        assert cached(db, conv) == [1]
+        [old] = link._subs
+        dropping = asyncio.create_task(link.drop(conv))
+        try:
+            await conn.holding.wait()
+            assert chat_cache.conv_row(db, ORG, conv) is None and not cached(db, conv)
+            changed = [e["payload"] for e in bus.tail(db, kinds=("chat.changed",))]
+            assert {"what": "conv", "conv": conv}.items() <= changed[-1].items()
+            api.log[conv] = []
+            await link.refresh()
+            [new] = link._subs
+            assert new != old
+        finally:
+            conn.release.set()
+            await dropping
+            link._conn = None
+            await link.stop()
+        assert chat_cache.conv_row(db, ORG, conv) is not None
+        assert link._subs == {new: conv}
+        assert conn.sent[-1] == {"type": "unsubscribe", "id": old}
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("already_off", [False, True])

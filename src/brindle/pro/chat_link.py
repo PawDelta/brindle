@@ -1026,8 +1026,8 @@ class ChatLink:
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
-        for conv in gone:
-            await self._unsubscribe(conv)
+        detached = [sub for conv in gone for sub in self._detach(conv)]
+        await self._unsubscribe(self._conn, detached)
         await self._register_device(gen)
         await self._retain()
         if self._conn is not None:
@@ -1081,6 +1081,7 @@ class ChatLink:
         self.members.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
+        conn = self._conn
         detached = [sub for sub, conv in self._subs.items() if conv]
         for sub in detached:
             del self._subs[sub]
@@ -1093,13 +1094,7 @@ class ChatLink:
             self._publish(db, "state")
 
         await self._db(forget)
-        for sub in detached:
-            if self._conn is None:
-                break
-            try:
-                await self._conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
-            except OSError:
-                pass
+        await self._unsubscribe(conn, detached)
 
     async def _register_device(self, gen: int) -> None:
         sub = self.me.get("sub")
@@ -1163,15 +1158,22 @@ class ChatLink:
         self._subs[sub] = conv
         await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
 
-    async def _unsubscribe(self, conv: str) -> None:
+    def _detach(self, conv: str) -> list[str]:
         self.subscribed.discard(conv)
-        for sub in [s for s, c in self._subs.items() if c == conv]:
+        self._joining.discard(conv)
+        detached = [s for s, c in self._subs.items() if c == conv]
+        for sub in detached:
             del self._subs[sub]
-            if self._conn is not None:
-                try:
-                    await self._conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
-                except OSError:
-                    pass
+        return detached
+
+    async def _unsubscribe(self, conn: live_docs.Connection | None, detached: list[str]) -> None:
+        for sub in detached:
+            if conn is None or conn is not self._conn:
+                break
+            try:
+                await conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
+            except OSError:
+                pass
 
     async def handle(self, text: str) -> None:
         try:
@@ -1598,13 +1600,15 @@ class ChatLink:
         """The person left or was removed: nothing more is fetched for the conversation, and its cache
         is deleted before anything else happens to it (section 5.15)."""
         self._moved_on(conv)
-        await self._unsubscribe(conv)
+        # A rejoin or reconnect during the purge must keep its own subscription.
+        conn, detached = self._conn, self._detach(conv)
 
         def forget(db: DB) -> None:
             chat_cache.forget_conv(db, self.org, conv)
             self._publish(db, "conv", conv=conv)
 
         await self._db(forget)
+        await self._unsubscribe(conn, detached)
 
     def _kick_person(self) -> None:
         if self._person is not None and not self._person.done():
