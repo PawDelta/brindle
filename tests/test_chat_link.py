@@ -3078,11 +3078,20 @@ def test_profile_refresh_another_devices_profile_change_reaches_the_cached_me():
     link._publish = lambda db, what, **fields: states.append(what)
 
     async def scenario() -> None:
+        link._conn = FakeConnection([])
         await link.refresh()
+        await link._catching["c_general"]
+        [subscription] = link._subs
+        link.subscribed.add("c_general")
+        # No thin event arrives for this message. Only the profile refresh learns its head.
+        api.log["c_general"].append(message("c_general", 2, "missed"))
         assert chat_cache.person(db, ORG, "me")["handle"] == "maya"
         api.profile = {"handle": "maya2", "notify": {"paused": True}}      # device B's change
         states.clear()
         await link.on_person_event({"seq": 1, "t": "profile"})
+        await asyncio.gather(*link._catching.values())
+        assert cached(db, "c_general") == [1, 2]
+        assert link._subs == {subscription: "c_general"}
         await link.stop()
 
     asyncio.run(scenario())

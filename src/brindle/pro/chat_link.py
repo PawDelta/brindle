@@ -1062,17 +1062,15 @@ class ChatLink:
             for row in await self._db(chat_cache.convs, self.org):
                 if self._gen != gen:
                     return
-                if row["conv"] not in self.members or row["conv"] in self._subs.values():
+                conv = row["conv"]
+                if conv not in self.members:
                     continue
-                if row["conv"] in self._refused:
-                    # No subscription tells this connection about it: the bootstrap's head is all it hears.
-                    if int(row["head"]) > int(row["have"]):
-                        self._kick(row["conv"])
-                    continue
-                self._joining.add(row["conv"])
-                await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                if conv not in self._subs.values() and conv not in self._refused:
+                    self._joining.add(conv)
+                    await self._subscribe(conv, channel(self.org, conv))
+                # A refresh can reveal a missed event even on a confirmed subscription.
                 if int(row["head"]) > int(row["have"]):
-                    self._kick(row["conv"])
+                    self._kick(conv)
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
               receipts: dict[tuple[str, str], int], reads: dict[str, int],

@@ -1922,7 +1922,7 @@ class _AccountChanged(_LeaveForRetry):
 def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch: dict) -> str:
     """The session for an accepted request: a new worktree on its branch, the preset recorded before
     anything runs, brindle's kickoff and then the request as remote mail. Returns the root's id."""
-    from brindle import workspaces
+    from brindle import agents, workspaces
     from brindle.pro import session_log
     from brindle.pro.chat_link import cache_lock
     from brindle.service import sessions
@@ -2001,9 +2001,15 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             check_worktree(ws.path)
             keep(root=agent.id, workspace=ws.repo_root, path=ws.path)
 
-        started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
-                                 new_branch=True, preset=preset, before_launch=check_account, on_row=reserve,
-                                 write_files=bool((view.get("allow") or {}).get("write_files")))
+        try:
+            started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
+                                     new_branch=True, preset=preset, before_launch=check_account, on_row=reserve,
+                                     write_files=bool((view.get("allow") or {}).get("write_files")))
+        except agents.LaunchPaneUnconfirmed as e:
+            if launch.get("root") != e.agent_id:
+                raise
+            # The CLI may be running. Keep its reservation for _never_started on the next drain.
+            raise _LeaveForRetry("chat_connecting", "the reserved session's launch is unconfirmed", 503) from e
         root = started.agent.id
     with cache_lock:
         check_account()

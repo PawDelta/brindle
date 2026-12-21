@@ -422,6 +422,8 @@ def existing_checkout(repo, monkeypatch, tmp_path):
         "A stop right after the pane was closed must leave the session failed, never paused as if it ran")),
     pytest.param("released", marks=pytest.mark.variant(
         "A release recorded but cut off before the gate opened: the pane is let through, never replaced")),
+    pytest.param("gate_error", marks=pytest.mark.variant(
+        "An ordinary gate error must preserve the reservation without queuing a failure")),
     pytest.param("released_and_used", marks=pytest.mark.variant(
         "A gate opened and used before the stop: a live CLI is kept, and opening again changes nothing")),
     pytest.param("running", marks=pytest.mark.variant(
@@ -453,17 +455,30 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
 
     monkeypatch.setattr(tmux, "kill_window", kill_window)
 
-    def cut_before_cli(*args, **kwargs):
+    def cut_before_cli(db, agent, ws, **kwargs):
+        if pane == "gate_error":
+            agent.tmux_window = "%9"
+            db.update_agent(agent.id, tmux_window="%9")
+            panes.append(tmux.AgentPane("%9", agent.id, True, False, "a" * 12))
+            db.set_mark(agent.id, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
+            # spawn treats an ordinary error with a recorded pane as LaunchPaneUnconfirmed.
+            raise tmux.TmuxError("gate release unconfirmed")
         raise Cut
 
     with monkeypatch.context() as patch:
         patch.setattr(agents, "_launch", cut_before_cli)
-        with pytest.raises(Cut):
+        if pane == "gate_error":
             asyncio.run(chat_link.active().drain_outbox())
+            assert api.requests["req_1"]["state"] == "working"
+            assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE state='waiting'").fetchone()
+            assert not db.conn.execute("SELECT 1 FROM inbox").fetchone()
+        else:
+            with pytest.raises(Cut):
+                asyncio.run(chat_link.active().drain_outbox())
     reserved = json.loads(db.conn.execute(
         "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
     assert db.get_agent(reserved).status == "starting" and not launched
-    if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
+    if pane not in ("none", "gate_error"):
         db.update_agent(reserved, tmux_window="%9")
         panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
     if pane.startswith(("released", "recovered_checkout")):   # release recorded, then cut off
@@ -508,7 +523,13 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
         assert not panes and db.get_agent(reserved).status == "failed"     # not left reading as a paused session
         assert not launched
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-    if pane in ("running", "released", "released_and_used"):
+    if pane == "gate_error":
+        assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE launch IS NOT NULL").fetchone()
+        asyncio.run(chat_link.active().drain_outbox())
+        assert [row["id"] for row in db.conn.execute("SELECT id FROM agents")] == [reserved]
+        assert [body["action"] for _, body in api.acts] == ["accept"]
+        assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE sender_id IS NULL").fetchone()[0] == 1
+    if pane in ("running", "released", "released_and_used", "gate_error"):
         assert not launched and session_log.session_for_request(db, ORG, "usr_me", "req_1") == reserved
         assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
         assert panes and all(p.launched for p in panes) and db.get_agent(reserved).status != "failed"
