@@ -17,7 +17,7 @@ def _custom(repo, name, head):
 
 
 @pytest.mark.variant("the brief code runs in other tests, but none checks which shared guidance "
-                     "each brief path carries")
+                     "each brief path carries (regression: a completion audit's brief had no review guidance)")
 def test_builders_get_implementation_guidance_and_reviewers_review_guidance(db, repo):
     ws = workspaces.create(db, str(repo), "feat").workspace
     _custom(repo, "my-dev", "extends: developer")
@@ -29,7 +29,8 @@ def test_builders_get_implementation_guidance_and_reviewers_review_guidance(db, 
     for report_only in (False, True):
         sub = agents.subagent_prompt("You are a subagent.", "add a flag", ws, None, report_only)
         assert (engineering.WORKER in sub, engineering.REVIEW in sub) == (not report_only, report_only)
-    assert engineering.REVIEW in agents.review_brief(ws, branch_review=True)
+    for branch_review in (True, False):   # a branch review; a completion audit (no branch sha)
+        assert agents.review_brief(ws, branch_review).count(engineering.REVIEW) == 1, branch_review
 
 
 @pytest.mark.variant("regression: fails on base, where a handoff_detached fresh start skipped decoration")

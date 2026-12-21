@@ -3,8 +3,8 @@
 One short block per role, joined to every agent of that role by the code
 that builds its brief, so it reaches each provider and every custom profile
 without being copied into profile files: workers (``agents._WORKER_STEPS``
-and the subagent footer), reviewers (``agents.REVIEW_CLASSIFY`` and the
-report-only steps an ad hoc reviewer gets), supervisors
+and the subagent footer), reviewers (``agents._REVIEW_STEPS``, which branch reviews and
+completion audits share, and the report-only steps an ad hoc reviewer gets), supervisors
 (``autopilot.SUPERVISOR_RULES``), and a worker's later review fix rounds
 (``pipeline._send_back``). The optional ``style/minimal-diff`` rule pack
 narrows the implementation block further; it never permits an incomplete

@@ -14,15 +14,22 @@ from test_merge_order import add
 
 
 @pytest.mark.variant("supervisor launch assembly runs in other tests, but none checks the shared "
-                     "guidance lands in it exactly once, for a session's chat or a delegated supervisor")
-@pytest.mark.parametrize("mode", ["interactive", "assign"])   # a session's chat; a delegated supervisor
-def test_launched_supervisor_carries_design_and_implementation_guidance_once(db, repo, mode):
+                     "guidance lands in it exactly once, for a session's chat or a delegated supervisor; "
+                     "the composed rows are a regression: the model's role used to decide")
+@pytest.mark.parametrize("mode, model, agent, design", [
+    ("interactive", "supervisor", None, 1),   # a session's chat
+    ("assign", "supervisor", None, 1),        # a delegated supervisor
+    ("assign", "dev.gpt", "supervisor", 1),   # composed: the agent's role decides, not its model's
+    ("assign", "supervisor", "developer", 0),
+])
+def test_launched_supervisor_carries_design_and_implementation_guidance_once(db, repo, mode, model, agent, design):
     (repo / ".brindle").mkdir(exist_ok=True)
     (repo / ".brindle" / "config.json").write_text(json.dumps({"rules": ["Push once per batch."]}))
     ws = workspaces.adopt_root(db, str(repo))
-    db.add_agent(Agent("s1", ws.id, "supervisor", "codex", None, mode, "idle", "@0", None, time.time()))
+    db.add_agent(Agent("s1", ws.id, model, "codex", None, mode, "idle", "@0", None, time.time()))
+    db.update_agent("s1", agent=agent)
     prompt = agents._profile_for(db, db.get_agent("s1"), ws).prompt
-    assert (prompt.count(engineering.DESIGN), prompt.count(engineering.IMPLEMENTATION)) == (1, 1)
+    assert (prompt.count(engineering.DESIGN), prompt.count(engineering.IMPLEMENTATION)) == (design, 1)
 
 
 @pytest.mark.variant("the fix-round lines run in other pipeline tests, but none checks that only "

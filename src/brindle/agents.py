@@ -41,7 +41,7 @@ from brindle.model_availability import (
 from brindle.pro import route_health
 from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import base_role, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
+from brindle.profiles import agent_root, base_role, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -124,7 +124,8 @@ _WORKER_FINISH = "commit your work and call the brindle `report_result` tool"
 _REPORT_ONLY_FINISH = "call the brindle `report_result` tool with your findings"
 _REVIEW_FINISH = "call the brindle `submit_review` tool (don't edit files)"
 
-_REVIEW_STEPS = """Don't edit files. When you have finished, call the `submit_review` tool from
+_REVIEW_STEPS = engineering.REVIEW + """
+Don't edit files. When you have finished, call the `submit_review` tool from
 the `brindle` MCP server: approved=true only if you'd merge it as is, with a
 summary of your findings (most severe first, each with file:line and a fix).
 """
@@ -138,7 +139,6 @@ You are running as a brindle reviewer (agent id {agent_id}) on branch `{branch}`
 # How a branch review (request_review) classifies its findings and decides:
 # after its task's checks results, or in its brief (review_brief).
 REVIEW_CLASSIFY = (
-    engineering.REVIEW + "\n\n"
     "Classify each finding into one of:\n"
     "- `blocker`: must be fixed before the branch can merge.\n"
     "- `minor`: style nits, minor comments or suggestions that do not block merging.\n"
@@ -263,9 +263,25 @@ PERMISSION_GUIDANCE = (
 )
 
 
-def is_review_profile(profile_name: str, repo_root: str) -> bool:
+def composed_role(agent: str | None, repo_root: str) -> str | None:
+    """The role a composed agent (``agent``, the role layer on a model) works
+    in (profiles.compose), whatever role the model's own profile has; None
+    when there is no agent layer or it can't be read (judge by the profile)."""
+    if not agent:
+        return None
+    try:
+        return agent_root(agent, repo_root)
+    except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
+        return None
+
+
+def is_review_profile(profile_name: str, repo_root: str, agent: str | None = None) -> bool:
     """Whether ``profile_name`` is a reviewer (or extends one): it reads a
-    branch and reports, so it has nothing to commit, test or merge."""
+    branch and reports, so it has nothing to commit, test or merge. A
+    composed ``agent`` decides by its own role (composed_role)."""
+    role = composed_role(agent, repo_root)
+    if role:
+        return role == "reviewer"
     name: str | None = profile_name
     seen: set[str] = set()
     while name and name not in seen:
@@ -352,7 +368,7 @@ def review_brief(ws: Workspace, branch_review: bool) -> str:
 def short_lived_tools(agent: Agent, ws: Workspace) -> tuple[str, ...] | None:
     """The brindle tools a reviewer or light worker uses, or None for any
     other agent (it keeps them all)."""
-    if agent.mode == "review" or (agent.mode in _WORKER_MODES and is_review_profile(agent.profile, ws.repo_root)):
+    if agent.mode == "review" or (agent.mode in _WORKER_MODES and is_review_profile(agent.profile, ws.repo_root, agent.agent)):
         return REVIEWER_TOOLS
     if agent.mode in _WORKER_MODES and (agent.weight == "light" or agent.profile.endswith("-light")):
         return LIGHT_WORKER_TOOLS
@@ -768,12 +784,12 @@ def spawn(
         tuned = _with_overrides(profile, _weight_kind(weight), ws.repo_root)
         full = f"{tuned.prompt.strip()}\n\n{rules}".strip() if rules else tuned.prompt
         prompt = raw_task = subagent_prompt(full, prompt or "", ws, done_when,
-                                            report_only=is_review_profile(profile.name, ws.repo_root))
+                                            report_only=is_review_profile(profile.name, ws.repo_root, agent_name))
     elif prompt and mode in ("handoff", "assign"):
         from brindle import codemap
         prompt = decorate_worker_prompt(prompt, agent_id, ws, done_when, provider, headless,
                                         plan_first=plan_first, supervisor_id=parent_id,
-                                        report_only=is_review_profile(profile.name, ws.repo_root),
+                                        report_only=is_review_profile(profile.name, ws.repo_root, agent_name),
                                         decisions=knowledge.brief_decisions(db, ws.repo_root, agent_id, files),
                                         chunks=knowledge.brief_chunks(db, ws.repo_root, agent_id, prompt, files,
                                                                       codemap.graph_path(ws)))
@@ -1285,7 +1301,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             # agent of this profile. decorate_worker_prompt, spawn and
             # _request_review leave it out of the task.
             brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
-                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
+                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root, agent.agent)))
             profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
         keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
         if keep is not None:
@@ -1304,7 +1320,8 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
             profile = replace(profile, prompt="\n\n".join(
                 p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
-        elif agent.mode in _WORKER_MODES and base_role(agent.profile, ws.repo_root) == SUPERVISOR:
+        elif agent.mode in _WORKER_MODES and \
+                (composed_role(agent.agent, ws.repo_root) or base_role(agent.profile, ws.repo_root)) == SUPERVISOR:
             # A supervisor given a piece of work: its worker brief has the implementation
             # guidance, this the design and delegation part.
             profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{engineering.DESIGN}")
@@ -3682,7 +3699,7 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
             a.task, a.id, ws, a.done_when, provider, bool(a.headless),
             plan_first=bool(a.plan_first) and a.plan_state != "approved",
             supervisor_id=a.parent_id,
-            report_only=is_review_profile(a.profile, ws.repo_root),
+            report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
             chunks=knowledge.replay_chunks(db, a.id)) + note
     return (a.task + note) if a.task else None
