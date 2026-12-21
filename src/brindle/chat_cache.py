@@ -776,6 +776,10 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     still honours it. How many messages were deleted."""
     from brindle import plan_outbox
 
+    with db.tx() as c:
+        # Delivered receipts nothing reads again hold no content: they go a day after sending, whatever
+        # the policy (an organization with none would otherwise keep every automatic update for good).
+        plan_outbox.prune_sent(c, f"{org}/", now - DAY)
     if not isinstance(days, (int, float)) or days <= 0:
         return 0
     before = int(now - float(days) * DAY)

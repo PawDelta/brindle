@@ -1,5 +1,6 @@
 """A shared reader's pending changes survive separate daemon requests."""
 
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -573,6 +574,76 @@ def test_retention_sweeps_abandoned_staged_files_and_keeps_referenced_ones(db, t
     kept = [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", doc) if r["kind"] == "file"]
     assert kept == ["refused", "flight", "fresh"]
     assert sorted(k for k, path in copies.items() if path.exists()) == ["flight", "fresh", "refused"]
+
+
+@pytest.mark.variant("the prune is one SQL statement other retention tests run with no sent rows: only this test "
+                     "checks which delivered receipts it drops and which it must keep")
+def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db):
+    from brindle import chat_cache
+
+    now, chat, session = 2_000_000_000.0, "org_a/c_general", "org_a/s/root1"
+    old, fresh = now - 2 * chat_cache.DAY, now - 3600       # the fake clock: when each row was delivered
+    rows = [  # (doc, key, kind, tail, state, payload, launch, sent_at)
+        (session, "status", "session", "/status", "sent", {}, None, old),
+        (session, "log", "session", "/log", "sent", {}, None, old),
+        (session, "delete", "session", "/log/delete", "sent", {}, None, old),          # the delete's confirmation
+        (chat, "plain", "chat", "/messages", "sent", {}, None, old),
+        (chat, "unfollow", "chat", "/prefs", "sent", {}, None, old),
+        (chat, "recent", "chat", "/messages", "sent", {}, None, fresh),                # a double click may follow
+        (chat, "noticed", "chat", "/messages", "sent", {"notices": [{"sub": "usr_x"}]}, None, old),
+        (chat, "muted", "chat", "/prefs", "sent", {"mute_changed": True}, None, old),
+        ("org_a/library", "dec1", "decision", "/library", "sent", {}, None, old),      # its key is the decision's
+        (chat, "act-accept-r1", "request", "/requests/r1/act", "sent", {"launch_recorded": True},
+         {"request": "r1"}, old),
+        (chat, "f_named", "file", "/files", "sent", {"id": "srv1"}, None, old),
+        (chat, "f_done", "file", "/files", "sent", {"id": "srv2"}, None, old),
+        (chat, "m_refused", "chat", "/messages", "refused", {"text": "x", "files": ["f_named"]}, None, None),
+        (chat, "m_sent", "chat", "/messages", "sent", {}, None, old),
+        (chat, "waiting", "chat", "/messages", "waiting", {"text": "later"}, None, None),
+    ]
+    for where, key, kind, tail, state, payload, launch, sent_at in rows:
+        db.conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,launch,sent_at) "
+                        "VALUES('usr_me',?,?,?,?,?,?,?,?)", (where, key, tail, json.dumps(payload), kind, state,
+                                                            json.dumps(launch) if launch else None, sent_at))
+
+    chat_cache.apply_retention(db, "org_a", None, now)      # no retention policy: receipts are still bounded
+
+    kept = {r["client_id"] for r in db.conn.execute("SELECT client_id FROM plan_outbox")}
+    assert kept == {"delete", "recent", "noticed", "muted", "dec1", "act-accept-r1", "f_named", "m_refused",
+                    "waiting"}
+
+
+@pytest.mark.variant("which index a query uses is invisible to line coverage: only the pass's SQLite step count "
+                     "shows it walking the kept receipts")
+def test_sent_retention_kept_receipts_do_not_slow_a_delivery_pass(db):
+    doc, history = "org_a/c_general", iter(range(10**6))
+
+    def keep_receipts(n):       # receipts retention must keep (a notice each) pile up beside the pending work
+        with db.tx() as conn:    # one commit per batch, not one per row
+            conn.executemany("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,sent_at) "
+                             "VALUES('usr_me',?,?,'/messages','{\"notices\":[{\"sub\":\"usr_x\"}]}','chat','sent',1)",
+                             [(doc, f"old{next(history)}") for _ in range(n)])
+
+    def steps_of_a_pass():
+        counted = [0]
+        db.conn.set_progress_handler(lambda: counted.__setitem__(0, counted[0] + 1), 10)
+        try:
+            docs = plan_outbox.chat_docs_waiting(db, "usr_me", "org_a/")
+            rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline)["rows"]
+            launches = plan_outbox.confirmed_launches(db, "usr_me", doc)
+        finally:
+            db.conn.set_progress_handler(None, 0)
+        assert (docs, [r["client_id"] for r in rows], launches) == ([doc], ["waiting"], ["r1"])
+        return counted[0]
+
+    plan_outbox.queue_chat(db, "usr_me", doc, ("waiting", "/messages", {"text": "later"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("act-accept-r1", "/requests/r1/act", {}), kind="request",
+                           launch={"request": "r1"})
+    db.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=1 WHERE client_id='act-accept-r1'")
+    keep_receipts(20)
+    few = steps_of_a_pass()
+    keep_receipts(3000)
+    assert steps_of_a_pass() <= few * 2
 
 
 @pytest.mark.parametrize("failing", [
