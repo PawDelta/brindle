@@ -68,7 +68,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       const currentInbox = rejoins === chat.rejoins ? inbox : inbox.filter((item) =>
         !item.chat || item.kind === "chat_work_request" || item.kind === "permission"
         || rejoins.get(item.chat.conv) === chat.rejoins.get(item.chat.conv));
-      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner });
+      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner, inboxGen: chat.gen });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the

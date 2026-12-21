@@ -74,7 +74,7 @@ describe("startSync", () => {
     ["rejoin", original, original],
     ["initial sign-out", null, signedOut],
     ["connecting to known account", { on: true, org: "o_acme" }, other],
-  ] as const)("keeps only non-chat updates from a read spanning %s", async (change, start, next) => {
+  ] as const)("keeps local updates from a read spanning %s", async (change, start, next) => {
     const { daemon, client, store, sync } = setup();
     if (start) store.dispatch({ type: "chat_state", state: start });
     await flush();
@@ -92,15 +92,33 @@ describe("startSync", () => {
     store.dispatch({ type: "chat_state", state: next });
     let first: ReturnType<typeof store.getState> | undefined;
     onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
-    finish([waiting, mention]);
+    const remote = { kind: "shared_doc_comment", doc: "ad_7", reason: "Comment", excerpt: "private excerpt" };
+    finish([waiting, mention, remote]);
     await read;
     expect.soft(bodies.join(" ")).not.toContain("private excerpt");
     expect.soft(badge).toBe(1);
-    expect.soft(first).toMatchObject({ workspaces: [root], inbox: [waiting] });
+    expect.soft(first).toMatchObject({ workspaces: [root], inbox: change === "rejoin" ? [waiting, remote] : [waiting] });
     if (!next.on) store.dispatch({ type: "chat_state", state: other });
     await sync.idle();
     expect(store.getState().inbox).toEqual([fresh]);
     if (change === "rejoin") expect(bodies.join(" ")).toContain(fresh.excerpt);
+  });
+
+  it("discards account rows when workspaces finish after an account switch", async () => {
+    const { client, store, sync } = setup();
+    store.dispatch({ type: "chat_state", state: original });
+    await flush();
+    await sync.idle();
+    const local = { kind: "org_blocked", reason: "Blocked" };
+    vi.spyOn(client, "inbox").mockResolvedValueOnce([local, { kind: "org_notice", notice_id: "n1", reason: "Private" }]);
+    let finish!: (rows: typeof root[]) => void;
+    vi.spyOn(client, "snapshot").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const read = sync.refresh();
+    await flush();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other", org_id: original.org } });
+    finish([root]);
+    await read;
+    expect(store.getState()).toMatchObject({ workspaces: [root], inbox: [local] });
   });
 
   it.each(["removal", "inbox_reset"])("drops revoked excerpts from stale Inbox data after %s", async (mode) => {
