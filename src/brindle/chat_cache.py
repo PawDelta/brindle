@@ -522,6 +522,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
     rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
     live = {r["conv"]: r for r in rows if not r.get("ended_at")}
     gone, paths = [], []
+    addresses = _offered_addresses(db, org)
     with db.tx() as c:
         if read_at is not None:
             marks = _removed(c, org)
@@ -579,10 +580,66 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
         for name, value in (("me", boot.get("me")), ("settings", settings), ("delivery", boot.get("delivery")),
                             ("retention_days", settings.get("retention_days"))):
             _set(c, org, name, value)
+        retired = _retire_offers(c, org, addresses)
+    _finish_retired(db, org, retired)
     _unlink(paths)
     for conv in gone:
         _remove(files_dir(org, conv))
     return gone, saved
+
+
+def _offered_addresses(db: DB, org: str) -> dict[str, str | None]:
+    """The repository address of each session offered in ``org`` now, read before a change to the cache
+    and outside its transaction (git is asked), for :func:`_retire_offers`."""
+    out: dict[str, str | None] = {}
+    for (root_id,) in db.conn.execute("SELECT root_id FROM chat_sessions WHERE org=? AND conv!=''",
+                                      (org,)).fetchall():
+        root = db.get_agent(root_id)
+        ws = db.get_workspace(root.workspace_id) if root else None
+        out[root_id] = repo_address(ws.repo_root) if ws else None
+    return out
+
+
+def _retire_offers(c: sqlite3.Connection, org: str, addresses: dict[str, str | None],
+                   conv: str | None = None) -> list[tuple[str, str]]:
+    """Inside the transaction that changes ``org``'s cache (only channel ``conv``'s, when given): each session
+    offered in a channel that, as the cache now stands, no longer lets it in (the person left or was removed,
+    the channel ended or was archived, its links no longer name the session's repository, or no one is signed
+    in) stops being offered in that same commit. Access that comes back before the uploader looks again is a
+    new offer then, starting from the transcript's end, so nothing written meanwhile is shared.
+
+    Only the channel is cleared: the session's privacy, organization, transcript position and the status it
+    sent stay, so a delete of its uploaded log is still owed when it goes private. ``addresses``:
+    :func:`_offered_addresses`, read before the transaction; a session offered since, whose address is not
+    known here, is retired too. Returns ``(root_id, conv)`` of each session retired."""
+    me = c.execute("SELECT value FROM chat_person WHERE org=? AND name='me'", (org,)).fetchone()
+    try:
+        signed_in = bool((json.loads(me[0]) or {}).get("sub")) if me and me[0] else False
+    except (ValueError, AttributeError):
+        signed_in = False
+    retired = []
+    for root_id, where in c.execute("SELECT root_id, conv FROM chat_sessions WHERE org=? AND conv!='' "
+                                    "AND (? IS NULL OR conv=?)", (org, conv, conv)).fetchall():
+        cached = c.execute("SELECT * FROM chat_convs WHERE org=? AND conv=?", (org, where)).fetchone()
+        address = addresses.get(root_id)
+        if signed_in and address and cached is not None and active_channel(dict(cached)):
+            try:
+                links = json.loads(cached["row"] or "{}").get("links") or []
+            except (ValueError, AttributeError):
+                links = []
+            if isinstance(links, list) and address in links:
+                continue
+        c.execute("UPDATE chat_sessions SET conv='' WHERE root_id=? AND org=? AND conv=?", (root_id, org, where))
+        retired.append((root_id, where))
+    return retired
+
+
+def _finish_retired(db: DB, org: str, retired: list[tuple[str, str]]) -> None:
+    """After the commit that retired them, each offer's ``finish``, as the uploader would have sent it."""
+    if retired:
+        from brindle.pro import session_log
+
+        session_log.finish_retired(db, org, retired)
 
 
 def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
@@ -603,11 +660,15 @@ def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
     if not fields:
         return False
     version = got.get("version")
+    addresses = _offered_addresses(db, org)
     with db.tx() as c:
-        return c.execute("UPDATE chat_convs SET row=json_patch(CASE WHEN json_valid(row) THEN row ELSE '{}' END, ?) "
+        kept = c.execute("UPDATE chat_convs SET row=json_patch(CASE WHEN json_valid(row) THEN row ELSE '{}' END, ?) "
                          "WHERE org=? AND conv=? AND (? IS NULL OR json_extract(row, '$.version') IS NULL "
                          "OR json_extract(row, '$.version') <= ?)",
                          (json.dumps(fields), org, conv, version, version)).rowcount > 0
+        retired = _retire_offers(c, org, addresses, conv) if kept else []
+    _finish_retired(db, org, retired)
+    return kept
 
 
 def keep_created(db: DB, org: str, conv: dict) -> None:
@@ -753,9 +814,12 @@ def _forget(c: sqlite3.Connection, org: str, conv: str) -> None:
 
 
 def forget_conv(db: DB, org: str, conv: str) -> None:
-    """The person left or was removed: the conversation's rows and its file folder."""
+    """The person left or was removed: the conversation's rows and its file folder, and any session's offer
+    in it (:func:`_retire_offers`)."""
     with db.tx() as c:
         _forget(c, org, conv)
+        retired = _retire_offers(c, org, {}, conv)
+    _finish_retired(db, org, retired)
     _remove(files_dir(org, conv))
 
 

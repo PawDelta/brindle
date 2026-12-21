@@ -911,7 +911,12 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leav
         log_file.record("assistant", text="shared")
         uploader.tick(2)
         shared = ["shared"]
-        _link(db, "org_1", "d" * 32)                # the repository moves to another channel
+        # The repository is linked in another channel too, and #search is owed a read (a ``conv`` event): until
+        # then its links are unknown, so the uploader moves the session. Nothing is lost, so the cache retires
+        # nothing itself: the move is the uploader's.
+        chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+            {"conv": c, "type": "channel", "links": ["github.com/acme/search"]} for c in (CONV, "d" * 32)]})
+        chat_cache.apply_events(db, "org_1", CONV, [{"t": "conv", "seq": 1, "at": 1}])
     log_file.record("assistant", text="gap")
     real_stat = Path.stat
 
@@ -932,12 +937,87 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leav
     assert _waiting_status_events(db)[-1:] == (["finish"] if moved and not finish_fails else
                                                ["start"] if moved else [])
     if moved:
-        _link(db, "org_1", CONV)                    # back in #search before a tick could read the boundary
+        # #search read again, still linked, before a tick could read the boundary.
+        chat_cache.settle_reread(db, "org_1", CONV, chat_cache.CONV_REREAD, 1)
     uploader.tick(4)                                # readable again: offered from the end it has now
     log_file.record("assistant", text="after")
     uploader.tick(5)
     assert session_log.offered(db, "root_1")
     assert logged_texts(db) == shared + ["after"]
+
+
+@pytest.mark.parametrize("loss", [
+    pytest.param("removed", marks=pytest.mark.variant("Removed from the channel, then added back")),
+    pytest.param("unlinked", marks=pytest.mark.variant("The channel's links drop the repository, then name it")),
+    pytest.param("bootstrap", marks=pytest.mark.variant("A reconnect's bootstrap unlinks it, the next links it")),
+    pytest.param("private", marks=pytest.mark.variant("Made private while retired: the uploaded log's delete is "
+                                                      "still owed")),
+])
+def test_channel_gap_access_lost_and_restored_between_ticks_shares_nothing_from_the_gap(
+        tmp_path, monkeypatch, loss):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    uploader.tick(1)                                # offered in #search
+    log_file.record("assistant", text="shared")
+    uploader.tick(2)
+    if loss in ("removed", "private"):
+        chat_cache.forget_conv(db, "org_1", CONV)
+    elif loss == "unlinked":
+        chat_cache.keep_conv(db, "org_1", CONV, {"links": []})
+    else:
+        chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+            {"conv": CONV, "type": "channel", "links": []}]})
+    ended = _waiting_status_events(db)
+    if loss == "private":
+        assert session_log.set_private(db, "root_1", True)["delete_log"]
+        assert waiting_deletes(db) == 1
+        session_log.set_private(db, "root_1", False)
+    log_file.record("assistant", text="gap")
+    if loss == "unlinked":
+        chat_cache.keep_conv(db, "org_1", CONV, {"links": ["github.com/acme/search"]})
+    else:
+        _link(db, "org_1", CONV)                    # back before the uploader looked again
+    assert not session_log.offered(db, "root_1")
+    uploader.tick(3)                                # offered again: a new start from the end it has now
+    log_file.record("assistant", text="after")
+    uploader.tick(4)
+    # Going private drops the batch still waiting; nothing written in the gap is shared either way.
+    assert logged_texts(db) == (["after"] if loss == "private" else ["shared", "after"])
+    assert ended == ["start", "finish"]             # the offer ended with the access, at once
+    assert _waiting_status_events(db)[-1] == "start"
+
+
+def test_channel_gap_access_lost_after_the_tick_chose_the_channel_is_not_recorded_over_the_gap(
+        tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    uploader.tick(1)                                # offered in #search
+    log_file.record("assistant", text="shared")
+    uploader.tick(2)
+    context = session_log._context
+
+    def chosen_then_removed(*args):
+        conv = context(*args)
+        monkeypatch.setattr(session_log, "_context", context)     # only this one choice is overtaken
+        chat_cache.forget_conv(db, "org_1", CONV)                   # removed before the offer is recorded
+        return conv
+
+    monkeypatch.setattr(session_log, "_context", chosen_then_removed)
+    uploader.tick(3)
+    log_file.record("assistant", text="gap")
+    _link(db, "org_1", CONV)                        # back before the uploader looked again
+    uploader.tick(4)                                # a new start from the end it has now
+    log_file.record("assistant", text="after")
+    uploader.tick(5)
+    assert logged_texts(db) == ["shared", "after"]
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
