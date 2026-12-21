@@ -1369,7 +1369,11 @@ class RefusedThenClosedConnection(FakeConnection):
             self.frames.append(json.dumps({"type": kind, "id": frame["id"]}))
 
 
-@pytest.mark.parametrize("server", [RefusingConnection, RefusedThenClosedConnection])
+@pytest.mark.parametrize("server", [
+    pytest.param(RefusingConnection, marks=pytest.mark.variant(
+        "A server that keeps the socket open after refusal must not trigger repeated subscriptions on it")),
+    RefusedThenClosedConnection,
+])
 def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin(server):
     api = SettingsApi(convs={"c_general": []})
     conns = [server() for _ in range(3)]
