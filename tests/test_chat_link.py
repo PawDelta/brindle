@@ -516,6 +516,33 @@ def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
     assert cached(db, "c_refused") == []
 
 
+def test_f3_join_refusal_drops_only_conversations_that_are_no_longer_accessible():
+    failures = {"c_left": ChatError(403, "not_a_member"), "c_gone": ChatError(404, "http_404"),
+                "c_busy": ChatError(503, "unavailable")}
+
+    def refused(conv, after, limit):
+        raise failures[conv]
+
+    api = FakeApi()
+    api.events = refused
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    db = DB()
+
+    async def scenario():
+        for conv in failures:
+            link.members.add(conv)
+            chat_cache.apply_events(db, ORG, conv, [message(conv, 1, "before")], head=1)
+            await link._since_joined(conv)
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert link.members == {"c_busy"}
+    for conv in ("c_left", "c_gone"):
+        assert chat_cache.conv_row(db, ORG, conv) is None
+        assert cached(db, conv) == []
+    assert cached(db, "c_busy") == [1]
+
+
 class HeldBootstrapApi(FakeApi):
     """The bootstrap is read, then held inside the server call until the test lets it answer."""
 

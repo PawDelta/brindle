@@ -1253,17 +1253,21 @@ class ChatLink:
             have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
             try:
                 page = await self._server(self.api.events, conv, have, PAGE)
-            except Exception:  # noqa: BLE001 - its next thin event, or the next connect, catches up
-                log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
-                return
-            self.stats["fetches"] += 1
-            try:
-                await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
-                got = await self._take_page(conv, epoch, page, have)
-            except ChatError as e:
-                if e.code != "not_a_member" and e.status != 404:
-                    raise
-                got = _REMOVED
+            except Exception as e:  # noqa: BLE001 - the next thin event or connect catches up transient failures
+                if isinstance(e, ChatError) and (e.code == "not_a_member" or e.status == 404):
+                    got = _REMOVED
+                else:
+                    log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
+                    return
+            else:
+                self.stats["fetches"] += 1
+                try:
+                    await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
+                    got = await self._take_page(conv, epoch, page, have)
+                except ChatError as e:
+                    if e.code != "not_a_member" and e.status != 404:
+                        raise
+                    got = _REMOVED
         if got is _REMOVED:
             # Removed, and maybe added back while this was pending: only the membership it read is dropped.
             if self._epoch_of(conv) == epoch and conv in self.members:
