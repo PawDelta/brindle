@@ -9,8 +9,8 @@ import { OutsideAgents } from "./OutsideAgents";
 afterEach(cleanup);
 
 /* A fake daemon that keeps its agents: a save or a registration changes what the next refresh returns. */
-function setup() {
-  let agents: ChatAgentDTO[] = [{ agent: "a1", name: "Alpha", grants: { library: "read" }, version: 3 }];
+function setup(grants: ChatGrantsDTO = { library: "read" }) {
+  let agents: ChatAgentDTO[] = [{ agent: "a1", name: "Alpha", grants, version: 3 }];
   const client = {
     chatAgents: vi.fn(async () => ({ agents: agents.map((a) => ({ ...a })) })),
     chatPatchAgent: vi.fn(async (id: string, body: { grants: ChatGrantsDTO; if_version: number }) => {
@@ -49,6 +49,16 @@ const rowOf = (agent: string) => waitFor(() => {
 });
 
 describe("OutsideAgents grant_forms", () => {
+  it("can remove an unavailable channel while keeping a listed grant", async () => {
+    const { client } = setup({ chat: true, channels: ["general", "unlisted-id"] });
+    const row = within(await rowOf("a1"));
+    fireEvent.click(row.getByRole("button", { name: "Change" }));
+    fireEvent.click(row.getByRole("checkbox", { name: /unlisted-id/ }));
+    fireEvent.click(row.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(row.queryByRole("button", { name: "Save" })).toBeNull());
+    expect((await client.chatAgents()).agents[0].grants?.channels).toEqual(["general"]);
+  });
+
   it("requires reopening a grant draft when a refresh reveals a revocation", async () => {
     const { revokeLibrary } = setup();
     const row = await rowOf("a1");

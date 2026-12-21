@@ -209,23 +209,25 @@ def _recorded_deletes(db: DB, root_id: str, *, private: bool) -> list[tuple[str,
         owner = _owner(db, org) if org else None
         if owner and (last := _last_delete(db.conn, org, root_id, owner)):
             states[org, owner] = last
-    # Sign-out removes the public offer. A positive head survives until confirmation,
-    # and can also represent a new upload after an older delete was sent.
+    # Sign-out removes the public offer. Even without a confirmed head, a first
+    # append may have reached the server after an older delete was sent.
     if private:
-        heads = db.conn.execute("SELECT org, owner, device FROM chat_log_heads WHERE root_id=? AND head>0",
-                                (root_id,)).fetchall()
-        if heads:
+        uploads = db.conn.execute(
+            "SELECT org, owner, device FROM chat_log_heads WHERE root_id=? AND head>0 "
+            "UNION SELECT org, owner, device FROM chat_log_attempts WHERE root_id=?",
+            (root_id, root_id)).fetchall()
+        if uploads:
             from brindle.pro import audit_chain
 
             try:
                 device = chat_cache.device_id(create=False)
             except (OSError, RuntimeError, audit_chain.AuditError):
                 device = None
-            for org, owner, recorded in heads:
+            for org, owner, recorded in uploads:
                 if owner != _owner(db, org) or states.get((org, owner)) not in (None, "sent"):
                     continue
                 if device is None:
-                    # Warn the owner, but a head alone cannot authorize a delete on an unknown device.
+                    # Warn the owner, but do not authorize a delete on an unknown device.
                     states[org, owner] = "device_unknown"
                 elif recorded == device:
                     states[org, owner] = "unconfirmed"
@@ -643,6 +645,7 @@ def forget(db: DB, root_id: str) -> None:
             c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (doc(found["org"], root_id),))
         c.execute("DELETE FROM chat_sessions WHERE root_id=?", (root_id,))
         c.execute("DELETE FROM chat_log_heads WHERE root_id=?", (root_id,))
+        c.execute("DELETE FROM chat_log_attempts WHERE root_id=?", (root_id,))
 
 
 # -- permission events (section 5.13) ---------------------------------------------------------------
@@ -942,6 +945,9 @@ def _record_head(db: DB, c: sqlite3.Connection, root_id: str, org: str, owner: s
     # acknowledged sequence for that identity, without recreating the offer.
     c.execute("INSERT OR REPLACE INTO chat_log_heads (root_id, org, owner, device, head) VALUES (?,?,?,?,?)",
               (root_id, org, owner, device, head))
+    # The server answered the append or confirmed deletion, including an absent log.
+    c.execute("DELETE FROM chat_log_attempts WHERE root_id=? AND org=? AND owner=? AND device=?",
+              (root_id, org, owner, device))
     if _owner(db, org) == owner:
         c.execute("UPDATE chat_sessions SET uploaded_seq=? WHERE root_id=? AND org=?", (head, root_id, org))
 
@@ -997,6 +1003,12 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                 "SELECT MAX(CASE WHEN org=? AND owner=? AND device=? THEN head ELSE 0 END) "
                 "FROM chat_log_heads WHERE root_id=?", (org, owner, device, root_id)).fetchone()[0]
             head = found["uploaded_seq"] if saved is None else saved
+            if not head:
+                # Commit before transport. A lost answer must leave deletion owed
+                # without advancing the sequence used to resend this batch.
+                with db.tx() as c:
+                    c.execute("INSERT OR IGNORE INTO chat_log_attempts (root_id, org, owner, device) "
+                              "VALUES (?,?,?,?)", (root_id, org, owner, device))
             reply = api.log_append(root_id, {**body, "first": head + 1})
             if isinstance(reply.get("head"), int):
                 with db.tx() as c:
