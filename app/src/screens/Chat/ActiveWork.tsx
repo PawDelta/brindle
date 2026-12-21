@@ -14,7 +14,7 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { planCardRoute } from "../Library/libraryStages";
 import { sendChatPending, type ChatMention, type ChatWorkDTO, type ChatWorkRow } from "../../store/chat";
-import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { SessionsContext } from "../../store/sessions";
 import { useAppState, useStore } from "../../store/useStore";
 import type { NativeEvent } from "../Session/Native/events";
@@ -52,7 +52,15 @@ export function useOwnSession(): (session: string) => Route | null {
    that mentions the session (the server delivers it to the session as information from you, UC-19);
    Check status answers from records, the row and the session's log, and sends nothing (UC-18). A row's
    tag opens its transcript (UC-32), or one's own session itself. */
-export function ActiveWorkPanel({ client, conv, navigate, onClose, focus }: { client: DaemonClient; conv: string; navigate(route: Route): void; onClose(): void; focus?: string }): ReactElement {
+type PanelProps = { client: DaemonClient; conv: string; navigate(route: Route): void; onClose(): void; focus?: string };
+
+export function ActiveWorkPanel(props: PanelProps): ReactElement | null {
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
+  // Discard open sheets and their owner handles along with the rows on a switch.
+  return account && <AccountPanel key={JSON.stringify([account, props.conv])} {...props} account={account} />;
+}
+
+function AccountPanel({ client, conv, navigate, onClose, focus, account }: PanelProps & { account: ChatAccount }): ReactElement {
   const [telling, setTelling] = useState<{ row: ChatWorkRow; owner: string } | null>(null);
   const [checking, setChecking] = useState<{ row: ChatWorkRow; owner: string } | null>(null);
   const owners = useRef(new Map<string, string>());
@@ -69,7 +77,7 @@ export function ActiveWorkPanel({ client, conv, navigate, onClose, focus }: { cl
       <div className="flex justify-end">
         <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} aria-label="Close Active work" onClick={onClose}>✕</button>
       </div>
-      <ActiveWork client={client} conv={conv} navigate={navigate} focus={focus} onOwners={(m) => { owners.current = m; }}
+      <AccountWork account={account} client={client} conv={conv} navigate={navigate} focus={focus} onOwners={(m) => { owners.current = m; }}
         onTell={(row) => setTelling({ row, owner: ownerOf(row) })}
         onStatus={(row) => setChecking({ row, owner: ownerOf(row) })}
         onOpenLog={openLog} />
@@ -203,30 +211,43 @@ const planName = (row: ChatWorkRow) => row.plan_title || "a plan";
 
 type Load = { conv: string; state: "loading" } | { conv: string; state: "loaded"; work: ChatWorkDTO } | { conv: string; state: "failed"; error: string };
 
-export function ActiveWork({ client, conv, onTell, onStatus, onOpenLog, navigate, onOwners, focus }: ActiveWorkProps): ReactElement {
+export function ActiveWork(props: ActiveWorkProps): ReactElement | null {
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
+  return account && <AccountWork key={JSON.stringify([account, props.conv])} {...props} account={account} />;
+}
+
+function AccountWork({ client, conv, onTell, onStatus, onOpenLog, navigate, onOwners, focus, account }: ActiveWorkProps & { account: ChatAccount }): ReactElement {
+  const store = useStore();
+  const { org, sub, gen } = account;
   const [load, setLoad] = useState<Load>({ conv, state: "loading" });
   const asked = useRef(0);
   const tellOwners = useRef(onOwners);
   tellOwners.current = onOwners;
   useEffect(() => {
-    if (load.state !== "loaded") return;
+    if (load.state !== "loaded" || !chatAccountFresh(store.getState().chat, { org, sub, gen })) return;
     const m = new Map<string, string>();
     const handles = new Map((load.work.people ?? []).map((p) => [p.sub, p.handle ?? ""]));
     for (const p of load.work.people ?? []) for (const s of p.sessions ?? []) if (s.session) m.set(s.session, p.handle ?? "");
     for (const s of load.work.finished ?? []) if (s.session && s.sub) m.set(s.session, handles.get(s.sub) ?? "");
     tellOwners.current?.(m);
-  }, [load]);
+  }, [load, store, org, sub, gen]);
   const fetchWork = useCallback(() => {
     // Only the newest request for this conversation may land: a late answer for an older one, or for
     // another channel, is dropped.
+    const actor = { org, sub, gen };
+    if (!chatAccountFresh(store.getState().chat, actor)) return;
     const n = ++asked.current;
+    const fresh = () => n === asked.current && chatAccountFresh(store.getState().chat, actor);
     setLoad({ conv, state: "loading" });
-    client.chatWork(conv).then(
-      (work) => n === asked.current && setLoad({ conv, state: "loaded", work }),
-      (e: unknown) => n === asked.current && setLoad({ conv, state: "failed", error: e instanceof Error ? e.message : String(e) }),
+    client.chatWork(conv, actor).then(
+      (work) => fresh() && setLoad({ conv, state: "loaded", work }),
+      (e: unknown) => fresh() && setLoad({ conv, state: "failed", error: e instanceof Error ? e.message : String(e) }),
     );
-  }, [client, conv]);
-  useEffect(fetchWork, [fetchWork]);
+  }, [client, conv, store, org, sub, gen]);
+  useEffect(() => {
+    fetchWork();
+    return () => { asked.current++; };
+  }, [fetchWork]);
 
   const shown = load.conv === conv ? load : { conv, state: "loading" as const };
   const people = shown.state === "loaded" ? (shown.work.people ?? []).filter((p) => (p.sessions ?? []).length > 0) : [];

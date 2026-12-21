@@ -743,6 +743,80 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 }
 
 describe("Chat screens", () => {
+  it.each(["mention", "document"])("a lost response after a committed post preserves the %s across remounts", async (kind) => {
+    const conv = "c_lost";
+    const { client, daemon } = chatApp([channelRow(conv), channelRow("c_elsewhere")],
+      { libraryDocs: [{ doc_id: "doc_plan", title: "Cache plan", kind: "plan" }] });
+    fireEvent.click(await sidebarRow(conv));
+    const box = (await screen.findByTestId("composer")).querySelector("textarea")!;
+    const post = client.chatPost.bind(client);
+    vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+      await post(...args);
+      throw new TypeError("connection lost");
+    });
+    if (kind === "document") {
+      fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+      const pick = await screen.findByRole("combobox", { name: "Library document to link" });
+      await waitFor(() => expect(pick.querySelector('option[value="doc_plan"]')).toBeTruthy());
+      fireEvent.change(pick, { target: { value: "doc_plan" } });
+    }
+    const text = kind === "mention" ? "@maya see attached" : "see attached";
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [new File(["a"], "a.txt")] } });
+    await screen.findByTestId("attachment-chip");
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    expect(box.value).toBe(text);
+    expect(daemon.chatSent[0]).toMatchObject(kind === "mention"
+      ? { mentions: [{ handle: "maya", sub: "u_maya" }] } : { library: "doc_plan" });
+    expect(daemon.data.chat!.pending).toHaveLength(1);
+    fireEvent.click(await sidebarRow("c_elsewhere"));
+    expect(screen.queryByTestId("library-linked")).toBeNull();
+    const directory = deferred<Awaited<ReturnType<typeof client.chatPeople>>>();
+    vi.spyOn(client, "chatPeople").mockImplementation(() => directory.promise);
+    fireEvent.click(await sidebarRow(conv));
+    const restored = (await screen.findByTestId("composer")).querySelector("textarea")!;
+    if (kind === "document") expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
+    await act(async () => { fireEvent.keyDown(restored, { key: "Enter" }); });
+    expect(restored.value).toBe("");
+    expect(daemon.chatSent[1]).toEqual(daemon.chatSent[0]);
+    expect(screen.queryByTestId("library-linked")).toBeNull();
+    expect(daemon.data.chat!.pending).toHaveLength(1);
+    expect(daemon.chatStaged.size).toBe(1);
+    expect(screen.getAllByTestId("pending-row")).toHaveLength(1);
+  });
+
+  it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
+    const conv = "c_search";
+    const { daemon, store } = chatApp([channelRow(conv)]);
+    fireEvent.click(await sidebarRow(conv));
+    const header = within(await screen.findByTestId("channel-header"));
+    fireEvent.click(header.getByText("Rename"));
+    const input = header.getByRole("textbox") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "mine" } });
+    const other = channelRow(conv, { name: "theirs", version: 2 });
+    const state = daemon.data.chat!.state;
+    state.conversations = [other];
+    act(() => store.dispatch({ type: "chat_state", state }));
+    await act(async () => { fireEvent.click(header.getByText("Rename")); });
+    expect(other.name).toBe("theirs");
+    expect(header.getByRole("alert").dataset.state).toBe("conflict");
+    expect(header.getByRole("textbox")).toBe(input);
+    expect(input.value).toBe("mine");
+    await act(async () => { fireEvent.click(header.getByText("Rename")); });
+    expect(other.name).toBe("mine");
+    expect(header.queryByRole("textbox")).toBeNull();
+  });
+
+  it("rename cannot start without a version", async () => {
+    const conv = "c_unversioned";
+    const { store } = chatApp([channelRow(conv)]);
+    fireEvent.click(await sidebarRow(conv));
+    const header = within(await screen.findByTestId("channel-header"));
+    act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { version: undefined }) }));
+    fireEvent.click(header.getByText("Rename"));
+    expect(header.queryByRole("textbox")).toBeNull();
+  });
+
   it.each(["keep", "discard", "resend"])("keeps the refreshed outbox state across late POST responses (%s)", async (action) => {
     const conv = "c_search";
     const { client, daemon } = chatApp([channelRow(conv, { name: "search" })]);
