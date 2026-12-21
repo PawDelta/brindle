@@ -174,6 +174,8 @@ class _ListingReads:
     """Shared by overlapping reads of one listing until a denial starts a new generation."""
 
     denied: ServiceError | None = None
+    started: int = 0
+    latest_success: int = 0
 
 
 # Only active readers need to remember a generation, even for uncached queries.
@@ -198,6 +200,8 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         key = (*identity.key, *key)
         with _listings_lock:
             reads = _pending.setdefault(key, _ListingReads())
+            reads.started += 1
+            sequence = reads.started
         token = _identity.set(identity)
     except ServiceError as e:
         # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
@@ -236,8 +240,11 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
                 raise ServiceError(error.code, error.message, error.http_status, **error.extra)
             if _pending.get(key) is not reads:
                 return got  # Explicitly forgotten while in flight. Leave the cache empty.
+            if sequence < reads.latest_success:
+                return got  # A newer request already supplied the fallback.
             _listings.pop(key, None)
             _listings[key] = copy.deepcopy(got)
+            reads.latest_success = sequence
             while len(_listings) > LISTINGS_KEPT:
                 _listings.pop(next(iter(_listings)))
     return got
