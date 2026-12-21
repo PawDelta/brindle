@@ -105,9 +105,11 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
     return () => { live = false; };
   }, [client, doc, generation, store, account]);
   const ask = () => {
+    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
     setAsked(true);
     setError(null);
-    client.writeSharedDesign(link.doc, "access-requests", { role: "comment" }).catch((e: unknown) => {
+    client.writeSharedDesign(link.doc, "access-requests", { role: "comment" }, account).catch((e: unknown) => {
+      if (!chatAccountFresh(store.getState().chat, account)) return;
       setAsked(false);
       setError(e instanceof Error ? e.message : String(e));
     });

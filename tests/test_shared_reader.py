@@ -33,7 +33,7 @@ def lib(db, tmp_path, backend, monkeypatch):
     """A design by another account that this one (user_1) was asked to review."""
     store = credentials.FileStore(tmp_path / "pro")
     login_as(backend, store, features=TEAM_LOGIN)
-    monkeypatch.setattr(ad, "_session", lambda *a: (auth.Client(None, backend), store))
+    monkeypatch.setattr(ad, "_session", lambda *a, **kw: (auth.Client(None, backend), store))
     library = Library(backend)
     library.rev, library.content, library.author = 1, copy.deepcopy(CONTENT), "u_author"
     library.permissions = {"user_1": {"can_edit": False, "can_suggest": True, "can_comment": True}}

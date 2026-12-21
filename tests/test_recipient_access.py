@@ -3,10 +3,10 @@
 import pytest
 
 from brindle import inbox_team
-from brindle.pro import review_queue
+from brindle.pro import analysis_docs, auth, credentials, review_queue
 from test_shared_reader import app, lib  # noqa: F401
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401
-from test_shared_plan_docs import DESIGN, DOC
+from test_shared_plan_docs import DESIGN, DOC, TEAM_LOGIN, _signed_in, sent
 
 
 @pytest.mark.variant("a plain viewer, not only a reviewer, must get Shared with you")
@@ -35,6 +35,34 @@ def test_asking_for_a_design_you_may_not_read_succeeds(db, lib, app):
     lib.calls.routes[f"POST {DESIGN}/access-requests"] = lambda f, h: (200, {"doc_id": DOC, "access_request": asked})
     response = app.post(f"/v1/shared-designs/{DOC}/access-requests", json={"role": "comment"})
     assert (response.status_code, response.json()["access_request"]) == (200, asked)
+
+
+def test_chat_ask_stops_on_same_org_switch_before_dispatch(db, lib, app, monkeypatch):
+    _, store = analysis_docs._session()
+    monkeypatch.setattr(credentials, "default_store", lambda: store)
+    dispatch = auth.authed
+    key = f"POST {DESIGN}/access-requests"
+    lib.calls.routes[key] = lambda f, h: (200, {"access_request": {"role": "comment"}})
+
+    def switch_then_dispatch(*args, **kwargs):
+        _signed_in(lib.calls, store, sub="user_2", features=list(TEAM_LOGIN))
+        credentials.forget_request_records()
+        return dispatch(*args, **kwargs)
+
+    def ask(sub="user_1"):
+        return app.post(f"/v1/shared-designs/{DOC}/access-requests", json={"role": "comment"},
+                        params={"expected_org": "org_1", "expected_sub": sub})
+
+    with monkeypatch.context() as change:
+        change.setattr(auth, "authed", switch_then_dispatch)
+        response = ask()
+    assert sent(lib.calls, key) == []
+    assert response.status_code == 402
+    # A subsequent click on the same card must also refuse the already changed sign-in.
+    assert ask().status_code == 409
+    assert sent(lib.calls, key) == []
+    assert ask("user_2").json()["me"] == "user_2"
+    assert sent(lib.calls, key) == [{"role": "comment"}]
 
 
 @pytest.mark.parametrize("action", ["grant", "decline"])
