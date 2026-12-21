@@ -556,6 +556,7 @@ def test_private_finish_before_first_delivery_publishes_nothing_the_server_never
     assert server.deleted == ["root_1"]     # the log delete is kept either way
 
 
+@pytest.mark.variant("A private finish must not disclose a goal edited after the last delivered status")
 def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_path, monkeypatch):
     db = _offered_session(tmp_path, monkeypatch)
     db.update_agent("root_1", task="ship the search index")
@@ -1230,6 +1231,7 @@ def test_s2_reply_mention_reaches_session_once_with_or_without_a_question(tmp_pa
     assert "Review patch 1" in mail[0]["body"] and "Review patch 3" in mail[1]["body"]
 
 
+@pytest.mark.variant("An untagged answer belongs to the session that asked inside the thread")
 def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked(tmp_path, monkeypatch):
     # F-inbox-supervisors-9 (spec.md UC-40; mock.html's "Generation numbers" thread): the session's question
     # is a reply in the thread of its own update, and the member's answer in that thread is passed to it.
