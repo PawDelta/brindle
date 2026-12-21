@@ -2803,16 +2803,40 @@ class DownApi(FakeApi):
 
 
 @pytest.mark.variant("Retention must run from run() while the bootstrap keeps failing, not only after a bootstrap succeeds")
-def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap_fails():
+def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap_fails(monkeypatch, request):
+    from test_inbox_team import ME, Library, _chat_item
+
+    from brindle import bus, inbox_team
+    from brindle.pro import review_queue
+
     db = DB()
     clock = FakeClock()
     chat_cache.set_person(db, ORG, "retention_days", 1)
     chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "old")], head=1)
     clock.now += 2 * chat_link.DAY                  # the device was off for two days; its cache is past retention
     backoff, daily = DailyWaits(), DailyWaits()
+    library = Library()
+    library.items = [
+        _chat_item("old", "mention", org=ORG),
+        _chat_item("uncached", "direct", org=ORG, seq=9, created_at=int(clock.now), at=int(clock.now)),
+        _chat_item("work", "work_request", org=ORG, request="r_9", waiting=True),
+        _chat_item("perm", "permission", org=ORG, session="s", id="p", waiting=True),
+        _chat_item("other", "mention", org="org_b"),
+    ]
+    inbox_team.clear()
+    request.addfinalizer(inbox_team.clear)
+    monkeypatch.setattr(review_queue, "account", lambda *args: (library, ME, "tok"))
+    assert inbox_team.poll(db)
+
+    def keys():
+        return {item.item_key for item in inbox_team.items(ME, db)}
+
+    preserved = {"work", "perm", "other"}
+    assert keys() == preserved | {"old", "uncached"}
 
     async def scenario() -> None:
         link = ChatLink(DownApi(), FakeTransport(), clock=clock, wait=backoff.wait)
+        link.expected_sub = ME
         link._retain_wait = daily.wait              # (a link without a retention timer ignores this)
         link.start()
         await backoff.parked(live_docs.BACKOFF[0])  # the bootstrap failed and the link is waiting to reconnect
@@ -2822,6 +2846,13 @@ def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap
         except TimeoutError:                        # no sweep is scheduled: the checks below show what stays
             pass
         assert cached(db, "c_general") == []        # nothing readable or searchable stays past retention
+        assert keys() == preserved | {"uncached"}
+        before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+        clock.now += 2 * chat_link.DAY
+        daily.release(chat_link.DAY)
+        await daily.parked(chat_link.DAY)           # only the Inbox has content to expire
+        assert keys() == preserved
+        assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
 
         chat_cache.apply_events(db, ORG, "c_general", [{**message("c_general", 2, "new"), "at": int(clock.now)}], head=2)
         clock.now += 2 * chat_link.DAY
@@ -2830,7 +2861,19 @@ def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap
         assert cached(db, "c_general") == []
         await link.stop()
 
-    asyncio.run(scenario())
+    parse = inbox_team._rows
+
+    def held_feed(body):
+        rows = parse(body)
+        asyncio.run(scenario())
+        return rows
+
+    with monkeypatch.context() as held:
+        held.setattr(inbox_team, "_rows", held_feed)
+        inbox_team.poll(db)
+    assert keys() == preserved
+    inbox_team.poll(db)                             # even a later feed can still carry expired excerpts
+    assert keys() == preserved
 
 
 class StricterApi(FakeApi):

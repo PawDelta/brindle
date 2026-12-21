@@ -567,6 +567,15 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(chatRow("chat_answer")).getByTestId("chat-row-show"));
     expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
     expect(within(chatRow("chat_answer")).getByText("the cache is warm", { selector: "[data-field=body]" })).toBeTruthy();
+
+    // Offline retention removes even an expanded excerpt while outstanding requests remain.
+    await act(async () => sync.idle());
+    daemon.data.inbox = items.filter((item) => item.chat?.request || item.chat?.session);
+    await act(async () => {
+      daemon.publish("inbox.changed");
+      await sync.idle();
+    });
+    expect(screen.getAllByTestId("chat-row").map((r) => r.dataset.kind)).toEqual(["chat_work_request", "permission"]);
     fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: false, name: /supervisors/ }));
     expect([...document.querySelectorAll<HTMLElement>("[data-testid=chat-row]")].map((r) => r.dataset.kind)).toEqual(["permission"]);
     expect(localStorage.getItem("brindle.inbox.filter:u_me")).toBe("yours");
