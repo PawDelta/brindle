@@ -26,9 +26,10 @@ import os
 import uuid
 from dataclasses import asdict, dataclass
 
-from brindle import autopilot, gates, git, repos, workspaces
+from brindle import autopilot, gates, git, repos, session_sync, workspaces
 from brindle.config import RepoConfig, load_repo_config
 from brindle.db import DB, Milestone, Workspace, check_state
+from brindle.milestone_carry import settle_archived_landing
 
 SLOW_SECONDS = 60.0
 _WORKER_MODES = ("handoff", "handoff_detached", "assign")
@@ -211,7 +212,7 @@ def failure(ws: Workspace, gate: Gate, out: str) -> str:
             f"merged code:\n{out}\nSend this to the worker to fix.")
 
 
-def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: RepoConfig) -> tuple[str, bool]:
+def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str) -> tuple[str, bool]:
     """After the gated branch merged into checkout ``target``: record the
     milestone as passed at the merged commit and move the goal on, or (for a
     milestone checked in another repo) start its check there. Returns the
@@ -308,6 +309,10 @@ class LandingIntent:
     already_merged: bool = False
     docs: list[dict] | None = None
     drafts_published: bool = False
+    local_pass: tuple[int, str, str, str] | None = None  # milestone, command, checked tree, output
+    gate_finished: bool = False
+    rechecks_finished: bool = False
+    task_id: str = ""
 
     @classmethod
     def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool,
@@ -316,7 +321,7 @@ class LandingIntent:
             baselines = {}
         already_merged = not squash and git.is_ancestor(ws.path, worker, parent)
         intent = cls(gate.root_id, gate.milestone.title, parent, worker, workspaces.require_base(ws), squash, [],
-                     intent_id=uuid.uuid4().hex, already_merged=already_merged)
+                     intent_id=uuid.uuid4().hex, already_merged=already_merged, task_id=gate.task_id)
         if already_merged:
             return intent
         for m, target in push_milestones(db, gate.root_id, gate.milestone.title, ws):
@@ -354,6 +359,8 @@ class LandingIntent:
         baselines = {(repo, target): baseline for _, repo, target, baseline in self.followers}
         with landing_owner_lock(), db.tx() as c:
             self.root_id = json.loads(db.mark(ws.id, "landing_intent"))["root_id"]
+            if db.get_agent(self.root_id) is None:
+                settle_archived_landing(db, self.root_id, ws.id, landed=landed)
             db.set_merged(ws.id, self.worker)
             followers = self._pending_followers(db, ws)
             for m, target in followers:
@@ -379,9 +386,18 @@ class LandingIntent:
 
     def clear(self, db: DB, ws: Workspace) -> None:
         with db.tx() as c:
-            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='landing_intent' "
-                      "AND json_extract(value, '$.intent_id') IS ? AND json_extract(value, '$.parent')=? "
-                      "AND json_extract(value, '$.worker')=?", (ws.id, self.intent_id, self.parent, self.worker))
+            row = c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='landing_intent' "
+                            "AND json_extract(value, '$.intent_id') IS ? AND json_extract(value, '$.parent')=? "
+                            "AND json_extract(value, '$.worker')=? RETURNING json_extract(value, '$.root_id')",
+                            (ws.id, self.intent_id, self.parent, self.worker)).fetchone()
+            if row and not self.recorded and db.get_agent(row[0]) is None:
+                settle_archived_landing(db, row[0], ws.id, discarded=True)
+
+    def checks_progress(self, db: DB, ws: Workspace) -> None:
+        with db.tx() as c:
+            c.execute("UPDATE agent_marks SET value=json_set(value, '$.gate_finished', ?, '$.rechecks_finished', ?) "
+                      "WHERE agent_id=? AND kind='landing_intent' AND json_extract(value, '$.intent_id') IS ?",
+                      (self.gate_finished, self.rechecks_finished, ws.id, self.intent_id))
 
 
 def landing_owner_lock():
@@ -402,11 +418,37 @@ def landing_pending(db: DB, m: Milestone) -> bool:
     return False
 
 
-def finish_landing_task(db: DB, ws: Workspace, intent: LandingIntent) -> None:
+def finish_landing_task(db: DB, ws: Workspace, gate: Gate | None) -> str:
     from brindle import tasks
 
     tasks.on_merged(db, ws)
-    intent.clear(db, ws)
+    return reconcile(db, gate) if gate and gate.waiting else ""
+
+
+def _resume_gate(db: DB, ws: Workspace, intent: LandingIntent, checkout: Workspace | None) -> Gate | None:
+    m = next((m for m in db.milestones(intent.root_id) if m.title == intent.source), None)
+    if m is None:
+        return None
+    # Older claims didn't save the task ID. Use the task link while it still exists.
+    task_id = intent.task_id
+    if not task_id and (original := for_branch(db, ws)) and original.root_id == intent.root_id:
+        task_id = original.task_id
+    push = autopilot.push_target(db, m)
+    gate = Gate(intent.root_id, m, _same_repo(db, intent.root_id, m, ws), task_id,
+                _parts_left(db, intent.root_id, m.title, task_id), push)
+    if intent.gate_finished or gate.waiting or not m.check_cmd or push:
+        return gate
+    proof = intent.local_pass
+    recorded = False
+    if proof and gate.here and checkout and git.current_branch(checkout.path) == intent.branch:
+        row_id, command, tree, output = proof
+        if row_id == m.id and command == m.check_cmd:
+            _, recorded = after_merge(db, gate, Outcome(True, output, tree), checkout.path)
+    if not recorded and (home := _home(db, gate.root_id)):
+        _dispatch(db, gate, home)
+    intent.gate_finished = True
+    intent.checks_progress(db, ws)
+    return gate
 
 
 def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
@@ -421,10 +463,17 @@ def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
             intent.clear(db, ws)
             return
         intent.record(db, ws, landed)
+    home = session_sync.session_checkout(db, ws)
+    gate = _resume_gate(db, ws, intent, home)
+    if not intent.rechecks_finished and home:
+        autopilot.recheck_after_merge(db, home, intent.parent, intent.base_head(ws))
+        intent.rechecks_finished = True
+        intent.checks_progress(db, ws)
     docs = (pipeline._deliverables(db, ws) if intent.docs is None
             else [Doc.from_landing_snapshot(doc) for doc in intent.docs])
     pipeline._upload_deliverables(db, ws, docs, intent)
-    finish_landing_task(db, ws, intent)
+    finish_landing_task(db, ws, gate)
+    intent.clear(db, ws)
 
 
 def observe_push(db: DB, m: Milestone, target: str) -> str:

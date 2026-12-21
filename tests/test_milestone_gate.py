@@ -612,6 +612,72 @@ def test_after_push_handover_inflight_landing(db, landing_ci, monkeypatch):
     assert db.mark(ws.id, "landing_intent") is None
 
 
+def test_after_push_recovery_resumes_local_checks(db, session, monkeypatch):
+    from brindle import milestone_gate
+
+    _, part, log = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    parent = git.head(home.path)
+    autopilot.set_goal(db, boss.id, "Publish", [
+        ("Local", ran(log, "app.py"), None), ("Other", "pytest", None),
+        ("CI", "gh pr checks 678", None, None, None, None, "678")])
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: parent)
+    db.record_check(milestone(db, "Other").id, True, "passed", parent)
+    assert autopilot._claim(db, boss.id) is not None  # leave the requested diff in the durable queue
+    ws = part("worker", {"app.py": "pass"}, "Local")
+
+    def interrupt(*args):
+        raise InterruptedError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(milestone_gate.LandingIntent, "record", interrupt)
+        with pytest.raises(InterruptedError):
+            pipeline.merge(db, boss, ws)
+    pipeline.merge(db, boss, ws)
+    landed = git.head(home.path)
+    assert milestone(db, "Local").checked_sha == landed
+    assert [home.id, parent, landed] in json.loads(db.mark(boss.id, autopilot.CHECK_QUEUED))
+    assert db.mark(ws.id, "landing_intent") is None
+
+
+@pytest.mark.parametrize("recover_archived", [False, True])
+def test_after_push_restore_keeps_landing_intent(db, landing_ci, monkeypatch, recover_archived):
+    from brindle import milestone_gate
+
+    boss, home, part, pushed = landing_ci
+    first = part("first", {"first": "one"}, "CI")
+    pipeline.merge(db, boss, first)
+    pushed.append(git.head(home.path))
+    second = part("second", {"second": "two"}, "CI")
+
+    def interrupt(*args):
+        raise InterruptedError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(milestone_gate.LandingIntent, "record", interrupt)
+        with pytest.raises(InterruptedError):
+            pipeline.merge(db, boss, second)
+    db.delete_agent(boss.id)
+    if recover_archived:
+        pipeline.merge(db, None, second)
+        assert db.mark(second.id, "landing_intent") is None
+    add(db, home, "restored", "interactive", "supervisor")
+    db.add_autopilot("restored")
+    assert db.restore_goal_archive(boss.id, "restored")
+    ci, = db.milestones("restored")
+    if not recover_archived:
+        assert milestone_gate.landing_pending(db, ci)
+    pipeline.merge(db, db.get_agent("restored"), second)
+    autopilot.check_milestones(db, "restored", home, cfg=RepoConfig(goal_audit=False))
+    ci, = db.milestones("restored")
+    assert ci.status == "pending"
+    pushed.append(git.head(home.path))
+    autopilot.check_milestones(db, "restored", home, cfg=RepoConfig(goal_audit=False))
+    ci, = db.milestones("restored")
+    assert ci.checked_sha == pushed[-1]
+
+
 def test_after_push_intent_blocks_verdict(db, landing_ci, monkeypatch):
     boss, home, part, pushed = landing_ci
     first = part("first", {"first": "one"}, "CI")

@@ -26,7 +26,9 @@ from typing import Callable, Iterator
 
 from brindle import bus, filelock, paths
 from brindle.config import db_path
-from brindle.milestone_carry import after_push_marks, restore_after_push_marks
+from brindle.milestone_carry import (
+    after_push_marks, archive_landing_intents, restore_after_push_marks, restore_landing_intents,
+)
 from brindle.redact import mask
 
 # Claude Code's own subagents (native_subagents table, see below). A crash
@@ -6510,6 +6512,7 @@ class DB:
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
                 "offer_goal_at": ap.offer_goal_at,
+                "landing_intents": archive_landing_intents(self, root_id),
                 "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
                                 "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
@@ -6576,6 +6579,7 @@ class DB:
                     c.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) "
                               "SELECT id, ? FROM milestones WHERE root_id=? AND position=?",
                               (m["kind"], root_id, position))
+            restore_landing_intents(self, archived_root, root_id, g.get("landing_intents", {}))
             self.bump_progress(root_id)
         return True
 

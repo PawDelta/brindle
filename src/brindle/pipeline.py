@@ -2403,6 +2403,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             if gate:
                 intent = milestone_gate.LandingIntent.capture(db, gate, ws, old_target, report.sha, squash, baselines)
                 intent.docs = [doc.landing_snapshot() for doc in deliverables]
+                if outcome and outcome.tree:
+                    intent.local_pass = (gate.milestone.id, gate.milestone.check_cmd, outcome.tree, outcome.out)
             if gates.head(ws) != report.sha:
                 return (f"Not merged: {ws.branch} got new commits while the gates ran. "
                         "Call merge_workspace again to check the new commits.")
@@ -2434,14 +2436,19 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     recorded = False
     if gate is not None and (gate.after_push or not gate.waiting):
         try:
-            note, recorded = milestone_gate.after_merge(db, gate, outcome, target, cfg)
+            note, recorded = milestone_gate.after_merge(db, gate, outcome, target)
             text += note
+            intent.gate_finished = True
+            intent.checks_progress(db, ws)
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
     _upload_deliverables(db, ws, deliverables, intent)
     if home is not None and old_target is not None:
         try:
             autopilot.recheck_after_merge(db, home, old_target, git.head(target))
+            if intent:
+                intent.rechecks_finished = True
+                intent.checks_progress(db, ws)
         except Exception:
             log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
     history.record_safely(
@@ -2449,12 +2456,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         task=f"merge {ws.branch} into {ws.base_branch}", result=text,
     )
     _note(db, ws, merged=True, checks_passed=True, actor=caller)
-    if intent:
-        milestone_gate.finish_landing_task(db, ws, intent)
-    else:
-        tasks.on_merged(db, ws)
-    if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
-        text += milestone_gate.reconcile(db, gate)
+    text += milestone_gate.finish_landing_task(db, ws, gate)
+    if intent and (intent.gate_finished or gate.waiting) and (home is None or intent.rechecks_finished):
+        intent.clear(db, ws)
     for m, push_target in followers:
         text += milestone_gate.observe_push(db, m, push_target)
     codemap.refresh_later(target, repo_root=ws.repo_root)
