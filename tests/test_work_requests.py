@@ -1097,6 +1097,7 @@ def test_preset_unreadable_blocks_calls_without_failing_the_request(accepting, m
 @pytest.mark.parametrize("link", [
     pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
     pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
+    "unknown_owner",
 ])
 def test_a3_a_missing_preset_entry_stops_the_session(accepting, monkeypatch, link):
     from brindle import cull
@@ -1109,11 +1110,18 @@ def test_a3_a_missing_preset_entry_stops_the_session(accepting, monkeypatch, lin
     _without_preset(db, root)
     if link == "gone":
         monkeypatch.setattr(chat_link, "active", lambda: None)
+    elif link == "unknown_owner":
+        mark = session_log.request_of(db, root)
+        del mark["sub"]
+        db.set_mark(root, session_log.REQUEST_MARK, json.dumps(mark))
     cull.sweep(db, now=1e10)
     stopped = db.get_agent(root)
     assert stopped.status == "failed" and stopped.failed_why == session_log.FAILED_PRESET
     assert root not in permissions.load_store().session_presets
     fail = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
+    if link == "unknown_owner":
+        assert fail is None
+        return
     assert json.loads(fail[0]) == {"action": "fail", "expect": "working", "reason": session_log.PRESET_MISSING}
     first = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
     cull.sweep(db, now=1e10)           # once: the sweep's other steps may move the root on, never fail it twice
