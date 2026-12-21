@@ -1779,6 +1779,7 @@ class _AccountChanged(_LeaveForRetry):
 def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch: dict) -> str:
     """The session for an accepted request: a new worktree on its branch, the preset recorded before
     anything runs, brindle's kickoff and then the request as remote mail. Returns the root's id."""
+    from brindle import workspaces
     from brindle.pro import session_log
     from brindle.pro.chat_link import cache_lock
     from brindle.service import sessions
@@ -1834,8 +1835,15 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             # The session's row exists and its CLI has not started: keep its id before anything runs,
             # so a stop at any later point resumes on this root and never starts a second CLI. The
             # same keeps it for only the original account when the sign-in switches mid-start. If the
-            # intent is no longer there to hold it, nothing launches (spawn fails the session).
-            keep(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
+            # intent is no longer there to hold it, nothing launches (spawn fails the session). Its
+            # checkout must still be the worktree made for this attempt, as late as that can be checked:
+            # one switched to another branch, or put in its place, since placement starts nothing.
+            ws = db.get_workspace(agent.workspace_id)
+            try:
+                workspaces.check_fresh(ws.repo_root, ws.path, branch)
+            except workspaces.WorkspaceError as e:
+                raise ServiceError("branch_taken", str(e), 409, branch=branch) from e
+            keep(root=agent.id, workspace=ws.repo_root)
 
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
                                  new_branch=True, preset=preset, before_launch=check_account, on_row=reserve,

@@ -538,6 +538,10 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
         "A checkout made after the branch check, before the worktree is placed, must not be adopted")),
     pytest.param("retired", marks=pytest.mark.variant(
         "The worktree a retired reservation left behind is never taken up again: the next start makes its own")),
+    pytest.param("swapped_at_creation", marks=pytest.mark.variant(
+        "A clone put at the path once git made the worktree must get nothing done in it, nor be registered")),
+    pytest.param("switched_after_placement", marks=pytest.mark.variant(
+        "The placed worktree switched to another branch before launch must not run the request")),
 ])
 def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
         accepting, monkeypatch, tmp_path, when):
@@ -574,18 +578,49 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         asyncio.run(link.drain_outbox())
         assert launched == [] and session_log.session_for_request(db, "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
-    elif when == "raced":
-        checks = sessions._launch_checks
+    elif when != "retired":
+        if when == "raced":
+            checks = sessions._launch_checks
 
-        def checkout_meanwhile(*args, **kwargs):      # runs after the branch check, before placing
-            dirty_checkout()
-            return checks(*args, **kwargs)
+            def checkout_meanwhile(*args, **kwargs):      # runs after the branch check, before placing
+                dirty_checkout()
+                return checks(*args, **kwargs)
 
-        monkeypatch.setattr(sessions, "_launch_checks", checkout_meanwhile)
+            monkeypatch.setattr(sessions, "_launch_checks", checkout_meanwhile)
+        elif when == "swapped_at_creation":
+            add = git.add_worktree
+
+            def swapped_once_made(root, path, *args, **kwargs):
+                nonlocal mine
+                how = add(root, path, *args, **kwargs)
+                if kwargs.get("exclusive"):     # moved aside outside git, and a clone on the branch put there
+                    mine = Path(path)
+                    os.rename(path, f"{path}-moved")
+                    git.run(["clone", "-q", str(repo), str(path)], tmp_path)
+                    git.run(["checkout", "-q", "-b", branch], path)
+                    (mine / "README.md").write_text("the person's unsaved work\n")
+                return how
+
+            monkeypatch.setattr(git, "add_worktree", swapped_once_made)
+        else:
+            place = sessions.workspaces.checkout_for
+
+            def switched_once_placed(*args, **kwargs):
+                nonlocal mine
+                ws = place(*args, **kwargs)
+                mine = Path(ws.path)
+                git.run(["checkout", "-q", "-b", "elsewhere"], ws.path)
+                (mine / "README.md").write_text("the person's unsaved work\n")
+                return ws
+
+            monkeypatch.setattr(sessions.workspaces, "checkout_for", switched_once_placed)
         client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
         assert launched == [] and session_log.session_for_request(db, "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
+        if when == "swapped_at_creation":
+            assert db.workspace_by_path(str(mine)) is None      # nothing registered, nor done, in the clone
+            assert not (mine / ".git" / "brindle-hooks").exists()     # no attribution hook put in it
     else:
         monkeypatch.setattr(tmux, "agent_panes", lambda: [])
         _queue_accept(db, api, repo)

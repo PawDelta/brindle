@@ -602,6 +602,8 @@ def create(
         if os.path.exists(path):
             raise WorkspaceError(f"{path} already exists; remove it or choose another branch")
         how = git.add_worktree(repo_root, path, branch, start_point, **({"exclusive": True} if exclusive else {}))
+        if exclusive:
+            check_fresh(repo_root, path, branch)      # before anything is done in it
         git.install_attribution_hook(path)
         git.set_base(repo_root, branch, base)
 
@@ -664,6 +666,15 @@ def gh_pr_view(repo_path: str, number: int) -> dict:
         raise WorkspaceError(f"gh pr view {number}: unexpected output: {proc.stdout[:200]!r}") from e
 
 
+def check_fresh(repo_root: str, path: str, branch: str) -> None:
+    """Refuse unless ``path`` is still the worktree git made there for ``branch`` (git.check_live_worktree):
+    checked as git makes a fresh checkout, once it is placed, and just before a session starts in it."""
+    try:
+        git.check_live_worktree(repo_root, path, branch)
+    except git.GitError as e:
+        raise WorkspaceError(str(e)) from e
+
+
 def checkout_for(db: DB, repo_path: str, *, branch: str | None = None,
                  worktree: str | None = None,
                  deferred: list[Callable[[], SetupResult | None]] | None = None,
@@ -686,6 +697,7 @@ def checkout_for(db: DB, repo_path: str, *, branch: str | None = None,
                       defer_setup=deferred is not None, exclusive=True)
         if made.finish is not None and deferred is not None:
             deferred.append(made.finish)
+        check_fresh(repo_root, made.workspace.path, branch)      # still it, once placed
         codemap.seed_session(made.workspace.path, made.workspace.repo_root)
         return made.workspace
     if worktree:
