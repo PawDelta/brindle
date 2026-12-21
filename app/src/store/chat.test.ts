@@ -162,13 +162,14 @@ describe("retention_windows", () => {
 
   /* The daemon's offline sweep deletes aged rows and publishes chat.changed `message` with no conv. A
      channel window and a thread window already open must lose the expired posts without navigating away. */
-  it("replaces open channel and thread windows on a retention sweep", async () => {
+  it.each(["sweep", "lost_retention"])("replaces open channel and thread windows on %s", async (trigger) => {
     const daemon = daemonWithChat();
     const chat = daemon.data.chat!;
     chat.messages.c_general.push({ seq: 2, at: 2, by: ME, text: "recent" });
     chat.threads["c_general:1"].push({ seq: 2, root: 1, at: 3, by: ME, text: "reply" });
     const client = daemon.client();
     const store = createAppStore();
+    await client.chatPost("c_general", { text: "queued", client_id: K1 });
     store.dispatch({ type: "chat_state", state: await client.chatState() });
     const wrapper = ({ children }: { children: ReactNode }) => createElement(StoreContext.Provider, { value: store }, children);
     const channel = renderHook(() => useChatWindow(client, "c_general"), { wrapper });
@@ -180,12 +181,18 @@ describe("retention_windows", () => {
     // The sweep: seq 1 (and the thread's first reply) expired; no floor moves.
     chat.messages.c_general = chat.messages.c_general.filter((m) => m.seq !== 1);
     chat.threads["c_general:1"] = chat.threads["c_general:1"].filter((m) => m.seq !== 1);
-    const event = daemon.publish("chat.changed", { payload: { org: "org_a", what: "message" } });
-    await act(async () => { store.dispatch({ type: "stream", message: event }); });
+    const event = trigger === "lost_retention"
+      ? { type: "resnapshot", reason: "events_lost" } as const
+      : daemon.publish("chat.changed", { payload: { org: "org_a", what: "message" } });
+    await act(async () => {
+      store.dispatch({ type: "stream", message: event });
+      expect(store.getState().chat.open.c_general.pending.map((p) => p.client_id)).toEqual([K1]);
+    });
 
+    expect(channel.result.current.window?.stale).toBe(false);
+    expect(thread.result.current.window?.stale).toBe(false);
     expect(channel.result.current.window?.messages.map((m) => m.seq)).toEqual([2]);
     expect(thread.result.current.window?.messages.map((m) => m.seq)).toEqual([2]);
-    expect(channel.result.current.window?.stale).toBe(false);
   });
 });
 
