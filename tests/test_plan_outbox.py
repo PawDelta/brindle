@@ -466,6 +466,7 @@ def test_legacy_bad_message_sequences_are_refused_without_blocking_delivery(db):
     assert [(r["client_id"], r["state"]) for r in result["rows"]] == [("edit", "refused"), ("delete", "refused")]
 
 
+@pytest.mark.variant("Withdrawing access during the first send must stop the queued log upload but allow its deletion")
 def test_withdrawn_batch_skips_refused_rows_but_still_deletes_the_log(db):
     doc = "org_a/s/root1"
     for key, tail in [("status", "/status"), ("log", "/log"), ("delete", "/log/delete")]:
