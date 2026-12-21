@@ -496,8 +496,12 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
     for that organization and its current activation only. Committed under ``privacy_locks``, so it waits
     for a dispatch in any process that read this session's privacy under them."""
     with privacy_locks(db, [root_id]):
-        _switches[root_id] = _switches.get(root_id, 0) + 1
         before = row(db, root_id)
+        # An offer keeps its organization even after finish clears the channel. Preserve its
+        # publication record for a later private switch. A tag alone still needs explicit consent.
+        if not private and before and not before["private"] and before["org"]:
+            return {"private": False, "delete_log": False, "org": before["org"]}
+        _switches[root_id] = _switches.get(root_id, 0) + 1
         if private:
             delete_log = bool(before and before["org"] and before["status_at"])
             finish = None
