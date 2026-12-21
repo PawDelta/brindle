@@ -343,7 +343,7 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_messages(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     with _cache_read(db, sub, link):
         return _page(db, org, sub, _conv(db, org, params), params)
 
@@ -354,7 +354,7 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
     replies are answered and marked ``stale``."""
     from brindle.pro.chat_link import ChatError, fill_thread
 
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)
     root = _message_seq(params, "root")
     stale, new = False, 0
@@ -427,7 +427,7 @@ def chat_send(db: DB, params: Params, body: Body) -> Any:
 
 
 def chat_edit(db: DB, params: Params, body: Body) -> Any:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     seq = _message_seq(params, "seq")
     edit = ChatEditDTO.model_validate(body)
@@ -436,7 +436,7 @@ def chat_edit(db: DB, params: Params, body: Body) -> Any:
 
 
 def chat_delete(db: DB, params: Params, body: Body) -> Any:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     seq, root = _message_seq(params, "seq"), _int(params, "root")
     payload = {"delete": True, **({"root": root} if root else {})}
@@ -502,7 +502,7 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     patch = ChatPatchConvDTO.model_validate(body)
     change = patch.model_dump(exclude_none=True, exclude={"if_version"})
@@ -520,12 +520,12 @@ def _members(link: Any, sub: str, conv: str) -> dict:
 
 
 def chat_members(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     return _members(link, sub, _conv(db, org, params)["conv"])
 
 
 def chat_add_member(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     add = ChatAddMembersDTO.model_validate(body)
     _server(link.api.add_member, conv, [{"kind": w.kind, "id": w.id} for w in add.add], add.notify_seq)
@@ -536,7 +536,7 @@ def chat_add_member(db: DB, params: Params, body: Body) -> dict:
 def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
     """Removing someone, or leaving (removing yourself): after leaving there is nobody to list, and the
     link deletes the conversation's cache when the person event says so."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     _server(link.api.remove_member, conv, params["sub"])
     link.forget_directory()
@@ -571,7 +571,7 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
 def chat_people(db: DB, params: Params, body: Body) -> dict:
     """The picker's rows: people, the organization's teams (UC-12: any
     member may add one), then supervisor sessions."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = params.get("conv") or None
     q = params.get("q")
     got = _server(link.api.people, q, conv) if q else _server(link.directory, sub, conv, "people")
@@ -590,7 +590,7 @@ def chat_people(db: DB, params: Params, body: Body) -> dict:
 def chat_repos(db: DB, params: Params, body: Body) -> dict:
     """This machine's checkouts that have a chat address, each with it (UC-70): asked by the sidebar
     while chat is on, never by the project list, so no git runs on that path."""
-    _account(db)
+    _expected_account(db, params)
     rows = [(root, chat_cache.repo_address(root)) for root in db.repo_activity()]
     return {"repos": [ChatRepoDTO(repo_root=root, address=address).to_json() for root, address in rows if address]}
 
@@ -598,7 +598,7 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
 def chat_search(db: DB, params: Params, body: Body) -> dict:
     """Search on the device: the cache and nothing else (spec.md 5.4), with the search bar's filters
     (UC-15): ``conv``, ``sender``, ``after`` and ``before`` (epoch seconds) and ``thread``."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
     thread = params.get("thread") or None
     if thread is not None and thread not in chat_cache.SEARCH_THREAD:
@@ -618,7 +618,7 @@ def _outbox_row(db: DB, org: str, sub: str, client_id: str) -> dict:
 
 
 def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
-    org, sub, _link_ = _account(db)
+    org, sub, _link_ = _expected_account(db, params)
     row = _outbox_row(db, org, sub, params["client_id"])
     if not plan_outbox.discard_chat(db, sub, row["doc"], row["client_id"]):
         raise ServiceError("conflict", "only a message the server refused can be discarded", 409)
@@ -627,7 +627,7 @@ def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     row = _outbox_row(db, org, sub, params["client_id"])
     conv = row["doc"].split("/", 1)[1]
     if row["state"] == "refused":
@@ -662,23 +662,22 @@ def _queue_quiet(db: DB, org: str, sub: str, link: Any, conv: str, tail: str, pa
 
 
 def chat_read(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
-    cached = _conv(db, org, params)
-    conv = cached["conv"]
+    org, sub, link = _expected_account(db, params)
+    conv = _conv(db, org, params)["conv"]
     read = ChatReadDTO.model_validate(body)
     with _cache_write(db, sub, link):
         if read.root:
             _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": read.seq, "root": read.root})
         else:
-            seq = min(read.seq, int(cached["head"]))
-            if chat_cache.set_read(db, org, conv, seq, 0):
+            seq = chat_cache.advance_local_read(db, org, conv, read.seq)
+            if seq is not None:
                 _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": seq})
                 _publish(db, org, "read", conv=conv)
         return _conv_dto(chat_cache.conv_row(db, org, conv))
 
 
 def chat_prefs(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     prefs = ChatPrefsDTO.model_validate(body)
     change = prefs.model_dump(exclude_none=True)
@@ -691,7 +690,7 @@ def chat_prefs(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_me(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     change = ChatSetMeDTO.model_validate(body).model_dump(exclude_unset=True)
     got = _server(link.api.set_me, change).get("me") or {}
     with _cache_write(db, sub, link):
@@ -710,7 +709,7 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
 def _session_root(db: DB, params: Params) -> str:
     """The person's own local session the path names: a session's root agent on this machine. Team chat
     off refuses first, as every chat route does (UC-92), before the path or the body is read."""
-    _account(db)
+    _expected_account(db, params)
     return _local_root(db, params)
 
 
@@ -748,37 +747,32 @@ def chat_work(db: DB, params: Params, body: Body) -> dict:
     people = [{**p, "sessions": [r for r in map(row, p.get("sessions") or []) if r]}
               for p in got.get("people") or [] if isinstance(p, dict) and isinstance(p.get("sub"), str)]
     finished = [r for r in map(row, got.get("finished") or []) if r]
-    titles = {doc: _plan_title(db, doc, (org, sub)) for doc in {r["plan"] for r in (*(s for p in people for s in p["sessions"]),
-                                                                    *finished) if isinstance(r.get("plan"), str)}}
-    for r in (*(s for p in people for s in p["sessions"]), *finished):
-        r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
-    return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
+    rows = (*(s for p in people for s in p["sessions"]), *finished)
+    with _cache_read(db, sub, link):
+        docs = {r["plan"] for r in rows if isinstance(r.get("plan"), str)}
+        titles = {doc: _plan_title(db, doc, sub, link) for doc in docs}
+        for r in rows:
+            r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
+        return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
 
 
 PLAN_TITLE_TTL = 300.0      # seconds a teammate's plan title read from the Library is reused
-_plan_titles: dict[tuple[Any, Any, str], tuple[str | None, float]] = {}
+_plan_titles: dict[tuple[str, str, str], tuple[str | None, float]] = {}
 _plan_titles_lock = threading.Lock()
 
 
-def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
-    """The title of the plan an Active work row builds (its ``plan``, a Library document id; UC-17): this
-    machine's own plan's, else the Library's as the person may read it, reused for ``PLAN_TITLE_TTL``. None
-    when the person may not read it or the Library can't be asked now: the row then names no title. ``who``:
-    the account's (org, sub), so a title read for one account is never shown to another signed in after it."""
-    from brindle import plans
+def _plan_title(db: DB, doc: str, sub: str, link: Any) -> str | None:
+    """Reuse a Library title for this reader only (UC-17). A local plan share can belong to
+    another account and says nothing about the reader's access to the document."""
     from brindle.pro import analysis_docs
 
-    local = db.conn.execute("SELECT p.markdown FROM plans p JOIN plan_shares sh ON sh.plan_id=p.id WHERE sh.doc_id=?"
-                            " ORDER BY p.created_at DESC LIMIT 1", (doc,)).fetchone()
-    if local and (title := plans._title(local[0] or "")):
-        return title
-    now, key = time.monotonic(), (*who, doc)
+    now, key = time.monotonic(), (link.org, sub, doc)
     with _plan_titles_lock:
         kept = _plan_titles.get(key)
     if kept and now - kept[1] < PLAN_TITLE_TTL:
         return kept[0]
     try:
-        got = analysis_docs.api("GET", analysis_docs._doc_path(doc))
+        got = analysis_docs.api("GET", analysis_docs._doc_path(doc), **link.api.library_pin())
     except analysis_docs.Refused as e:
         if e.status not in (403, 404):
             return None
@@ -787,7 +781,7 @@ def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
         logging.getLogger(__name__).debug("brindle: couldn't read the title of plan %s", doc, exc_info=True)
         return None
     title = str(got.get("title") or "").strip() or None
-    with _plan_titles_lock:
+    with _cache_write(db, sub, link), _plan_titles_lock:
         _plan_titles[key] = (title, now)
     return title
 
@@ -842,7 +836,7 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
     server's ``suggest``), else kept for its first status. Messages already sent keep theirs."""
     from brindle.pro import session_log
 
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     root_id = _local_root(db, params)
     tag = ChatTagDTO.model_validate(body).tag
     row = session_log.row(db, root_id) or {}
@@ -951,7 +945,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
 
 def chat_session_log(db: DB, params: Params, body: Body) -> dict:
     """A teammate's session log, read through the channel ``via``: the server's page, unchanged, read-only."""
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     via = params.get("via", "")
     if not via:
         raise ServiceError("invalid", "via names the channel the session shows in")
@@ -961,7 +955,7 @@ def chat_session_log(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_session_log_delete(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     root_id = _session_root(db, params)
     _server(link.api.log_delete, root_id)
     return {"deleted": True}
@@ -1093,7 +1087,7 @@ def _file_reply(data: bytes, name: str) -> _FileReply:
 
 def chat_file(db: DB, params: Params, body: Body) -> Any:
     """A file a message carries, by its server id: from the folder, or fetched once into it."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     file = params.get("file", "")
     if not _FILE_ID.match(file):
         raise ServiceError("invalid", "that is not a file id")
@@ -1202,7 +1196,7 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
     """The Library item as linked into the person's conversations: its title and kind (the snapshot a
     linking message carries, so a member without access still sees them) and whether the content may be
     opened. Empty when no conversation the person is in links it."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     doc = params.get("doc", "")
     backs = [b for b in _server(link.api.library_links, doc).get("links") or [] if isinstance(b, dict)]
     if not backs:
@@ -1639,7 +1633,7 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
 
 
 def chat_requests(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     role = params.get("role") or "assignee"
     if role not in ("assignee", "sender"):
         raise ServiceError("invalid", "role is assignee or sender")
@@ -1649,7 +1643,7 @@ def chat_requests(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_request(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     return _request_dto(db, org, sub, _server(link.api.request, params["request"]).get("request") or {}).to_json()
 
 
@@ -1963,7 +1957,7 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
 def chat_act(db: DB, params: Params, body: Body) -> Any:
     from brindle.pro import session_log
 
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     request = params["request"]
     act = ChatActDTO.model_validate(body)
     with _request_lock(request):

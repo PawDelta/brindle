@@ -454,6 +454,24 @@ def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
             "request": None, "session": None, "id": None, **fields}
 
 
+def test_read_actor_must_match_the_account_supplying_the_token(db, library, daemon, monkeypatch):
+    key = "chat:c_general:4"
+    library.items = [_chat_item(key, "mention")]
+    # The app still shows ME's Inbox, but the daemon now has Bo's credentials.
+    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (library, BO["sub"], "tok"))
+    inbox_team.poll(db)
+
+    stale = daemon.post("/v1/inbox/read", json={"item_keys": [key], "expected_sub": ME})
+    assert stale.status_code == 409
+    assert not library.asked
+    assert inbox_team.items(BO["sub"])[0].read is False
+
+    current = daemon.post("/v1/inbox/read", json={"item_keys": [key], "expected_sub": BO["sub"]})
+    assert current.json() == {"read": [key]}
+    assert library.read == {key}
+    assert inbox_team.items(BO["sub"])[0].read is True
+
+
 def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     library.items = [
         _chat_item("chat:c_general:4", "mention"),

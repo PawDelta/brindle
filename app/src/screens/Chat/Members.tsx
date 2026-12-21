@@ -12,7 +12,8 @@ import { PrincipalPicker, principalName } from "../../components/PrincipalPicker
 import { Sheet } from "../../components/Sheet";
 import { button, quiet } from "../../components/ui";
 import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
-import { useStore } from "../../store/useStore";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 
 export interface MembersProps {
@@ -45,57 +46,71 @@ function useSourceRow(client: DaemonClient, conv: string) {
 export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
+  const chat = useAppState((s) => s.chat);
+  const generation = chat.gen;
+  // The list and the selection belong to the person who opened the sheet.
+  const [account] = useState(() => verifiedChatAccount(chat));
+  const active = account && chatAccountFresh(chat, account);
   const captureSource = useSourceRow(client, conv.conv);
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
   const [adding, setAdding] = useState<Who[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const asked = useRef(conv.conv);
-
   useEffect(() => {
-    asked.current = conv.conv;
-    client.chatMembers(conv.conv).then(
-      (got) => { if (asked.current === conv.conv) setMembers(got.members); },
-      (e: unknown) => { if (asked.current === conv.conv) setError(said(e)); },
+    if (!account || !chatAccountFresh(store.getState().chat, account)) return;
+    let live = true;
+    const current = () => live && chatAccountFresh(store.getState().chat, account);
+    client.chatMembers(conv.conv, account).then(
+      (got) => { if (current()) setMembers(got.members); },
+      (e: unknown) => { if (current()) setError(said(e)); },
     );
-  }, [client, conv.conv]);
+    return () => { live = false; };
+  }, [account, client, conv.conv, store]);
 
-  const load = useCallback((q: string) => client.chatPeople(q, conv.conv).then((got) => got.people), [client, conv.conv]);
-  const change = (work: () => Promise<{ members: ChatMemberDTO[] }>, done?: () => void) => {
+  const load = useCallback(async (q: string) => {
+    if (!account || !chatAccountFresh(store.getState().chat, account)) return [];
+    const got = await client.chatPeople(q, conv.conv, account);
+    return chatAccountFresh(store.getState().chat, account) ? got.people : [];
+  }, [account, client, conv.conv, store]);
+  const change = <T,>(work: (actor: ChatAccount) => Promise<T>, done: (got: T) => void) => {
+    const row = captureSource();
+    if (!account) return;
+    const current = () => row() && chatAccountFresh(store.getState().chat, account);
+    if (!current()) return;
     setBusy(true);
     setError(null);
-    work().then((got) => { setMembers(got.members); done?.(); }, (e: unknown) => setError(said(e))).finally(() => setBusy(false));
+    work(account).then(
+      (got) => { if (current()) done(got); },
+      (e: unknown) => { if (current()) setError(said(e)); },
+    ).finally(() => { if (current()) setBusy(false); });
   };
 
   const current = (members ?? []).filter((m) => m.member !== false);
   // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
   // server answers the one that exists for that set of people).
   const group = () => {
-    const currentRow = captureSource();
-    if (!currentRow()) return;
     const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
-    setBusy(true);
-    setError(null);
     const before = store.getState().chat.convs;
-    client.chatCreate({ type: "dm", members: people }).then(
-      (made) => {
-        if (!currentRow()) return;
-        // A previously known group may have disappeared while the server looked it up.
-        if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
-        setAdding([]);
-        onGroup?.(made);
-      },
-      (e: unknown) => { if (currentRow()) setError(said(e)); },
-    ).finally(() => setBusy(false));
+    change((actor) => client.chatCreate({ type: "dm", members: people }, actor), (made) => {
+      // A previously known group may have disappeared while the server looked it up.
+      if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
+      setAdding([]);
+      onGroup?.(made);
+    });
   };
+  const add = () => change((actor) => client.chatAddMembers(conv.conv, adding, undefined, actor), (got) => {
+    setMembers(got.members);
+    setAdding([]);
+  });
+  const remove = (sub: string) => change((actor) => client.chatRemoveMember(conv.conv, sub, actor), (got) => setMembers(got.members));
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
-        <section className="grid gap-2">
+        {active && <section className="grid gap-2">
           <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} />
           {adding.length > 0 && (
             <div>{channel ? (
-              <button type="button" className={button} disabled={busy} onClick={() => change(() => client.chatAddMembers(conv.conv, adding), () => setAdding([]))}>
+              <button type="button" className={button} disabled={busy} onClick={add}>
                 Add {adding.length === 1 ? "1" : adding.length} to the channel
               </button>
             ) : (
@@ -104,10 +119,10 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
               </button>
             )}</div>
           )}
-        </section>
-        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-        {members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
-        {members !== null && (
+        </section>}
+        {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {active && members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
+        {active && members !== null && (
           <ul className="grid gap-1" aria-label="Members">
             {current.map((m) => {
               const name = principalName(m);
@@ -120,61 +135,81 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
                   {kind === "team" && <span className="text-xs text-ink-3">team</span>}
                   {m.sub && KNOWN.has(kind) && kind !== "session" && (
                     <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
-                      onClick={() => change(() => client.chatRemoveMember(conv.conv, m.sub!))}>Remove</button>
+                      onClick={() => remove(m.sub!)}>Remove</button>
                   )}
                 </li>
               );
             })}
           </ul>
         )}
-        {channel && <Links client={client} conv={conv} />}
+        {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
       </div>
     </Sheet>
   );
 }
 
 /* The repositories linked to a channel: this machine's projects to tick, saved from the version shown. */
+const roots = (row: ChatConvDTO) => (row.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
+
 function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const store = useStore();
   const captureSource = useSourceRow(client, conv.conv);
   const [repos, setRepos] = useState<Repo[]>([]);
-  const linked = (conv.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
-  const [chosen, setChosen] = useState<string[]>(linked);
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
+  const [draft, setDraft] = useState<{ was: ChatConvDTO; chosen: string[]; account: ChatAccount } | null>(null);
+  const chosen = draft?.chosen ?? roots(conv);
+  const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     client.repos().then((got) => setRepos(got.filter((r) => !r.demo)), () => setRepos([]));
   }, [client]);
   const others = (conv.links ?? []).filter((l) => !l.repo_root);
-  const dirty = chosen.slice().sort().join("\n") !== linked.slice().sort().join("\n");
+  // Without a version the daemon would use its latest snapshot for this replacement.
+  const editable = !saving && !!account && !!(draft?.was ?? conv).version;
+  const toggle = (root: string, checked: boolean) => {
+    if (!account || !editable) return;
+    const was = draft?.was ?? conv;
+    const next = checked ? [...chosen, root] : chosen.filter((x) => x !== root);
+    const original = roots(was);
+    const clean = next.length === original.length && next.every((r) => original.includes(r));
+    setDraft(clean ? null : { was, chosen: next, account: draft?.account ?? account });
+    setConflict(null);
+    setError(null);
+  };
   const save = async () => {
     const currentRow = captureSource();
     const base = currentRow();
-    if (!base) return;
+    if (!base || !draft?.was.version || !chatAccountFresh(store.getState().chat, draft.account)) return;
     setConflict(null);
     setError(null);
     let next: ChatConvDTO;
     let conflict = false;
+    setSaving(true);
     try {
-      next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
+      next = await client.chatLinks(conv.conv, draft.chosen, draft.was.version, draft.account);
     } catch (e) {
       const now = conflictOf(e);
       if (!now) {
-        if (currentRow()) setError(said(e));
+        if (currentRow() && chatAccountFresh(store.getState().chat, draft.account)) setError(said(e));
         return;
       }
       next = now;
       conflict = true;
+    } finally {
+      setSaving(false);
     }
     const current = currentRow();
-    if (!current || next.conv !== conv.conv) return;
+    if (!current || next.conv !== conv.conv || !chatAccountFresh(store.getState().chat, draft.account)) return;
     if (current.version != null && next.version != null && current.version > next.version) return;
     const row = { ...current, ...next };
     // A conflict can include cached message and read state from before a bus update.
     for (const key of ["head", "floor", "read_seq", "mentions", "muted", "unread", "behind"] as const) {
       if (current[key] !== base[key]) Object.assign(row, { [key]: current[key] });
     }
-    if (conflict) setConflict({ was: conv, now: row });
+    if (conflict) setConflict({ was: draft.was, now: row });
+    // Keep the edit for an explicit second save only after showing what changed.
+    setDraft((active) => active !== draft ? active : conflict ? { ...draft, was: row } : null);
     store.dispatch({ type: "chat_conv", conv: conv.conv, row });
   };
   return (
@@ -186,8 +221,8 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
         {repos.map((r) => (
           <li key={r.repo_root}>
             <label className="flex items-center gap-2 text-[13px] text-ink">
-              <input type="checkbox" checked={chosen.includes(r.repo_root)}
-                onChange={(e) => setChosen((now) => e.target.checked ? [...now, r.repo_root] : now.filter((x) => x !== r.repo_root))} />
+              <input type="checkbox" checked={chosen.includes(r.repo_root)} disabled={!editable}
+                onChange={(e) => toggle(r.repo_root, e.target.checked)} />
               {r.name}
             </label>
           </li>
@@ -195,7 +230,7 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
       </ul>
       {conflict && <ConflictNote was={conflict.was} now={conflict.now} />}
       {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-      {repos.length > 0 && <div><LoadingButton className={button} disabled={!dirty} onClick={save}>Save links</LoadingButton></div>}
+      {repos.length > 0 && <div><LoadingButton className={button} disabled={!draft || !editable} onClick={save}>Save links</LoadingButton></div>}
     </section>
   );
 }

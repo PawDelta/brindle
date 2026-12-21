@@ -1197,7 +1197,7 @@ class ChatLink:
                 # below would otherwise subscribe again, and a server refusing each time spins.
                 self._refused.add(conv)
                 self._joining.discard(conv)
-            self._spawn(self._subscription_ended(conv))
+            self._spawn(self._subscription_ended(None if conv else self._conn))
 
     async def on_thin_event(self, event: dict) -> None:
         """A thin event has no content and is never shown: it raises ``head`` and starts a catch-up,
@@ -1706,19 +1706,20 @@ class ChatLink:
                 raise
             await self.switched_off(e.code)
 
-    async def _subscription_ended(self, conv: str) -> None:
-        """The server ended a subscription (``conv`` "" is the person's own): the bootstrap says whether
+    async def _subscription_ended(self, person_conn: live_docs.Connection | None) -> None:
+        """The server ended a subscription: the bootstrap says whether
         the person is still a member, or that Team chat is off here. Without the person's subscription
         nothing here hears the person log, so the connection closes: ``run`` connects again on its growing
         backoff (it is not subscribed again on this connection, which a server refusing it each time would
         turn into a spin), or after ``RECHECK`` while chat is off. A refused conversation is likewise not
         subscribed again on this connection unless the person leaves and joins it again (``handle``): the
         next connection tries it again."""
-        await self.settings_changed()
-        if conv or self._conn is None:
-            return
-        self._dropped = True
-        await _shut(self._conn)
+        try:
+            await self.settings_changed()
+        finally:
+            # Close only the socket that lost the person subscription, even if the refresh failed.
+            if person_conn is not None:
+                await _shut(person_conn)
 
     # the outbox (section 5.5)
     async def drain_outbox(self, *, wait: bool = True) -> None:
