@@ -19,7 +19,7 @@ from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
 from brindle.pro import chat_link, session_log
 from brindle.service import sessions
-from test_chat_link import FakeApi
+from test_chat_link import ORG, FakeApi
 from test_routes_chat import link_repo, signed_in
 
 # What the outside agent planner-bot asked in req_1; a3's fake ChatApi serves it (section 5.12).
@@ -177,7 +177,7 @@ def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_f
         return
     asyncio.run(link.drain_outbox())
     asyncio.run(link.drain_outbox())
-    root = session_log.session_for_request(DB(), "req_1")
+    root = session_log.session_for_request(DB(), ORG, "usr_me", "req_1")
     assert root and launched == [root]
     assert permissions.load_store().session_presets[root] == "restricted"
     assert client.post(path, json=body).json()["session"] == root
@@ -213,7 +213,7 @@ def test_queued_accept_restricted_resumes_both_messages_on_the_same_root_after_i
     link = signed_in(monkeypatch, api)
     asyncio.run(link.drain_outbox())
     asyncio.run(link.drain_outbox())
-    assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    assert launched == [root] and session_log.session_for_request(db, ORG, "usr_me", "req_1") == root
     assert session_log.request_of(db, root)["preset"] == "restricted"
     mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? ORDER BY id", (root,)).fetchall()
     assert [row["sender_id"] for row in mail] == [None, "remote:person:usr_maya"]
@@ -277,10 +277,10 @@ def test_accept_crash_boundary_after_the_server_accepted_before_the_receipt(acce
     row = plan_outbox.chat_row(db, api.sub, f"{api.org}/", "act-accept-req_1")
     assert api.requests["req_1"]["state"] == "working"
     if own:
-        root = session_log.session_for_request(db, "req_1")
+        root = session_log.session_for_request(db, ORG, "usr_me", "req_1")
         assert row["state"] == "sent" and root and launched == [root]
     else:
-        assert row["state"] == "refused" and not launched and session_log.session_for_request(db, "req_1") is None
+        assert row["state"] == "refused" and not launched and session_log.session_for_request(db, ORG, "usr_me", "req_1") is None
 
 
 @pytest.mark.variant("A session whose CLI already started must be resumed on its root, never replaced")
@@ -300,7 +300,7 @@ def test_accept_crash_boundary_after_the_session_started_before_its_root_was_rec
             asyncio.run(chat_link.active().drain_outbox())
     root, = launched
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-    assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    assert launched == [root] and session_log.session_for_request(db, ORG, "usr_me", "req_1") == root
     assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
 
 
@@ -398,7 +398,7 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
         assert not gate.passes() and gate.opened == 0 and panes and not launched
         assert db.get_agent(reserved).status == "starting"
         assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=?", (reserved,)).fetchone()
-        assert session_log.session_for_request(db, "req_1") is None and api.requests["req_1"]["state"] == "failed"
+        assert session_log.session_for_request(db, ORG, "usr_me", "req_1") is None and api.requests["req_1"]["state"] == "failed"
         return
     if pane == "gated_then_cut":
         settle = agents.settle_panes
@@ -415,7 +415,7 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
         assert not launched
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     if pane in ("running", "released", "released_and_used"):
-        assert not launched and session_log.session_for_request(db, "req_1") == reserved
+        assert not launched and session_log.session_for_request(db, ORG, "usr_me", "req_1") == reserved
         assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
         assert panes and all(p.launched for p in panes) and db.get_agent(reserved).status != "failed"
         if pane != "running":       # the pane was never closed, and its gate is open now, however often asked
@@ -423,7 +423,7 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
         return
     root, = launched
     assert root != reserved and db.get_agent(reserved).status == "failed" and not panes
-    assert session_log.session_for_request(db, "req_1") == root
+    assert session_log.session_for_request(db, ORG, "usr_me", "req_1") == root
     assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
 
 
@@ -460,7 +460,7 @@ def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypa
     else:
         assert not launched
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-    assert launched == [session_log.session_for_request(DB(), "req_1")]
+    assert launched == [session_log.session_for_request(DB(), ORG, "usr_me", "req_1")]
     assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
 
 
@@ -517,7 +517,7 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
     link = signed_in(monkeypatch, api)
     asyncio.run(link.drain_outbox())
     asyncio.run(link.drain_outbox())
-    assert launched == [] and session_log.session_for_request(DB(), "req_1") is None
+    assert launched == [] and session_log.session_for_request(DB(), ORG, "usr_me", "req_1") is None
     assert api.requests["req_1"]["state"] == "failed"
 
 
@@ -530,6 +530,23 @@ def test_a3_a_second_accept_starts_nothing(accepting):
     assert again.json()["session"] == first.json()["session"]
     assert launched == [first.json()["session"]]
     assert [a for a in api.acts if a[1]["action"] == "accept"] == [("req_1", {"action": "accept", "expect": "submitted"})]
+
+
+@pytest.mark.variant("On a shared DB the sender must not see, or claim by Accept, the assignee's local session")
+def test_request_owner_on_a_shared_db_the_sender_neither_sees_nor_claims_the_assignees_session(accepting, monkeypatch):
+    """Two accounts on one machine share brindle.db: the assignee's local session is theirs. Signed in as
+    the request's sender, the request shows no session and an Accept is refused, not answered with it."""
+    api, launched, client, repo = accepting
+    api.requests["req_1"]["from"] = {"kind": "person", "sub": "usr_maya"}
+    first = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
+    assert first.status_code == 200, first.text
+    api.sub = "usr_maya"
+    signed_in(monkeypatch, api)
+    shown = client.get("/v1/chat/requests/req_1").json()
+    assert (shown["mine"], shown["session"]) == ("sender", None)
+    claimed = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
+    assert claimed.status_code == 403 and "session" not in claimed.json()
+    assert launched == [first.json()["session"]]
 
 
 def _accepted(client, repo):
@@ -1217,7 +1234,6 @@ def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it
     repository this machine has no checkout of is refused before the server decides anything; accepted,
     the learning is written in the checkout and the Library item is queued as the person's own."""
     from brindle import chat_cache
-    from test_chat_link import ORG
 
     api = ProposalsApi()
     signed_in(monkeypatch, api)
@@ -1251,7 +1267,6 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     """UC-54, scope repo: the rule is written as a learned rule in this machine's checkout and the route
     answers where (it answered 400: its reply was changed after it was made, and the DTO is frozen)."""
     from brindle import chat_cache
-    from test_chat_link import ORG
 
     signed_in(monkeypatch, ProposalsApi())
     chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",

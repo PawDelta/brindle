@@ -938,7 +938,7 @@ def test_uc41_a_request_event_in_the_conversation_tells_an_open_card_of_a_reques
     assert told() == [("wr_1", "c_general"), ("wr_2", "c_elsewhere")]
 
 
-def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_feed(monkeypatch):
+def test_c2_mention_event_reads_inbox_and_stale_mention_bootstrap_respects_reads(monkeypatch):
     # The server's word on a mention (spec.md 5.7, 5.9): a `read` event with the new count at the same
     # marker, and an `inbox` event, which has the Inbox feed read at once rather than at the next poll.
     from brindle import inbox_team
@@ -946,19 +946,51 @@ def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_f
     polls: list[bool] = []
     monkeypatch.setattr(inbox_team, "poll", lambda db, **_: polls.append(True) or True)
     db = DB()
-    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", n, f"m{n}") for n in (1, 2, 3)], head=3)
+    events = [message("c_general", n, f"m{n}") for n in (1, 2, 3)]
+    chat_cache.apply_events(db, ORG, "c_general", events, head=3)
     chat_cache.set_read(db, ORG, "c_general", 2, 0)
-    link = ChatLink(FakeApi(), FakeTransport(), clock=FakeClock())
+
+    class Server(GatedBootstrapApi):
+        def bootstrap(self):
+            boot = super().bootstrap()
+            boot["conversations"][0].update(read_seq=2, mentions=1)
+            return boot
+
+    api = Server(convs={"c_general": events})
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    def marker():
+        row = chat_cache.conv_row(db, ORG, "c_general")
+        return row["read_seq"], row["mentions"]
 
     async def scenario() -> None:
         await link.on_person_event({"seq": 1, "t": "read", "conv": "c_general", "read_seq": 2, "mentions": 1})
         await link.on_person_event({"seq": 2, "t": "inbox", "conv": "c_general"})
         await link.on_person_event({"seq": 3, "t": "read", "conv": "c_general", "read_seq": 1, "mentions": 0})
+        assert marker() == (2, 1)  # an older marker moves nothing back
+        for seq, read_seq, counts in ((4, 2, [0]), (5, 2, [1, 0]), (7, 3, [0])):
+            asked, answer = api.gate()
+            refresh = asyncio.create_task(link.refresh())
+            try:
+                await asyncio.to_thread(asked.wait)
+                # The second request starts and ends at zero despite an intervening mention.
+                for event_seq, count in enumerate(counts, seq):
+                    await link.on_person_event({"seq": event_seq, "t": "read", "conv": "c_general",
+                                                "read_seq": read_seq, "mentions": count})
+                    assert marker() == (read_seq, count)
+            finally:
+                answer.set()
+                await refresh
+            assert marker() == (read_seq, 0)
+            if len(counts) == 2:
+                # A fresh count at the same marker is authoritative.
+                await link.refresh()
+                assert marker() == (2, 1)
+        await link.refresh()
+        assert marker() == (3, 0)  # an older marker never is
         await link.stop()
 
     asyncio.run(scenario())
-    row = chat_cache.conv_row(db, ORG, "c_general")
-    assert (row["read_seq"], row["mentions"]) == (2, 1)        # an older marker moves nothing back
     assert polls == [True]
 
 

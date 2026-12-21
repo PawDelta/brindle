@@ -232,14 +232,19 @@ class StandIns(Driver):
                "from brindle import permissions\n"
                "from brindle.db import DB\n"
                "from brindle.pro import session_log\n"
-               "root = session_log.session_for_request(DB(), sys.argv[1])\n"
+               "root = session_log.session_for_request(DB(), sys.argv[1], sys.argv[2], sys.argv[3])\n"
                "got = permissions.session_preset(root)\n"
                "print(json.dumps({'agent': root, 'preset': got and got[0]}))\n")
 
     def started(self, body: dict) -> dict:
         """The session the owner's machine started for ``request``, and the preset its permission store holds
-        it to: ``{"agent", "preset"}``, each null when there is none."""
-        return json.loads(self.in_owner(self.STARTED, body["request"]))
+        it to: ``{"agent", "preset"}``, each null when there is none. Only a session the owner accepted
+        counts: the lookup names the owner's org and sub as their own daemon reports them."""
+        chat = self.owner.api("GET", "/chat")
+        org, sub = chat.get("org"), (chat.get("me") or {}).get("sub")
+        if not org or not sub:
+            raise tc.Failed("the owner's daemon doesn't name its org and signed-in person")
+        return json.loads(self.in_owner(self.STARTED, org, sub, body["request"]))
 
     def grants(self) -> None:
         """The org's policy lets its members keep an approval (Allow, not only Allow once), as an admin sets

@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatAgentDTO, ChatGrantsDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { OutsideAgents } from "./OutsideAgents";
 
 afterEach(cleanup);
@@ -11,7 +13,6 @@ function setup() {
   let agents: ChatAgentDTO[] = [{ agent: "a1", name: "Alpha", grants: { library: "read" }, version: 3 }];
   const client = {
     chatAgents: vi.fn(async () => ({ agents: agents.map((a) => ({ ...a })) })),
-    chatState: vi.fn().mockResolvedValue({ conversations: [] }),
     chatPatchAgent: vi.fn(async (id: string, body: { grants: ChatGrantsDTO; if_version: number }) => {
       agents = agents.map((a) => (a.agent === id ? { ...a, grants: body.grants, version: body.if_version + 1 } : a));
       return {};
@@ -23,8 +24,19 @@ function setup() {
     chatRotateAgent: vi.fn(),
     chatRevokeAgent: vi.fn(),
   };
-  render(<OutsideAgents client={client as unknown as DaemonClient} channels={[]} canControl />);
-  return client;
+  const store = createAppStore();
+  const channels = [{ conv: "general", type: "channel" as const }];
+  const chat = (sub: string) => ({ on: true, org: "o1", me: { sub }, link: "live" as const, conversations: channels });
+  const props = { client: client as unknown as DaemonClient, channels, canControl: true, org: "o1" };
+  const panel = (sub: string) => <StoreContext.Provider value={store}>
+    <OutsideAgents {...props} actor={sub} />
+  </StoreContext.Provider>;
+  store.dispatch({ type: "chat_state", state: chat("alice") });
+  const { rerender } = render(panel("alice"));
+  return { client, switchActor(sub: string) {
+    store.dispatch({ type: "chat_state", state: chat(sub) });
+    rerender(panel(sub));
+  } };
 }
 
 const select = (scope: HTMLElement, area: string) => within(scope).getByLabelText(area) as HTMLSelectElement;
@@ -35,6 +47,22 @@ const rowOf = (agent: string) => waitFor(() => {
 });
 
 describe("OutsideAgents grant_forms", () => {
+  it("discards a deferred token and open form when the actor changes", async () => {
+    const { client, switchActor } = setup();
+    let finish!: (agent: ChatAgentDTO) => void;
+    const rotation = new Promise<ChatAgentDTO>((resolve) => { finish = resolve; });
+    client.chatRotateAgent.mockReturnValueOnce(rotation);
+    const row = await rowOf("a1");
+    fireEvent.click(screen.getByRole("button", { name: "Register an agent" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "private draft" } });
+    fireEvent.click(within(row).getByRole("button", { name: "New token" }));
+    await act(async () => switchActor("bob"));
+    await act(async () => finish({ agent: "a1", token: "alice-token" }));
+    expect(screen.queryByTestId("agent-token")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(await rowOf("a1")).toBeTruthy();
+  });
+
   it("grant_forms: Change and Register keep their own grants when both are open", async () => {
     setup();
     const row = await rowOf("a1");

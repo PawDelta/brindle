@@ -8,6 +8,12 @@ import { StoreContext } from "../../store/useStore";
 
 afterEach(cleanup);
 
+function chatStore(state: OrgSettings) {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: state.org_id, me: { sub: state.actor_sub }, link: "live", conversations: [] } });
+  return store;
+}
+
 it("org_settings_error_plain", async () => {
   const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: vi.fn(async () =>
     Response.json({ error: { code: "not_found", message: "no route /org-settings" } }, { status: 404 }),
@@ -73,7 +79,7 @@ it("keeps Team organization rows read-only while allowing group settings", async
       return state;
     }),
   };
-  render(<Organization client={client} adminOrgId={state.org_id} />);
+  render(<StoreContext.Provider value={chatStore(state)}><Organization client={client} adminOrgId={state.org_id} /></StoreContext.Provider>);
   await screen.findByTestId("org-setting-share");
   expect(within(screen.getByTestId("org-setting-store")).getByText(/brindle servers/i, { selector: "span" })).toBeTruthy();
   expect(within(screen.getByTestId("org-setting-share")).getByText(/people, teams/i, { selector: "span" })).toBeTruthy();
@@ -121,7 +127,10 @@ it("loads outside agents only when chat is available at organization scope", asy
     chatAgents: vi.fn(async () => ({ agents: [] })),
     chatState: vi.fn(async () => ({ conversations: [] })),
   };
-  const { rerender } = render(<Organization client={client} adminOrgId={state.org_id} />);
+  const store = chatStore(state);
+  const { rerender } = render(<Organization client={client} adminOrgId={state.org_id} />, {
+    wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
+  });
   await screen.findByTestId("org-setting-team_chat");
   expect(client.chatAgents).not.toHaveBeenCalled();
   expect(client.chatState).not.toHaveBeenCalled();
@@ -139,6 +148,10 @@ it("loads outside agents only when chat is available at organization scope", asy
   const panel = within(await screen.findByTestId("outside-agents"));
   fireEvent.click(panel.getByRole("button"));
   expect(panel.getAllByRole("textbox").length).toBeGreaterThan(0);
+  act(() => store.dispatch({ type: "chat_state", state: { on: true, org: state.org_id, me: { sub: "another_admin" }, link: "live", conversations: [] } }));
+  expect(screen.queryByTestId("outside-agents")).toBeNull();
+  act(() => store.dispatch({ type: "chat_state", state: { on: true, org: state.org_id, me: { sub: state.actor_sub }, link: "live", conversations: [] } }));
+  expect(within(await screen.findByTestId("outside-agents")).queryByRole("textbox")).toBeNull();
   fireEvent.change(screen.getByRole("combobox", { name: "Settings for" }), { target: { value: "engineering" } });
   expect(screen.queryByTestId("outside-agents")).toBeNull();
 });

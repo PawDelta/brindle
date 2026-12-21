@@ -2044,6 +2044,7 @@ CREATE TABLE IF NOT EXISTS chat_convs (
     muted INTEGER NOT NULL DEFAULT 0,
     follow TEXT NOT NULL DEFAULT '[]',
     ended_at INTEGER,
+    read_revision INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, conv)
 );
 -- thread (c1): 0 for a row of the conversation's own log, else the root's seq for a reply in that
@@ -3252,6 +3253,10 @@ class DB:
                 with self.tx() as c:
                     c.execute(f"CREATE INDEX IF NOT EXISTS {name} ON plan_outbox(owner, doc, seq) WHERE {where}")
         self._migrate_team_chat_c1()
+        if not any(r["name"] == "read_revision" for r in self.conn.execute("PRAGMA table_info(chat_convs)")):
+            with self.tx() as c:
+                if not any(r["name"] == "read_revision" for r in c.execute("PRAGMA table_info(chat_convs)")):
+                    c.execute("ALTER TABLE chat_convs ADD COLUMN read_revision INTEGER NOT NULL DEFAULT 0")
         # NULL until a send is acknowledged, or for files cached before thread tracking.
         if not any(r["name"] == "thread" for r in self.conn.execute("PRAGMA table_info(chat_files)")):
             with self.tx() as c:

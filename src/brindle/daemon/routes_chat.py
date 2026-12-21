@@ -1622,10 +1622,10 @@ def _request_lock(request: str) -> threading.Lock:
         return _request_locks.setdefault(request, threading.Lock())
 
 
-def _request_dto(db: DB, sub: str, view: dict) -> ChatRequestDTO:
+def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     from brindle.pro import session_log
 
-    session = session_log.session_for_request(db, str(view.get("request") or ""))
+    session = session_log.session_for_request(db, org, sub, str(view.get("request") or ""))
     assignee = (view.get("to") or {}).get("sub") == sub
     mine = "assignee" if assignee else "sender" if (view.get("from") or {}).get("sub") == sub else None
     waiting = view.get("state") == "submitted"
@@ -1639,18 +1639,18 @@ def _request_dto(db: DB, sub: str, view: dict) -> ChatRequestDTO:
 
 
 def chat_requests(db: DB, params: Params, body: Body) -> dict:
-    _org, sub, link = _account(db)
+    org, sub, link = _account(db)
     role = params.get("role") or "assignee"
     if role not in ("assignee", "sender"):
         raise ServiceError("invalid", "role is assignee or sender")
     got = _server(link.api.requests, role, params.get("open") in ("1", "true"), params.get("cursor") or None)
-    return ChatRequestsDTO(requests=[_request_dto(db, sub, r) for r in got.get("requests") or []],
+    return ChatRequestsDTO(requests=[_request_dto(db, org, sub, r) for r in got.get("requests") or []],
                            more=bool(got.get("more")), cursor=got.get("cursor")).to_json()
 
 
 def chat_request(db: DB, params: Params, body: Body) -> dict:
-    _org, sub, link = _account(db)
-    return _request_dto(db, sub, _server(link.api.request, params["request"]).get("request") or {}).to_json()
+    org, sub, link = _account(db)
+    return _request_dto(db, org, sub, _server(link.api.request, params["request"]).get("request") or {}).to_json()
 
 
 def _sender_name(party: dict) -> str:
@@ -1907,7 +1907,7 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
         clear()
         raise ServiceError("request_settled", f"the request is {view.get('state')}", 409)
     provider = launch["provider"]
-    root = session_log.session_for_request(db, request)
+    root = session_log.session_for_request(db, org, sub, request)
     if root is None:
         try:
             root = _start_for_request(db, sub, org, link, view, launch)
@@ -1933,15 +1933,15 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
     request = params["request"]
     act = ChatActDTO.model_validate(body)
     with _request_lock(request):
-        if act.action == "accept":
-            existing = session_log.session_for_request(db, request)
-            if existing is not None:
-                view = _server(link.api.request, request).get("request") or {"request": request}
-                return ChatActedDTO(request=_request_dto(db, sub, view), session=existing).to_json()
         view = _server(link.api.request, request).get("request") or {}
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
             raise ServiceError("forbidden", f"{act.action} is not yours to take on this request", 403)
+        if act.action == "accept":
+            # The session this person already started for it here: a repeated Accept returns it.
+            existing = session_log.session_for_request(db, org, sub, request)
+            if existing is not None:
+                return ChatActedDTO(request=_request_dto(db, org, sub, view), session=existing).to_json()
         client_id = f"act-{act.action}-{request}"
         sent = plan_outbox.chat_row(db, sub, f"{org}/", client_id)
         # This machine's accept that reached the server after the route had answered "pending".
@@ -1952,13 +1952,13 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             after = _send_act(db, org, sub, link, view, client_id,
                               {"action": act.action, "expect": act.expect, "reason": act.reason})
             _publish(db, org, "request", request=request)
-            return _acted(db, sub, after or view, None, None, pending=after is None)
+            return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if (view.get("about") or {}).get("plan"):
             # A teammate's request to take a Library plan (UC-48, UC-49, D-88): the answer only. Accepting
             # starts no session and needs no checkout; the plan's owner does not change in this build.
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect})
             _publish(db, org, "request", request=request)
-            return _acted(db, sub, after or view, None, None, pending=after is None)
+            return _acted(db, org, sub, after or view, None, None, pending=after is None)
         doc = f"{org}/{view.get('conv') or ''}"
         if recovering:
             # Before local launch choices were stored, the person supplied them again on Accept.
@@ -1981,18 +1981,18 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                               launch={"request": request, "repo": repo, "provider": _provider_for(repo)})
         if after is None:
             _publish(db, org, "request", request=request)
-            return _acted(db, sub, view, None, None, pending=True)
+            return _acted(db, org, sub, view, None, None, pending=True)
         launch = _confirmed_launch(db, sub, doc, request)
         if not launch or after.get("state") != "working":
             raise ServiceError("request_settled", f"the request is {after.get('state')}", 409,
                                state=after.get("state"))
         root, provider = _finish_accept(db, link, sub, doc, launch, after)
-        return _acted(db, sub, after, root, provider)
+        return _acted(db, org, sub, after, root, provider)
 
 
-def _acted(db: DB, sub: str, view: dict, session: str | None, provider: str | None,
+def _acted(db: DB, org: str, sub: str, view: dict, session: str | None, provider: str | None,
            pending: bool = False) -> Any:
-    out = ChatActedDTO(request=_request_dto(db, sub, view), session=session, provider=provider,
+    out = ChatActedDTO(request=_request_dto(db, org, sub, view), session=session, provider=provider,
                        pending=pending).to_json()
     return JSONResponse(out, 202) if pending else out
 
