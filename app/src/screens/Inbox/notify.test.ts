@@ -200,10 +200,16 @@ it("c2 pause holds a notification and raises it when the pause ends", () => {
       kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: `chat:c_general:${seq}`,
       excerpt: "@david can you look?", chat: { key: `chat:c_general:${seq}`, org: "o_acme", conv: "c_general", conv_name: "general", seq },
     });
-    // Paused for a minute from now.
-    store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } });
     const stop = watchInbox(store, { notify, count });
     snapshot();
+    const account = { on: true, org: "o_acme" };
+    store.dispatch({ type: "chat_state", state: { ...account, me: { notify: "all" } } });
+    snapshot(mention(1)); // still connecting
+    store.dispatch({ type: "chat_state", state: { ...account, me: { sub: "u_me" } } });
+    snapshot(mention(2)); // preferences not loaded
+    expect(notify).not.toHaveBeenCalled();
+    // Paused for a minute from now.
+    store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } });
     snapshot(mention(4));
     expect(notify).not.toHaveBeenCalled();
     expect(count).toHaveBeenLastCalledWith(1);          // the Inbox number still moves while paused
@@ -237,10 +243,13 @@ it.each<[string, { on: boolean; why_off?: string; org?: string; me?: { sub: stri
       excerpt: "@david the private plan", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4 },
     };
     store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } } });
-    const stop = watchInbox(store, { notify, count: () => {} });
+    let badge = 0;
+    const stop = watchInbox(store, { notify, count: (n) => { badge = n; } });
     snapshot();
     snapshot(mention);
-    store.dispatch({ type: "chat_state", state: next });   // the Inbox still holds the old row
+    expect(badge).toBe(1);
+    store.dispatch({ type: "chat_state", state: next });
+    expect(badge).toBe(0);
     vi.advanceTimersByTime(180_000);
     expect(notify).not.toHaveBeenCalled();
     stop();

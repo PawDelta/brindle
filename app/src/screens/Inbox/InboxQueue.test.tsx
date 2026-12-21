@@ -605,6 +605,8 @@ describe("the Inbox queue", () => {
     await act(async () => {
       store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_other" } } });
       store.dispatch({ type: "chat_state", state });
+      // Restore the same card in the new generation before React commits the switch.
+      store.dispatch({ type: "snapshot", workspaces: [root, worker], inbox: daemon.data.inbox, chatGen: store.getState().chat.gen });
       release();
     });
     expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);

@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAppStore } from "./store";
 import { startSync } from "./sync";
+import { watchInbox } from "../screens/Inbox/notify";
 import { BASE_URL, FakeDaemon, flush, gatedConnect } from "../test/fakeDaemon";
 import { question, waiting, REPO, root, worker } from "../test/fixtures";
 import { DaemonClient, DaemonError } from "../api/client";
@@ -16,6 +17,32 @@ function setup() {
 }
 
 describe("startSync", () => {
+  it.each([
+    ["sign-out", { on: false, why_off: "signed_out" }],
+    ["same-org switch", { on: true, org: "o_acme", me: { sub: "u_other", notify: "all" } }],
+  ] as const)("keeps only non-chat updates from a read spanning %s", async (_, next) => {
+    const { daemon, client, store, sync } = setup();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" } } });
+    await flush();
+    await sync.idle();
+    const bodies: string[] = [];
+    let badge = 0;
+    onTestFinished(watchInbox(store, { notify: (_, body) => bodies.push(body), count: (n) => { badge = n; } }));
+    let finish!: (items: typeof daemon.data.inbox) => void;
+    vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    vi.spyOn(client, "snapshot").mockResolvedValueOnce([root]);
+    const read = sync.refresh();
+    store.dispatch({ type: "chat_state", state: next });
+    finish([waiting, {
+      kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+      excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
+    }]);
+    await read;
+    expect.soft(bodies.join(" ")).not.toContain("private excerpt");
+    expect.soft(badge).toBe(1);
+    expect(store.getState()).toMatchObject({ workspaces: [root], inbox: [waiting] });
+  });
+
   it.each(["plan offer", "visual answer", "visual dismiss", "visual read", "plan verdict"])("does not restore a settled %s from an older refresh", async (action) => {
     const { daemon, client, store, sync } = setup();
     await flush();

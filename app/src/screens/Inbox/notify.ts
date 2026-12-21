@@ -78,15 +78,19 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
 
   const check = () => {
     const state = store.getState();
-    const { inbox, synced } = state;
+    const { inbox, synced, chat } = state;
     if (!synced) return;
-    // Signed out, chat turned off or another account: what was held was the previous one's, and the Inbox can
-    // still show its rows until it is read again, so none of it is raised, now or when that pause would end.
+    // A held key can recur for another person in the same organization.
     if (state.chat.gen !== heldGen) {
       heldGen = state.chat.gen;
       held.clear();
     }
     const prefs = chatPrefs(state);
+    const canNotify = (item: InboxItemDTO) => {
+      if (!item.chat) return true;
+      if (!chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
+      return (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);
+    };
     const paused = chatPaused(prefs);
     if (inbox !== last) {
       last = inbox;
@@ -112,7 +116,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && chatNotifies(item, prefs)) {
+        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && canNotify(item)) {
           if (item.chat && paused) held.add(itemKey(item));
           else sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
         }
@@ -136,7 +140,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     // badge and the Inbox still update, and a wake is set for its end.
     if (held.size && !paused) {
       const shown = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
-      for (const item of inbox) if (held.has(itemKey(item)) && shown.has(item) && item.read !== true && chatNotifies(item, prefs)) raise(item);
+      for (const item of inbox) if (held.has(itemKey(item)) && shown.has(item) && item.read !== true && canNotify(item)) raise(item);
       held.clear();
     }
     const until = held.size && paused ? (prefs.pauseUntil ?? 0) * 1000 : 0;

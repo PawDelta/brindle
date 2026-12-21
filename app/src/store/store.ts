@@ -99,7 +99,7 @@ export type Action =
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
-  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number }
+  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number; chatGen?: number }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -155,6 +155,8 @@ export function snapshotTicket(): number {
 export function reduce(state: AppState, action: Action): AppState {
   const next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Drop the previous account's rows immediately, including their badge contribution.
+  if (chat.gen !== next.chat.gen) return { ...next, chat, inbox: next.inbox.filter((item) => !item.chat) };
   return chat === next.chat ? next : { ...next, chat };
 }
 
@@ -184,7 +186,10 @@ function reduceApp(state: AppState, action: Action): AppState {
       if (action.inbox !== undefined) {
         // A visual settled after these reads began stays out; one settled before is the engine's to say.
         const since = action.since ?? state.lastEventId;
-        inbox = inbox.filter((i) => !i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since));
+        // A change of person invalidates only the chat part of an in-flight Inbox read.
+        const currentChat = action.chatGen === undefined || action.chatGen === state.chat.gen;
+        inbox = inbox.filter((i) => (!i.chat || currentChat)
+          && (!i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since)));
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).

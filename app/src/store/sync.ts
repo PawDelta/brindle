@@ -32,7 +32,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
-    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since } = store.getState();
+    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
     const lanes = busy.mark();
@@ -55,7 +55,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         return false;
       }
       busy.clear();
-      store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
+      store.dispatch({ type: "snapshot", workspaces, inbox, began, since, chatGen: chat.gen });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
