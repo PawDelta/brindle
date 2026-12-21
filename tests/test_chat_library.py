@@ -203,6 +203,9 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
         return got.json()["file"]
 
     files = [upload("env.txt", f"token={SECRET}\n".encode()), upload("notes.txt", b"nothing to hide\n")]
+    oversized = client.post(f"/v1/chat/conversations/{CONV}/messages",
+                            json={"text": "x" * 16384, "client_id": "2" * 32, "files": files})
+    assert oversized.status_code == 413
 
     def deliver() -> None:
         plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
