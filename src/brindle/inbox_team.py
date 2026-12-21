@@ -65,6 +65,7 @@ MAX_KEYS = 200                      # per POST /me/inbox/read
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last read
 _expired_before: dict[tuple[str, str], int] = {}  # (account, org) -> last message retention cutoff
+_deleted: set[tuple[str, str, str, int, int]] = set()  # account, org, conversation, thread, sequence
 _read_versions: dict[str, int] = {}   # acknowledgements and removals since a feed request began
 _polls_begun = 0                      # feed reads begun, in order (any account)
 _polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
@@ -240,7 +241,20 @@ def _message_chat(row: dict) -> dict | None:
 
 def _retained(sub: str, rows: list[dict]) -> list[dict]:
     return [r for r in rows if not (chat := _message_chat(r))
-            or not 0 < r["at"] < _expired_before.get((sub, chat["org"]), 0)]
+            or (not 0 < r["at"] < _expired_before.get((sub, chat["org"]), 0)
+                and (sub, chat["org"], chat["conv"], chat["root"] or 0, chat["seq"]) not in _deleted)]
+
+
+def forget_message(db: DB, sub: str, org: str, conv: str, root: int, seq: int) -> None:
+    """Fence even a first feed still in flight. The app may hold an older snapshot than ours."""
+    key = sub, org, conv, root, seq
+    with _lock:
+        if key in _deleted:
+            return
+        _deleted.add(key)
+        if sub in _seen:
+            _seen[sub] = _retained(sub, _seen[sub])
+    bus.publish(db, CHANGED, deleted_message={"sub": sub, "org": org, "conv": conv, "root": root, "seq": seq})
 
 
 def expire_messages(db: DB, sub: str, org: str, before: int) -> None:
@@ -448,6 +462,7 @@ def clear() -> None:
     with _lock:
         _seen.clear()
         _expired_before.clear()
+        _deleted.clear()
         _read_versions.clear()
         _polls_applied.clear()
         _unattributed.clear()
