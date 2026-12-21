@@ -466,6 +466,12 @@ def removals(db: DB, org: str) -> int:
     return int((person(db, org, "removed") or {}).get("gen") or 0)
 
 
+def removed_since(db: DB, org: str, conv: str, read_at: int) -> bool:
+    """Check a pending removal before the link has applied the bootstrap's membership changes."""
+    marks = _removed(db.conn, org)
+    return int((marks.get("convs") or {}).get(conv, 0)) > read_at
+
+
 def _mute_receipts(c: sqlite3.Connection, org: str) -> dict[tuple[str, str], int]:
     """Last mute delivery per person and conversation. The bootstrap will identify the person."""
     prefix = f"{org}/"
@@ -689,15 +695,15 @@ def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
     return kept
 
 
-def keep_created(db: DB, org: str, conv: dict) -> None:
+def keep_created(db: DB, org: str, conv: dict) -> bool:
     """A conversation the person just created, from the server's ``Conv`` in the create reply: cached at
     once, so its creator can send to it or link it before the server's member event arrives. A row already
     there (the event came first) is left as the bootstrap wrote it; the event's refresh then replaces this one."""
     if not isinstance(conv.get("conv"), str):
-        return
-    with db.tx() as c:
-        c.execute("INSERT INTO chat_convs (org, conv, type, row) VALUES (?, ?, ?, ?) ON CONFLICT (org, conv) DO NOTHING",
-                  (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv)))
+        return False
+    return db.conn.execute("INSERT INTO chat_convs (org, conv, type, row) VALUES (?, ?, ?, ?) "
+                           "ON CONFLICT (org, conv) DO NOTHING",
+                           (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv))).rowcount > 0
 
 
 def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:
@@ -804,12 +810,11 @@ def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:
     """Return the marker to queue if it advanced. Only reaching the current head proves
     there are no mentions left. At an unchanged marker keep the server's count."""
     seq = min(seq, 2**63 - 1)  # Bound the request to SQLite's integer range before binding.
-    with db.tx() as c:
-        row = c.execute("UPDATE chat_convs SET read_seq=min(?, head), "
-                        "mentions=CASE WHEN ?>=head THEN 0 ELSE mentions END, read_revision=read_revision+1 "
-                        "WHERE org=? AND conv=? AND read_seq<min(?, head) RETURNING read_seq",
-                        (seq, seq, org, conv, seq)).fetchone()
-        return row[0] if row else None
+    row = db.conn.execute("UPDATE chat_convs SET read_seq=min(?, head), "
+                          "mentions=CASE WHEN ?>=head THEN 0 ELSE mentions END, read_revision=read_revision+1 "
+                          "WHERE org=? AND conv=? AND read_seq<min(?, head) RETURNING read_seq",
+                          (seq, seq, org, conv, seq)).fetchone()
+    return row[0] if row else None
 
 
 def set_read(db: DB, org: str, conv: str, read_seq: int, mentions: int) -> bool:
@@ -826,9 +831,8 @@ def set_read(db: DB, org: str, conv: str, read_seq: int, mentions: int) -> bool:
 
 def set_muted(db: DB, org: str, conv: str, muted: bool) -> bool:
     """The person muted or unmuted a conversation (card c2). Whether it changed."""
-    with db.tx() as c:
-        return c.execute("UPDATE chat_convs SET muted=? WHERE org=? AND conv=? AND muted!=?",
-                         (1 if muted else 0, org, conv, 1 if muted else 0)).rowcount > 0
+    return db.conn.execute("UPDATE chat_convs SET muted=? WHERE org=? AND conv=? AND muted!=?",
+                           (1 if muted else 0, org, conv, 1 if muted else 0)).rowcount > 0
 
 
 # -- retention and deletion (section 5.15) -----------------------------------------------------------

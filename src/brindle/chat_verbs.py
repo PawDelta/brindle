@@ -285,6 +285,7 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
     want = str(name or "").strip().lstrip("#")
     if not want:
         raise VerbError("name a channel (#name or its id)")
+    memberships = ctx.link.write_memberships()
     with _cache_read(ctx.db, ctx.sub, ctx.link):        # the channel is the one of the account the verb runs for
         rows = chat_cache.convs(ctx.db, ctx.org)
     for row in rows:
@@ -297,7 +298,7 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
         if want in (row["conv"], title):
             if ctx.linked is not None and row["conv"] != ctx.linked:
                 break           # the same refusal as a channel the person isn't in: nothing told of it
-            return {**row, "name": title}
+            return {**row, "name": title, "live": lambda: memberships(row["conv"])}
     if ctx.linked is not None:
         raise VerbError(f"{LINKED_ONLY}: not {name!r}")
     raise VerbError(f"you are in no channel {name!r}; team_list with area chat lists yours")
@@ -475,10 +476,12 @@ def _key(args: Args) -> str:
     return key if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", key) else uuid.uuid4().hex
 
 
-def _queue(ctx: _Ctx, conv: str, key: str, tail: str, payload: dict, kind: str) -> None:
+def _queue(ctx: _Ctx, row: dict, key: str, tail: str, payload: dict, kind: str) -> None:
     from brindle import plan_outbox
+    from brindle.daemon.routes_chat import conversation_write
 
-    with _cache_write(ctx.db, ctx.sub, ctx.link):       # queued only while this account still owns the outbox
+    conv = row["conv"]
+    with conversation_write(ctx.db, ctx.sub, ctx.link, conv, row["live"]):
         plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
 
@@ -670,7 +673,7 @@ def _post(ctx: _Ctx, args: Args) -> str:
     if args.get("files"):
         return post_files(ctx, row, _key(args) if args.get("idempotency_key") else None, payload, args["files"])
     key = _key(args)
-    _queue(ctx, row["conv"], key, "/messages", payload, "chat")
+    _queue(ctx, row, key, "/messages", payload, "chat")
     return f"Queued for #{row['name']} as this session (key {key}); it is sent in order with this machine's other writes."
 
 
@@ -686,11 +689,12 @@ def _send_request(ctx: _Ctx, args: Args) -> str:
     if args.get("may_write_files"):
         payload["allow"] = {"write_files": True}
     key = _key(args)
-    _queue(ctx, row["conv"], key, "/requests", payload, "request")
+    _queue(ctx, row, key, "/requests", payload, "request")
     return f"Work request to @{to['handle']} queued in #{row['name']} (key {key}); its id comes once it is sent."
 
 
 def _request_status(ctx: _Ctx, args: Args) -> str:
+    memberships = ctx.link.write_memberships()
     ident = str(args.get("id") or "").removeprefix("request:")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ident):
         raise VerbError("id is the request's id (request:wr_…)")
@@ -732,7 +736,8 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         conv = (session_log.row(ctx.db, ctx.root_id) or {}).get("conv")
     if not conv:
         raise VerbError("that request's channel isn't known here")
-    _queue(ctx, conv, uuid.uuid4().hex, f"/act/{ident}", body, "request")
+    _queue(ctx, {"conv": conv, "live": lambda: memberships(conv)},
+           uuid.uuid4().hex, f"/act/{ident}", body, "request")
     return f"{action} on request:{ident} queued as this session."
 
 
@@ -965,7 +970,7 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
         if allowed(db, ctx.root_id) is None:
             return None
         org, sub, link = _account(db)
-        if (org, sub) != (ctx.org, ctx.sub):
+        if (org, sub) != (ctx.org, ctx.sub) or link is not ctx.link:
             return None
         if ctx.linked is not None:      # still offered in the same linked channel
             with _cache_read(db, sub, link):
@@ -986,10 +991,11 @@ def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any
     """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
     from brindle.daemon.routes_chat import masked_note, stage_file
 
-    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data) for p, data in found]
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data, live=row["live"])
+              for p, data in found]
     masked = [s["name"] for s in staged if s["masked"]]
     text = masked_note(payload["text"], masked)
-    _queue(ctx, row["conv"], key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")
+    _queue(ctx, row, key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")
     said = f" {', '.join(masked)} had secrets masked." if masked else ""
     return f"Queued for #{row['name']} with {len(staged)} file(s) as this session (key {key}).{said}"
 
@@ -1157,5 +1163,5 @@ def _propose_rules(ctx: _Ctx, args: Args) -> str:
     said += "\nA person can add it from Team rules in the Library; until then it changes nothing."
     payload = {"text": said, "as": {"session": ctx.root_id, "kind": "question"}, "expects_answer": True}
     key = _key(args)
-    _queue(ctx, row["conv"], key, "/messages", payload, "chat")
+    _queue(ctx, row, key, "/messages", payload, "chat")
     return f"Asked in #{row['name']} as this session (key {key}): a person decides whether to add it."
