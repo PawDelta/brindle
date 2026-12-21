@@ -380,7 +380,7 @@ export function orderedColumn(docs: AnalysisDoc[], ids: string[]): AnalysisDoc[]
    neighbours rather than as a whole column, so it lands the same on an order that changed since (another member's
    move, a save of the person's own still on its way) and leaves alone every card it doesn't name, including the
    cards a filter hides from the board. */
-export type CardMove = { column: OrderColumn; id: string; after: string | null; before: string | null; shown: string[] };
+export type CardMove = { column: OrderColumn; id: string; after: string | null; before: string | null; shown: string[]; local?: ReadonlySet<string> };
 
 /* The move of a card to ``index`` in its own column as drawn (``shown``, or the stored column without it); null for a
    drop on another column, which the board refuses (a card changes column only by its stage). */
@@ -405,7 +405,15 @@ export function applyMove(order: ChatOrderDTO, move: CardMove): ChatOrderDTO {
   const before = move.before === null ? -1 : ids.indexOf(move.before);
   const at = after >= 0 ? after + 1 : before >= 0 ? before : move.after === null ? 0 : ids.length;
   ids.splice(at, 0, move.id);
-  return { ...order, columns: { drafting: [], in_review: [], approved: [], ...order.columns, [move.column]: ids } };
+  const columns = { drafting: [], in_review: [], approved: [], ...order.columns, [move.column]: ids };
+  // A whole-order save (including after a conflict) mustn't repeat previously leaked local IDs.
+  const local = move.local;
+  if (local?.size) {
+    for (const column of ["drafting", "in_review", "approved"] as const) {
+      columns[column] = columns[column].filter((id) => !local.has(id));
+    }
+  }
+  return { ...order, columns };
 }
 
 /* The order after a card moves to ``index`` in its own column as drawn (``shown``); null for a drop on another

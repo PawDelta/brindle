@@ -22,7 +22,7 @@ export interface ProposalCardProps {
 
 export function ProposalCard(props: ProposalCardProps): ReactElement | null {
   const chat = useLibraryChat();
-  if (!chat) return null;
+  if (!chat?.fresh(props.proposal.conv)) return null;
   return <Decision key={JSON.stringify([chat.account, props.proposal.conv, props.proposal.proposal, props.proposal.publication])} {...props} chat={chat} />;
 }
 
@@ -40,17 +40,17 @@ function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { ch
   // Chat messages carry the original suggestion. Read its current state on mount,
   // and check the receipt after delivery, including a send that beat the decision reply.
   useEffect(() => {
-    if ((!checking && !approved) || !chat.fresh()) return;
+    if ((!checking && !approved) || !chat.fresh(conv)) return;
     let live = true;
     client.chatProposals(conv, chat.account, id).then((got) => {
-      if (!live || !chat.fresh()) return;
+      if (!live || !chat.fresh(conv)) return;
       const card = got.proposals.find((p) => p.proposal === id && p.conv === conv);
       setCode(card?.code);
       setLookupError("");
       if (!card || card.publication) setDecisionError("");
       setPhase(card?.publication ?? (approved ? "unavailable" : card ? "open" : "closed"));
     }, (e: unknown) => {
-      if (!live || !chat.fresh()) return;
+      if (!live || !chat.fresh(conv)) return;
       setLookupError(e instanceof Error ? e.message : String(e));
       if (approved) setPhase("unavailable");
     });
@@ -58,15 +58,15 @@ function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { ch
   }, [chat, client, conv, id, checking, approved, delivery, refresh]);
   const agent = proposal.proposed_by || "an outside agent";
   const decide = (action: "add" | "not_now") => {
-    if (busy || !chat.fresh()) return;
+    if (busy || !chat.fresh(conv)) return;
     setBusy(true);
     setDecisionError("");
     client.chatDecide(id, { action, conv }, chat.account).then((got) => {
-      if (!chat.fresh()) return;
+      if (!chat.fresh(conv)) return;
       setBusy(false);
       setPhase(action === "not_now" ? "rejected" : got.publication ?? (got.library ? "queued" : "checking"));
     }, (e: unknown) => {
-      if (!chat.fresh()) return;
+      if (!chat.fresh(conv)) return;
       setBusy(false);
       setDecisionError(e instanceof Error ? e.message : String(e));
       // A lost reply can follow acceptance. Check for an intent before offering Reject again.
