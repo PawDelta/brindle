@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useChatWindow } from "../screens/Chat/useChat";
+import { useChatSync, useChatWindow } from "../screens/Chat/useChat";
 import { FakeDaemon } from "../test/fakeDaemon";
 import type { ChatPostDTO } from "./chat";
 import { chatWindow } from "./chat";
@@ -28,6 +28,43 @@ describe("chat_pages", () => {
   afterEach(cleanup);
 
   const conv = "c_general";
+  it("drops chat immediately on signout and fences a late read across the same person's return", async () => {
+    const client = daemonWithChat().client();
+    const store = createAppStore();
+    const account = { signed_in: true, subject: ME.sub, org_id: "org_a" };
+    store.dispatch({ type: "account", account });
+    const state = await client.chatState();
+    store.dispatch({ type: "chat_state", state });
+    store.dispatch({ type: "chat_open", conv });
+    const before = store.getState().chat;
+    store.dispatch({ type: "account", account: { ...account } });
+    expect(store.getState().chat).toBe(before);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    client.chatState = () => pending.then(() => state);
+    renderHook(() => useChatSync(client, store));
+    await act(async () => {});
+    act(() => store.dispatch({ type: "account", account: { signed_in: false } }));
+    const cleared = store.getState().chat;
+    expect(cleared.gen).toBeGreaterThan(before.gen);
+    expect(cleared.on).toBe(false);
+    expect(cleared.me).toBeNull();
+    expect(cleared.convs[conv]).toBeUndefined();
+    expect(cleared.open[conv]).toBeUndefined();
+    act(() => store.dispatch({ type: "account", account: { signed_in: false } }));
+    expect(store.getState().chat).toBe(cleared);
+
+    let resume!: () => void;
+    const returning = new Promise<void>((resolve) => { resume = resolve; });
+    client.chatState = () => returning.then(() => state);
+    await act(async () => store.dispatch({ type: "account", account }));
+    await act(async () => finish());
+    expect(store.getState().chat.on).toBe(false);
+    await act(async () => resume());
+    expect(store.getState().chat.convs[conv]).toBeDefined();
+    expect(store.getState().chat.gen).toBeGreaterThan(before.gen);
+  });
+
   async function open(channel = conv) {
     const daemon = daemonWithChat();
     const client = daemon.client();

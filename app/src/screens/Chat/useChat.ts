@@ -26,10 +26,11 @@ export function useChatSync(client: DaemonClient | null, store: AppStore): void 
   useEffect(() => store.subscribe(() => setReread(store.getState().chat.reread)), [store]);
   const reads = useRef({ begun: 0, applied: 0 });
   useEffect(() => {
-    if (!client) return;
+    const { account, chat: { gen } } = store.getState();
+    if (!client || account?.signed_in === false) return;
     const mine = ++reads.current.begun;
     Promise.resolve().then(() => client.chatState()).then((state) => {
-      if (mine < reads.current.applied) return;
+      if (mine < reads.current.applied || store.getState().chat.gen !== gen) return;
       reads.current.applied = mine;
       store.dispatch({ type: "chat_state", state });
     }, () => {

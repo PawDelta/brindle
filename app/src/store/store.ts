@@ -158,11 +158,33 @@ export function reduce(state: AppState, action: Action): AppState {
   return chat === next.chat ? next : { ...next, chat };
 }
 
+function accountOrg(account: AccountInfo | null) {
+  return account?.org_id || account?.orgs?.find((org) => org.current)?.id;
+}
+
+function chatForAccount({ chat, account }: AppState, next: AccountInfo): ChatState {
+  // Chat can verify the person before the account read, or keep that identity through
+  // an incomplete account read. Only two known, different IDs establish a switch.
+  const sub = chat.me?.sub || account?.subject;
+  const org = chat.org || accountOrg(account);
+  const nextOrg = accountOrg(next);
+  const signedOut = next.signed_in === false;
+  const reset = signedOut ? account?.signed_in !== false || chat.on
+    : (sub && next.subject && sub !== next.subject) || (org && nextOrg && org !== nextOrg);
+  if (reset) {
+    return { ...initialChat, gen: chat.gen + 1, opened: chat.opened, reread: chat.reread + 1,
+      whyOff: signedOut ? "signed_out" : null };
+  }
+  if (account?.signed_in === false && next.signed_in) return { ...chat, reread: chat.reread + 1 };
+  return chat;
+}
+
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
       if (action.began !== undefined && action.began < state.accountBegan) return state;
-      return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan };
+      return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan,
+        chat: chatForAccount(state, action.account) };
     case "app_update":
       return { ...state, appUpdate: action.status };
     case "inbox_action": {
