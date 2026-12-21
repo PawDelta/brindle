@@ -164,6 +164,11 @@ describe("SessionContext owner_privacy", () => {
     expect(control().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(within(screen.getByTestId("chat-private")).queryAllByRole("button")).toHaveLength(0);     // nothing to repeat: it is queued
+    // Another window reopens while offline. The outstanding delete still needs attention.
+    chat.sessions.sup1.private = false;
+    told(daemon);
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("delete-waiting");
     // Later the link's delivery is refused for good: the control reads the session again and offers the repeat.
     chat.sessions.sup1.log_delete = "unconfirmed";
     told(daemon);

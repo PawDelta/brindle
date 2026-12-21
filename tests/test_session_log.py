@@ -472,6 +472,7 @@ class Deleting(Server):
         if not self.up:
             raise ChatError(503, "offline", "offline")
         self.deleted.append(session)
+        self.head = 0
         self.got.append(("delete", {}))
         return {"deleted": True}
 
@@ -594,12 +595,48 @@ def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_sessio
     session_log.note_offered(db, "root_1", "org_1", CONV)
     plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
                            ("again", "/status", {"tag": "index"}), kind="session")
+    session_log._queue(db, "org_1", "usr_me", "root_1", "/log", {"events": [{"text": "after"}]})
     server = Deleting()
     deliver_as(server)
     assert server.got == []                     # the new start waits behind the delete that is still cut off
     server.up = True
     deliver_as(server)
-    assert [kind for kind, _ in server.got] == ["delete", "status"]
+    assert [kind for kind, _ in server.got] == ["delete", "status", "log"]
+    assert server.got[-1][1]["first"] == 1
+
+
+@pytest.mark.parametrize("offline", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("A refusal can land in the same pass as a queued new start")),
+])
+def test_private_delete_refused_reopen(tmp_path, monkeypatch, offline):
+    db = _offered_session(tmp_path, monkeypatch)
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    server = Deleting()
+    server.refuse = not offline
+    deliver_as(server)
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    session_log.queue_status(db, "root_1", "start")
+    with db.tx():
+        session_log._queue_events(db, "root_1", [{"text": "new"}])
+    if offline:
+        assert session_log.log_delete_state(db, "root_1") == "waiting"
+        assert logged_texts(db) == ["new"]
+    server.refuse = True
+    deliver_as(server)
+    deliver_as(server)
+    assert server.got == []
+    assert not session_log.offered(db, "root_1")
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 3
+    session_log.set_private(db, "root_1", True)
+    server.refuse, server.up = False, True
+    deliver_as(server)
+    assert server.deleted == ["root_1"]
+    assert session_log.log_delete_state(db, "root_1") is None
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 0
 
 
 def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monkeypatch):
@@ -634,6 +671,22 @@ def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monk
     assert [kind for kind, _ in server.got] == ["delete", "log"]
     assert server.got[-1][1]["first"] == 1
     assert server.got[-1][1]["events"] == [{"text": "new"}]
+
+    # A direct deletion can also satisfy a refused private switch after reopening.
+    session_log.set_private(db, "root_1", True)
+    server.refuse = True
+    deliver_as(server)
+    session_log.set_private(db, "root_1", False)
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    server.refuse = False
+    chat_session_log_delete(db, {"root": "root_1"}, {})
+    assert session_log.log_delete_state(db, "root_1") is None
+    assert session_log.note_offered(db, "root_1", api.org, CONV)
+    with db.tx():
+        assert session_log._queue_events(db, "root_1", [{"text": "resumed"}]) == 1
+    deliver_as(server)
+    assert [kind for kind, _ in server.got[-2:]] == ["delete", "log"]
+    assert server.got[-1][1]["first"] == 1
 
 
 def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
