@@ -1637,6 +1637,9 @@ def chat_rules(db: DB, params: Params, body: Body) -> dict:
         except org_profiles.LibraryUnavailable as e:
             if str(e) == "record_changed":
                 raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+            # A cached library is fine for viewing, but cannot authorize Undo.
+            if params.get("fresh") in ("1", "true"):
+                raise ServiceError("library_unavailable", str(e), 502) from None
             return _rules_reply(org_profiles.load_cached(org))
 
 

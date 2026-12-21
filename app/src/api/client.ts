@@ -2383,8 +2383,8 @@ export class DaemonClient {
     return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv, proposal, ...expectedAccount(account) });
   }
 
-  chatRules(account?: ChatAccount) {
-    return this.get<TeamRulesDTO>("/chat/rules", expectedAccount(account));
+  chatRules(account?: ChatAccount, { fresh = false } = {}) {
+    return this.get<TeamRulesDTO>("/chat/rules", { ...expectedAccount(account), fresh: fresh ? 1 : undefined });
   }
 
   chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }, account?: ChatAccount) {
