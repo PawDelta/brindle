@@ -134,7 +134,7 @@ def test_refused_payload_is_scrubbed_for_automatic_session_updates(tmp_path, mon
         elif boundary == "private":
             session_log.set_private(db, "root_1", True)
             assert waiting_deletes(db) == 1
-            assert [body["event"] for body in payloads()] == ["finish"]
+            assert payloads() == []     # the start never reached the server: nothing to finish
         else:
             db._migrate()
             assert payloads() == [status, {}]
@@ -209,6 +209,7 @@ def _waiting_status_events(db: DB) -> list[str]:
 def test_status_privacy_a_body_built_before_the_switch_is_not_queued_after_it(tmp_path, monkeypatch):
     db = _offered_session(tmp_path, monkeypatch)
     assert session_log.queue_status(db, "root_1", "start")
+    deliver(db, Server())       # the server holds the start, so the switch owes it a finish
     build = session_log.status_body
 
     def build_then_switch(db, root_id, event):
@@ -284,6 +285,7 @@ def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp
     chat_cache.save_bootstrap(db, "org_2", {"me": {"sub": "usr_other"}, "conversations": [
         {"conv": other_conv, "type": "channel", "links": ["github.com/acme/search"]}]})
     assert session_log.queue_status(db, "root_1", "start")
+    deliver(db, Server())       # the server holds the start, so the switch owes it a finish
     build = session_log.status_body
 
     def build_then_reoffer(db, root_id, event):
@@ -407,6 +409,54 @@ def sign_in(monkeypatch, account: tuple[str, str] | None) -> None:
 def waiting_deletes(db: DB, owner: str | None = None) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind='session' AND tail='/log/delete' "
                            "AND state='waiting' AND (? IS NULL OR owner=?)", (owner, owner)).fetchone()[0]
+
+
+class Unanswered(Deleting):
+    """A server that takes a status but whose answer is lost on the way back: it may hold it, or not."""
+
+    def session_status(self, session: str, body: dict) -> dict:
+        from brindle.pro.chat_link import ChatError
+
+        self.got.append(("status", body))
+        raise ChatError(503, "offline", "offline")
+
+
+@pytest.mark.parametrize("delivery", ["never", "uncertain"])
+def test_private_finish_before_first_delivery_publishes_nothing_the_server_never_had(tmp_path, monkeypatch,
+                                                                                     delivery):
+    db = _offered_session(tmp_path, monkeypatch)
+    db.update_agent("root_1", task="rename the billing tables")
+    assert session_log.queue_status(db, "root_1", "start")
+    if delivery == "uncertain":
+        lost = Unanswered()
+        deliver(db, lost)
+        assert [b["event"] for _, b in lost.got] == ["start"]
+    assert session_log.set_private(db, "root_1", True)["delete_log"]
+    server = Deleting()
+    server.up = True
+    deliver(db, server)
+    finishes = [{k: b[k] for k in ("event", "goal", "repo", "tag", "conv")} for kind, b in server.got
+                if kind == "status"]
+    # Never sent: the server holds nothing to close. Sent without an answer: a minimal close, without the goal.
+    assert finishes == ([] if delivery == "never" else
+                        [{"event": "finish", "goal": "", "repo": "github.com/acme/search", "tag": "main", "conv": CONV}])
+    assert server.deleted == ["root_1"]     # the log delete is kept either way
+
+
+def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    db.update_agent("root_1", task="ship the search index")
+    assert session_log.queue_status(db, "root_1", "start")
+    server = Deleting()
+    server.up = True
+    deliver(db, server)
+    db.update_agent("root_1", task="rename the billing tables")     # never reaches the server
+    assert session_log.queue_status(db, "root_1", "state")           # still waiting at the switch: dropped
+    session_log.set_private(db, "root_1", True)
+    deliver(db, server)
+    assert [(kind, b.get("event"), b.get("goal")) for kind, b in server.got] == [
+        ("status", "start", "ship the search index"), ("status", "finish", "ship the search index"),
+        ("delete", None, None)]
 
 
 @pytest.mark.variant("A second private switch must neither queue a second delete nor drop the waiting one")
