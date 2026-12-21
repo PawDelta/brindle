@@ -83,6 +83,7 @@ def accepting(monkeypatch, repo):
     return api, launched, TestClient(Starlette(routes=CHAT_ROUTES)), str(repo)
 
 
+@pytest.mark.variant("An accepted agent request must arrive as remote mail under the preset, never as an owner goal")
 def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason(accepting):
     api, launched, client, repo = accepting
     db = DB()
