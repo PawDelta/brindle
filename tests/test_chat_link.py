@@ -1775,7 +1775,8 @@ class ConversationRefusingConnection(FakeConnection):
         "Rejoining a channel must lift its subscription refusal while Team chat stays enabled")),
     pytest.param("off_and_on", 2, 5, [], marks=pytest.mark.variant(
         "Turning chat back on must lift a refusal on the same socket without a membership change")),
-    ("behind", 1, 3, [1]),                  # a higher bootstrap head is still caught up, unsubscribed
+    pytest.param("behind", 1, 3, [1], marks=pytest.mark.variant(
+        "A refused subscription must still catch up from a higher bootstrap head without resubscribing")),
 ])
 def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(
         then, subscribes, bootstraps, have):
