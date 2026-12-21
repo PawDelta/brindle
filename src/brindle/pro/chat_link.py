@@ -708,6 +708,14 @@ AT_ONCE = 4                 # conversations catching up at once (section 5.3)
 DAY = 86400.0               # the retention sweep runs at start and once a day
 UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
 _REMOVED = object()         # a fetched page says the person left the conversation
+SIGNIN = "signin"           # chat_person: the sign-in generation the cache was read under (signin_key)
+
+
+def signin_key(signin: str | None) -> str | None:
+    """What the cache keeps of a sign-in generation: a digest, never the marker itself."""
+    import hashlib
+
+    return None if signin is None else hashlib.sha256(signin.encode()).hexdigest()
 
 
 class ChatLink:
@@ -1034,6 +1042,11 @@ class ChatLink:
             return None
         gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions,
                                                receipts=receipts)
+        signin = signin_key(getattr(self.api, "pinned_signin", None))
+        if signin is not None:
+            # The sign-in this cache was read under: AccountLink reuses it (after a restart, or a switch that
+            # failed part way) only for that very sign-in, never across a logout and return.
+            chat_cache.set_person(db, self.org, SIGNIN, signin)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
@@ -2047,13 +2060,12 @@ class AccountLink:
             if _active is link:
                 _active = None
             await link.stop()
-        await asyncio.to_thread(self._forget, old_org, identity)
+        await asyncio.to_thread(self._forget, old_org, identity, signin)
         if identity:
             org, sub = identity
             link = self._make(org)
             link.expected_sub = sub
-            if isinstance(link.api, ChatApi):
-                link.api.pinned_signin, link.api.on_replaced = signin, self.recheck
+            link.api.pinned_signin, link.api.on_replaced = signin, self.recheck
             # Checked only once the link is set up: a failed setup is tried again by the next check.
             self.link, self._identity, self._signin = link, identity, signin
             _active = link
@@ -2061,8 +2073,10 @@ class AccountLink:
         else:
             self._identity, self._signin = None, None       # checked, signed out, and cleaned up
 
-    def _forget(self, old: str | None, keep: tuple[str, str] | None) -> None:
-        """On startup too, reuse only a cache known to belong to the signed-in person."""
+    def _forget(self, old: str | None, keep: tuple[str, str] | None, signin: str | None = None) -> None:
+        """On startup too, reuse only a cache known to belong to the signed-in person and read under the
+        current sign-in: one kept from before a logout and return (seen only now, after a restart or a
+        switch that failed part way) goes, with its queue and session offers."""
         from brindle import bus
 
         db = self._db_factory()
@@ -2070,7 +2084,8 @@ class AccountLink:
             for other in sorted({*chat_cache.orgs(db), *([old] if old else [])}):
                 if other != old and keep and other == keep[0]:
                     cached = chat_cache.person(db, other, "me") or {}
-                    if cached.get("sub") == keep[1]:
+                    if (cached.get("sub") == keep[1]
+                            and chat_cache.person(db, other, SIGNIN) == signin_key(signin)):
                         continue
                 with cache_lock:
                     chat_cache.forget_org(db, other)
