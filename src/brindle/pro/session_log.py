@@ -817,6 +817,33 @@ def _finish_offer(db: DB, root_id: str, now: float) -> None:
     queue_status(db, root_id, "finish", now)
 
 
+def finish_retired(db: DB, org: str, retired: list[tuple[str, str]]) -> None:
+    """The cache retired these offers (``(root_id, conv)``) in the commit that lost the session's channel
+    (``chat_cache._retire_offers``): the ``finish`` the uploader would have sent for each, queued on its own
+    afterwards, so the retirement holds whatever happens to this write. A session made private, offered again
+    or never started since gets none; a shell session's offer ends without one."""
+    for root_id, conv in retired:
+        queued = False
+        with _lock(root_id):
+            _switches[root_id] = _switches.get(root_id, 0) + 1     # a status built for the old offer is stale
+            found = row(db, root_id)
+            if (found and not found["private"] and not found["conv"] and found["org"] == org
+                    and found["status_at"] and not found["sent"].get("finished")):
+                got = _finish_body(db, root_id, org)
+                if got is not None:
+                    owner, body = got
+                    try:
+                        with db.tx() as c:
+                            _queue(db, org, owner, root_id, "/status", {**body, "conv": conv})
+                            _save(c, root_id, sent={**found["sent"], "state": "finished", "finished": True})
+                        queued = True
+                    except sqlite3.Error:
+                        log.debug("brindle: couldn't queue a retired session's finish", exc_info=True)
+        if queued:
+            _queued(root_id)
+        tell_session_changed(db, org, root_id)
+
+
 class Uploader:
     """Follows each offered session: status on start, state, milestone and finish, a renewal every
     ``RENEW_SECONDS``, and a native session's masked log in batches through the outbox."""
