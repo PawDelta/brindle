@@ -1128,21 +1128,27 @@ def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp
         "Membership can end after the paste claim while the pane itself remains valid")),
 ])
 def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch, cut):
-    """The paste stopped before anything was written into the pane: preparing it failed, or the pane changed
-    while the attempt recorded that it was about to write (checked again after that record, so nothing goes
-    to the old pane). The message reached nobody, so passing it again types it, once, and every later pass
+    """Preparation failed, membership ended or the pane moved while final authorization waited for
+    the chat transaction. The message reached nobody, so passing it again types it once, and every later pass
     of it is answered as delivered."""
+    from brindle.daemon import routes_chat
+
     tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell",
                                         failing=["load-buffer"] if cut == "buffer" else [])
     if cut in ("pane moved", "removed"):
         set_mark = DB.set_mark
+        write = routes_chat.conversation_write
+
+        def move_before_lock(*args, **kwargs):
+            db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id='boss'")
+            return write(*args, **kwargs)
 
         def moving(self, agent, kind, value):
             if value.startswith("pasting:"):
                 if cut == "removed":
                     link._moved_on("c_general")
                 else:
-                    db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id=?", (agent,))
+                    monkeypatch.setattr(routes_chat, "conversation_write", move_before_lock)
             elif value.startswith("sending:"):     # recording that the refused paste wrote nothing fails too
                 raise sqlite3.OperationalError("disk I/O error")
             set_mark(self, agent, kind, value)
@@ -1152,8 +1158,10 @@ def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_on
     status = tell(1).status_code
     assert status == 403 if cut == "removed" else status >= 500
     assert "paste-buffer" not in ran
-    if cut == "removed":
+    if cut in ("pane moved", "removed"):
         monkeypatch.setattr(DB, "set_mark", set_mark)
+        monkeypatch.setattr(routes_chat, "conversation_write", write)
+    if cut == "removed":
         asyncio.run(link.refresh())
     assert [tell(1).status_code, tell(1).status_code] == [200, 200]
     assert ran.count("paste-buffer") == 1

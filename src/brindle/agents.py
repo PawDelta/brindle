@@ -4250,12 +4250,8 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             receipt("pasting")
             return lambda: receipt("unwritten")
 
-        def authorized() -> bool:
-            with dispatch():
-                return True
-
         _paste_message(db, agent, text, message_lead(db, agent, sender_id),
-                       **({"recheck": authorized} if dispatch is not None else {}),
+                       **({"dispatch": dispatch} if dispatch is not None else {}),
                        **({"before_write": pasting} if receipt is not None else {}))
         if not (condensed or notice):
             # Direct deliveries need the same durable history as queued ones,
@@ -4565,6 +4561,7 @@ def _sync_hooks_off(db: DB, agent: Agent, why: str | None) -> None:
 def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                    message_id: int | None = None, resume: str | None = None, *,
                    recheck: Callable[[], bool] | None = None,
+                   dispatch: Callable[[], AbstractContextManager] | None = None,
                    before_write: Callable[[], Callable[[], None] | None] | None = None) -> None:
     """Authorize at the transport boundary, after capture/formatting/preparation.
 
@@ -4619,6 +4616,10 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             current()  # the composer capture can itself block across an identity or pane change
         if recheck is not None and not recheck():
             raise _PasteBlocked
+        if dispatch is not None:
+            # The pane or sign-in can change while the chat transaction waits for its locks.
+            with dispatch():
+                current()
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
