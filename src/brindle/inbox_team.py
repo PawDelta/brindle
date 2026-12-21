@@ -64,7 +64,7 @@ MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last read
-_read_versions: dict[str, int] = {}   # acknowledgements since a feed request began
+_read_versions: dict[str, int] = {}   # acknowledgements and removals since a feed request began
 _polls_begun = 0                      # feed reads begun, in order (any account)
 _polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
 
@@ -211,7 +211,7 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         return False
     rows = _rows(body)
     with _lock:
-        # A feed captured before a successful read must not undo its acknowledgement.
+        # A late feed must not undo a read acknowledgement or restore a removed conversation.
         if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
             return False
         _polls_applied[sub] = ticket
@@ -228,6 +228,20 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     if changed:
         bus.publish(db, CHANGED)
     return changed
+
+
+def forget_conv(db: DB, sub: str, org: str, conv: str) -> None:
+    """Evict message excerpts. Work and permission requests have their own lifetimes."""
+    with _lock:
+        # Even the first poll for this account could be carrying a message from before removal.
+        _read_versions[sub] = _read_versions.get(sub, 0) + 1
+        rows = _seen.get(sub, [])
+        kept = [r for r in rows if r["kind"] in ("work_request", "permission")
+                or not (chat := r.get("chat")) or chat["org"] != org or chat["conv"] != conv]
+        if len(kept) == len(rows):
+            return
+        _seen[sub] = kept
+    bus.publish(db, CHANGED)
 
 
 def _change_threads(rows: list[dict]) -> set[tuple[str, int]]:

@@ -4,6 +4,7 @@ its rows, and POST /v1/inbox/read marks them read in the Library, so read
 state is the person's on every machine. The Library here is a fake of the
 contract in the web repo's docs/shared-designs-api.md."""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -458,6 +459,58 @@ def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
             "from": {"kind": "person", "sub": "u_jon", "handle": "jon", "tag": None}, "sender_kind": "person",
             "excerpt": "@david can you look?", "at": 50, "count": 1, "waiting": waiting,
             "request": None, "session": None, "id": None, **fields}
+
+
+@pytest.mark.parametrize("bootstrap", [False, pytest.param(True, marks=pytest.mark.variant(
+    "a missing conversation on reconnect bypasses the live drop path"))])
+def test_inbox_removal(db, library, daemon, monkeypatch, bootstrap):
+    from test_chat_link import ChatLink, FakeApi, FakeTransport
+
+    conv = "c_general"
+    api = FakeApi(org="o_acme", convs={conv: []})
+    api.sub = ME
+    link = ChatLink(api, FakeTransport())
+    link.expected_sub = ME
+    library.items = [
+        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat-req:r_9", "work_request", request="r_9", waiting=True),
+        _chat_item("chat-perm:s_1:p_2", "permission", session="s_1", id="p_2", waiting=True),
+        _chat_item("chat:c_other:5", "question", conv="c_other"),
+        _chat_item("chat:c_general:6", "mention", org="o_other"),
+    ]
+    assert inbox_team.poll(db)
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    call = library.call
+    snapshots = []
+
+    async def lose_membership():
+        try:
+            await link.refresh()
+            api.members[conv] = False
+            if bootstrap:
+                await link.refresh()
+            else:
+                await link.drop(conv)
+        finally:
+            await link.stop()
+
+    def held_feed(method, path, body, token):
+        response = call(method, path, body, token)
+        asyncio.run(lose_membership())
+        monkeypatch.setattr(library, "call", lambda *a, **kw: (503, {}))
+        inbox_team.poll(db)
+        snapshots.append(_inbox(daemon))
+        return response
+
+    monkeypatch.setattr(library, "call", held_feed)
+    inbox_team.poll(db)
+    [offline] = snapshots
+    for rows in (offline, _inbox(daemon)):
+        assert {r["item_key"] for r in rows if r.get("chat")} == {
+            "chat-req:r_9", "chat-perm:s_1:p_2", "chat:c_other:5", "chat:c_general:6"}
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert any({"what": "conv", "org": api.org, "conv": conv, "removed": True}.items() <= e["payload"].items()
+               for e in bus.tail(db, before, kinds=("chat.changed",)))
 
 
 def test_read_actor_must_match_the_account_supplying_the_token(db, library, daemon, monkeypatch):
