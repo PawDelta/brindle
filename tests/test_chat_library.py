@@ -449,6 +449,24 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     assert len(started) == 2
 
 
+def test_team_rules_cache_is_for_viewing_only(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import org_profiles
+    from brindle.service.errors import ServiceError
+
+    def offline(org, **pin):
+        raise org_profiles.LibraryUnavailable("offline")
+
+    signed_in(monkeypatch, FakeApi(convs={"c_old": []}))
+    monkeypatch.setattr(org_profiles, "fetch_library", offline)
+    monkeypatch.setattr(org_profiles, "load_cached", lambda org: org_profiles.Library(org, 7))
+    db = DB()
+    assert routes_chat.chat_rules(db, {}, {})["version"] == 7
+    with pytest.raises(ServiceError) as raised:
+        routes_chat.chat_rules(db, {"fresh": "1"}, {})
+    assert raised.value.http_status == 502
+
+
 @pytest.mark.parametrize(("verb", "switch_after", "sent_for_old"), [
     ("get", None, 0),
     pytest.param("put", None, 0, marks=pytest.mark.variant("PUT pins the push")),

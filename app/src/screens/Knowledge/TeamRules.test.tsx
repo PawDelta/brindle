@@ -76,13 +76,35 @@ it.each(["replacement before the write response", "later revision with the rule 
       : removed;
   } });
   fireEvent.click(await screen.findByRole("button", { name: "Remove first" }));
-  const undo = await screen.findByRole("button", { name: "Undo" });
-  if (!rules.has("first")) await client.chatPutRule("other", { text: "Other", scope: { kind: "org" } });
-  const before = [...rules.values()];
-  await act(async () => { fireEvent.click(undo); });
-  expect([...rules.values()]).toEqual(before);
-  expect(screen.getByRole("alert")).toBeTruthy();
+  if (scenario === "later revision with the rule absent") {
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    await client.chatPutRule("other", { text: "Other", scope: { kind: "org" } });
+    await act(async () => { fireEvent.click(undo); });
+    expect(rules.has("first")).toBe(false);
+  } else {
+    await screen.findByText("Replacement");
+  }
   expect(screen.queryByTestId("team-rules-undo")).toBeNull();
+  expect(screen.getByRole("alert")).toBeTruthy();
+});
+
+it("does not restore a removed rule when only a cached snapshot is available", async () => {
+  const rule = { name: "first", text: "Original", scope: { kind: "org" } };
+  let present = true;
+  const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
+    if (init?.method === "DELETE") present = false;
+    else if (init?.method === "PUT") present = true;
+    else if (new URL(String(input)).searchParams.get("fresh") === "1") {
+      return Response.json({ error: { code: "library_unavailable", message: "offline" } }, { status: 502 });
+    }
+    return Response.json({ rules: present ? [rule] : [], version: present ? 1 : 2 });
+  } });
+  openRules(client);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove first" }));
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  await act(async () => { fireEvent.click(undo); });
+  expect(present).toBe(false);
+  expect(screen.getByRole("alert")).toBeTruthy();
 });
 
 it.each(["read", "write"])("drops rules, the editor and Undo across account changes during the Undo %s", async (stage) => {

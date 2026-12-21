@@ -39,8 +39,7 @@ type Load = { state: "loading" } | { state: "loaded"; got: TeamRulesDTO } | { st
 type Inverse = { label: string; name: string; expected?: TeamRuleDTO; run(): Promise<TeamRulesDTO> };
 type Undo = Inverse & { version: number };
 
-function matchesChange(got: TeamRulesDTO, { version, name, expected }: Undo): boolean {
-  if (got.version !== version) return false;
+function matchesChange(got: TeamRulesDTO, { name, expected }: Inverse): boolean {
   const current = got.rules.find(r => r.name === name);
   if (!expected) return !current;
   return current?.text === expected.text && current.scope.kind === expected.scope.kind &&
@@ -123,6 +122,10 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   }, [client, read]);
 
   const rules = load.state === "loaded" ? load.got.rules : [];
+  const conflict = () => {
+    setUndo(null);
+    setError("The team library changed. Review the latest rules before making another change.");
+  };
   const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null, guard?: Undo) => {
     if (!fresh() || busy || load.state !== "loaded") return;
     const n = ++asked.current;
@@ -130,20 +133,19 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     setError(null);
     try {
       if (guard) {
-        // The daemon fetches again after writing, so check the intended result as well as the revision.
-        const latest = await client.chatRules(account);
+        const latest = await client.chatRules(account, { fresh: true });
         if (n !== asked.current || !fresh()) return;
-        if (!matchesChange(latest, guard)) {
+        if (latest.version !== guard.version || !matchesChange(latest, guard)) {
           setLoad({ state: "loaded", got: latest });
-          setUndo(null);
-          setError("The team library changed. Review the latest rules before making another change.");
-          return;
+          return conflict();
         }
       }
       const got = await run();
       if (n !== asked.current || !fresh()) return;
       setLoad({ state: "loaded", got });
       setEditing(null);
+      // The daemon reads again after writing. A teammate's change may already be in that response.
+      if (then && !matchesChange(got, then)) return conflict();
       setUndo(then && { ...then, version: got.version });
     } catch (e) {
       if (n === asked.current && fresh()) setError(plain(e instanceof Error ? e.message : String(e)));
