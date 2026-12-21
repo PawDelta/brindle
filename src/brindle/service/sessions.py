@@ -739,7 +739,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           before_launch: Callable[[], None] | None = None,
           on_row: Callable[[Agent], None] | None = None,
           on_place: Callable[[Workspace], None] | None = None,
-          new_branch: bool = False) -> Started | Opened | Conflict:
+          new_branch: tuple[str, str] | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -761,8 +761,9 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     session is marked failed and nothing launches. ``on_place``: called with the
     ``branch``/``worktree`` checkout as soon as it is placed, before anything
     else (a caller records a worktree it made there); if it raises, nothing launches.
-    ``new_branch`` (with ``branch``): the session gets a new worktree on a new branch,
-    never a checkout that is there already (workspaces.checkout_for)."""
+    ``new_branch`` (with ``branch``; a key and value): the session gets a new
+    worktree on a new branch, never a checkout that is there already, stamped
+    with the key in its own Git config as git makes it (workspaces.checkout_for)."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -778,7 +779,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
                 ws = workspaces.checkout_for(db, repo_root, branch=branch, worktree=worktree, deferred=deferred,
-                                             **({"fresh": True} if new_branch else {}))
+                                             **({"fresh": new_branch} if new_branch else {}))
             if on_place is not None:
                 on_place(ws)
             finish = deferred[0] if deferred else None

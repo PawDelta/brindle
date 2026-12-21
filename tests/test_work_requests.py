@@ -330,7 +330,13 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
 def existing_checkout(repo, monkeypatch):
     """Exercise session lifecycle on the fixture checkout without creating or syncing a Git worktree."""
     workspace = sessions.workspaces.adopt_root(DB(), str(repo))
-    monkeypatch.setattr(sessions.workspaces, "checkout_for", lambda db, repo_root, **kw: workspace)
+
+    def checkout_for(db, repo_root, fresh=None, **kw):
+        if fresh:       # the request's claim, as a worktree made for it is stamped
+            git.set_worktree_value(workspace.path, *fresh)
+        return workspace
+
+    monkeypatch.setattr(sessions.workspaces, "checkout_for", checkout_for)
     monkeypatch.setattr(sessions, "pull_main", lambda db, ws: [])
 
 
@@ -531,6 +537,8 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
         "The worktree a retired reservation of this request made is its own, and the fresh start recovers it")),
     pytest.param("replaced", marks=pytest.mark.variant(
         "A checkout made again at the retired reservation's path is not its own: its path proves nothing")),
+    pytest.param("replaced_at_placement", marks=pytest.mark.variant(
+        "A replacement after the claim was looked up, as the checkout is placed, must be caught there too")),
 ])
 def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
         accepting, monkeypatch, tmp_path, when):
@@ -593,10 +601,22 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         reserved = json.loads(db.conn.execute(
             "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
         made = db.get_workspace(db.get_agent(reserved).workspace_id).path
-        if when == "replaced":      # removed, then the same branch checked out at the same path, and dirtied
+        mine = Path(made)
+
+        def replace_checkout():     # removed, then the same branch checked out at the same path, and dirtied
             git.run(["worktree", "remove", "--force", made], repo)
-            mine = Path(made)
             dirty_checkout()
+
+        if when == "replaced":
+            replace_checkout()
+        elif when == "replaced_at_placement":
+            place = sessions.workspaces.checkout_for
+
+            def replaced_first(*args, **kwargs):
+                replace_checkout()
+                return place(*args, **kwargs)
+
+            monkeypatch.setattr(sessions.workspaces, "checkout_for", replaced_first)
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
         if when == "own":
             root, = launched

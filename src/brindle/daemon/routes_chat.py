@@ -1841,15 +1841,37 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         root = None
     if not root:
         own = _own_worktree(launch, branch)
+        if own is None:
+            # Checked again at the reservation (an accept that waited offline may find the branch taken
+            # since), and git makes the branch itself, refusing it if taken even after this check. The
+            # new worktree is stamped with this claim as git makes it; the claim is kept with the intent
+            # first, so a stop at any later point leaves a worktree a later attempt can prove is its own.
+            _check_branch_free(launch["repo"], branch)
+            launch.pop("worktree", None)
+            keep(claim=uuid.uuid4().hex)
+        claim, placed_at = launch["claim"], []
+
+        def holds_claim(path: str) -> None:
+            # The checkout the session would run in must be the one this request made: it holds the claim
+            # in its own Git config. Anything else (removed and made again, at the same path or not) is
+            # refused and nothing launches there.
+            try:
+                held = git.worktree_value(path, REQUEST_CLAIM_KEY)
+            except git.GitError:
+                held = None
+            if held != claim:
+                raise ServiceError("branch_taken", f"{path} is not the worktree this request made", 409,
+                                   branch=branch)
 
         def placed(ws: Any) -> None:
-            # The worktree this start just made on the request's branch gets a claim of this attempt's,
-            # in its own Git config, kept with the intent before anything can stop it: a later attempt
-            # takes up only a worktree that still holds it.
-            if own is None and ws.kind == "worktree" and ws.branch == branch:
-                claim = uuid.uuid4().hex
-                git.set_worktree_value(ws.path, REQUEST_CLAIM_KEY, claim)
-                keep(worktree=ws.path, claim=claim)
+            holds_claim(ws.path)
+            placed_at.append(ws.path)
+            if own is None:
+                keep(worktree=ws.path)
+
+        def launching() -> None:
+            check_account()
+            holds_claim(placed_at[-1])      # again, as late as it can be: just before the CLI starts there
 
         def reserve(agent: Any) -> None:
             # The session's row exists and its CLI has not started: keep its id before anything runs,
@@ -1858,13 +1880,11 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             # intent is no longer there to hold it, nothing launches (spawn fails the session).
             keep(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
 
-        if own is None:
-            # Checked again at the reservation (an accept that waited offline may find the branch taken
-            # since), and git makes the branch itself, refusing it if taken even after this check.
-            _check_branch_free(launch["repo"], branch)
-        started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
-                                 worktree=own, new_branch=own is None, preset=preset, before_launch=check_account,
-                                 on_row=reserve, on_place=placed,
+        # A new worktree on a new branch, or (recovering) only the existing checkout at the claimed path:
+        # without a branch, checkout_for adopts what is there and never makes one in its place.
+        where_to = {"worktree": own} if own else {"branch": branch, "new_branch": (REQUEST_CLAIM_KEY, claim)}
+        started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, **where_to,
+                                 preset=preset, before_launch=launching, on_row=reserve, on_place=placed,
                                  write_files=bool((view.get("allow") or {}).get("write_files")))
         root = started.agent.id
     with cache_lock:
