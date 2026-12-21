@@ -1037,7 +1037,7 @@ class ChatLink:
                     self._kick(row["conv"])
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
-              receipts: dict[tuple[str, str], int], reads: dict[str, tuple[int, int]],
+              receipts: dict[tuple[str, str], int], reads: dict[str, int],
               gen: int) -> tuple[list[str], set[str]] | None:
         if self._gen != gen:
             # Switched off after it was read: ``switched_off`` moves the generation before it queues the

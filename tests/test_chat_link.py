@@ -968,20 +968,26 @@ def test_c2_mention_event_reads_inbox_and_stale_mention_bootstrap_respects_reads
         await link.on_person_event({"seq": 2, "t": "inbox", "conv": "c_general"})
         await link.on_person_event({"seq": 3, "t": "read", "conv": "c_general", "read_seq": 1, "mentions": 0})
         assert marker() == (2, 1)  # an older marker moves nothing back
-        for seq, read_seq in ((4, 2), (5, 3)):
+        for seq, read_seq, counts in ((4, 2, [0]), (5, 2, [1, 0]), (7, 3, [0])):
             asked, answer = api.gate()
             refresh = asyncio.create_task(link.refresh())
             try:
                 await asyncio.to_thread(asked.wait)
-                await link.on_person_event({"seq": seq, "t": "read", "conv": "c_general",
-                                            "read_seq": read_seq, "mentions": 0})
+                # The second request starts and ends at zero despite an intervening mention.
+                for event_seq, count in enumerate(counts, seq):
+                    await link.on_person_event({"seq": event_seq, "t": "read", "conv": "c_general",
+                                                "read_seq": read_seq, "mentions": count})
+                    assert marker() == (read_seq, count)
             finally:
                 answer.set()
                 await refresh
             assert marker() == (read_seq, 0)
-            # A fresh count at the same marker is authoritative, an older marker never is.
-            await link.refresh()
-            assert marker() == (read_seq, int(read_seq == 2))
+            if len(counts) == 2:
+                # A fresh count at the same marker is authoritative.
+                await link.refresh()
+                assert marker() == (2, 1)
+        await link.refresh()
+        assert marker() == (3, 0)  # an older marker never is
         await link.stop()
 
     asyncio.run(scenario())

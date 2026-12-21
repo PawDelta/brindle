@@ -476,15 +476,15 @@ def _mute_receipts(c: sqlite3.Connection, org: str) -> dict[tuple[str, str], int
 
 
 def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None], dict[tuple[str, str], int],
-                                              dict[str, tuple[int, int]]]:
+                                              dict[str, int]]:
     """Removal count, conversation versions, mute receipts and read state before requesting a bootstrap."""
     read_at = removals(db, org)
-    rows = db.conn.execute("SELECT conv, json_extract(row, '$.version'), read_seq, mentions "
+    rows = db.conn.execute("SELECT conv, json_extract(row, '$.version'), read_revision "
                            "FROM chat_convs WHERE org=?", (org,))
     versions, reads = {}, {}
-    for conv, version, read_seq, mentions in rows:
+    for conv, version, revision in rows:
         versions[conv] = version
-        reads[conv] = (read_seq, mentions)
+        reads[conv] = revision
     return read_at, versions, _mute_receipts(db.conn, org), reads
 
 
@@ -518,7 +518,7 @@ def _pending_mutes(c: sqlite3.Connection, org: str, owner: str | None) -> dict[s
 def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                    versions: dict[str, int | None] | None = None,
                    receipts: dict[tuple[str, str], int] | None = None,
-                   reads: dict[str, tuple[int, int]] | None = None) -> tuple[list[str], set[str]]:
+                   reads: dict[str, int] | None = None) -> tuple[list[str], set[str]]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
     drops ended conversations and omissions present at the start of the read. Returns the
     conversations to unsubscribe from and the resulting membership in the same transaction.
@@ -540,7 +540,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
             # A marker this bootstrap was read after has done its work: the bootstrap is the newer word.
             _set(c, org, "removed", {"gen": int(marks.get("gen") or 0), "convs": later})
         cached = {row["conv"]: row for row in c.execute(
-            "SELECT conv, row, muted, read_seq, mentions FROM chat_convs WHERE org=?", (org,))}
+            "SELECT conv, row, muted, read_seq, mentions, read_revision FROM chat_convs WHERE org=?", (org,))}
         saved = set(live)
         listed = {r["conv"] for r in rows}
         for conv in cached:
@@ -562,12 +562,12 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                          if sub == owner and seq != receipts.get((sub, conv))}
         for conv, r in live.items():
             if conv in cached:
-                # Counts belong to their marker. At the same marker a person event may have
-                # changed just the count while this snapshot was in flight.
+                # A mention and clear can return the count to its starting value at the same
+                # marker. The revision still records that the snapshot was overtaken.
                 marker, count = cached[conv]["read_seq"], cached[conv]["mentions"]
                 incoming_marker = int(r.get("read_seq") or 0)
                 if incoming_marker < marker or (incoming_marker == marker and reads is not None
-                                                and reads.get(conv) != (marker, count)):
+                                                and reads.get(conv) != cached[conv]["read_revision"]):
                     r = {**r, "read_seq": marker, "mentions": count}
             if conv in pending_mutes:
                 r = {**r, "muted": pending_mutes[conv]}
@@ -587,7 +587,9 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                     r = {**r, "version": version}
             c.execute("INSERT INTO chat_convs (org, conv, type, row, head, read_seq, mentions, muted) "
                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org, conv) DO UPDATE SET type=excluded.type, "
-                      "row=excluded.row, head=MAX(head, excluded.head), read_seq=excluded.read_seq, "
+                      "row=excluded.row, head=MAX(head, excluded.head), "
+                      "read_revision=read_revision+(read_seq!=excluded.read_seq OR mentions!=excluded.mentions), "
+                      "read_seq=excluded.read_seq, "
                       "mentions=excluded.mentions, muted=excluded.muted, ended_at=NULL",
                       (org, conv, str(r.get("type") or ""), json.dumps(r), int(r.get("head") or 0),
                        int(r.get("read_seq") or 0), int(r.get("mentions") or 0), 1 if r.get("muted") else 0))
@@ -803,7 +805,8 @@ def set_read(db: DB, org: str, conv: str, read_seq: int, mentions: int) -> bool:
     marker only moves forward; at the same marker the count is the newer word (a mention since, c2).
     Whether anything changed."""
     with db.tx() as c:
-        return c.execute("UPDATE chat_convs SET read_seq=?, mentions=? WHERE org=? AND conv=? "
+        return c.execute("UPDATE chat_convs SET read_seq=?, mentions=?, read_revision=read_revision+1 "
+                         "WHERE org=? AND conv=? "
                          "AND (read_seq<? OR (read_seq=? AND mentions!=?))",
                          (int(read_seq), int(mentions), org, conv, int(read_seq), int(read_seq),
                           int(mentions))).rowcount > 0
