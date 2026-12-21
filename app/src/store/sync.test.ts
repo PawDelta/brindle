@@ -20,6 +20,37 @@ describe("startSync", () => {
   const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" } } as const;
   const other = { on: true, org: "o_acme", me: { sub: "u_other", notify: "all" } } as const;
   const signedOut = { on: false, why_off: "signed_out" };
+  const mention = {
+    kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+    excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
+  } as const;
+
+  it("seeds chat silently on the first owned Inbox read while announcing new non-chat rows", async () => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [mention] });
+    const store = createAppStore();
+    const bodies: string[] = [];
+    let badge = 0;
+    onTestFinished(watchInbox(store, { notify: (_, body) => bodies.push(body), count: (n) => { badge = n; } }));
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await flush();
+    await sync.idle();
+    expect(store.getState()).toMatchObject({ synced: true, inbox: [] });
+
+    daemon.data.inbox = [mention, waiting];
+    store.dispatch({ type: "chat_state", state: original });
+    await sync.idle();
+    expect(badge).toBe(2);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain(mention.excerpt);
+
+    const key = "chat:c_general:5";
+    daemon.data.inbox = [mention, waiting, { ...mention, item_key: key, excerpt: "fresh mention", chat: { ...mention.chat, key, seq: 5 } }];
+    await sync.refresh();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("fresh mention");
+  });
+
   it.each([
     ["sign-out", original, signedOut],
     ["same-org switch", original, other],
@@ -36,10 +67,6 @@ describe("startSync", () => {
     let finish!: (items: typeof daemon.data.inbox) => void;
     vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     vi.spyOn(client, "snapshot").mockResolvedValueOnce([root]);
-    const mention = {
-      kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
-      excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
-    } as const;
     const fresh = { ...mention, excerpt: "current account" };
     daemon.data.inbox = [fresh];
     const read = sync.refresh();

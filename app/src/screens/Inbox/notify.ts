@@ -62,6 +62,7 @@ function savePrHistory(storageKey: string, history: string[]): void {
 
 export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   let seen: Set<string> | null = null;
+  let seenChat = false;
   const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
@@ -88,7 +89,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
       if (!item.chat) return true;
-      if (!chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
+      if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
       return (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);
     };
     const paused = chatPaused(prefs);
@@ -135,6 +136,8 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
       if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
       if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
       seen = keys;
+      // The first owned read establishes which chat keys were already waiting.
+      seenChat = state.chatInboxSynced;
     }
     // The pause over: what arrived meanwhile and still shows, unread, is raised now. While it lasts, the
     // badge and the Inbox still update, and a wake is set for its end.
