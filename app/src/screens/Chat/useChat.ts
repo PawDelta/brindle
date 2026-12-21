@@ -8,6 +8,7 @@ import { createElement, useContext, useEffect, useRef, useState, type ReactNode 
 import type { DaemonClient } from "../../api/client";
 import type { BusEvent } from "../../api/events";
 import { chatWindow, gapAt, isHeld, type ChatPageDTO, type ChatPostDTO, type ChatWindow } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { createAppStore, type AppStore } from "../../store/store";
 import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
@@ -87,13 +88,19 @@ type Query = { before?: number; after?: number; limit?: number };
    fails is not asked again until the bus next names this conversation. */
 export function useChatWindow(client: DaemonClient, conv: string, root?: number): WindowHold {
   const store = useStore();
-  const known = useAppState((s) => s.chat.convs[conv] !== undefined);
-  const w = useAppState((s) => chatWindow(s.chat, conv, root));
+  const chat = useAppState((s) => s.chat);
+  const account = verifiedChatAccount(chat);
+  const known = !!account && chat.convs[conv] !== undefined;
+  const w = chatWindow(chat, conv, root);
+  const current = () => {
+    const now = store.getState().chat;
+    return account && chatAccountFresh(now, account) ? chatWindow(now, conv, root) : undefined;
+  };
   useEffect(() => {
     if (!known) return;
     store.dispatch({ type: "chat_open", conv, root });
     return () => store.dispatch({ type: "chat_close", conv, root });
-  }, [store, known, conv, root]);
+  }, [store, known, conv, root, chat.gen]);
 
   const inflight = useRef<number | null>(null);
   // The read in flight, so a caller that needs older rows can wait for it instead of dropping its ask.
@@ -104,11 +111,11 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
 
   /* `fill`: `query` reads into the gap after this row. */
   const run = async (window: ChatWindow, query?: Query, fill?: number) => {
-    const { gen } = store.getState().chat;
+    if (!account || current()?.opened !== window.opened) return;
+    const { gen } = account;
     const key = window.opened;
     inflight.current = key;
-    const current = () => chatWindow(store.getState().chat, conv, root);
-    const ask = (q: Query) => root ? client.chatThread(conv, root, q) : client.chatMessages(conv, q);
+    const ask = (q: Query) => root ? client.chatThread(conv, root, q, account) : client.chatMessages(conv, q, account);
     try {
       let page!: ChatPageDTO;
       let covered: number | undefined;   // how far a read of the foot proved it reached
@@ -197,31 +204,31 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
   };
 
   useEffect(() => {
-    const window = chatWindow(store.getState().chat, conv, root);
+    const window = current();
     if (!window || !window.stale || inflight.current === window.opened || failedAt === window) return;
     void begin(window, window.loaded ? undefined : { limit: PAGE });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [w, settled, failedAt, conv, root]);
+  }, [w, settled, failedAt, conv, root, account?.org, account?.sub, account?.gen]);
 
   return {
     window: w,
     failed: failedAt !== null && failedAt === w,
     older: () => {
-      const window = chatWindow(store.getState().chat, conv, root);
+      const window = current();
       if (!window || !window.more || inflight.current === window.opened) return;
       void begin(window, { before: window.oldest, limit: PAGE });
     },
     newer: (after) => {
-      const window = chatWindow(store.getState().chat, conv, root);
+      const window = current();
       const gap = after ?? window?.gaps[0];
       if (!window || gap === undefined || !window.gaps.includes(gap) || inflight.current === window.opened) return;
       void begin(window, { after: gap, limit: PAGE }, gap);
     },
     through: async (seq) => {
-      const first = chatWindow(store.getState().chat, conv, root);
+      const first = current();
       if (!first) return;
       for (;;) {
-        const window = chatWindow(store.getState().chat, conv, root);
+        const window = current();
         // Gone, replaced by another opening, or not read yet.
         if (!window || window.opened !== first.opened || !window.loaded) return;
         // Shown: held, so the live tail's bound never drops the row the person picked.
@@ -238,7 +245,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
         }
         await begin(window, gap !== undefined ? { after: gap, limit: PAGE } : { before: window.oldest, limit: PAGE }, gap);
         // A page that added nothing (the read failed) ends the walk instead of asking again.
-        const now = chatWindow(store.getState().chat, conv, root);
+        const now = current();
         if (now?.messages.length === window.messages.length && now.oldest === window.oldest && now.gaps.join() === window.gaps.join()) return;
       }
     },
