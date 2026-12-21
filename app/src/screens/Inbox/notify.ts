@@ -7,14 +7,15 @@ import { isPermissionGranted, onAction, registerActionTypes, requestPermission, 
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
 import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
 import { OWNERSHIP_KINDS, describeItem, itemKey, kindLabel, prDecision } from "./items";
-import { activeRows, chatNotifies, chatPaused } from "./queue";
+import { activeRows, chatNotifies, chatPaused, partOf } from "./queue";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
      `session`: the session (root id) whose item it is, for a sink whose click shows it. */
-  notify(title: string, body: string, link?: string, session?: string): void;
+  notify(title: string, body: string, link?: string, session?: string, current?: () => boolean): void;
   /* The tray / menu-bar badge (src-tauri set_inbox_count). */
   count(n: number): void;
 }
@@ -74,8 +75,33 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   let wake: ReturnType<typeof setTimeout> | undefined;
   let wakeFor = 0;
 
-  const raise = (item: InboxItemDTO) =>
-    sink.notify(kindLabel(item), describe(item), item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
+  let stopped = false;
+  const raise = (item: InboxItemDTO) => {
+    const body = describe(item);
+    const title = item.kind === "pr_ready" ? READY_TITLE : kindLabel(item);
+    if (!item.chat) {
+      sink.notify(title, body, item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
+      return;
+    }
+    // Permission and a failed native toast can each outlive this account or membership.
+    const { chat } = store.getState();
+    const account = verifiedChatAccount(chat);
+    const { conv, org } = item.chat;
+    if (!account || account.org !== org) return;
+    const membership = chat.rejoins.get(conv);
+    const key = itemKey(item);
+    sink.notify(title, body, undefined, item.root_id ?? undefined, () => {
+      const state = store.getState();
+      const now = state.chat;
+      if (stopped || !state.chatInboxSynced || !chatAccountFresh(now, account)
+        || now.removed.get(org)?.has(conv) || now.rejoins.get(conv) !== membership) return false;
+      const prefs = chatPrefs(state);
+      if (chatPaused(prefs) || (prefs.notify !== "all" && prefs.notify !== "mentions")) return false;
+      return activeRows(state.inbox, partOf(item), null, prefs).some((row) => row.items.some((live) =>
+        live.chat?.org === org && live.chat.conv === conv && itemKey(live) === key && live.kind === item.kind
+        && !live.read && chatNotifies(live, prefs) && describe(live) === body));
+    });
+  };
 
   const check = () => {
     const state = store.getState();
@@ -120,7 +146,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
         if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && canNotify(item)) {
           if (item.chat && paused) held.add(itemKey(item));
-          else sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
+          else raise(item);
         }
         // A failure card also establishes that the PR is already open.
         // Seed both histories on initial sync without announcing old items.
@@ -164,6 +190,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   check();
   const stop = subscribeInboxAttention(store, check);
   return () => {
+    stopped = true;
     stop();
     clearTimeout(wake);
   };
@@ -229,10 +256,11 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
       // Without actions the notification still shows, as text.
     }));
   return {
-    notify(title, body, link, session) {
+    notify(title, body, link, session, current = () => true) {
       void permitted().then(async (ok) => {
         if (!ok) return;
         if (toast) {
+          if (!current()) return;
           try {
             await toast({ title, body, link, session });
             return;
@@ -240,8 +268,9 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
             // The plugin's notification still says it.
           }
         }
+        if (link) await listen();
+        if (!current()) return;
         if (link) {
-          await listen();
           api.sendNotification({ title, body, actionTypeId: PR_ACTIONS, extra: { url: link } });
         } else api.sendNotification({ title, body });
       });

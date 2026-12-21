@@ -102,7 +102,8 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
     setBusy(true);
     setError(null);
     const done = [...kept.done];
-    let left = to.map((s) => s.root);
+    // A single send can finish one part of an earlier All, even after a remount.
+    let left = kept.left?.length ? kept.left : to.map((s) => s.root);
     try {
       for (const s of to) {
         if (!fresh()) return;
@@ -127,7 +128,8 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
     }
   };
 
-  const rest = own.filter((s) => !kept.done.some((d) => d.root === s.root));
+  const rest = own.filter((s) => (!kept.left?.length || kept.left.includes(s.root))
+    && !kept.done.some((d) => d.root === s.root));
   const disabled = busy || (how === "instruction" && !preview);
   const state = kept.mine ? "mine" : offer ? "offer" : "passed";
   const size = "px-s1 py-0.5 text-xs";
