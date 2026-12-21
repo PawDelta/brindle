@@ -91,7 +91,11 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const [text, setText] = useDraftText(draftKey);
   const [linked, setLinked] = useState<AnalysisDoc | null>(null);   // l2: the Library document the next message links
   const post = useChatSend(client, conv, undefined, () => linked?.id ?? null);
-  const send = async (s: ComposerSend) => { await post(s); if (current()) setLinked(null); };
+  const send = async (s: ComposerSend) => {
+    await post(s);
+    // A link picked while posting belongs to the next message.
+    if (current()) setLinked((selection) => selection === linked ? null : selection);
+  };
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
   const [working, setWorking] = useState(!!work);   // s3: Active work open beside the messages
