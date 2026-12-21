@@ -904,6 +904,7 @@ class PassApi(FakeApi):
 
 def test_uc23_a_message_passed_to_a_session_is_recorded_for_the_channel(db, tmp_path, monkeypatch):
     """F-inbox-supervisors-2: passing a note on only queued it locally, so nobody else could see where it went."""
+    from brindle import plan_outbox
     from brindle.db import Agent, Workspace
     from brindle.pro import session_log
 
@@ -916,10 +917,18 @@ def test_uc23_a_message_passed_to_a_session_is_recorded_for_the_channel(db, tmp_
     session_log.set_tag(db, "boss", "cache2")
     synced(db, "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 1,
                               "by": {"kind": "person", "sub": "usr_jon"}, "text": "keep the ids", "passed": passed}])
-    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
 
-    told = client.post("/v1/chat/sessions/boss/tell", json={"conv": "c_general", "seq": 1, "as": "information"})
-    assert told.status_code == 200, told.text
+    def tell():
+        return client.post("/v1/chat/sessions/boss/tell", json={"conv": "c_general", "seq": 1, "as": "information"})
+
+    # Session delivery succeeded but its channel record could not be written.
+    with monkeypatch.context() as patch:
+        patch.setattr(plan_outbox, "queue_chat", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
+        assert tell().status_code == 500
+    assert tell().status_code == 200
+    assert tell().status_code == 200
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
     asyncio.run(link.deliver("c_general"))
 
     assert [c[1:] for c in api.calls if c[0] == "call"] == [
