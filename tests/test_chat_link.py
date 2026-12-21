@@ -280,6 +280,42 @@ class GapConnection(FakeConnection):
                 self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
+@pytest.mark.variant("Confirmation reads can exceed the shared limit while regular catch-up is in flight")
+def test_since_joined_shares_the_catchup_read_limit():
+    db = DB()
+    convs = [f"c_{i}" for i in range(chat_link.AT_ONCE + 2)]
+    api = FakeApi(convs={c: [message(c, 1, c)] for c in convs})
+    release = asyncio.Event()
+    active = peak = 0
+
+    class HeldReads(ChatLink):
+        async def _db(self, fn, *args, **kwargs):
+            # Keep cache access synchronous so every reader reaches the gate or events before release.
+            return fn(db, *args, **kwargs)
+
+        async def _server(self, fn, *args):
+            nonlocal active, peak
+            if fn == api.events:
+                active += 1
+                peak = max(peak, active)
+                await release.wait()
+                active -= 1
+            return fn(*args)
+
+    async def scenario():
+        link = HeldReads(api, FakeTransport(), clock=FakeClock())
+        await link.refresh()
+        tasks = [asyncio.create_task(link._catch_up_in_turn(convs[0]))]
+        tasks.extend(asyncio.create_task(link._since_joined(c)) for c in convs[1:])
+        asyncio.get_running_loop().call_soon(release.set)
+        await asyncio.gather(*tasks)
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert peak == chat_link.AT_ONCE
+    assert all(cached(db, c) == [1] for c in convs)
+
+
 @pytest.mark.variant("subscription confirmation must fetch missed posts even for a new channel or one at bootstrap head")
 def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed():
     """A new conversation, and one already joined and cached up to the bootstrap's head (so no catch-up
@@ -1752,9 +1788,9 @@ class ConversationRefusingConnection(FakeConnection):
         frame = json.loads(text)
         if frame.get("type") != "subscribe":
             return
-        if "/p/" in frame["channel"]:
+        if "/p/" in frame["channel"] or not self.times:
             self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
-        elif self.times:
+        else:
             self.times -= 1
             self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
 
@@ -1770,12 +1806,38 @@ class ConversationRefusingConnection(FakeConnection):
         return self.frames.pop(0)
 
 
+@pytest.mark.variant("A single refusal must not silence a channel for the lifetime of a healthy socket")
+def test_transient_conversation_subscription_refusal_recovers_on_the_live_socket():
+    api = FakeApi(convs={"c_general": []})
+    db = DB()
+    conn = ConversationRefusingConnection(times=1)
+
+    async def wait(seconds):
+        if seconds > 0:
+            api.log["c_general"].append(message("c_general", 1, "during the gap"))
+
+    link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+
+    async def check_live():
+        assert "c_general" in link.subscribed
+        assert cached(db, "c_general") == [1]
+
+    conn.idle.append(check_live)
+
+    async def scenario():
+        await link.resume()
+        await link.stop()
+        assert not conn.idle
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("then, subscribes, bootstraps, have", [
-    pytest.param("leave_and_join_again", 2, 5, [], marks=pytest.mark.variant(
+    pytest.param("leave_and_join_again", 4, 7, [], marks=pytest.mark.variant(
         "Rejoining a channel must lift its subscription refusal while Team chat stays enabled")),
-    pytest.param("off_and_on", 2, 5, [], marks=pytest.mark.variant(
+    pytest.param("off_and_on", 4, 7, [], marks=pytest.mark.variant(
         "Turning chat back on must lift a refusal on the same socket without a membership change")),
-    pytest.param("behind", 1, 3, [1], marks=pytest.mark.variant(
+    pytest.param("behind", 2, 4, [1], marks=pytest.mark.variant(
         "A refused subscription must still catch up from a higher bootstrap head without resubscribing")),
 ])
 def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(
@@ -1783,7 +1845,13 @@ def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_
     api = SettingsApi(convs={"c_general": []})
     db = DB()
     conn = ConversationRefusingConnection()
-    link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock())
+
+    clock = FakeClock()
+
+    async def wait(seconds):
+        clock.now += seconds
+
+    link = conn.link = ChatLink(api, FakeTransport(conn), clock=clock, wait=wait)
 
     async def leave_and_join_again() -> None:
         api.members["c_general"] = False
@@ -1810,8 +1878,7 @@ def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_
 
     asyncio.run(scenario())
     sent = [f for f in conn.sent if f["type"] == "subscribe" and "/p/" not in f["channel"]]
-    # Each refusal still reads the bootstrap once (membership), but this connection doesn't subscribe to
-    # the conversation again until the membership or Team chat moves on.
+    # Each refusal rechecks membership. Only leaving or switching off renews the delayed attempt.
     assert len(sent) == subscribes
     assert sum(c[0] == "bootstrap" for c in api.calls) == bootstraps
     assert cached(db, "c_general") == have
@@ -2716,6 +2783,8 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
 
 
 def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch):
+    import hashlib
+
     from brindle import plan_outbox
 
     conv = "c_general"
@@ -2731,11 +2800,14 @@ def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch
         link.members.add(conv)
 
     join()
+    original_membership = link.still_member(conv)
     path = chat_cache.files_dir(ORG, conv) / "staged.txt"
     path.parent.mkdir(parents=True)
-    path.write_bytes(b"staged")
+    data = b"staged"
+    path.write_bytes(data)
     doc = f"{ORG}/{conv}"
-    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", {"path": str(path)}), kind="file")
+    body = {"path": str(path), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", body), kind="file")
     plan_outbox.queue_chat(db, server.sub, doc, ("post", "/messages", {"files": ["draft"]}))
 
     def locked(path, **kw):
@@ -2752,6 +2824,7 @@ def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch
 
     monkeypatch.setattr(api, "upload_file", upload)
     plan_outbox.deliver_chat(db, server.sub, doc, lambda tail, body: api.outbox_send(conv, tail, body))
+    assert not original_membership() and conv in link.members
     assert plan_outbox.chat_row_in_doc(db, server.sub, doc, "draft")["state"] == "refused"
     chat_cache.sweep_files(db)
     assert not path.exists()

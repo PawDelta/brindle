@@ -1242,12 +1242,15 @@ class ChatLink:
         elif kind == "subscribe_error" and sub in self._subs:
             conv = self._subs.pop(sub)
             self.subscribed.discard(conv)
+            recover = None
             if conv:
-                # Not subscribed again on this connection while the person stays a member: the refresh
-                # below would otherwise subscribe again, and a server refusing each time spins.
+                # Block immediate resubscription by refresh. Spend at most one delayed attempt
+                # per membership on this socket, even if the server keeps refusing.
+                if conv not in self._refused:
+                    recover = self.still_member(conv)
                 self._refused.add(conv)
                 self._joining.discard(conv)
-            self._spawn(self._subscription_ended(None if conv else self._conn))
+            self._spawn(self._subscription_ended(self._conn, conv, recover))
 
     async def on_thin_event(self, event: dict) -> None:
         """A thin event has no content and is never shown: it raises ``head`` and starts a catch-up,
@@ -1369,7 +1372,9 @@ class ChatLink:
         if conv not in self.members:
             return
         epoch, conn = self._epoch_of(conv), self._conn
-        async with self._serial(conv):
+        async with self._turn(), self._serial(conv):
+            if self._epoch_of(conv) != epoch or conv not in self.members:
+                return
             have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
             try:
                 page = await self._read_page(conv, epoch, have)
@@ -1867,20 +1872,20 @@ class ChatLink:
                 raise
             await self.switched_off(e.code)
 
-    async def _subscription_ended(self, person_conn: live_docs.Connection | None) -> None:
-        """The server ended a subscription: the bootstrap says whether
-        the person is still a member, or that Team chat is off here. Without the person's subscription
-        nothing here hears the person log, so the connection closes: ``run`` connects again on its growing
-        backoff (it is not subscribed again on this connection, which a server refusing it each time would
-        turn into a spin), or after ``RECHECK`` while chat is off. A refused conversation is likewise not
-        subscribed again on this connection unless the person leaves and joins it again (``handle``): the
-        next connection tries it again."""
+    async def _subscription_ended(self, conn: live_docs.Connection | None, conv: str,
+                                  recover: Callable[[], bool] | None) -> None:
+        """Recheck membership and settings. Losing the person log requires a reconnect, but a
+        conversation can recover on the same socket after a delay interrupted by disconnect."""
         try:
             await self.settings_changed()
         finally:
             # Close only the socket that lost the person subscription, even if the refresh failed.
-            if person_conn is not None:
-                await _shut(person_conn)
+            if not conv and conn is not None:
+                await _shut(conn)
+        if recover and recover() and conn is self._conn and await self._busy_wait(live_docs.BACKOFF[0]):
+            if recover() and conn is self._conn and conv not in self._subs.values():
+                self._joining.add(conv)
+                await self._subscribe(conv, channel(self.org, conv))
 
     # the outbox (section 5.5)
     async def drain_outbox(self, *, wait: bool = True) -> None:
