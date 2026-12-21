@@ -402,7 +402,25 @@ class CreateApi(FakeApi):
         return {"conversation": {"conv": "c_new", "type": body["type"], "name": body.get("name"), "version": 1}}
 
     def set_links(self, conv: str, addresses: list[str], version: int) -> dict:
+        self.calls.append(("set_links", conv))
         return {"conversation": {"conv": conv, "links": addresses, "version": version + 1}}
+
+
+@pytest.mark.variant("Creation and repository linking can each bypass the account check after a daemon switch")
+def test_create_account_switch_blocks_creation_and_linking(monkeypatch):
+    previous = CreateApi(convs={"c_general": []})
+    signed_in(monkeypatch, previous)
+    params = {"expected_org": previous.org, "expected_sub": previous.sub}
+    current = CreateApi(convs={"c_general": []})
+    current.sub = "usr_other"
+    signed_in(monkeypatch, current)
+    current.calls.clear()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations"
+    made = client.post(path, params=params, json={"type": "channel", "name": "new", "members": []})
+    linked = client.put(f"{path}/c_general/links", params=params, json={"repos": [], "if_version": 1})
+    assert current.calls == []
+    assert made.status_code == linked.status_code == 409
 
 
 def test_bootstrap_concurrent_create(monkeypatch):
@@ -1490,3 +1508,19 @@ def test_verb_selection_read_returns_only_the_requested_item(db, tmp_path, monke
     text = chat_verbs.run(db, "boss", "team_read", {"id": ident.format(c=conv), "around": around})
 
     assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:{x}" for x in lines]
+
+
+@pytest.mark.variant("a thread longer than one server page: team_read of a reply past it answered not found")
+def test_verb_read_finds_a_reply_past_the_first_page_of_a_long_thread(db, tmp_path, monkeypatch):
+    from brindle import chat_verbs
+
+    events = [{"t": "message", "seq": 1, "id": "c:1", "at": 1, "by": ME, "text": "m1"}]
+    replies = [{"t": "message", "seq": s, "id": f"c:1:{s}", "root": 1, "at": s, "by": ME, "text": f"r{s}"}
+               for s in range(1, 251)]
+    conv = _verb_session(db, tmp_path, monkeypatch, events, thread=replies)
+
+    text = chat_verbs.run(db, "boss", "team_read", {"id": f"chat:{conv}:1:150"})
+
+    assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:1",
+                                                                                  f"chat:{conv}:1:150"]
+    assert chat_cache.thread_head(db, ORG, conv, 1) == 200      # read only through the reply, a page at a time

@@ -83,7 +83,6 @@ Params = dict[str, str]
 
 PAGE = 50           # messages in a window when the app names no limit
 PAGE_MAX = 200
-THREAD_PAGES = 10   # pages of a thread read from the server when it is opened, at most
 
 
 def _link(db: DB) -> tuple[Any, dict | None]:
@@ -353,27 +352,30 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
     """A thread, filled on open: what the server has past the newest reply the cache holds is read,
     cached, and the window answered from the cache. When the server cannot be asked, the cached
     replies are answered and marked ``stale``."""
-    from brindle.pro.chat_link import PAGE as SERVER_PAGE
-    from brindle.pro.chat_link import ChatError
+    from brindle.pro.chat_link import ChatError, fill_thread
 
     org, sub, link = _account(db)
     conv = _conv(db, org, params)
     root = _message_seq(params, "root")
     stale, new = False, 0
+    live = link.still_member(conv["conv"])
+
+    def keep(page: dict, asked: int) -> int | None:
+        nonlocal new
+        with _cache_write(db, sub, link):
+            if not live():
+                return None     # left since the thread was opened: the page is not this membership's
+            got = chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
+            owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
+        new += got              # counted as applied: a later page that fails still announces these
+        if owed:
+            link.reread_soon(conv["conv"])
+        return got
+
     try:
-        for _ in range(THREAD_PAGES):
-            # An edit applied while the page is read can be newer than its text: what the log had first.
-            asked = int((chat_cache.conv_row(db, org, conv["conv"]) or {}).get("have") or 0)
-            # A page of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
-            page = link.api.thread(conv["conv"], root, chat_cache.thread_head(db, org, conv["conv"], root),
-                                   SERVER_PAGE)
-            with _cache_write(db, sub, link):
-                new += chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
-                owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
-            if owed:
-                link.reread_soon(conv["conv"])
-            if not page.get("more") or not page.get("replies"):
-                break
+        # Pages of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
+        fill_thread(db, org, conv["conv"], root, lambda after, limit: link.api.thread(
+            conv["conv"], root, after, limit), keep, live=live)
     except ChatError as e:
         if e.status < 500:
             raise ServiceError(e.code, str(e), e.status) from None
@@ -483,7 +485,7 @@ def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call, *, 
 
 
 def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     want = ChatCreateConvDTO.model_validate(body)
     if want.type == "dm":
         request = {"type": "dm", "people": [w.id for w in want.members if w.kind == "person"]}
@@ -542,7 +544,7 @@ def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_links(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     cached = _conv(db, org, params)
     want = ChatLinksDTO.model_validate(body)
     addresses: dict[str, None] = {}

@@ -28,6 +28,7 @@ DAY = 86400.0
 # A repository address the server accepts (server.md, "Settle 2"): host/owner/name, lower case.
 ADDRESS = re.compile(r"^[a-z0-9.-]+(/[a-z0-9._-]+){2,4}$")
 ADDRESS_MAX = 200
+CONV_REREAD = -1        # a ``chat_rereads`` root: the conversation itself is owed a read (a ``conv`` event)
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an org or conversation id, as a folder name
 
 
@@ -261,6 +262,11 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
             elif event.get("t") == "edit" and isinstance(event.get("target"), int):
                 c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
                           (org, conv, event["root"] if isinstance(event.get("root"), int) else 0, event["target"]))
+            elif event.get("t") == "conv":
+                # The conversation itself changed (its links among what may have): read again, and until
+                # then its cached fields are unknown (``CONV_REREAD``).
+                c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
+                          (org, conv, CONV_REREAD, seq))
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
@@ -270,9 +276,17 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
 
 def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
     """The ``(root, target)`` of each applied edit whose message has not been read again yet; root 0 is a
-    message of the conversation's own log."""
+    message of the conversation's own log. Root ``CONV_REREAD`` is a ``conv`` event (target: its seq)
+    whose conversation has not been read again yet."""
     return [(int(r[0]), int(r[1])) for r in db.conn.execute(
         "SELECT root, target FROM chat_rereads WHERE org=? AND conv=? ORDER BY root, target", (org, conv))]
+
+
+def settle_conv_rereads(c: sqlite3.Connection, org: str, conv: str, targets: list[int]) -> None:
+    """Drop the owed reads of the conversation itself (``conv`` events at ``targets``), in the caller's
+    write: the conversation was read again after they were applied."""
+    c.executemany("DELETE FROM chat_rereads WHERE org=? AND conv=? AND root=? AND target=?",
+                  [(org, conv, CONV_REREAD, int(t)) for t in targets])
 
 
 def settle_reread(db: DB, org: str, conv: str, root: int, target: int, *, unless_held: bool = False) -> bool:
@@ -452,11 +466,20 @@ def removals(db: DB, org: str) -> int:
     return int((person(db, org, "removed") or {}).get("gen") or 0)
 
 
-def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None]]:
-    """Removal count and known conversation versions before requesting a bootstrap."""
+def _mute_receipts(c: sqlite3.Connection, org: str) -> dict[tuple[str, str], int]:
+    """Last mute delivery per person and conversation. The bootstrap will identify the person."""
+    prefix = f"{org}/"
+    rows = c.execute("SELECT owner, doc, MAX(seq) FROM plan_outbox WHERE kind='chat' "
+                     "AND tail='/prefs' AND state='sent' AND substr(doc, 1, ?)=? "
+                     "AND json_extract(payload, '$.mute_changed') GROUP BY owner, doc", (len(prefix), prefix))
+    return {(owner, doc[len(prefix):]): seq for owner, doc, seq in rows}
+
+
+def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None], dict[tuple[str, str], int]]:
+    """Removal count, known conversation versions and mute receipts before requesting a bootstrap."""
     read_at = removals(db, org)
     rows = db.conn.execute("SELECT conv, json_extract(row, '$.version') FROM chat_convs WHERE org=?", (org,))
-    return read_at, dict(rows)
+    return read_at, dict(rows), _mute_receipts(db.conn, org)
 
 
 def _removed(c: sqlite3.Connection, org: str) -> dict[str, Any]:
@@ -474,8 +497,21 @@ def _mark_removed(c: sqlite3.Connection, org: str, conv: str) -> None:
     _set(c, org, "removed", {"gen": gen, "convs": {**convs, conv: gen}})
 
 
+def _pending_mutes(c: sqlite3.Connection, org: str, owner: str | None) -> dict[str, bool]:
+    """Reconnect saves the bootstrap before draining the outbox. Keep each conversation's
+    last queued mute or unmute, even when a thread follow was queued after it."""
+    if not owner:
+        return {}
+    prefix = f"{org}/"
+    rows = c.execute("SELECT doc, json_extract(payload, '$.muted') FROM plan_outbox "
+                     "WHERE owner=? AND kind='chat' AND state='waiting' AND tail='/prefs' "
+                     "AND substr(doc, 1, ?)=? ORDER BY seq", (owner, len(prefix), prefix))
+    return {doc[len(prefix):]: bool(muted) for doc, muted in rows if muted is not None}
+
+
 def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
-                   versions: dict[str, int | None] | None = None) -> tuple[list[str], set[str]]:
+                   versions: dict[str, int | None] | None = None,
+                   receipts: dict[tuple[str, str], int] | None = None) -> tuple[list[str], set[str]]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
     drops ended conversations and omissions present at the start of the read. Returns the
     conversations to unsubscribe from and the resulting membership in the same transaction.
@@ -495,7 +531,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                 gone.append(conv)
             # A marker this bootstrap was read after has done its work: the bootstrap is the newer word.
             _set(c, org, "removed", {"gen": int(marks.get("gen") or 0), "convs": later})
-        cached = dict(c.execute("SELECT conv, row FROM chat_convs WHERE org=?", (org,)))
+        cached = {row["conv"]: row for row in c.execute("SELECT conv, row, muted FROM chat_convs WHERE org=?", (org,))}
         saved = set(live)
         listed = {r["conv"] for r in rows}
         for conv in cached:
@@ -503,13 +539,25 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                 # An omission cannot revoke a channel created after this read began.
                 # Explicit endings and empty event placeholders still get removed.
                 if (versions is not None and conv not in versions and conv not in listed
-                        and json.loads(cached[conv]).get("conv") == conv):
+                        and json.loads(cached[conv]["row"]).get("conv") == conv):
                     saved.add(conv)
                     continue
                 _forget(c, org, conv)
                 gone.append(conv)
+        me = boot.get("me")
+        owner = me.get("sub") if isinstance(me, dict) else None
+        pending_mutes = _pending_mutes(c, org, owner)
+        delivered = set()
+        if owner and receipts is not None:
+            delivered = {conv for (sub, conv), seq in _mute_receipts(c, org).items()
+                         if sub == owner and seq != receipts.get((sub, conv))}
         for conv, r in live.items():
-            current = json.loads(cached[conv]) if conv in cached else {}
+            if conv in pending_mutes:
+                r = {**r, "muted": pending_mutes[conv]}
+            elif conv in cached and conv in delivered:
+                # Delivery cleared the waiting payload while the server snapshot was in flight.
+                r = {**r, "muted": bool(cached[conv]["muted"])}
+            current = json.loads(cached[conv]["row"]) if conv in cached else {}
             version, incoming = current.get("version"), r.get("version")
             if version is not None:
                 # A versionless ConvRow is authoritative only if no edit landed during this read.
@@ -606,12 +654,16 @@ def active_channel(conv: dict[str, Any] | None) -> bool:
 
 def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
     """The active channels of ``org`` the person is in (:func:`active_channel`), as cached here, whose links
-    name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address."""
+    name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address.
+    A channel owed a read since a ``conv`` event (``CONV_REREAD``) is left out: its links may have changed
+    and the cached ones are unknown until the read succeeds, a restart included."""
     if not address or not ADDRESS.match(address):
         return []
+    owed = {r[0] for r in db.conn.execute("SELECT DISTINCT conv FROM chat_rereads WHERE org=? AND root=?",
+                                          (org, CONV_REREAD))}
     found = []
     for conv in convs(db, org):
-        if not active_channel(conv):
+        if not active_channel(conv) or conv["conv"] in owed:
             continue
         try:
             links = json.loads(conv.get("row") or "{}").get("links") or []
