@@ -10,6 +10,7 @@ import { ReasonForm } from "../../components/ReasonForm";
 import { main, quiet, field, alert, notice } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
 
 export interface WorkRequestProps {
@@ -50,6 +51,9 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
 }
 
 export function WorkRequest({ request, client, repos, onDone, compact = false, onStarted }: WorkRequestProps): ReactElement {
+  const store = useContext(StoreContext);
+  // useWorkRequest unmounts this card when the account that read it changes.
+  const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const [repo, setRepo] = useState(repos[0] ?? "");
   const [rejecting, setRejecting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -73,23 +77,26 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   }, [client, request.request]);
 
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
+    const current = generation.current;
+    const fresh = () => current === generation.current && (!store || (account && chatAccountFresh(store.getState().chat, account)));
+    if (!fresh()) return;
     setBusy(true);
     setError(null);
-    const current = generation.current;
-    client.chatAct(request.request, body).then(async (acted) => {
-      if (current !== generation.current) return;
+    const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
+    result.then(async (acted) => {
+      if (!fresh()) return;
       let checkout = body.repo;
       if (acted.session && onStarted && target && body.action === "accept") {
         // A failed lookup must not turn an accepted request into a failed action.
         checkout = await sessionCheckout(client, acted.session).catch(() => undefined);
-        if (current !== generation.current) return;
+        if (!fresh()) return;
       }
       setPending(!!acted.pending);
       if (acted.session && checkout) onStarted?.(acted.session, checkout);
       if (!acted.pending) onDone();
     }, (e: unknown) => {
-      if (current === generation.current) setError(e instanceof Error ? e.message : String(e));
-    }).finally(() => { if (current === generation.current) setBusy(false); });
+      if (fresh()) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (fresh()) setBusy(false); });
   };
 
   return (
@@ -169,8 +176,8 @@ function useRequestAccess(): string | null {
   const store = useContext(StoreContext);
   return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => {
     if (!store) return "open";
-    const { on, gen, org, me } = store.getState().chat;
-    return on && me?.sub ? `${gen}|${org ?? ""}|${me.sub}` : null;
+    const account = verifiedChatAccount(store.getState().chat);
+    return account && JSON.stringify(account);
   });
 }
 

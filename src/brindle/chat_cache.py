@@ -800,8 +800,20 @@ def set_person(db: DB, org: str, name: str, value: Any) -> None:
         _set(c, org, name, value)
 
 
+def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:
+    """Return the marker to queue if it advanced. Only reaching the current head proves
+    there are no mentions left. At an unchanged marker keep the server's count."""
+    seq = min(seq, 2**63 - 1)  # Bound the request to SQLite's integer range before binding.
+    with db.tx() as c:
+        row = c.execute("UPDATE chat_convs SET read_seq=min(?, head), "
+                        "mentions=CASE WHEN ?>=head THEN 0 ELSE mentions END, read_revision=read_revision+1 "
+                        "WHERE org=? AND conv=? AND read_seq<min(?, head) RETURNING read_seq",
+                        (seq, seq, org, conv, seq)).fetchone()
+        return row[0] if row else None
+
+
 def set_read(db: DB, org: str, conv: str, read_seq: int, mentions: int) -> bool:
-    """A read marker and the mentions past it (a ``read`` person event, or this device reading): the
+    """A server read marker and the mentions past it (a ``read`` person event): the
     marker only moves forward; at the same marker the count is the newer word (a mention since, c2).
     Whether anything changed."""
     with db.tx() as c:

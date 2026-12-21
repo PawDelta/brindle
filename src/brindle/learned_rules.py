@@ -38,10 +38,13 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -940,18 +943,48 @@ def _team(db: DB, repo_root: str, api=None) -> Team | None:
     return Team(db, repo_root, address, api, sub)
 
 
+def _index_packs(repo_root: str) -> Iterator[tuple[Path, str]]:
+    """Discover names with rglob, but open every component from the checkout without following links."""
+    from brindle import safe_dir
+    from brindle.config import CONFIG_DIR
+
+    folder = Path(repo_root) / CONFIG_DIR / "rules"
+    with ExitStack() as stack:
+        try:
+            root = stack.enter_context(safe_dir.open_root(repo_root))
+            config = stack.enter_context(root.child(CONFIG_DIR))
+            packs = stack.enter_context(config.child("rules"))
+            paths = sorted(folder.rglob("*.md"))
+        except OSError:
+            return
+        for path in paths:
+            relative = path.relative_to(folder)
+            try:
+                with ExitStack() as parents:
+                    parent = packs
+                    for part in relative.parent.parts:
+                        parent = parents.enter_context(parent.child(part))
+                    if not stat.S_ISREG(parent.lstat(path.name).st_mode):
+                        continue
+                    fd = parent.open(path.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+                    with os.fdopen(fd, encoding="utf-8") as stream:
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            yield relative, stream.read()
+            except (OSError, ValueError):
+                continue
+
+
 def rules_index(repo_root: str, address: str) -> dict:
     """``{"repo", "hash", "rules"}``: the repository's rule packs and its learned rules, masked, for
     the server's read-only index (``PUT …/chat/repos/index``)."""
     from brindle.profiles import CONFIG_DIR, LEARNED_PACK, _frontmatter
 
-    folder = Path(repo_root) / CONFIG_DIR / "rules"
     rules: list[dict] = []
-    for path in sorted(folder.rglob("*.md")) if folder.is_dir() else []:
-        name = path.relative_to(folder).with_suffix("").as_posix()
+    for path, text in _index_packs(repo_root):
+        name = path.with_suffix("").as_posix()
         try:
-            _meta, body = _frontmatter(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
-        except (OSError, ValueError, UnicodeDecodeError):
+            _meta, body = _frontmatter(text)
+        except ValueError:
             continue
         if name != LEARNED_PACK:
             if body.strip():

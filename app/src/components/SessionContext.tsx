@@ -211,6 +211,7 @@ function heldShare(got: ChatSessionDTO) {
    holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
 function ChatTag({ client, root, account }: { client: DaemonClient; root: string; account: ChatAccount }) {
   const store = useStore();
+  const fresh = () => chatAccountFresh(store.getState().chat, account);
   const [tag, setTag] = useState<string | null>(null);
   // The person's stored private switch, whether the session is offered to the team now, and the log delete
   // it owes, as the daemon holds them; null until read.
@@ -242,7 +243,7 @@ function ChatTag({ client, root, account }: { client: DaemonClient; root: string
   const [error, setError] = useState<{ text: string; suggest?: string } | null>(null);
   const save = (want: string) => {
     const next = want.trim().toLowerCase();
-    if (busy) return;
+    if (busy || !fresh()) return;
     if (!next || next === tag) {
       setEditing(false);
       setError(null);
@@ -253,22 +254,23 @@ function ChatTag({ client, root, account }: { client: DaemonClient; root: string
       return;
     }
     setBusy(true);
-    client.chatSessionTag(root, next).then((got) => {
+    client.chatSessionTag(root, next, account).then((got) => {
+      if (!fresh()) return;
       reads.current++;
       setTag(got.tag ?? next);
       setEditing(false);
       setError(null);
     }, (e: unknown) => {
+      if (!fresh()) return;
       const taken = e instanceof DaemonError && e.code === "tag_taken";
       setError({ text: taken ? `Another of your sessions is ${next}.` : `Couldn't rename the tag: ${e instanceof Error ? e.message : String(e)}`,
         ...(taken && e.suggest ? { suggest: e.suggest } : {}) });
-    }).finally(() => setBusy(false));
+    }).finally(() => { if (fresh()) setBusy(false); });
   };
   // Private stops the session's status and log at once and has the daemon delete what was uploaded. The
   // daemon keeps the switch before it asks the server to delete, so a refusal is read again: what it holds
   // is what shows, and a delete that waits on the server (offline) is told apart from a switch that failed.
   const switchPrivate = (want: boolean) => {
-    const fresh = () => chatAccountFresh(store.getState().chat, account);
     if (privState.kind === "busy" || !fresh()) return;
     setPrivState({ kind: "busy" });
     reads.current++;
