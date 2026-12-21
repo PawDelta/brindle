@@ -575,7 +575,8 @@ def test_private_finish_before_first_delivery_publishes_nothing_the_server_never
 
 
 @pytest.mark.variant("A private finish must not disclose a goal edited after the last delivered status")
-def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("closure", ["active", "finished", "reopened"])
+def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_path, monkeypatch, closure):
     db = _offered_session(tmp_path, monkeypatch)
     db.update_agent("root_1", task="ship the search index")
     assert session_log.queue_status(db, "root_1", "start")
@@ -584,7 +585,13 @@ def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_
     deliver(db, server)
     db.update_agent("root_1", task="rename the billing tables")     # never reaches the server
     assert session_log.queue_status(db, "root_1", "state")           # still waiting at the switch: dropped
+    if closure != "active":
+        assert session_log.queue_status(db, "root_1", "finish")
     session_log.set_private(db, "root_1", True)
+    if closure == "reopened":
+        session_log.set_private(db, "root_1", False)
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+        assert session_log.queue_status(db, "root_1", "start")
     session_log.set_private(db, "root_1", True)     # still offline, the safe close is already queued
     deliver(db, server)
     assert [(kind, b.get("event"), b.get("goal")) for kind, b in server.got] == [
