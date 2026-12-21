@@ -470,7 +470,9 @@ def test_person_confirmation_catches_a_read_marker_missed_before_subscription(in
 
 
 @pytest.mark.parametrize("failures, replace", [
-    (1, False),
+    pytest.param(1, False, marks=pytest.mark.variant(
+        "Only a successful second fetch proves the pending wake advances the read marker without reconnecting"
+    )),
     (2, False),
     pytest.param(2, True, marks=pytest.mark.variant("a late failure must spare a replacement socket")),
 ])
