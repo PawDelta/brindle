@@ -466,6 +466,25 @@ def test_legacy_bad_message_sequences_are_refused_without_blocking_delivery(db):
     assert [(r["client_id"], r["state"]) for r in result["rows"]] == [("edit", "refused"), ("delete", "refused")]
 
 
+@pytest.mark.variant("Withdrawing access during the first send must stop the queued log upload but allow its deletion")
+def test_withdrawn_batch_skips_refused_rows_but_still_deletes_the_log(db):
+    doc = "org_a/s/root1"
+    for key, tail in [("status", "/status"), ("log", "/log"), ("delete", "/log/delete")]:
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, tail, {"text": key}), kind="session")
+    sent = []
+
+    def send(tail, body):
+        assert not db.conn.in_transaction
+        sent.append(tail)
+        if tail == "/status":
+            plan_outbox.refuse_chat(db.conn, doc)
+        return {}
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert sent == ["/status", "/log/delete"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("status", "refused"), ("log", "refused")]
+
+
 def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
     doc = "org_a/c_general"
     for key in ("k1", "k2", "k3"):

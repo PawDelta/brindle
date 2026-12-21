@@ -450,7 +450,10 @@ def goal(db: DB, request: Request) -> Any:
 
 @_read_json
 def inbox_(db: DB, request: Request) -> Any:
-    return [i.to_json() for i in inbox.items(db, _repo(request), snapshot_rows=_shared_snapshot(db, request))]
+    params = request.query_params
+    return [i.to_json() for i in inbox.items(
+        db, _repo(request), snapshot_rows=_shared_snapshot(db, request),
+        expected_org=params.get("expected_org"), expected_sub=params.get("expected_sub"))]
 
 
 @_json
