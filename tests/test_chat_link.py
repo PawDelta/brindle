@@ -828,6 +828,7 @@ def test_missing_thread_or_message_keeps_membership_and_queued_send_until_revoke
     assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", "draft")["state"] == "refused"
 
 
+@pytest.mark.variant("A Slack link change must refresh both the linked flag and channel details without a repo change")
 def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_slack_link():
     # Linking a channel to Slack appends a conv event that names what changed, never the new value.
     linked = {"t": "conv", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["slack"]}
