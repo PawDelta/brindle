@@ -91,7 +91,6 @@ def judged(title: str, status: str, allow_known: bool) -> tuple[str, str, str]:
 
 
 @pytest.mark.parametrize("state, status, allow_known, outcome", [
-    ("open", "unexpected", True, "KNOWN"),     # an open finding's step that fails
     (None, "unexpected", True, "FAIL"),        # a mark with no entry in the journey's findings
     ("open", "expected", True, "FAIL"),        # a stale mark: the step passes
     ("open", "unexpected", False, "FAIL"),     # a mark in a run without --allow-known-findings
@@ -130,7 +129,9 @@ def test_only_fully_accounted_known_failures_can_explain_a_runner_exit(repo, mon
     code = 1
     assert outcome() == 1
     errors = []
-    assert outcome() == 0
+    results = journey.journey("chromium", spec, False, True, PLAN)
+    assert [row[0] for row in results] == ["KNOWN"]
+    assert journey.report(results) == 0
     for code in (-9, 2):
         assert outcome() == 1
     code, stats = 1, {"unexpected": 2}

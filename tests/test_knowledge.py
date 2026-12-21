@@ -180,9 +180,7 @@ def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
     assert len(plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library")) == 1
 
 
-@pytest.mark.parametrize("during", [False, pytest.param(True, marks=pytest.mark.variant(
-    "The link can disappear while publication waits for the session privacy guard"))])
-def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_is_gone(db, monkeypatch, during):
+def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_is_gone(db, monkeypatch):
     """The outbox sends later: a decision whose repository no live channel links by then, or a row that
     names no repository, is refused (``unlinked_repo``) without a server call. A decision whose
     repository is still linked goes, and so does an accepted proposal, which is not a repository's."""
@@ -193,21 +191,22 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
     _link_channel(db, "org_a", ["github.com/acme/search"])
     _link_channel(db, "org_a", ["github.com/acme/billing"], conv="c_billing")
     made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis", session="lead")
+    _link_channel(db, "org_a", ["github.com/acme/web"], conv="c_web")
+    gone, _ = knowledge.record_decision(db, "github.com/acme/web", "UI", "Use React", session="lead")
+    chat_cache.forget_conv(db, "org_a", "c_web")
     still, _ = knowledge.record_decision(db, "github.com/acme/billing", "ledger", "Use Postgres", session="lead")
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("legacy", "/library", {"title": "Decision: old",
                                                                                "text": "# old"}), kind="decision")
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("proposal-r1", "/library", {
         "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
-    if during:
-        guard = knowledge._privacy_guard
+    guard = knowledge._privacy_guard
 
-        def unlink_then_guard(session):
-            chat_cache.forget_conv(db, "org_a", "c_search")
-            return guard(session)
-
-        monkeypatch.setattr(knowledge, "_privacy_guard", unlink_then_guard)
-    else:
+    def unlink_then_guard(session):
+        # The channel disappears while dispatch waits for the session privacy guard.
         chat_cache.forget_conv(db, "org_a", "c_search")
+        return guard(session)
+
+    monkeypatch.setattr(knowledge, "_privacy_guard", unlink_then_guard)
 
     api = chat_link.ChatApi("org_a")
     sent = []
@@ -216,7 +215,8 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
 
     states = {r["client_id"]: (r["state"], r["code"]) for r in db.conn.execute(
         "SELECT client_id, state, code FROM plan_outbox WHERE doc='org_a/library'")}
-    assert states == {made["id"]: ("refused", "unlinked_repo"), still["id"]: ("sent", None),
+    assert states == {made["id"]: ("refused", "unlinked_repo"), gone["id"]: ("refused", "unlinked_repo"),
+                      still["id"]: ("sent", None),
                       "legacy": ("refused", "unlinked_repo"), "proposal-r1": ("sent", None)}
     assert sent == ["Decision: ledger", "Backlog"]
 
