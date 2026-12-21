@@ -8,6 +8,7 @@ import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { button } from "../../components/ui";
 import type { Route } from "../../routes";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 
 export interface PersonCardProps {
@@ -27,7 +28,9 @@ const WIDTH = 300;
 
 export function PersonCard({ client, navigate, sub, name, handle, role, anchor, onClose }: PersonCardProps): ReactElement {
   const store = useStore();
-  const mine = useAppState((s) => s.chat.me?.sub === sub);
+  const chat = useAppState((s) => s.chat);
+  const [account] = useState(() => verifiedChatAccount(chat));
+  const active = account && chatAccountFresh(chat, account);
   const card = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,14 +65,17 @@ export function PersonCard({ client, navigate, sub, name, handle, role, anchor, 
   }, []);
 
   const message = () => {
+    if (!account || !chatAccountFresh(store.getState().chat, account)) return;
     setBusy(true);
     setError(null);
-    client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }).then((made) => {
+    client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
+      if (!chatAccountFresh(store.getState().chat, account)) return;
       store.dispatch({ type: "chat_conv", conv: made.conv, row: made });
       if (!open.current) return;
       close.current();
       navigate({ screen: "chat", conv: made.conv });
     }, (e: unknown) => {
+      if (!open.current || !chatAccountFresh(store.getState().chat, account)) return;
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     });
@@ -92,8 +98,8 @@ export function PersonCard({ client, navigate, sub, name, handle, role, anchor, 
           </small>
         </div>
       </div>
-      {!mine && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={message}>Message</button></div>}
-      {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      {active && account.sub !== sub && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={message}>Message</button></div>}
+      {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
     </div>,
     document.body,
   );
