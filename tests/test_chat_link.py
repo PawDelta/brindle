@@ -2565,9 +2565,14 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
             assert chat_cache.apply_retention(db, ORG, 1, now) == 1
     assert stale.exists() and reused.exists() and not sibling.exists()
     assert all(chat_cache.cached_file(db, ORG, file) is None for file in files)
+    if removal:
+        conv = "c_General"
     fresh = message(conv, 1 if removal else 2, "new", at=now, files=[{"id": reused.name}])
     chat_cache.apply_events(db, ORG, conv, [fresh], head=fresh["seq"])
-    _store_download(db, ORG, conv, reused.name, chat_cache.file_message(db, ORG, reused.name), b"new")
+    with monkeypatch.context() as patch:
+        if removal:  # Simulate both conversation IDs writing to one physical directory on Windows.
+            patch.setattr(chat_cache, "files_dir", lambda org, conv: reused.parent)
+        _store_download(db, ORG, conv, reused.name, chat_cache.file_message(db, ORG, reused.name), b"new")
     if removal:
         from brindle import paths
 
@@ -2577,6 +2582,34 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
     chat_cache.apply_retention(db, ORG, 0, now)
     assert not stale.exists()
     assert reused.read_bytes() == b"new"
+
+
+def test_attachment_cleanup_rejoined_org_reaps_only_unclaimed_staged_files(db, monkeypatch):
+    from brindle import plan_outbox
+
+    conv = "c_general"
+    doc = f"{ORG}/{conv}"
+    folder = chat_cache.files_dir(ORG, conv)
+    folder.mkdir(parents=True)
+    chat_cache.note_head(db, ORG, conv, 1)
+    stale, reclaimed = folder / "old.txt", folder / "reclaimed.txt"
+    for path in (stale, reclaimed):
+        path.write_bytes(b"staged")
+        plan_outbox.queue_chat(db, "me", doc, (path.name, "/files", {"path": str(path)}), kind="file")
+
+    def locked(path, **kw):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_cache.shutil, "rmtree", lambda *a, **kw: None)
+        patch.setattr(Path, "unlink", locked)
+        chat_cache.forget_org(db, ORG)
+    assert stale.exists() and reclaimed.exists()
+    chat_cache.note_head(db, ORG, conv, 2)
+    assert plan_outbox.resend_chat(db, "me", doc, reclaimed.name) == "moved"
+    chat_cache.apply_retention(db, ORG, 0, 0)
+    assert not stale.exists()
+    assert reclaimed.read_bytes() == b"staged"
 
 
 @pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")

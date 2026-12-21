@@ -75,22 +75,34 @@ def files_dir(org: str, conv: str | None = None) -> Path | None:
     return base / conv if conv is not None else base
 
 
+def _held(c: sqlite3.Connection, path: str, folder: bool) -> bool:
+    """A download or a waiting upload owns these bytes, including through a Windows alias."""
+    if folder:
+        # The trailing separator excludes sibling folders with a common prefix.
+        match = "instr(path_key(path), ?)=1"
+        key = paths.key(path) + ("\\" if paths.windows() else "/")
+    else:
+        match, key = paths.sql_same("path"), paths.sql_arg(path)
+    return c.execute(f"SELECT 1 FROM chat_files WHERE {match} UNION ALL "
+                     "SELECT 1 FROM (SELECT json_extract(payload, '$.path') AS path FROM plan_outbox "
+                     f"WHERE kind='file' AND state='waiting') WHERE {match} LIMIT 1", (key, key)).fetchone() is not None
+
+
 def _clean(c: sqlite3.Connection, org: str, path: str, folder: bool) -> None:
     """Hold the same write transaction as download placement through the ownership check and unlink."""
     try:
         if folder:
             root = Path(path)
-            conv = None if root == files_dir(org) else root.name
-            # A rejoined conversation owns its folder again. Its old downloads are tracked individually.
-            live = c.execute("SELECT 1 FROM chat_convs WHERE org=? AND (? IS NULL OR conv=?) "
-                             "UNION ALL SELECT 1 FROM chat_files WHERE org=? AND (? IS NULL OR conv=?) LIMIT 1",
-                             (org, conv, conv, org, conv, conv)).fetchone()
-            if not live and root == files_dir(org, conv):
+            conv = None if paths.same(root, files_dir(org)) else root.name
+            # Org and conversation IDs are the folder components. A rejoin may change their case.
+            live = c.execute(f"SELECT 1 FROM chat_convs WHERE {paths.sql_same('org')} "
+                             f"AND (? IS NULL OR {paths.sql_same('conv')}) LIMIT 1",
+                             (paths.sql_arg(org), conv, paths.sql_arg(conv or ""))).fetchone()
+            if not live and paths.same(root, files_dir(org, conv)) and not _held(c, path, True):
                 shutil.rmtree(root, ignore_errors=True)
                 root.lstat()  # only absence confirms success, including after a partial tree removal
                 return
-        elif not c.execute(f"SELECT 1 FROM chat_files WHERE {paths.sql_same('path')}",
-                           (paths.sql_arg(path),)).fetchone():
+        elif not _held(c, path, False):
             Path(path).unlink(missing_ok=True)
     except FileNotFoundError:
         pass
@@ -119,6 +131,15 @@ def _queue_folder(c: sqlite3.Connection, org: str, conv: str | None = None) -> N
     folder = files_dir(org, conv)
     if folder is not None:
         c.execute("INSERT OR IGNORE INTO chat_file_cleanup(org, path, folder) VALUES (?, ?, 1)", (org, str(folder)))
+        # Staged copies have no chat_files row. Track them before refusing the outbox, since a
+        # rejoin can reclaim the folder while individual old copies are still locked.
+        prefix = f"{org}/"
+        rows = c.execute("SELECT doc, json_extract(payload, '$.path') FROM plan_outbox "
+                         "WHERE kind='file' AND state IN ('waiting','refused') AND substr(doc, 1, ?)=? "
+                         "AND (? IS NULL OR doc=?)", (len(prefix), prefix, conv, f"{prefix}{conv}"))
+        for doc, path in rows:
+            if isinstance(path, str) and paths.same(Path(path).parent, files_dir(org, doc[len(prefix):])):
+                c.execute("INSERT OR IGNORE INTO chat_file_cleanup(org, path) VALUES (?, ?)", (org, path))
 
 
 # -- files (card l2) ---------------------------------------------------------------------------------
