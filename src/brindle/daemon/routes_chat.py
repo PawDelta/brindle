@@ -906,21 +906,21 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
             return _session_dto(db, root_id, org, sub)
 
 
-PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: an instruction passed on, by account, message and session
+PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: a pass by account, message, mode and session
 
 
-def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> None:
-    """The person's instruction to ``root_id``, delivered at most once per ``mark`` (its account, message and
+def _pass_once(db: DB, root_id: str, mark: str, text: str, remote: dict | None = None) -> None:
+    """A message to ``root_id``, delivered at most once per ``mark`` (its account, mode, message and
     session): the app sends a pass again when a reply is lost or a later write failed. Returns once it is
     delivered, now or by an earlier attempt. 409 ``pass_unsettled`` while another attempt is delivering it,
     or when one was cut off part way through a paste: it may have reached the session, so it is never
     delivered a second time."""
-    from brindle import agents
+    from brindle import agents, gates
     from brindle.native import supervisor
 
     token = uuid.uuid4().hex
     claim = f"sending:{token}"
-    if supervisor.is_native_supervisor(db.get_agent(root_id)):
+    if remote is None and supervisor.is_native_supervisor(db.get_agent(root_id)):
         # Only queued: the message and its mark are one write, both or neither (db.enqueue joins it).
         with db.tx():
             if db.mark(root_id, mark) is None:
@@ -940,19 +940,21 @@ def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> None:
                 db.set_mark(root_id, mark, "sent" if state == "sent" else f"{state}:{token}")
 
         try:
-            agents.send_message(db, root_id, text, person=True, receipt=receipt)
+            if remote is None:
+                agents.send_message(db, root_id, text, person=True, receipt=receipt)
+            else:
+                gates.tell_remote(db, root_id, text, **remote, receipt=receipt)
         except BaseException:
             db.clear_mark_if(root_id, mark, held[0])
             raise
     if db.mark(root_id, mark) != "sent":
-        raise ServiceError("pass_unsettled", "that instruction is being passed on already, or brindle can't tell "
+        raise ServiceError("pass_unsettled", "that message is being passed on already, or brindle can't tell "
                                              "whether it reached the session; check the session first", 409)
 
 
 def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     """The person passes a message to their own supervisor: as a teammate's information (the default), or
     as an instruction, their own word."""
-    from brindle import gates
     from brindle.pro import session_log
 
     org, sub, link = _expected_account(db, params)
@@ -979,20 +981,21 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     text = str(message.get("text") or "")
     if not text:
         raise ServiceError("not_found", "that message isn't on this machine", 404)
-    key = None
+    # Preserve existing instruction receipts. Information is a separate delivery of the same source.
+    mark = f"{PASS_ON_MARK}{org}:{sub}:{cached['conv']}:{tell.root or 0}:{tell.seq}"
+    remote = None
     if tell.as_ == "instruction":
         if tell.expected_text != text:
             raise ServiceError("message_changed", "Review the current message before passing it as an instruction.", 409)
-        mark = f"{PASS_ON_MARK}{org}:{sub}:{cached['conv']}:{tell.root or 0}:{tell.seq}"
-        _pass_instruction(db, root_id, mark, text)
-        # One record however often it is passed: the next attempt after a failed write queues the same row.
-        key = hashlib.sha256(f"{root_id}\0{mark}".encode()).hexdigest()[:32]
     else:
         by = message.get("by") if isinstance(message.get("by"), dict) else {}
         kind, handle, tag = session_log._who(by)
         name = json.loads(cached.get("row") or "{}").get("name") or None
         ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
-        gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
+        mark += ":information"
+        remote = dict(kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
+    _pass_once(db, root_id, mark, text, remote)
+    key = hashlib.sha256(f"{root_id}\0{mark}".encode()).hexdigest()[:32]
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
     with conversation_write(db, sub, link, cached["conv"], live):
         _queue_quiet(db, org, sub, cached["conv"], f"/messages/{tell.seq}/passed",

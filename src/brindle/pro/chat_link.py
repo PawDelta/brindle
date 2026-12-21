@@ -1005,7 +1005,7 @@ class ChatLink:
         gen = self._gen
         self._bootstrap_started += 1
         request = self._bootstrap_started
-        read_at, versions, receipts, reads = await self._db(chat_cache.bootstrap_base, self.org)
+        base = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         try:
             boot = await self._server(self.api.bootstrap)
@@ -1029,7 +1029,7 @@ class ChatLink:
             self.off = None
             self.me = me
             self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-            got = await self._db(self._save, boot, read_at, versions, receipts, reads, gen)
+            got = await self._db(self._save, boot, *base, gen)
             if got is None or self._gen != gen:
                 return
             gone, saved = got
@@ -1061,13 +1061,13 @@ class ChatLink:
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
               receipts: dict[tuple[str, str], int], reads: dict[str, int],
-              gen: int) -> tuple[list[str], set[str]] | None:
+              me_revision: int, gen: int) -> tuple[list[str], set[str]] | None:
         if self._gen != gen:
             # Switched off after it was read: ``switched_off`` moves the generation before it queues the
             # deletion on this thread, so a save that sees it unmoved is deleted by that deletion after it.
             return None
         gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions,
-                                               receipts=receipts, reads=reads)
+                                               receipts=receipts, reads=reads, me_revision=me_revision)
         signin = signin_key(getattr(self.api, "pinned_signin", None))
         if signin is not None:
             # The sign-in this cache was read under: AccountLink reuses it (after a restart, or a switch that
@@ -1080,7 +1080,7 @@ class ChatLink:
             # A first start reads the person log from now: the bootstrap already says where it stands.
             chat_cache.set_person(db, self.org, "cursor", int(self.me.get("head") or 0))
         for conv in gone:
-            self._publish(db, "conv", conv=conv)
+            self._conversation_removed(db, conv)
         self._publish(db, "state")
         return gone, saved
 
@@ -1670,6 +1670,14 @@ class ChatLink:
 
         threading.Thread(target=deliver, name="brindle-chat-mail", daemon=True).start()
 
+    def _conversation_removed(self, db: DB, conv: str) -> None:
+        from brindle import inbox_team
+
+        sub = self.expected_sub or self.me.get("sub")
+        if sub:
+            inbox_team.forget_conv(db, sub, self.org, conv)
+        self._publish(db, "conv", conv=conv, removed=True)
+
     async def drop(self, conv: str) -> None:
         """The person left or was removed: nothing more is fetched for the conversation, and its cache
         is deleted before anything else happens to it (section 5.15)."""
@@ -1679,7 +1687,7 @@ class ChatLink:
 
         def forget(db: DB) -> None:
             chat_cache.forget_conv(db, self.org, conv)
-            self._publish(db, "conv", conv=conv)
+            self._conversation_removed(db, conv)
 
         await self._db(forget)
         await self._unsubscribe(conn, detached)
