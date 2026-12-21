@@ -3,7 +3,7 @@
    Its messages come from the daemon's cache and update by event (useChat.ts): a message that arrives
    shows without a reload, once. A thread opens in the rail beside it (or under it, in a narrow window). */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { quiet } from "../../components/ui";
@@ -20,7 +20,7 @@ import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
-import { PendingRow, useChatSend } from "./Pending";
+import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider } from "./people";
 import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
@@ -64,26 +64,11 @@ function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps)
   );
 }
 
-// Store changes can precede React's cleanup. Check both the originating account and the mounted view.
-function useCurrentConversation(conv: string) {
-  const store = useStore();
-  const gen = useAppState((s) => s.chat.gen);
-  const account = useAppState((s) => chatDraftKey(s.chat, conv));
-  const live = useRef(true);
-  useLayoutEffect(() => {
-    live.current = true;
-    return () => { live.current = false; };
-  }, []);
-  return () => {
-    const chat = store.getState().chat;
-    return live.current && chat.gen === gen && chatDraftKey(chat, conv) === account ? chat.convs[conv] : undefined;
-  };
-}
-
 function Open({ client, row, thread, at, work, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; work?: string; navigate(route: Route): void; folded: boolean }) {
   const store = useStore();
   const conv = row.conv;
-  const current = useCurrentConversation(conv);
+  const { fresh, requireAccount } = useAccountGuard(conv);
+  const current = () => fresh() ? store.getState().chat.convs[conv] : undefined;
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const hold = useChatWindow(client, conv);
   const w = hold.window;
@@ -163,7 +148,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const rename = async (name: string) => {
     setConflict(null);
     try {
-      const next = await client.chatPatch(conv, { name, ...(row.version != null ? { if_version: row.version } : {}) });
+      const next = await client.chatPatch(conv, { name, ...(row.version != null ? { if_version: row.version } : {}) }, requireAccount());
       applyRename(next);
     } catch (e) {
       const now = conflictOf(e);
@@ -188,7 +173,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
   const mute = async (muted: boolean) => {
-    const next = await client.chatPrefs(conv, { muted });
+    const next = await client.chatPrefs(conv, { muted }, requireAccount());
     const latest = current();
     if (latest && next.muted != null) store.dispatch({ type: "chat_conv", conv, row: { ...latest, muted: next.muted } });
   };
@@ -196,7 +181,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const addFromNotice = (seq: number) => (n: ChatNotice) => {
     const sub = n.type === "owner_not_member" ? n.owner?.sub : n.sub;
     if (!sub) return Promise.reject(new Error("Nobody to add."));
-    return client.chatAddMembers(conv, [{ kind: "person", id: sub }], seq);
+    return client.chatAddMembers(conv, [{ kind: "person", id: sub }], seq, requireAccount());
   };
 
   return (
@@ -228,8 +213,8 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
           renderRow={(m) => (
             <MessageRow message={m} me={me} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
               onReply={() => openThread(m.seq)}
-              onEdit={(t) => client.chatEdit(conv, m.seq, t)}
-              onDelete={() => client.chatDelete(conv, m.seq)}
+              onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
+              onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
               footer={m.replies ? <ReplyBox count={m.replies} last={m.last_reply_at ? { seq: 0, at: m.last_reply_at } : undefined} onOpen={() => openThread(m.seq)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
@@ -269,7 +254,8 @@ const inFront = () => typeof document === "undefined"
 export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number) => void {
   const store = useStore();
   const conv = row.conv;
-  const currentRow = useCurrentConversation(conv);
+  const { fresh, requireAccount } = useAccountGuard(conv);
+  const currentRow = () => fresh() ? store.getState().chat.convs[conv] : undefined;
   const state = useRef({ want: 0, sent: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
 
   const flush = () => {
@@ -286,7 +272,7 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     const seq = s.want;
     s.sending = true;
     s.sentAt = Date.now();
-    client.chatRead(conv, seq, root).then((next) => {
+    client.chatRead(conv, seq, root, requireAccount()).then((next) => {
       const latest = currentRow();
       if (!latest) return;
       // A thread's marker leaves the conversation's own mark as it was.
