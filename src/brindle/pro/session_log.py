@@ -222,7 +222,12 @@ def _recorded_deletes(db: DB, root_id: str, *, private: bool) -> list[tuple[str,
             except (OSError, RuntimeError, audit_chain.AuditError):
                 device = None
             for org, owner, recorded in heads:
-                if recorded == device and owner == _owner(db, org) and states.get((org, owner)) in (None, "sent"):
+                if owner != _owner(db, org) or states.get((org, owner)) not in (None, "sent"):
+                    continue
+                if device is None:
+                    # Warn the owner, but a head alone cannot authorize a delete on an unknown device.
+                    states[org, owner] = "device_unknown"
+                elif recorded == device:
                     states[org, owner] = "unconfirmed"
     return [(org, owner, state) for (org, owner), state in states.items()]
 
@@ -521,7 +526,7 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
             owner = _owner(db, before["org"]) if before and before["org"] else None
             delete_id = None
             owed = [(o, who) for o, who, last in _recorded_deletes(db, root_id, private=True)
-                    if last != "sent" and not (delete_log and o == before["org"])]
+                    if last not in ("sent", "device_unknown") and not (delete_log and o == before["org"])]
             with db.tx() as c:
                 for o, who in owed:
                     waiting = c.execute(

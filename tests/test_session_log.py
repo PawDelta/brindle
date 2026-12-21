@@ -735,6 +735,15 @@ def test_private_signin_deletes_returning_owners_public_log(tmp_path, monkeypatc
     if not paused:
         assert session_log.row(db, "root_1")["private"]
         assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+
+        def unavailable(**kw):
+            raise OSError("device key unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache, "device_id", unavailable)
+            assert session_log.set_private(db, "root_1", True)["private"]
+            assert waiting_deletes(db) == 0
+            assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
     assert session_log.set_private(db, "root_1", True)["delete_id"]
     deliver_as(server)
     assert session_log.log_delete_state(db, "root_1") == "waiting"
