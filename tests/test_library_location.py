@@ -107,6 +107,7 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     assert sent(remote) == []       # nothing uploaded
 
 
+@pytest.mark.variant("A rate-limited listing must not turn a shared plan into a local draft before or after caching")
 def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, session, remote):
     """F-library-rules-6: the person's Library reads, refused for a while (429), turned their shared plans into
     Drafts from this Mac. And every listing read the scopes again, which spent those reads."""

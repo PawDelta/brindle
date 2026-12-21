@@ -182,8 +182,7 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     pytest.param(1, False, marks=pytest.mark.variant(
         "Only this case proves a single transport failure recovers without a membership change"
     )),
-    pytest.param(2, False, marks=pytest.mark.variant(
-        "Two failed reads on the same socket must force reconnection so the wake is not lost")),
+    (2, False),
     pytest.param(1, True, id="rejoin"),
 ])
 def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
@@ -474,7 +473,8 @@ def test_person_confirmation_catches_a_read_marker_missed_before_subscription(in
     pytest.param(1, False, marks=pytest.mark.variant(
         "Only a successful second fetch proves the pending wake advances the read marker without reconnecting"
     )),
-    (2, False),
+    pytest.param(2, False, marks=pytest.mark.variant(
+        "Two failed reads on the same socket must force reconnection so the wake is not lost")),
     pytest.param(2, True, marks=pytest.mark.variant("a late failure must spare a replacement socket")),
 ])
 def test_person_wake_during_failed_fetch(failures, replace):
