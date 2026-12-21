@@ -2238,8 +2238,8 @@ export class DaemonClient {
     return this.postInbox<{ done: string }>(`/handovers/${encodeURIComponent(id)}`, { choice });
   }
 
-  inbox(repo?: string) {
-    return this.get<InboxItemDTO[]>("/inbox", { repo });
+  inbox(repo?: string, account?: ChatAccount) {
+    return this.get<InboxItemDTO[]>("/inbox", { repo, ...expectedAccount(account) });
   }
 
   /* `id` is the item's agent_id (an org notice's notice_id for "read"). A long
@@ -2334,10 +2334,11 @@ export class DaemonClient {
   }
 
   /* A file a message carries, by its server id, as bytes (kept on this machine once fetched). */
-  async chatFileBytes(file: string): Promise<Blob> {
+  async chatFileBytes(file: string, account?: ChatAccount, signal?: AbortSignal): Promise<Blob> {
     let response: Response;
     try {
-      response = await this.fetchImpl(this.url(`/chat/files/${encodeURIComponent(file)}`), {
+      response = await this.fetchImpl(this.url(`/chat/files/${encodeURIComponent(file)}`, expectedAccount(account)), {
+        signal,
         headers: { Authorization: `Bearer ${this.token}` } });
     } catch (e) {
       throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
