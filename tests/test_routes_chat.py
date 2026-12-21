@@ -625,6 +625,7 @@ class MarksApi(FakeApi):
                        "pause_until": body.get("pause_until")}}
 
 
+@pytest.mark.variant("A partial read used to clear later mentions even while the conversation stayed unread")
 def test_c2_partial_read_keeps_mentions_until_the_head(db, monkeypatch):
     signed_in(monkeypatch, MarksApi(convs={"c_general": []}))
     with db.tx() as c:
