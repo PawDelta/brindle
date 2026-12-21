@@ -635,7 +635,8 @@ class Unanswered(Deleting):
 @pytest.mark.parametrize("delivery", [
     pytest.param("never", marks=pytest.mark.variant(
         "A start dropped before it was ever sent must not be followed by a finish publishing the goal")),
-    "uncertain",
+    pytest.param("uncertain", marks=pytest.mark.variant(
+        "An unanswered start may have reached the server and needs a minimal close without disclosing the goal")),
     pytest.param("reopened", marks=pytest.mark.variant(
         "Receipts of an earlier offer, finished and reopened since, are no evidence the new start went out")),
 ])
