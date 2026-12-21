@@ -772,6 +772,9 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  if (e.what === "conv" && e.removed && e.conv && e.org === state.org) {
+    return reduceChat(reread, { type: "chat_conv", conv: e.conv, row: null });
+  }
   // A `message` with no conversation is the offline retention sweep: it deleted rows from any conversation and
   // moved no floor, so a window cannot learn which of its rows went by reading past its newest one.
   if (!e.conv && e.what === "message") return replaceWindows(reread);

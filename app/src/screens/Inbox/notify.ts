@@ -96,6 +96,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
+      for (const key of held) if (!keys.has(key)) held.delete(key);
       const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
