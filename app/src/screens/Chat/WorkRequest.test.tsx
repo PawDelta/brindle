@@ -8,6 +8,7 @@ import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
+import { FakeDaemon } from "../../test/fakeDaemon";
 import { WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
 
 afterEach(cleanup);
@@ -61,6 +62,23 @@ function live(request: ChatRequestDTO) {
 const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatRequestDTO["from"];
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
+
+it("request_account: a stale card cannot accept another organization's request with the same id", async () => {
+  const request = { ...waiting, about: { plan: "doc_plan" } };
+  const chat = {
+    state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] },
+    messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request],
+  };
+  const client = new FakeDaemon({ chat }).client();
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: chat.state });
+  render(<StoreContext.Provider value={store}><WorkRequestPage client={client} request={request.request} navigate={() => undefined} /></StoreContext.Provider>);
+  const accept = await screen.findByRole("button", { name: "Accept" });
+  chat.state = { ...chat.state, org: "o_other" };
+  await act(async () => { fireEvent.click(accept); });
+  expect(request.state).toBe("submitted");
+  expect(screen.getByRole("alert")).not.toBeNull();
+});
 
 it.each(["open", "closed"])("lets the daemon resolve the requested repository and navigates only while the page is current (%s)", async (page) => {
   const target = "github.com/acme/search";

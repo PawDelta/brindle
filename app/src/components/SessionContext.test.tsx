@@ -98,6 +98,18 @@ describe("SessionContext owner_privacy", () => {
   // The daemon says the session changed, as it does when the uploader offers it again or a delete is delivered.
   const told = (daemon: FakeDaemon) => act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
 
+  it("tag_account: a daemon switch during editing cannot rename another person's tag", async () => {
+    const { chat } = offered();
+    await screen.findByRole("switch");
+    fireEvent.click(screen.getByRole("button", { name: "Rename chat tag" }));
+    const input = within(screen.getByTestId("chat-tag")).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "parser" } });
+    chat.state = { ...chat.state, me: { sub: "u_other", handle: "other" } };
+    await act(async () => { fireEvent.blur(input); });
+    expect(chat.sessions.sup1.tag).toBe("cache");
+    expect(within(screen.getByTestId("chat-tag")).getByRole("alert")).not.toBeNull();
+  });
+
   it("a daemon switch before the UI cannot opt another account into sharing", async () => {
     const { chat } = offered(undefined, { private: true });
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
