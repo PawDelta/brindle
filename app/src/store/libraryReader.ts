@@ -2,7 +2,7 @@
    current as the person opens a row or a connected doc and goes back, and the Library rail
    reads it to know which design "Move here" moves. */
 
-import { useContext, useSyncExternalStore } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
 import type { AppStore } from "./store";
 import { StoreContext } from "./useStore";
 
@@ -66,6 +66,24 @@ export const useLibraryChanges = (): number =>
   );
 
 const noSubscribe = () => () => {};
+
+// Account resets and switches verified by chat both advance chat.gen. Reads made
+// while signed out must also stay separate from the following sign-in.
+function signInKey(store: AppStore | null) {
+  const state = store?.getState();
+  return JSON.stringify([state?.chat.gen, state?.account?.signed_in === false,
+    state?.chat.me?.sub || state?.chatAccount.sub, state?.chat.org || state?.chatAccount.org]);
+}
+
+export function useLibrarySignIn() {
+  const store = useContext(StoreContext);
+  const key = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => signInKey(store));
+  return useMemo(() => ({
+    key,
+    current: () => key === signInKey(store),
+    generation: (changes: number, plan?: string) => JSON.stringify([key, changes, plan]),
+  }), [key, store]);
+}
 
 export function useLibraryDocChanges(doc: string): number {
   const store = useContext(StoreContext);

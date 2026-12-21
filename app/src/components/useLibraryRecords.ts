@@ -1,7 +1,7 @@
 import { useContext, useMemo } from "react";
 import type { AnalysisDoc } from "../api/client";
 import { loadRecords, type DesignRecord } from "../screens/Library/libraryStages";
-import { libraryChangeCount } from "../store/libraryReader";
+import { libraryChangeCount, useLibrarySignIn } from "../store/libraryReader";
 import { StoreContext } from "../store/useStore";
 import type { AppState } from "../store/store";
 
@@ -15,16 +15,17 @@ interface Row {
    an unknown change, or a stream gap reads everything. Each view owns its last listing. */
 export function useLibraryRecords(client: Parameters<typeof loadRecords>[0] | null | undefined, active: boolean, repo?: string) {
   const store = useContext(StoreContext);
+  const signIn = useLibrarySignIn();
   return useMemo(() => {
     let previous: { scope: string; event: number; workspaces: AppState["workspaces"]; rows: Map<string, Row> } | undefined;
     let request = 0;
     return async (docs: AnalysisDoc[], generation: string) => {
       const ticket = ++request;
       const state = store?.getState();
-      if (!client) return new Map<string, DesignRecord>();
+      if (!client || !signIn.current()) return new Map<string, DesignRecord>();
       if (!active || !state) return loadRecords(client, docs, repo, generation);
       const changes = libraryChangeCount();
-      const current = generation === `${changes}|${state.eventLossGeneration}:${state.libraryPlanEvent}`;
+      const current = generation === signIn.generation(changes, `${state.eventLossGeneration}:${state.libraryPlanEvent}`);
       const scope = JSON.stringify([changes, state.account, state.connectionGeneration, state.libraryUnscopedEvent, state.eventLossGeneration]);
       const prior = current && previous?.scope === scope && previous.workspaces === state.workspaces
         && previous.event < state.libraryPlanEvent ? previous.rows : undefined;
@@ -43,5 +44,5 @@ export function useLibraryRecords(client: Parameters<typeof loadRecords>[0] | nu
       if (ticket === request) previous = current ? { scope, event: state.libraryPlanEvent, workspaces: state.workspaces, rows } : undefined;
       return new Map([...rows].map(([id, row]) => [id, row.record]));
     };
-  }, [client, active, repo, store]);
+  }, [client, active, repo, store, signIn]);
 }
