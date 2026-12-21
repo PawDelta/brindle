@@ -631,8 +631,8 @@ describe("the Inbox queue", () => {
     expect(daemon.data.inbox[0].read).toBe(false);
   });
 
-  function mountPassOn() {
-    const told: InboxItemDTO = { kind: "chat_told", reason: "Told your session", inbox_group: "from_team", item_key: "chat:c_general:7", read: false,
+  function mountPassOn(read = false) {
+    const told: InboxItemDTO = { kind: "chat_told", reason: "Told your session", inbox_group: "from_team", item_key: "chat:c_general:7", read,
       excerpt: "keep the old doc ids", chat: { key: "chat:c_general:7", org: "o_acme", conv: "c_general", conv_name: "general", seq: 7,
         sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [
@@ -647,6 +647,17 @@ describe("the Inbox queue", () => {
     vi.spyOn(mounted.client, "chatSessionTell").mockImplementationOnce((...args) => new Promise((resolve) => { release = () => resolve(tell(...args)); }));
     return { ...mounted, state, release: () => release() };
   }
+
+  it("hides shared channel targets when the daemon switches organizations first", async () => {
+    const { daemon } = mountPassOn(true);
+    const show = await screen.findByTestId("chat-row-show");
+    const chat = daemon.data.chat!;
+    chat.state = { ...chat.state, org: "o_other" };
+    await act(async () => fireEvent.click(show));
+    const card = within(screen.getByTestId("pass-on"));
+    expect(card.queryByRole("button", { name: "index" })).toBeNull();
+    expect(card.getByRole("alert")).toBeTruthy();
+  });
 
   it("stops passing to remaining sessions when the account resets during the first delivery", async () => {
     const { daemon, store, state, release } = mountPassOn();
