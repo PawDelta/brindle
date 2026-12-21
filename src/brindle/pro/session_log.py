@@ -857,8 +857,12 @@ class Uploader:
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
                     self.drain_log(db, root_id)
-                except Exception:  # noqa: BLE001 - what can't be read now is not shared; the finish still goes
+                except OSError:     # its transcript can't be read: nothing more is shared, the finish still goes
+                    log.debug("brindle: a finishing session's transcript couldn't be read", exc_info=True)
+                except Exception:  # noqa: BLE001 - the last events couldn't be queued: the offer stays open
+                    # and the next tick tries again, before any finish, so no eligible event is lost.
                     log.debug("brindle: a finishing session's last log events weren't queued", exc_info=True)
+                    continue
                 try:
                     _finish_offer(db, root_id, now)
                 except ValueError:
@@ -931,12 +935,18 @@ class Uploader:
         # after privacy can leave it behind. In either case resume from the committed boundary.
         if follower is None or str(follower.path) != path or follower.seq != since:
             follower = self._followers[root_id] = native_events.Follower(path, since)
-        # Seqs are consecutive, so a limit of ``until - since`` stops at ``until`` (or before it, at a gap).
-        limit = LOG_BATCH if until is None else min(LOG_BATCH, until - since)
-        if limit <= 0:
+        if until is not None and since >= until:
             return 0
-        events = [e for e in follower.events(limit) if e.get("type") != "delta"]
-        if not events and follower.seq == int(found.get("log_seq") or 0):
+        events = follower.events(LOG_BATCH)
+        cursor = follower.seq
+        if until is not None and cursor > until:
+            # Read past the end (a gap, or events appended since it was captured): those wait, and the follower
+            # is read again from the saved position. Lines come in seq order, so nothing up to ``until`` is left.
+            events = [e for e in events if e["seq"] <= until]
+            cursor = until
+            self._followers.pop(root_id, None)
+        events = [e for e in events if e.get("type") != "delta"]
+        if not events and cursor == since:
             return 0
         with _lock(root_id), db.tx() as c:
             # The batch was read before this lock: the person may have gone private (and reopened, moving the
@@ -947,7 +957,7 @@ class Uploader:
                 self._followers.pop(root_id, None)
                 return 0
             queued = _queue_events(db, root_id, events)
-            _save(c, root_id, log_seq=follower.seq)
+            _save(c, root_id, log_seq=cursor)
         if queued:
             _queued(root_id)
         return queued

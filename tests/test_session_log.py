@@ -621,13 +621,19 @@ def logged_texts(db: DB) -> list[str]:
     return out
 
 
-@pytest.mark.variant("A live uploader must replay a batch after its outbox write rolls back")
-def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch):
+@pytest.mark.parametrize("paused", [
+    pytest.param(False, marks=pytest.mark.variant("A live uploader must replay a batch after its outbox write "
+                                                  "rolls back")),
+    pytest.param(True, marks=pytest.mark.variant("A finishing session's failed last batch keeps the offer open "
+                                                 "until it is queued")),
+])
+def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch, paused):
     from brindle.native.events import EventLog
 
     db = DB()
     log_file = EventLog(native_session(db, tmp_path, monkeypatch))
-    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    running = {"root_1": db.get_agent("root_1")}
+    uploader = session_log.Uploader(lambda: db, live=lambda db: running, holds=object())
     uploader.org = "org_1"
     uploader.tick(1)                    # offered: the log is shared from here on
     log_file.record("assistant", text="saved")
@@ -637,14 +643,27 @@ def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch):
     db.conn.execute("CREATE TEMP TRIGGER fail_log BEFORE INSERT ON plan_outbox WHEN NEW.tail='/log' "
                     "BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END")
     log_file.record("assistant", text="interrupted")
+    if paused:
+        running.clear()                 # paused before the failing tick: its finish must wait for the batch
     uploader.tick(2)
     assert logged_texts(db) == ["saved"]
     assert session_log.row(db, "root_1")["log_seq"] == saved
+    assert session_log.offered(db, "root_1")
 
     db.conn.execute("DROP TRIGGER fail_log")
-    log_file.record("assistant", text="later")
+    later = [] if paused else ["later"]
+    for text in later:
+        log_file.record("assistant", text=text)
     uploader.tick(3)
-    assert logged_texts(db) == ["saved", "interrupted", "later"]
+    uploader.tick(4)
+    assert logged_texts(db) == ["saved", "interrupted", *later]
+    if paused:
+        statuses = [json.loads(p) for (p,) in db.conn.execute(
+            "SELECT payload FROM plan_outbox WHERE kind='session' AND tail='/status' ORDER BY seq")]
+        last_log = db.conn.execute("SELECT MAX(seq) FROM plan_outbox WHERE tail='/log'").fetchone()[0]
+        finish = db.conn.execute("SELECT seq FROM plan_outbox WHERE tail='/status' ORDER BY seq DESC LIMIT 1"
+                                 ).fetchone()[0]
+        assert [s["state"] for s in statuses].count("finished") == 1 and finish > last_log
 
 
 @pytest.mark.parametrize("unlinked", [
@@ -674,6 +693,34 @@ def test_final_batch_of_a_paused_native_session_is_uploaded_before_its_finish(tm
         "SELECT tail, payload FROM plan_outbox WHERE kind='session' AND tail IN ('/log','/status') ORDER BY seq")]
     assert logged_texts(db) == ([] if unlinked else texts)
     assert rows[-1][0] == "/status" and rows[-1][1]["state"] == "finished"      # the finish goes last
+
+
+def test_final_batch_stops_at_the_captured_end_across_a_seq_gap(tmp_path, monkeypatch):
+    transcript = native_session(db := DB(), tmp_path, monkeypatch)
+
+    def write(seq: int, text: str) -> None:
+        with transcript.open("a") as f:
+            f.write(json.dumps({"v": 1, "type": "assistant", "seq": seq, "ts": 0, "text": text}) + "\n")
+
+    running = {"root_1": db.get_agent("root_1")}
+    uploader = session_log.Uploader(lambda: db, live=lambda db: running, holds=object())
+    uploader.org = "org_1"
+    write(1, "before")
+    uploader.tick(1)                    # offered at seq 1
+    write(3, "last")                    # seq 2 was never written
+    real_end = session_log._transcript_end
+
+    def end_then_append(db, root_id):
+        end = real_end(db, root_id)
+        monkeypatch.setattr(session_log, "_transcript_end", real_end)
+        write(4, "after the end")       # appended once the finish captured the end
+        return end
+
+    monkeypatch.setattr(session_log, "_transcript_end", end_then_append)
+    running.clear()
+    uploader.tick(2)
+    assert logged_texts(db) == ["last"]
+    assert session_log.row(db, "root_1")["log_seq"] == 3
 
 
 @pytest.mark.parametrize("restart", [
