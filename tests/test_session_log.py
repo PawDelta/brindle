@@ -594,12 +594,48 @@ def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_sessio
     session_log.note_offered(db, "root_1", "org_1", CONV)
     plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
                            ("again", "/status", {"tag": "index"}), kind="session")
+    session_log._queue(db, "org_1", "usr_me", "root_1", "/log", {"events": [{"text": "after"}]})
     server = Deleting()
     deliver_as(server)
     assert server.got == []                     # the new start waits behind the delete that is still cut off
     server.up = True
     deliver_as(server)
-    assert [kind for kind, _ in server.got] == ["delete", "status"]
+    assert [kind for kind, _ in server.got] == ["delete", "status", "log"]
+    assert server.got[-1][1]["first"] == 1
+
+
+@pytest.mark.parametrize("offline", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("A refusal can land in the same pass as a queued new start")),
+])
+def test_private_delete_refused_reopen(tmp_path, monkeypatch, offline):
+    db = _offered_session(tmp_path, monkeypatch)
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    server = Deleting()
+    server.refuse = not offline
+    deliver_as(server)
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    session_log.queue_status(db, "root_1", "start")
+    with db.tx():
+        session_log._queue_events(db, "root_1", [{"text": "new"}])
+    if offline:
+        assert session_log.log_delete_state(db, "root_1") == "waiting"
+        assert logged_texts(db) == ["new"]
+    server.refuse = True
+    deliver_as(server)
+    deliver_as(server)
+    assert server.got == []
+    assert not session_log.offered(db, "root_1")
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 3
+    session_log.set_private(db, "root_1", True)
+    server.refuse, server.up = False, True
+    deliver_as(server)
+    assert server.deleted == ["root_1"]
+    assert session_log.log_delete_state(db, "root_1") is None
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 0
 
 
 def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monkeypatch):

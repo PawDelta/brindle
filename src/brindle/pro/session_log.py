@@ -100,7 +100,7 @@ def _offer(db: DB, root_id: str, *, finishing: bool = False) -> tuple[dict[str, 
     if _is_shell(root):
         return None
     owner = _owner(db, found["org"])
-    if owner is None:
+    if owner is None or _delete_refused(db, found["org"], root_id, owner):
         return None
     if not finishing:
         ws = db.get_workspace(root.workspace_id) if root else None
@@ -127,28 +127,21 @@ def offered(db: DB, root_id: str) -> bool:
 
 
 def log_delete_state(db: DB, root_id: str) -> str | None:
-    """Where the delete of a private session's uploaded log stands, for the person's own account: None when
-    nothing is owed (not private, nothing was uploaded, or the server confirmed the delete), ``waiting``
+    """Where the delete stands for the person's own account, even after reopening: None when
+    nothing is owed (nothing was uploaded or the server confirmed the delete), ``waiting``
     when the delete is queued and goes as soon as the server answers, ``unconfirmed`` when it is not known
     to be queued or the server refused it: switching private again queues it once more."""
     found = row(db, root_id)
-    if not found or not found["private"]:
+    if not found:
         return None
-    states: list[str | None] = []
-    if found["org"] and found["status_at"]:
-        owner = _owner(db, found["org"])
-        if not owner:
-            # The delete was owed to an account this machine can't name now, so set_private queued none: no
-            # one's rows can confirm it, and another account's must not.
-            return "unconfirmed"
-        states.append(_last_delete(db.conn, found["org"], root_id, owner))
     # A sign-out clears the row's organization, but the deletes its owner queued stay in the outbox: those of
     # the account signed in to each organization now still owe what they owed (another account's say nothing).
-    for org, _owner_now, last in _recorded_deletes(db, root_id):
-        if last is not None and not (found["org"] == org and found["status_at"]):
-            states.append(last)
-    shown = ["unconfirmed" if s not in ("waiting", "sent") else s for s in states]
-    return "unconfirmed" if "unconfirmed" in shown else "waiting" if "waiting" in shown else None
+    states = {org: last for org, _, last in _recorded_deletes(db, root_id) if last is not None}
+    if found["private"] and found["org"] and found["status_at"] and found["org"] not in states:
+        return "unconfirmed"  # No delete recorded for this account, or its identity is unknown.
+    if any(state not in ("waiting", "sent") for state in states.values()):
+        return "unconfirmed"
+    return "waiting" if "waiting" in states.values() else None
 
 
 def _last_delete(c: sqlite3.Connection, org: str, root_id: str, owner: str) -> str | None:
@@ -156,6 +149,11 @@ def _last_delete(c: sqlite3.Connection, org: str, root_id: str, owner: str) -> s
     last = c.execute("SELECT state FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=? "
                      "ORDER BY seq DESC LIMIT 1", (doc(org, root_id), owner, LOG_DELETE)).fetchone()
     return last["state"] if last else None
+
+
+def _delete_refused(db: DB, org: str, root_id: str, owner: str) -> bool:
+    # Waiting deletes already precede new publications in the ordered outbox.
+    return _last_delete(db.conn, org, root_id, owner) not in (None, "waiting", "sent")
 
 
 def _recorded_deletes(db: DB, root_id: str) -> list[tuple[str, str, str | None]]:
@@ -197,7 +195,10 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
         with db.tx() as c:
             if _is_shell(db.get_agent(root_id)):
                 return False
-            if address is not None and (_owner(db, org) is None
+            owner = _owner(db, org)
+            if owner and _delete_refused(db, org, root_id, owner):
+                return False
+            if address is not None and (owner is None
                                         or conv not in chat_cache.linked_channels(db, org, address)):
                 return False
             before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
@@ -499,11 +500,11 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
         # end now. Kept in the row, so the uploader's cached follower and a restart both start there.
         boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))
         with db.tx() as c:
-            # Offered again at the uploader's next check, as a new start; the server keeps no old log.
+            # Only a confirmed delete changes the server's log head.
             # ``shared``: the person's own choice, the one thing that offers a session older than chat. It
             # holds for the organization and the chat activation (``on_since``) it was made in, no other.
             consent = {"org": org, "on_since": chat_cache.person(db, org, "on_since")} if org else None
-            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={"shared": consent} if consent else {},
+            _save(c, root_id, private=0, conv="", sent={"shared": consent} if consent else {},
                   status_at=None, session_conv=None, log_seq=boundary)
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
 
@@ -770,6 +771,13 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
     plus one; a status whose tag another live session holds takes the server's suggestion, once."""
     from brindle.pro.chat_link import ChatError
 
+    # The outbox stops on a cut-off but continues past a refusal, including in the
+    # pass that first learns of it. Leave later rows waiting for the private switch
+    # to withdraw them. The earlier finish must still precede a waiting delete.
+    org = account[0] if account else (row(db, root_id) or {}).get("org")
+    owner = account[1] if account else (_owner(db, org) if org else None)
+    if tail in ("/status", "/log") and org and owner and _delete_refused(db, org, root_id, owner):
+        raise ChatError(503, "delete_unconfirmed", "the previous log deletion is unconfirmed")
     if tail == "/log":
         # deliver_chat snapshots waiting rows. A private switch can drop this batch
         # even if the session is public again by the time we take the lock.
@@ -868,11 +876,16 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
             if live is None or tuple(live) != tuple(account):
                 raise ChatError(503, "account_changed", "the signed-in account is not the one that queued the delete")
         try:
-            return api.log_delete(root_id)
+            reply = api.log_delete(root_id)
         except ChatError as e:
-            if e.status == 404:      # no log on the server: nothing left to delete
-                return {}
-            raise
+            if e.status != 404:
+                raise
+            reply = {}      # no log on the server: nothing left to delete
+        # Keep batches queued after reopening. They follow this delete in the same pass.
+        with _lock(root_id), db.tx() as c:
+            if org and owner and _owner(db, org) == owner:
+                c.execute("UPDATE chat_sessions SET uploaded_seq=0 WHERE root_id=? AND org=?", (root_id, org))
+        return reply
     raise ValueError(f"the session outbox has no route for {tail!r}")
 
 

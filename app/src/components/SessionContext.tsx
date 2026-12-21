@@ -294,7 +294,7 @@ function ChatTag({ client, root, account }: { client: DaemonClient; root: string
         : { kind: "error", text: `Couldn't switch ${want ? "private" : "back"}: ${e instanceof Error ? e.message : String(e)}` });
     });
   };
-  const logDelete = share?.private ? share.logDelete : null;
+  const logDelete = share?.logDelete;
   const privControl = share && (
     <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-private"
       data-state={privState.kind === "idle" && logDelete ? `delete-${logDelete}` : privState.kind} data-offered={share.offered}
