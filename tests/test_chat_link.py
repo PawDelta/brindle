@@ -2089,6 +2089,83 @@ def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_
     license.clear_cache()
 
 
+def test_quick_return_after_a_logout_sends_nothing_the_signed_out_link_kept(monkeypatch):
+    """An authoritative logout, then the same owner signs back in before the 300s check: the old link's
+    next delivery sends nothing, the logout retires its queue and session offers, and a fresh link for the
+    new sign-in delivers again."""
+    import time
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from pro_fixtures import BASE, TEST_KID, claims, sign
+
+    from brindle import plan_outbox
+    from brindle.pro import auth, credentials, license, session_log
+
+    db = DB()
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)
+    store = credentials.default_store()
+    rechecks = Rechecks()
+    sent: list = []
+    monkeypatch.setattr(auth, "authed", lambda client, store, method, path, *args, **kwargs:
+                        sent.append(path) or (200, {"seq": 1}))
+
+    def sign_in() -> None:
+        token = sign(key, claims(sub="usr_me", org_id=ORG, features=["analysis_docs"]))
+        store.save({"access_token": "at", "refresh_token": "rt", "access_expires_at": int(time.time()) + 900,
+                    "entitlement": token, "base_url": BASE})
+        license.clear_cache()
+
+    class IdleLink(ChatLink):
+        def start(self) -> None:        # the link's own loop isn't needed: only its deliveries are
+            self.me = {"sub": "usr_me"}
+
+    def make(org: str) -> ChatLink:
+        return IdleLink(chat_link.ChatApi(org, device=lambda: "d1"), FakeTransport())
+
+    def queued(client_id: str) -> str | None:
+        row = plan_outbox.chat_row(db, "usr_me", f"{ORG}/", client_id)
+        return row and row["state"]
+
+    def next_check() -> asyncio.Future:
+        rechecks._parked = asyncio.get_running_loop().create_future()
+        return rechecks._parked
+
+    async def scenario() -> None:
+        sign_in()
+        acct = AccountLink(make=make, wait=rechecks.wait)
+        first = next_check()
+        task = asyncio.create_task(acct.run())
+        await first
+        old = acct.link
+        with db.tx() as c:            # a session offered in the channel, and a send not yet delivered
+            c.execute("INSERT INTO chat_sessions (root_id, org, conv, log_seq) VALUES ('boss', ?, 'c_general', 5)",
+                      (ORG,))
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("before", "/messages", {"text": "queued"}))
+
+        auth.logout(None, store)        # authoritative: the sign-in marker moves and the credentials go
+        sign_in()                       # the same owner is back before the next 300s check
+        auth._note_signin()
+
+        rechecked = next_check()
+        # The old link's next delivery (it may end with the link, which the switch stops meanwhile).
+        await asyncio.gather(old.drain_outbox(), return_exceptions=True)
+        assert sent == []
+        await rechecked                 # the refusal had the account link check at once
+        assert old._stopping and acct.link is not old and acct.link is not None
+        assert queued("before") == "refused" and session_log.row(db, "boss") is None
+
+        await acct.link.deliver("c_general", ("after", "/messages", {"text": "signed in again"}))
+        assert len(sent) == 1 and queued("after") != "waiting"
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    with license._test_signing_key(TEST_KID, key.public_key()):
+        asyncio.run(scenario())
+    license.clear_cache()
+
+
 @pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
 def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
     db = DB()

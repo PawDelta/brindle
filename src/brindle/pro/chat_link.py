@@ -109,11 +109,16 @@ class ChatApi:
         self._session = session
         self._device = device
         self.pinned_sub: str | None = None      # the one subject this api may send for (set by its link)
+        # The sign-in (``auth.signin_generation``) the link was started for, set by AccountLink: a login,
+        # logout or org switch since then ends what the link may send, even when the same person is back.
+        self.pinned_signin: str | None = None
+        self.on_replaced: Callable[[], None] | None = None  # from any thread: the sign-in was replaced
 
     def _only_pinned_account(self) -> None:
-        """Refuse to send with credentials of anyone but the pinned subject. The refusal is a 503, which
-        leaves an outbox row waiting for its owner's next sign-in instead of refusing it."""
-        from brindle.pro import analysis_docs
+        """Refuse to send with credentials of anyone but the pinned subject, or for a sign-in replaced
+        since the link started. The refusal is a 503, which leaves an outbox row waiting until the account
+        link has followed the sign-in (and retired what a sign-out ends) instead of refusing it here."""
+        from brindle.pro import analysis_docs, auth
 
         if self.pinned_sub is None:
             return
@@ -121,7 +126,15 @@ class ChatApi:
             account = signed_in_account()
         except analysis_docs.SignInBusy:
             raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
-        if account != (self.org, self.pinned_sub):
+        replaced = account != (self.org, self.pinned_sub)
+        if not replaced and self.pinned_signin is not None:
+            try:
+                replaced = auth.signin_generation() != self.pinned_signin
+            except OSError:     # unknown is not replaced: nothing is sent until it is known
+                raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
+        if replaced:
+            if self.on_replaced is not None:
+                self.on_replaced()
             raise ChatError(503, "account_changed", "the signed-in account is not the one this link is for")
 
     def _record_is_pinned(self, client: Any) -> Callable[[dict], bool]:
@@ -1936,25 +1949,39 @@ def signed_in_org() -> str | None:
 _UNCHECKED = object()       # AccountLink hasn't yet read who is signed in
 
 
+def _signin_generation() -> str:
+    from brindle.pro import auth
+
+    return auth.signin_generation()
+
+
 class AccountLink:
-    """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
-    in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
-    stops the link and deletes the old cache (section 5.15). A failed sign-in read, or an entitlement in its
-    grace or awaiting renewal, leaves the link and the cache alone (its requests are refused meanwhile)."""
+    """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds, and at once when its
+    link finds the sign-in replaced, it reads who is signed in and runs one ``ChatLink`` for that person
+    and organization. A sign-out or change of either stops the link and deletes the old cache (section
+    5.15), and so does a login, logout or org switch in between (the sign-in marker moved), even when the
+    same person is back by the next check: the new sign-in gets a fresh link from a fresh boundary. A
+    failed sign-in read, or an entitlement in its grace or awaiting renewal, leaves the link and the cache
+    alone (its requests are refused meanwhile)."""
 
     def __init__(self, *, account: Callable[[], tuple[str, str] | None] = signed_in_account,
                  make: Callable[[str], ChatLink] | None = None,
                  wait: Callable[[float], Awaitable[None]] = live_docs._elapse,
-                 db_factory: Callable[[], DB] = DB) -> None:
+                 db_factory: Callable[[], DB] = DB,
+                 signin: Callable[[], str] = _signin_generation) -> None:
         self._account = account
         self._make = make or (lambda org: self._chat_link(org))
         self._wait = wait
         self._db_factory = db_factory
+        self._read_signin = signin
         self.link: ChatLink | None = None
         # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
         # the first answer, signed out or not, always cleans up what an earlier run left behind.
         self._identity: tuple[str, str] | None | object = _UNCHECKED
+        self._signin: str | None = None     # the sign-in generation the running link was started for
         self._task: asyncio.Task | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._kicked: asyncio.Event | None = None
 
     @staticmethod
     def _chat_link(org: str) -> ChatLink:
@@ -1966,20 +1993,51 @@ class AccountLink:
         self._task = asyncio.get_running_loop().create_task(self.run())
 
     async def run(self) -> None:
+        self._loop, self._kicked = asyncio.get_running_loop(), asyncio.Event()
         while True:
+            self._kicked.clear()
             try:
-                identity = await asyncio.to_thread(self._account)
+                signin, identity = await asyncio.to_thread(self._read)
             except Exception:  # noqa: BLE001 - unknown is not signed out: the link stays as it is
                 log.debug("brindle: couldn't read who is signed in for Team chat", exc_info=True)
             else:
-                if identity != self._identity:
+                if identity != self._identity or (identity is not None and signin != self._signin):
                     try:
-                        await self._switch(identity)
+                        await self._switch(identity, signin)
                     except Exception:  # noqa: BLE001 - the next check switches again
                         log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
-            await self._wait(RECHECK)
+            await self._rest()
 
-    async def _switch(self, identity: tuple[str, str] | None) -> None:
+    def _read(self) -> tuple[str, tuple[str, str] | None]:
+        # The generation first: a sign-in replaced between the two reads leaves the link pinned to the
+        # older generation, which its first send finds replaced, so the next check starts it afresh.
+        signin = self._read_signin()
+        return signin, self._account()
+
+    async def _rest(self) -> None:
+        """``RECHECK`` seconds, or less when the link found the sign-in replaced (``recheck``)."""
+        kicked = self._kicked
+        timer = asyncio.ensure_future(self._wait(RECHECK))
+        woken = asyncio.ensure_future(kicked.wait()) if kicked is not None else None
+        waiting = {timer, woken} - {None}
+        try:
+            await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pending in waiting:
+                pending.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
+
+    def recheck(self) -> None:
+        """From any thread: read who is signed in now, not at the next ``RECHECK``."""
+        loop, kicked = self._loop, self._kicked
+        if loop is None or kicked is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(kicked.set)
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
+    async def _switch(self, identity: tuple[str, str] | None, signin: str | None = None) -> None:
         """Retire the previous link and clear foreign caches before publishing the new link."""
         global _active
         old, link = self._identity, self.link
@@ -1994,12 +2052,14 @@ class AccountLink:
             org, sub = identity
             link = self._make(org)
             link.expected_sub = sub
+            if isinstance(link.api, ChatApi):
+                link.api.pinned_signin, link.api.on_replaced = signin, self.recheck
             # Checked only once the link is set up: a failed setup is tried again by the next check.
-            self.link, self._identity = link, identity
+            self.link, self._identity, self._signin = link, identity, signin
             _active = link
             link.start()
         else:
-            self._identity = None       # checked, signed out, and cleaned up
+            self._identity, self._signin = None, None       # checked, signed out, and cleaned up
 
     def _forget(self, old: str | None, keep: tuple[str, str] | None) -> None:
         """On startup too, reuse only a cache known to belong to the signed-in person."""
