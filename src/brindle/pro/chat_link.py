@@ -758,6 +758,7 @@ class ChatLink:
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
+        self.created: set[str] = set()              # locally created before their first member event
         self._gen = 0                               # moves on when the whole cache is deleted
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
@@ -1030,9 +1031,10 @@ class ChatLink:
                 return
             gone, saved = got
             members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
-            for conv in self.members - members:
+            for conv in (self.members | self.created.intersection(gone)) - members:
                 self._moved_on(conv)
             self.members = members
+            self.created.difference_update(members)
             conn = self._conn
             detached = [sub for conv in gone for sub in self._detach(conv)]
         await self._unsubscribe(conn, detached)
@@ -1087,6 +1089,7 @@ class ChatLink:
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
         self.members.clear()
+        self.created.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
@@ -1245,6 +1248,7 @@ class ChatLink:
 
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
+        self.created.discard(conv)
         self._refused.discard(conv)     # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
@@ -1252,12 +1256,30 @@ class ChatLink:
     def _epoch_of(self, conv: str) -> tuple[int, int]:
         return self._gen, self._epoch.get(conv, 0)
 
-    def still_member(self, conv: str) -> Callable[[], bool]:
+    def unchanged_epoch(self) -> Callable[[str], bool]:
+        """Pin removals before the server identifies a conversation, including a new one."""
+        gen, epochs = self._gen, self._epoch.copy()
+        return lambda conv: self._epoch_of(conv) == (gen, epochs.get(conv, 0))
+
+    def write_memberships(self) -> Callable[[str], bool]:
+        """Pin memberships before a channel name or request lookup identifies the conversation."""
+        unchanged = self.unchanged_epoch()
+        known = self.members | self.created
+        return lambda conv: conv in known and unchanged(conv) and (conv in self.members or conv in self.created)
+
+    def still_member(self, conv: str, *, cached: bool = False) -> Callable[[], bool]:
         """A check that the person is still in ``conv`` as they are now: false once they left or were
         removed (``drop`` moves the epoch before the cache row goes), even after joining it again, whose
         membership a page read for this one is not."""
         epoch = self._epoch_of(conv)
-        return lambda: self._epoch_of(conv) == epoch and conv in self.members
+        # Writes also check the cache row in their transaction. A creator can write
+        # before the first member event puts the conversation in the live set.
+        def eligible() -> bool:
+            return conv in self.members or (cached and conv in self.created)
+
+        # A purge may already have advanced the epoch while its old row is still visible.
+        known = eligible()
+        return lambda: known and self._epoch_of(conv) == epoch and eligible()
 
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
@@ -1561,11 +1583,13 @@ class ChatLink:
         if self._epoch_of(conv) != epoch or conv not in self.members:
             return 0
         events = [e for e in page.get("events") or [] if isinstance(e, dict) and isinstance(e.get("seq"), int)]
-        have = int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
-        got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0),
-                                      floor=int(page.get("floor") or 0))
-        if got:
+        before = chat_cache.conv_row(db, self.org, conv) or {}
+        floor = int(page.get("floor") or 0)
+        got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0), floor=floor)
+        # Even an empty page can evict messages and their threads without moving have.
+        if got or floor > int(before.get("floor") or 0):
             row = chat_cache.conv_row(db, self.org, conv) or {}
+            have = int(before.get("have") or 0)
             new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
@@ -1659,6 +1683,26 @@ class ChatLink:
         conn = self._conn
         used_wake = False
         while True:
+            try:
+                await self._read_person_pages()
+                return
+            except Exception as e:
+                if isinstance(e, ChatError) and (
+                    e.code == "account_changed" or (e.status < 500 and e.status not in (408, 429))
+                ):
+                    raise
+                # Spend at most one pending wake. With none left, reconnect with backoff
+                # from the last applied cursor even if no further notification arrives.
+                if not used_wake and self._person_again:
+                    used_wake = True
+                    continue
+                if conn is not None and conn is self._conn:
+                    self._dropped = True
+                    await _shut(conn)
+                raise
+
+    async def _read_person_pages(self) -> None:
+        while True:
             self._person_again = False
             if self.off is not None:
                 # Off here: the cache, cursor included, is gone. The bootstrap says whether it came on.
@@ -1673,27 +1717,15 @@ class ChatLink:
             cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
             try:
                 page = await self._server(self.api.person_events, cursor)
-            except Exception as e:
+            except ChatError as e:
                 # A refusal that means off (a server that closes the person log with Team chat) is that
                 # word itself. Read once: a bootstrap that answers all the same waits for the next event.
-                if isinstance(e, ChatError) and e.code in OFF:
-                    await self.settings_changed()
-                    if self._person_again:
-                        continue
-                    return
-                if isinstance(e, ChatError) and (
-                    e.code == "account_changed" or (e.status < 500 and e.status not in (408, 429))
-                ):
+                if e.code not in OFF:
                     raise
-                # Spend one pending wake here. If that read also fails, let reconnect's backoff
-                # take over even when more notifications keep arriving during each fetch.
-                if not used_wake and self._person_again:
-                    used_wake = True
+                await self.settings_changed()
+                if self._person_again:
                     continue
-                if used_wake and conn is not None and conn is self._conn:
-                    self._dropped = True
-                    await _shut(conn)
-                raise
+                return
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])

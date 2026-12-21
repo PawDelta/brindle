@@ -190,6 +190,8 @@ export interface ChatPendingDTO {
   seq?: number | null;                       // the message an edit or a delete is for
 }
 
+export type ChatPostResult = ChatPendingDTO | { client_id: string; conv: string; state: "sent" };
+
 export interface ChatPageDTO {
   messages?: ChatPostDTO[];
   pending?: ChatPendingDTO[];
@@ -627,7 +629,7 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
 /* A refresh can show a refusal and the person can even discard it before the POST
    answers. Remember a change to this key only for the lifetime of this attempt.
    A resend may replace only the exact refusal the person acted on. */
-export async function sendChatPending(store: AppStore, target: ChatPendingDTO, post: () => Promise<ChatPendingDTO>,
+export async function sendChatPending(store: AppStore, target: ChatPendingDTO, post: () => Promise<ChatPostResult>,
   fresh: () => boolean, mode: "insert" | "resend" = "insert"): Promise<void> {
   const { conv, root, client_id, operation } = target;
   const expected = mode === "resend" ? target : undefined;
@@ -641,7 +643,7 @@ export async function sendChatPending(store: AppStore, target: ChatPendingDTO, p
   const unsubscribe = store.subscribe(check);
   try {
     const row = await post();
-    if (superseded || !fresh()) return;
+    if (superseded || !fresh() || row.state === "sent") return;
     store.dispatch({ type: "chat_pending", mode, pending: { ...target, ...row,
       conv: row.conv ?? conv, root: row.root ?? root ?? null,
       ...(operation === "request" ? { operation, text: target.text } : {}) } });

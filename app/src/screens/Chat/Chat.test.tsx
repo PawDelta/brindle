@@ -748,7 +748,7 @@ describe("Chat screens", () => {
     const { client, daemon } = chatApp([channelRow(conv, { name: "search" })]);
     fireEvent.click(await sidebarRow(conv));
     const box = (await screen.findByTestId("composer")).querySelector("textarea")!;
-    const posted = deferred<ChatPendingDTO>();
+    const posted = deferred<Awaited<ReturnType<typeof client.chatPost>>>();
     const release = deferred<void>();
     const post = client.chatPost.bind(client);
     vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {

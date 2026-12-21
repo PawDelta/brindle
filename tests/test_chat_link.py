@@ -780,6 +780,24 @@ def _uncached_thread(conv: str) -> tuple[FakeApi, DB, ChatLink, dict, dict]:
     return api, db, link, stale, {"t": "edit", "seq": 3, "at": 3, "by": stale["by"], "target": 1, "root": 1}
 
 
+@pytest.mark.variant("A higher floor must trigger publication even when the page applies zero events")
+def test_floor_only_page_announces_expired_channel_and_thread_once():
+    from brindle import bus
+
+    conv = "c_general"
+    api, db, link, reply, _ = _uncached_thread(conv)
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    assert 1 in cached(db, conv) and chat_cache.messages(db, ORG, conv, thread=1)
+    before = bus.tail(db)[-1]["id"]
+    api.events = lambda conv, after, limit: {"events": [], "head": 2, "floor": 3, "more": False}
+    asyncio.run(link._since_joined(conv))
+    assert not cached(db, conv) and not chat_cache.messages(db, ORG, conv, thread=1)
+    [change] = bus.tail(db, before, kinds=("chat.changed",))
+    assert change["payload"] == {"org": ORG, "what": "message", "conv": conv, "seq": 2}
+    asyncio.run(link._since_joined(conv))  # The same floor is a no-op.
+    assert not bus.tail(db, change["id"], kinds=("chat.changed",))
+
+
 def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[dict]]:
     """A conversation the route's link is in, and 500 replies to its root the cache never read."""
     api = FakeApi(convs={conv: [message(conv, 1, "the reader")]})
@@ -1127,6 +1145,46 @@ class SettingsApi(FakeApi):
         self.settings.update(settings)
         self.person.append({"seq": seq, "t": "settings", "changed": list(settings)})
         return {"v": 1, "org": ORG, "person": "usr_me", "seq": seq, "t": "settings"}
+
+
+@pytest.mark.parametrize("failure", [
+    pytest.param("person_events", marks=pytest.mark.variant(
+        "a failed fetch must reconnect even when no second wake arrives to start another read"
+    )),
+    pytest.param("bootstrap", marks=pytest.mark.variant("a fetched settings event can fail during application")),
+])
+def test_person_single_wake_recovers_lost_access_after_transient_failure(failure):
+    api = SettingsApi(convs={"c_general": []})
+    db = DB()
+    original = FakeConnection([])
+
+    class Link(ChatLink):
+        failed = False
+
+        async def _server(self, fn, *args):
+            if api.person and not self.failed and fn == getattr(api, failure):
+                self.failed = True
+                raise ChatError(503, "unavailable")
+            return await super()._server(fn, *args)
+
+    link = Link(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+
+    async def scenario():
+        await link.refresh()
+        link._conn = original
+        assert "c_general" in link.members
+        api.members["c_general"] = False
+        event = api.change(1, private_channels=False)
+        await link.handle(json.dumps({"type": "data", "event": event}))
+        await link._person
+        assert link.failed and chat_cache.person(db, ORG, "cursor") == 0
+        assert original.closed and link._dropped
+        await link.resume()
+
+    asyncio.run(scenario())
+    assert "c_general" not in link.members
+    assert chat_cache.conv_row(db, ORG, "c_general") is None
+    assert chat_cache.person(db, ORG, "cursor") == 1
 
 
 def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():

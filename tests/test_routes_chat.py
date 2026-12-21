@@ -82,6 +82,74 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
         assert got.value.code == code
 
 
+@pytest.mark.variant("Sign-out, a replacement link, a missing row and a rejoined membership invalidate different checks")
+@pytest.mark.parametrize("withdraw", ["signout", "replace", "remove", "rejoin", "purge_pending"])
+def test_withdrawn_write(db, monkeypatch, withdraw):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    conv = "c_general"
+    api = ThreadApi(convs={conv: []})
+    link = signed_in(monkeypatch, api)
+    staged = routes_chat.stage_file(db, ORG, api.sub, link, conv, "note.txt", b"hello")
+    note = routes_chat.masked_note
+    if withdraw == "purge_pending":
+        link._moved_on(conv)  # the send starts between drop's epoch change and database purge
+
+    def withdraw_before_queue(text, names):
+        if withdraw == "signout":
+            monkeypatch.setattr(chat_link, "_active", None)
+            chat_cache.forget_org(db, ORG)
+        elif withdraw == "replace":
+            signed_in(monkeypatch, api)
+        elif withdraw == "remove":
+            chat_cache.forget_conv(db, ORG, conv)
+        else:
+            if withdraw == "purge_pending":
+                chat_cache.forget_conv(db, ORG, conv)
+            else:
+                asyncio.run(link.drop(conv))
+            asyncio.run(link.refresh())
+            assert chat_cache.conv_row(db, ORG, conv)
+        return note(text, names)
+
+    monkeypatch.setattr(routes_chat, "masked_note", withdraw_before_queue)
+    try:
+        with pytest.raises(ServiceError) as error:
+            routes_chat.chat_send(db, {"conv": conv}, {"text": "hello", "client_id": K1, "files": [staged["file"]]})
+        assert error.value.code in {"chat_off", "chat_connecting", "not_a_member"}
+    finally:
+        assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", K1) is None
+
+
+@pytest.mark.variant("A pending purge still has a cache row, while a rejoin also restores the live member")
+@pytest.mark.parametrize("rejoin", [True, False])
+def test_withdrawn_write_during_channel_selection(db, monkeypatch, rejoin):
+    from brindle import chat_verbs
+    from brindle.service.errors import ServiceError
+
+    conv = "c_general"
+    link = signed_in(monkeypatch, ThreadApi(convs={conv: []}))
+    ctx = chat_verbs._Ctx(db, ORG, ME["sub"], link, "boss", conv)
+    convs = chat_cache.convs
+
+    def old_rows(db, org):
+        rows = convs(db, org)
+        if rejoin:
+            monkeypatch.setattr(chat_cache, "convs", convs)
+            asyncio.run(link.drop(conv))
+            asyncio.run(link.refresh())
+        return rows
+
+    if not rejoin:
+        link._moved_on(conv)  # drop has begun, its database purge is still pending
+    monkeypatch.setattr(chat_cache, "convs", old_rows)
+    with pytest.raises(ServiceError):
+        row = chat_verbs._channel(ctx, conv)
+        chat_verbs._attach(ctx, row, K1, {"text": "hello"}, [(Path("note.txt"), b"hello")])
+    assert not plan_outbox.chat_rows(db, ctx.sub, f"{ORG}/{conv}")
+
+
 @pytest.mark.variant("A stale member can change the current profile, read marker or refused outbox row")
 def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_path):
     from brindle.db import Agent, Workspace
@@ -376,6 +444,33 @@ def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monk
     assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
 
 
+def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatch):
+    class SendingApi(FakeApi):
+        def outbox_send(self, conv, tail, body):
+            self.log[conv].append(body)
+            return {}
+
+    api = SendingApi(convs={"c_general": [], "c_general2": []})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/messages"
+    other = "/v1/chat/conversations/c_general2/messages"
+    body = {"text": "hello", "client_id": K1}
+    assert client.post(path, json=body).status_code == 202
+    asyncio.run(link.drain_outbox())
+    assert len(api.log["c_general"]) == 1
+    replay = client.post(path, json=body)
+    assert replay.status_code == 200
+    assert replay.json() == {"client_id": K1, "conv": "c_general", "state": "sent"}
+
+    assert client.post(other, json=body).status_code == 202
+    assert client.post(path, json=body).json() == replay.json()
+    assert client.get(path).json()["pending"] == []
+    assert [p["client_id"] for p in client.get(other).json()["pending"]] == [K1]
+    asyncio.run(link.drain_outbox())
+    assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
+
+
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
@@ -594,6 +689,49 @@ def test_c1_the_creator_sees_the_new_channels_repo_link_before_the_member_event(
     assert linked.status_code == 200
     row = next(row for row in client.get("/v1/chat").json()["conversations"] if row["conv"] == conv)
     assert [link["address"] for link in row["links"]] == [address]
+
+
+@pytest.mark.variant("Bootstrap commits removal before advancing the link epoch, while drop advances it first")
+@pytest.mark.parametrize("removal", ["drop", "bootstrap"])
+def test_withdrawn_write_delayed_creation(db, monkeypatch, removal):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = CreateApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    create = api.create_conv
+
+    def delayed(body):
+        reply = create(body)
+        api.log["c_new"] = []
+        api.members["c_new"] = True
+        asyncio.run(link.refresh())
+        assert chat_cache.conv_row(db, ORG, "c_new")
+        api.members["c_new"] = False
+        if removal == "drop":
+            asyncio.run(link.drop("c_new"))
+        else:
+            # Stop at refresh's database return, before it processes gone on the event loop.
+            base = chat_cache.bootstrap_base(db, ORG)
+            gone, _ = link._save(db, api.bootstrap(), *base, link._gen)
+            assert "c_new" in gone and "c_new" in link.members
+        assert chat_cache.conv_row(db, ORG, "c_new") is None
+        return reply
+
+    monkeypatch.setattr(api, "create_conv", delayed)
+    refused = []
+    for route, params, body in [
+        (routes_chat.chat_create_conv, {}, {"type": "dm", "members": [{"kind": "person", "id": "usr_maya"}]}),
+        (routes_chat.chat_send, {"conv": "c_new"}, {"text": "hello", "client_id": K1}),
+    ]:
+        try:
+            route(db, params, body)
+        except ServiceError as error:
+            refused.append(error.code)
+    assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", K1) is None
+    assert chat_cache.conv_row(db, ORG, "c_new") is None
+    assert "c_new" not in link.created
+    assert refused == ["not_a_member", "not_a_member"]
 
 
 def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
