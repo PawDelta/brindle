@@ -1391,6 +1391,29 @@ def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in
     assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
 
 
+def test_person_refresh_failure_closes_only_the_refused_socket():
+    link = ChatLink(DownApi(), FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        for replacement in (None, FakeConnection([])):
+            conn = link._conn = RefusedThenClosedConnection()
+            link.live = True
+            link._dropped = False
+            await link._subscribe("", chat_link.person_channel(ORG, "usr_me"))
+            await link.handle(await conn.recv())
+            assert link._dropped
+            if replacement is not None:
+                # A new connection takes over before the background refresh starts.
+                link._conn = replacement
+                link._dropped = False
+            await asyncio.gather(*link._tasks)
+            assert conn.closed
+            if replacement is not None:
+                assert not replacement.closed and not link._dropped
+
+    asyncio.run(scenario())
+
+
 class ConversationRefusingConnection(FakeConnection):
     """Confirms the person's subscription and refuses a conversation's, at most ``times`` times. Once the
     link has nothing in flight it runs the ``idle`` steps in turn, then closes."""
