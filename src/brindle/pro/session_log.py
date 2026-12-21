@@ -520,14 +520,14 @@ def set_tag(db: DB, root_id: str, tag: str) -> None:
         _save(c, root_id, tag=tag)
 
 
-def confirm_tag(db: DB, root_id: str, tag: str, org: str, owner: str, conv: str) -> None:
-    """Commit a server rename while the route holds the outbox delivery lock."""
+def confirm_tag(db: DB, root_id: str, tag: str, org: str, owner: str, conv: str) -> bool:
+    """Commit under the caller's delivery and session locks, checking cache ownership in the write."""
     _validate_tag(tag)
-    with _lock(root_id), db.tx() as c:
+    with db.tx() as c:
         found = row(db, root_id)
         if (not found or found["private"] or found["org"] != org or found["conv"] != conv
                 or _owner(db, org) != owner):
-            return
+            return False
         _save(c, root_id, tag=tag)
         published = found["sent"].get("published")
         if isinstance(published, dict) and published.get("org") == org and published.get("conv") == conv:
@@ -541,6 +541,7 @@ def confirm_tag(db: DB, root_id: str, tag: str, org: str, owner: str, conv: str)
                   "SELECT coalesce(max(seq), 0) FROM plan_outbox WHERE owner=? AND doc=? "
                   "AND kind='session' AND tail='/status' AND state='waiting' "
                   "AND json_extract(payload, '$.event')='finish')", (tag, owner, where, conv, owner, where))
+        return True
 
 
 def forget(db: DB, root_id: str) -> None:

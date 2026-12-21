@@ -842,15 +842,20 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
     tag = ChatTagDTO.model_validate(body).tag
     # Keep the server rename and local commit together with respect to status delivery.
     with plan_outbox.chat_delivery_lock(db, sub, session_log.doc(org, root_id)):
-        if _account(db) != (org, sub, link):
-            raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-        row = session_log.row(db, root_id) or {}
-        offered = row.get("org") == org and row.get("status_at") and session_log.offered(db, root_id)
-        if offered:
-            tag = str(_server(link.api.rename_tag, root_id, tag).get("tag") or tag)
+        # Match delivery's lock order. A close or withdrawal must observe the confirmed
+        # tag. Release the session lock before taking cache_lock (privacy takes it first).
+        with session_log._lock(root_id):
+            if _account(db) != (org, sub, link):
+                raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+            row = session_log.row(db, root_id) or {}
+            offered = row.get("org") == org and row.get("status_at") and session_log.offered(db, root_id)
+            if offered:
+                tag = str(_server(link.api.rename_tag, root_id, tag).get("tag") or tag)
+                if _account(db) != (org, sub, link) or not session_log.confirm_tag(
+                        db, root_id, tag, org, sub, row["conv"]):
+                    raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
         with _cache_write(db, sub, link):
             if offered:
-                session_log.confirm_tag(db, root_id, tag, org, sub, row["conv"])
                 _publish(db, org, "session", root_id=root_id, session=root_id)
             else:
                 session_log.set_tag(db, root_id, tag)

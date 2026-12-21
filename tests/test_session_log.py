@@ -233,17 +233,40 @@ def test_queued_tag_follows_rename_but_private_finish_keeps_published_tag(tmp_pa
     assert session_log.row(db, "root_1")["tag"] == "personal"
 
 
-@pytest.mark.parametrize("private", [
-    pytest.param(True, marks=pytest.mark.variant("Withdrawal repeats the confirmed rename before another status")),
-    pytest.param(False, marks=pytest.mark.variant("Closing clears the offer before a queued renewal is sent")),
+@pytest.mark.parametrize("closure", [
+    pytest.param("private", marks=pytest.mark.variant("Withdrawal repeats the confirmed rename before another status")),
+    pytest.param("finish", marks=pytest.mark.variant("Closing clears the offer before a queued renewal is sent")),
+    pytest.param("pending", marks=pytest.mark.variant("A close races the server's rename response")),
 ])
-def test_queued_tag_confirmed_rename_survives_closing_the_offer(tmp_path, monkeypatch, private):
+def test_queued_tag_confirmed_rename_survives_closing_the_offer(tmp_path, monkeypatch, closure):
+    from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
     from brindle.daemon import routes_chat
 
+    closing = threading.Event()
+    lock = session_log._lock
+
+    def close():
+        other = DB()
+        try:
+            assert session_log.queue_status(other, "root_1", "finish")
+        finally:
+            other.conn.close()
+            closing.set()
+
+    def observe_lock(root_id):
+        guard = lock(root_id)
+        if guard.locked():  # The close must wait for confirmation. Otherwise let it finish first.
+            closing.set()
+        return guard
+
     class Renaming(Server):
         def rename_tag(self, session, tag):
+            if closure == "pending":
+                monkeypatch.setattr(session_log, "_lock", observe_lock)
+                jobs.append(pool.submit(close))
+                closing.wait()
             return {"tag": tag}
 
         def log_delete(self, session):
@@ -257,15 +280,20 @@ def test_queued_tag_confirmed_rename_survives_closing_the_offer(tmp_path, monkey
     assert session_log.queue_status(db, "root_1", "start")
     deliver(db, server)
     assert session_log.queue_status(db, "root_1", "renew")
-    routes_chat.chat_session_tag(db, {"root": "root_1"}, {"tag": "new"})
-    if private:
+    jobs = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = routes_chat.chat_session_tag(db, {"root": "root_1"}, {"tag": "new"})
+        for job in jobs:
+            job.result()
+    if closure == "private":
         session_log.set_private(db, "root_1", True)
         session_log.set_tag(db, "root_1", "personal")
-    else:
+    elif closure == "finish":
         assert session_log.queue_status(db, "root_1", "finish")
     deliver(db, server)
-    expected = [] if private else [("renew", "new")]
+    expected = [] if closure == "private" else [("renew", "new")]
     assert [(body["event"], body["tag"]) for _, body in server.got[1:]] == [*expected, ("finish", "new")]
+    assert result["tag"] == "new"
 
 
 def _waiting_status_events(db: DB) -> list[str]:
