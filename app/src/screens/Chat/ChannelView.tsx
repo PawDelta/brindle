@@ -21,7 +21,7 @@ import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { ChatPeopleProvider } from "./people";
+import { ChatPeopleProvider, useDirectoryAccount } from "./people";
 import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
@@ -320,10 +320,15 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
   const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
   const conv = row.conv;
   const channel = row.type === "channel";
+  const currentAccount = useDirectoryAccount(conv);
   useEffect(() => {
     let live = true;
-    Promise.resolve().then(() => client.chatPeople("", conv)).then(({ people }) => {
-      if (!live) return;
+    Promise.resolve().then(() => {
+      const account = currentAccount();
+      return live && account ? client.chatPeople("", conv, account) : null;
+    }).then((got) => {
+      if (!live || !got || !currentAccount()) return;
+      const { people } = got;
       const rows = (people ?? []).filter((p) => p.kind !== "team" && p.kind !== "session" && p.sub && p.handle);
       // s3 (UC-20, UC-21): the supervisor sessions Active work would show here. The daemon's session row
       // carries the session id as `sub` and the owner's handle; the owner's account comes from their row.
@@ -341,6 +346,6 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel]);
+  }, [client, conv, channel, currentAccount]);
   return scope?.conv === conv ? scope.scope : undefined;
 }

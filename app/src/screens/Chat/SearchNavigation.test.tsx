@@ -97,6 +97,36 @@ async function search(all = false) {
 }
 
 describe("search_navigation", () => {
+  it("search_actor keeps a same-org daemon switch out of the rendered search and directory", async () => {
+    const hit = { conv: "c_a", seq: 1, snippet: "B private result" };
+    const { client } = fakeClient(hit, { c_a: conversation("c_a", 1, 0) });
+    // chatState verified usr_me. By the first directory read the daemon serves usr_b.
+    const check = (expected?: { org: string; sub: string }) => {
+      if (expected && (expected.org !== "org_a" || expected.sub !== "usr_b")) throw new Error("account_changed");
+    };
+    client.chatSearch = async (_q, _filters, account) => {
+      check(account);
+      return { hits: [hit], source: "device" };
+    };
+    client.chatPeople = async (_q, _conv, account) => {
+      check(account);
+      return { people: [{ kind: "person", sub: "u_maya", name: "B directory" }] };
+    };
+    client.chatMembers = async (_conv, account) => {
+      check(account);
+      return { members: [{ sub: "u_maya", name: "B member" }] };
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 1");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = screen.getByTestId("search-bar");
+    await act(async () => { fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } }); });
+    expect.soft(bar.textContent).not.toContain(hit.snippet);
+    expect.soft(bar.textContent).not.toContain("B directory");
+    expect.soft(channelLog().textContent).not.toMatch(/B member|B directory/);
+    expect(bar.querySelector('[data-state="failed"]')).toBeTruthy();
+  });
+
   it("filters completed results against channel loss and retention even when search still returns them", async () => {
     const data: Record<string, ReturnType<typeof conversation>> = { c_a: conversation("c_a", 2, 0), c_b: conversation("c_b", 2, 0) };
     const hit = { conv: "c_b", seq: 1, snippet: "private result" };

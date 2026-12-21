@@ -41,7 +41,7 @@ const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) 
 
 export function AskTeammate({ client, docId, title, convs, account }: AskTeammateProps): ReactElement | null {
   const store = useStore();
-  const me = account.sub;
+  const { org, sub: me, gen } = account;
   const [open, setOpen] = useState(false);
   const [conv, setConv] = useState("");
   const [members, setMembers] = useState<ChatMemberDTO[] | "loading" | null>(null);
@@ -51,12 +51,15 @@ export function AskTeammate({ client, docId, title, convs, account }: AskTeammat
   useEffect(() => {
     if (!conv) { setMembers(null); return; }
     let live = true;
+    const actor = { org, sub: me, gen };
+    const current = () => live && chatAccountFresh(store.getState().chat, actor);
+    if (!current()) return;
     setMembers("loading");
     setTo("");
-    client.chatMembers(conv).then((got) => { if (live) setMembers(got.members.filter((m) => (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me)); },
-      (e: unknown) => { if (live) { setMembers([]); setError(e instanceof Error ? e.message : String(e)); } });
+    client.chatMembers(conv, actor).then((got) => { if (current()) setMembers(got.members.filter((m) => (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me)); },
+      (e: unknown) => { if (current()) { setMembers([]); setError(e instanceof Error ? e.message : String(e)); } });
     return () => { live = false; };
-  }, [client, conv, me]);
+  }, [client, conv, org, me, gen, store]);
   if (!convs.length) return null;
   if (state === "queued") return <span className="text-xs text-ink-2" role="status" data-state="queued">Request queued. Check the conversation for updates.</span>;
   if (!open) {
