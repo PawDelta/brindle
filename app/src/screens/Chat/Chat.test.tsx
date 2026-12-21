@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DaemonClient } from "../../api/client";
+import { DaemonClient, DaemonError } from "../../api/client";
 import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
@@ -371,14 +371,25 @@ describe("Chat draft_isolation", () => {
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
   });
 
-  it.each(["direct switch", "rejoin"])("draft_isolation an upload spanning a %s requires fresh files on resubmit", async (change) => {
+  it.each(["direct switch", "rejoin", "rejoin during rejected POST"])("draft_isolation a send spanning a %s requires fresh files on resubmit", async (change) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
-    const upload = deferred<{ file: string }>();
+    const rejectPost = change === "rejoin during rejected POST";
+    const resume = deferred<void>();
     let staged = 0;
-    const chatUpload = async () => ++staged === 2 ? upload.promise : { file: `f${staged}` };
+    const chatUpload = async () => {
+      const file = `f${++staged}`;
+      if (!rejectPost && staged === 2) await resume.promise;
+      return { file };
+    };
     const posts: string[][] = [];
+    let posting = false;
     const chatPost = async (_conv: string, body: { files: string[] }) => {
+      if (rejectPost && !posting) {
+        posting = true;
+        await resume.promise;
+        throw new DaemonError("not_a_member", "removed", 403);
+      }
       posts.push(body.files);
       return waiting;
     };
@@ -389,7 +400,7 @@ describe("Chat draft_isolation", () => {
     fireEvent.change(screen.getByTestId("chat-file-picker"), { target: { files: ["a", "b", "c"].map((s) => new File([s], s + ".txt")) } });
     await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3));
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(staged).toBe(2));
+    await waitFor(() => expect(rejectPost ? posting : staged === 2).toBe(true));
 
     if (change === "direct switch") {
       act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
@@ -401,8 +412,8 @@ describe("Chat draft_isolation", () => {
         store.dispatch({ type: "chat_state", state: as("usr_a") });
       });
     }
-    await act(async () => { upload.done({ file: "f2" }); await upload.promise; });
-    expect(staged).toBe(2);
+    await act(async () => { resume.done(); await resume.promise; });
+    expect(staged).toBe(rejectPost ? 3 : 2);
     expect(posts).toEqual([]);
     expect(pendingOf(store)).toEqual([]);
 
@@ -411,7 +422,7 @@ describe("Chat draft_isolation", () => {
     expect(restored.value).toBe("keep me");
     expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3);
     await act(async () => { fireEvent.keyDown(restored, { key: "Enter" }); });
-    expect(posts).toEqual([["f3", "f4", "f5"]]);
+    expect(posts).toEqual([rejectPost ? ["f4", "f5", "f6"] : ["f3", "f4", "f5"]]);
   });
 
   it("draft_isolation connecting_switch an upload answered after A, connecting without me, then B posts nothing as B", async () => {
@@ -825,6 +836,10 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow(conv));
     const restored = (await screen.findByTestId("composer")).querySelector("textarea")!;
     if (kind === "document") expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
+    // A later refusal says nothing about whether the first POST committed.
+    vi.mocked(client.chatPost).mockRejectedValueOnce(new DaemonError("not_a_member", "removed", 403));
+    await act(async () => { fireEvent.keyDown(restored, { key: "Enter" }); });
+    expect(restored.value).toBe(text);
     await act(async () => { fireEvent.keyDown(restored, { key: "Enter" }); });
     expect(restored.value).toBe("");
     expect(daemon.chatSent[1]).toEqual(daemon.chatSent[0]);

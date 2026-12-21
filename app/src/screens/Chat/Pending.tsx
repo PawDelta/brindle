@@ -3,7 +3,7 @@
    and Discard once the server refused it (Team chat card c1; docs/design/team-chat/spec.md, section 5.6). */
 
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient } from "../../api/client";
 import { button, quiet } from "../../components/ui";
 import { chatDraftKey, chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -45,7 +45,7 @@ export function useAccountGuard(conv?: string) {
 // Keep its key and staged files with the draft until acknowledgement or an edit.
 const attempts = new WeakMap<object, ComposerSend & {
   doc: string | null; keys: string[]; client_id: string;
-  gen: number; membership: number | undefined; posted: boolean;
+  gen: number; membership: number | undefined; unresolvedPosts: number;
 }>();
 
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
@@ -81,11 +81,11 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
     let attempt = attempts.get(identity);
     // Before POST, a new membership needs fresh staging. After POST, replay the exact
     // payload and id even across a break, since the daemon may already have accepted it.
-    if (!attempt || (!attempt.posted && (attempt.gen !== account.gen || attempt.membership !== membership)) ||
+    if (!attempt || (!attempt.unresolvedPosts && (attempt.gen !== account.gen || attempt.membership !== membership)) ||
         attempt.text !== text || attempt.here !== here || attempt.doc !== doc || attempt.files.length !== files.length ||
         attempt.files.some((f, i) => f.name !== files[i].name || f.data_base64 !== files[i].data_base64)) {
       attempt = { text, mentions: resolved, here, doc, files, keys: [], client_id: newClientId(),
-        gen: account.gen, membership, posted: false };
+        gen: account.gen, membership, unresolvedPosts: 0 };
       attempts.set(identity, attempt);
     }
     const { keys, client_id, mentions } = attempt;
@@ -96,10 +96,22 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
       keys.push(file);
     }
     if (stale()) throw changed();
-    attempt.posted = true;
-    await sendChatPending(store, { conv, root, client_id }, () => client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
-      ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
-      ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account), () => !stale());
+    await sendChatPending(store, { conv, root, client_id }, async () => {
+      attempt.unresolvedPosts++;
+      try {
+        return await client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
+          ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
+          ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account);
+      } catch (error) {
+        // A refusal before queue insertion resolves only this POST. An older
+        // lost response still requires replaying the identical files and id.
+        if (error instanceof DaemonError && (error.requestNotSent || error.code === "chat_connecting"
+          || (error.status >= 400 && error.status < 500 && error.status !== 408 && error.code !== "http"))) {
+          attempt.unresolvedPosts--;
+        }
+        throw error;
+      }
+    }, () => !stale());
     if (attempts.get(identity) === attempt) attempts.delete(identity);
   };
 }
