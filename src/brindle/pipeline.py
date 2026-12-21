@@ -62,7 +62,7 @@ from contextlib import contextmanager
 from pathlib import PurePosixPath
 
 from brindle import (
-    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
+    agents, autopilot, bus, codemap, codemap_docs, conflicts, engineering, events, filelock, gates, git, history,
     learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
@@ -1721,6 +1721,10 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
     fix message; ``what``: "review" or "checks", for the wording. Under the
     merge lock."""
     report = worker.result or ""
+    # Review findings at a second commit: related ones point at the design, not one more
+    # patch. Counted from the reviews, as a fix round may also be a failed check run's.
+    repeat = (f"{engineering.REPEAT_FINDINGS}\n\n" if what == "review" and len(
+        {r.sha for r in db.workspace_reviews(ws.id) if not r.approved}) > 1 else "")
     # One round per report: a second verdict on the report already sent back
     # (the second review's, or a late one) adds its findings, not a round.
     rounds = (worker.pipeline_rounds or 1) if worker.pipeline == "fixing" else (worker.pipeline_rounds or 0) + 1
@@ -1734,7 +1738,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
                   "stop it with remove_workspace.", worker.id)
         progress = (f"round {rounds}, past the suggested {cfg.review_rounds}"
                     if rounds > cfg.review_rounds else f"round {rounds} of {cfg.review_rounds}")
-        fix = (f"{subject} ({progress}) {verb}:\n\n{summary}\n\n"
+        fix = (f"{subject} ({progress}) {verb}:\n\n{summary}\n\n{repeat}"
                "Fix what's valid, commit, and call report_result "
                f"again; brindle will have it {'checked and ' if what == 'checks' else ''}"
                "reviewed again.")
@@ -1760,7 +1764,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
             return
     if not needs_sup and _retry_on_heavy(db, worker, ws, cfg,
                        f"the {what} still asked for changes after {rounds - 1} fix round(s): "
-                       f"{summary}", report):
+                       f"{summary}\n\n{repeat}".strip(), report):
         return
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)

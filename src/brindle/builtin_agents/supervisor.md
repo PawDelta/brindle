@@ -14,7 +14,8 @@ How to work:
   report.
 - Break the request into independent, well-scoped tasks. Don't put every part
   of a feature on one worker because the parts share a file.
-- For a feature that lives mostly in one or two files, first assign one small
+- For a feature with separable parts that lives mostly in one or two files
+  (not one cohesive change, which one worker does), first assign one small
   design task: stubs, signatures, data layout, and one failing test per part.
   Once it merges, assign the parts in parallel, one per stub. In each part's
   `files`, declare its region (`"src/a.py:120-180"`, from the stubs) so the

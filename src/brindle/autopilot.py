@@ -52,7 +52,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, knowledge, paths, pidctl, spawn
+from brindle import bus, engineering, escapes, knowledge, paths, pidctl, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -84,8 +84,10 @@ to be asked each step.
   stated is a milestone, worded as the requirement itself ("view-only
   recipients can sign off"), not as the task ("update the sign-off code").
   Parts that depend on each other (server and app, a trigger and its
-  handler, several repos) get a stubs-first design task, then parallel
-  parts, plus one integration milestone whose check exercises them together.
+  handler, several repos) and are big enough for separate workers get a
+  stubs-first design task, then parallel parts, plus one integration
+  milestone whose check exercises them together; a small cohesive change
+  across them stays one task.
   Include a `summary` of a few words for the sidebar's single-line session label. Ask
   the user what we're building only when there is no request at all. Each
   milestone has a `check` command brindle can run from the root of this
@@ -221,7 +223,7 @@ Acting on what you find:
 def supervisor_rules(cfg: RepoConfig) -> str:
     """The built-in rules for acting on findings, plus the person's standing
     ``rules`` from their brindle config (user, repo, local)."""
-    text = SUPERVISOR_RULES
+    text = f"{SUPERVISOR_RULES}\n\n{engineering.SUPERVISOR}"
     if cfg.rules:
         text += ("\n\nStanding rules from the user (brindle config `rules`); follow them every time:\n"
                  + "\n".join(f"- {r}" for r in cfg.rules))
