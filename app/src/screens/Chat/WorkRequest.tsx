@@ -58,10 +58,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const [rejecting, setRejecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const [queued, setQueued] = useState<ChatRequestDTO | null>(null);
   useEffect(() => { if (!repo && repos[0]) setRepo(repos[0]); }, [repos, repo]);
   const state = request.state ?? "submitted";
-  const actions = request.actions ?? [];
+  const pending = state === "submitted" && (!!request.pending_decision || queued === request);
+  const actions = pending ? [] : request.actions ?? [];
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. */
   const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
@@ -91,7 +92,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
         checkout = await sessionCheckout(client, acted.session).catch(() => undefined);
         if (!fresh()) return;
       }
-      setPending(!!acted.pending);
+      setQueued(acted.pending ? request : null);
+      setRejecting(false);
       if (acted.session && checkout) onStarted?.(acted.session, checkout);
       if (!acted.pending) onDone();
     }, (e: unknown) => {
@@ -154,7 +156,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
             onClick={() => act({ action: "delete" })}>Delete the request</button>
         </div>
       )}
-      {rejecting && (
+      {rejecting && actions.includes("reject") && (
         <div className="grid gap-1 text-[13px] text-ink-2" data-testid="request-reject">
           Why are you rejecting it?
           <ReasonForm label="Why are you rejecting it?" placeholder="Your reason goes back to the sender" required max={2000}
@@ -194,7 +196,7 @@ function useInConversation(conv: string | undefined): boolean {
 export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
   const store = useContext(StoreContext);
   const access = useRequestAccess();
-  const [read, setRead] = useState<{ key: string; dto: ChatRequestDTO } | null>(null);
+  const [read, setRead] = useState<{ key: string; turn: number; dto: ChatRequestDTO } | null>(null);
   const [repos, setRepos] = useState<string[]>([]);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [turn, setTurn] = useState(0);
@@ -208,7 +210,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     const fresh = () => live && (!store || (account && chatAccountFresh(store.getState().chat, account)));
     const result = account ? client.chatRequest(request, account) : client.chatRequest(request);
     result.then(
-      (r) => { if (fresh()) { setRead({ key, dto: r }); setError(null); } },
+      (r) => { if (fresh()) { setRead({ key, turn, dto: r }); setError(null); } },
       (e: unknown) => { if (fresh()) { setRead(null); setError({ key, message: e instanceof Error ? e.message : String(e) }); } },
     );
     return () => { live = false; };
@@ -217,6 +219,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
   // Out of the conversation: dropped, and an answer still in flight is dropped as it lands (the same check).
   useEffect(() => { if (read && !member) setRead(null); }, [read, member]);
   const got = read?.key === key && member ? read.dto : null;
+  const mayBePending = !got || read?.turn !== turn || !!got.pending_decision;
   /* Read again when the daemon says this request changed (the server's `request` person event: its sender
      withdrew it, answered a question, ...), or the bus lost events. A newer read's answer wins: the one
      before it is dropped above. */
@@ -224,11 +227,16 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     if (!request) return;
     return client.onBus((e) => {
       const named = e.payload.request;
-      if (e.kind === "resnapshot" || (e.kind === CHAT_CHANGED && e.payload.what === "request" && (typeof named !== "string" || named === request))) {
+      // A refused replay emits only a conversation drain. Even the first read can already
+      // contain a stale waiting row before we know its conversation or decision.
+      const drained = mayBePending && e.payload.what === "pending" && !e.payload.client_id &&
+        (!got?.conv || e.payload.conv === got.conv);
+      if (e.kind === "resnapshot" || (e.kind === CHAT_CHANGED &&
+          (drained || (e.payload.what === "request" && (typeof named !== "string" || named === request))))) {
         setTurn((t) => t + 1);
       }
     });
-  }, [client, request]);
+  }, [client, request, got?.conv, mayBePending]);
   useEffect(() => {
     let live = true;
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);

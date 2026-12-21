@@ -179,6 +179,35 @@ def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_
     assert refused.status_code == 403 and len(api.acts) == 1
 
 
+def test_pending_decision_blocks_reject_until_queued_accept_settles(accepting, monkeypatch):
+    api, launched, client, repo = accepting
+    path = "/v1/chat/requests/req_1"
+    post = api._call
+    failures = []
+
+    def offline(method, tail, body):
+        if body["action"] == "accept":
+            failures.append(tail)
+            raise chat_link.ChatError(503, "unavailable", "offline")
+        return post(method, tail, body)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_call", offline)
+        accepted = client.post(path + "/act", json={"action": "accept", "repo": repo, "expect": "submitted"})
+        assert accepted.status_code == 202 and failures
+        link = signed_in(monkeypatch, api)
+        rejected = client.post(path + "/act", json={"action": "reject", "reason": "changed", "expect": "submitted"})
+        assert rejected.status_code == 409
+    assert accepted.json()["request"]["pending_decision"] == "accept"
+    pending = client.get(path).json()
+    assert pending["pending_decision"] == "accept" and pending["actions"] == []
+    assert not launched and not api.acts
+    asyncio.run(link.drain_outbox())
+    settled = client.get(path).json()
+    assert settled["state"] == "working" and not settled.get("pending_decision")
+    assert launched == [settled["session"]] and [body["action"] for _, body in api.acts] == ["accept"]
+
+
 @pytest.mark.parametrize("start_fails", [
     pytest.param(False, marks=pytest.mark.variant(
         "Duplicate offline accepts and repeated drains must produce one server act and one restricted session")),

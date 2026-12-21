@@ -1717,6 +1717,19 @@ def _request_lock(request: str) -> threading.Lock:
         return _request_locks.setdefault(request, threading.Lock())
 
 
+def _pending_decision(db: DB, org: str, sub: str, view: dict) -> str | None:
+    if view.get("state") != "submitted":
+        return None
+    request = view["request"]
+    doc = f"{org}/{view.get('conv') or ''}"
+    for action in ("accept", "reject"):
+        row = plan_outbox.chat_row_in_doc(db, sub, doc, f"act-{action}-{request}")
+        if (row and row["state"] == "waiting" and row["kind"] == "request"
+                and row["tail"] == f"/requests/{request}/act" and row["body"].get("action") == action):
+            return action
+    return None
+
+
 def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     from brindle.pro import session_log
 
@@ -1726,11 +1739,13 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     waiting = view.get("state") == "submitted"
     # The server's Who may do what: the assignee accepts or rejects a waiting request, its sender deletes it.
     actions: list[str] = []
-    if assignee and waiting and session is None:
+    decision = _pending_decision(db, org, sub, view) if assignee else None
+    if assignee and waiting and session is None and not decision:
         actions = ["accept", "reject"]
     elif mine == "sender" and waiting:
         actions = ["delete"]
-    return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session})
+    return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session,
+                                         "pending_decision": decision})
 
 
 def chat_requests(db: DB, params: Params, body: Body) -> dict:
@@ -2098,8 +2113,16 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             existing = session_log.session_for_request(db, org, sub, request)
             if existing is not None:
                 return ChatActedDTO(request=_request_dto(db, org, sub, view), session=existing).to_json()
+        if act.action in ("accept", "reject"):
+            decision = _pending_decision(db, org, sub, view)
+            if decision == act.action:
+                link.wake(conv)
+                return _acted(db, org, sub, view, None, None, pending=True)
+            if decision:
+                raise ServiceError("pending_decision", "An answer is already queued for this request", 409)
         client_id = f"act-{act.action}-{request}"
-        sent = plan_outbox.chat_row(db, sub, f"{org}/", client_id)
+        doc = f"{org}/{conv}"
+        sent = plan_outbox.chat_row_in_doc(db, sub, doc, client_id)
         # This machine's accept that reached the server after the route had answered "pending".
         recovering = act.action == "accept" and view.get("state") == "working" and (sent or {}).get("state") == "sent"
         if view.get("state") != act.expect and not recovering:
@@ -2115,7 +2138,6 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
-        doc = f"{org}/{view.get('conv') or ''}"
         if recovering:
             # Before local launch choices were stored, the person supplied them again on Accept.
             # Only upgrade a matching legacy receipt, never a failed or completed launch.
@@ -2128,9 +2150,6 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                                 "AND client_id=? AND state='sent' AND launch IS NULL",
                                 (json.dumps(choices), json.dumps({"launch_recorded": True}), sub, doc, client_id))
             after = view
-        elif sent and sent["state"] == "waiting":
-            link.wake(view["conv"])
-            after = None
         else:
             repo = _repo_for(db, view, act.repo)
             _check_branch_free(repo, _branch_for(view))     # before the server accepts anything

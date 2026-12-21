@@ -2083,6 +2083,7 @@ class ChatRequestDTO(_DTO):
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
     actions: list[Literal["accept", "reject", "delete"]] = []
+    pending_decision: Literal["accept", "reject"] | None = None
     session: str | None = None
 
     def to_json(self) -> dict[str, Any]:

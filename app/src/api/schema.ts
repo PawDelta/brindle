@@ -593,6 +593,7 @@ export interface ChatRequestDTO {
   kind?: string;
   mine?: ("assignee" | "sender") | null;
   open_question?: boolean;
+  pending_decision?: ("accept" | "reject") | null;
   preset?: string | null;
   request: string;
   seq?: number;

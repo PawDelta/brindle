@@ -315,6 +315,7 @@ export interface ChatRequestDTO {
   exchange?: { at: number; by: ChatBy; type: string; text?: string }[];
   version?: number;
   mine?: "assignee" | "sender" | null;
+  pending_decision?: "accept" | "reject" | null;
   actions?: string[];
   session?: string | null;
 }

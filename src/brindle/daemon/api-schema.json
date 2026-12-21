@@ -2288,6 +2288,22 @@
               "title": "Open Question",
               "type": "boolean"
             },
+            "pending_decision": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "accept",
+                    "reject"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Pending Decision"
+            },
             "preset": {
               "anyOf": [
                 {
@@ -6574,6 +6590,22 @@
           "title": "Open Question",
           "type": "boolean"
         },
+        "pending_decision": {
+          "anyOf": [
+            {
+              "enum": [
+                "accept",
+                "reject"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pending Decision"
+        },
         "preset": {
           "anyOf": [
             {
@@ -6843,6 +6875,22 @@
               "default": false,
               "title": "Open Question",
               "type": "boolean"
+            },
+            "pending_decision": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "accept",
+                    "reject"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Pending Decision"
             },
             "preset": {
               "anyOf": [
