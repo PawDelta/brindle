@@ -58,9 +58,14 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     db = DB()
     chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
         {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
-    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    branch = "feature/" + "nested/" * 40 + "search"
+    ws = Workspace("ws", str(tmp_path), "search", "main", branch, None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    milestone = "Index search results " * 15
+    db.add_autopilot("root_1")
+    db.set_milestones("root_1", [(milestone, "true", "")])
+    db.record_check(db.milestones("root_1")[0].id, True, "")
     monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
     session_log.note_offered(db, "root_1", "org_1", CONV)     # the uploader found it offered in #search
     assert session_log.queue_status(db, "root_1", "start")
@@ -81,6 +86,8 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     assert [(e["payload"]["what"], e["payload"]["session"]) for e in changed] == [("session", "root_1")]
     assert [kind for kind, _ in server.got] == ["status", "log", "log"]
     assert set(server.got[0][1]) <= STATUS_FIELDS                       # the outbox's key stays off the status
+    assert server.got[0][1]["branch"] == branch[:255]
+    assert server.got[0][1]["milestone"] == milestone[:200]
     assert [body["first"] for _, body in server.got[1:]] == [1, 2]      # each batch after the server's head
 
     session_log.publish_permission(db, "root_1", {**hold, "id": "req_2"})   # still waiting when made private
@@ -771,6 +778,8 @@ def test_private_delete_signout_same_owner_returns_after_refusal_and_can_switch_
 
 
 @pytest.mark.parametrize("finished", [
+    pytest.param(None, id="legacy", marks=pytest.mark.variant(
+        "An uploaded session without a saved channel still owes deletion on the first private switch")),
     pytest.param(False, id="active", marks=pytest.mark.variant("A public PUT must keep a live offer open")),
     pytest.param(True, id="finished", marks=pytest.mark.variant("A closed offer still owes a log delete")),
 ])
@@ -791,20 +800,25 @@ def test_redundant_public_private_delete_delivery_through_the_switch_route_when_
     ws = Workspace("ws", "/tmp/x", "search", "main", "main", None, "/tmp/x", None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
-    link_repo(db, monkeypatch, CONV)
-    assert session_log.note_offered(db, "root_1", api.org, CONV)
-    assert session_log.queue_status(db, "root_1", "start")
-    if finished:
-        assert session_log.queue_status(db, "root_1", "finish")
+    if finished is None:
+        with db.tx() as c:
+            session_log._save(c, "root_1", org=api.org, status_at=1)
+    else:
+        link_repo(db, monkeypatch, CONV)
+        assert session_log.note_offered(db, "root_1", api.org, CONV)
+        assert session_log.queue_status(db, "root_1", "start")
+        if finished:
+            assert session_log.queue_status(db, "root_1", "finish")
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
     def seen() -> dict:
         return client.get("/v1/chat/sessions/root_1").json()
 
-    assert (seen()["private"], seen()["offered"], seen()["log_delete"]) == (False, not finished, None)
-    public = client.put("/v1/chat/sessions/root_1/private", json={"private": False})
-    assert public.status_code == 200, public.text
-    assert public.json()["offered"] is not finished
+    assert (seen()["private"], seen()["offered"], seen()["log_delete"]) == (False, finished is False, None)
+    if finished is not None:
+        public = client.put("/v1/chat/sessions/root_1/private", json={"private": False})
+        assert public.status_code == 200, public.text
+        assert public.json()["offered"] is not finished
     reply = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
     assert reply.status_code == 503, reply.text
     assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1
@@ -813,6 +827,8 @@ def test_redundant_public_private_delete_delivery_through_the_switch_route_when_
     asyncio.run(chat_link.active().deliver_session("root_1"))     # the link's next pass, through the real outbox
     assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
     assert seen()["log_delete"] is None
+    deliver_as(server)  # A fresh link draining the same database must not send the confirmed delete again.
+    assert server.deleted == ["root_1"]
 
     server.refuse = True                                          # the server refuses a second delete for good
     refused = client.put("/v1/chat/sessions/root_1/private", json={"private": True})

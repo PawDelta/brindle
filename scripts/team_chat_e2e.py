@@ -1929,7 +1929,7 @@ TOLD = ("app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card
 BOARD = ("app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after "
          "reload and a drop on another column is refused")
 BOARD_LINKS = "app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways"
-ASK = f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate sends a request to take the plan to the teammate picked"
+ASK = f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate queues a plan request and exposes a refusal in the channel"
 TAKE = ("app/src/screens/Library/LibraryBoard.take.test.tsx::taking a card keeps it in Approved under the taker and "
         "Build moves it to Building")
 SUGGESTION = "app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope"
@@ -2040,7 +2040,7 @@ ELSEWHERE.update({
     "UC-11": [CREATE],
     "UC-12": [CREATE],
     "UC-35": [SCREENS + "c1 a direct conversation becomes a group conversation when a third person is added from Members"],
-    "UC-38": [SCREENS + "l2 the composer's add control links a Library document into the message"],
+    "UC-38": [SCREENS + "l2 the composer links a Library document and resolves mentions before sentence punctuation"],
     "UC-70": SUGGESTED,
     "UC-83": ["app/src/screens/Inbox/InboxQueue.test.tsx::c2 the Inbox remembers the filter last chosen, per person on "
               "this device"],

@@ -159,6 +159,12 @@ def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daem
         "ad_9", "Rate limits", "ownership:ad_9", group, False)
     assert notice["from_person"] == ANA and notice["to_person"] == owner
     assert notice["excerpt"] == ("Left the team" if kind == "plan_admin_released" else None)
+    if kind == "plan_admin_released":
+        # A second release by the same admin reaches the feed before the plan copy catches up.
+        library.items[0]["created_at"] = 75
+        lifecycle._poll_review_queue()
+        [later] = _inbox(daemon, kind)
+        assert later["excerpt"] is None
 
     assert daemon.post("/v1/inbox/read", json={"item_keys": ["ownership:ad_9"]}).json() == {"read": ["ownership:ad_9"]}
     assert [i["read"] for i in _inbox(daemon, kind)] == [True]
