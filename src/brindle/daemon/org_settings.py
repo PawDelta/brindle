@@ -12,33 +12,39 @@ CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
 CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES)
 
 
-def _chat_api():
-    """The running chat link's ``ChatApi`` (reachable with chat off, for a ``control`` holder), or None
-    when no account is signed in here."""
+def _require_identity(ent, org, sub):
+    if not org or not sub or (ent.org_id, ent.sub) != (org, sub):
+        raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
+
+
+def _chat_api(ent):
+    """Use only the link pinned to the account that authorized this settings request."""
     from brindle.pro import chat_link
 
     link = chat_link.active()
-    return link.api if link is not None else None
+    if link is None:
+        raise ServiceError("chat_off", "Team chat needs a brindle Pro account signed in", 403)
+    _require_identity(ent, link.org, link.expected_sub)
+    return link.api
 
 
-def _chat_settings():
+def _chat_settings(ent):
     """``{"settings", "version", "available", "why_off"?}``, or None when it can't be read."""
-    api = _chat_api()
-    if api is None:
-        return None
     try:
-        return api.settings()
+        return _chat_api(ent).settings()
     except Exception:  # noqa: BLE001 -- the rest of the screen still loads
         return None
 
 
-def read(repo=None):
+def read(repo=None, *, expected=None):
     ent = _docs_entitlement(repo)
+    if expected is not None:
+        _require_identity(ent, *expected)
     request = provider_updates.start_policy_request()
     policy = docs_org_api("GET", "policy", repo=repo, admin=True, org_id=ent.org_id)
     analysis_policy.save_cached(ent.org_id, policy)
     provider_updates.record_org_policy(ent, request, policy)
-    chat = _chat_settings()
+    chat = _chat_settings(ent)
     return {"org_id": ent.org_id, "actor_sub": ent.sub, "plan": ent.plan, "policy": policy,
             "can_edit_org": ent.plan == "enterprise" and "analysis_docs_enterprise" in ent.features,
             "can_edit_groups": "analysis_docs_team" in ent.features, **({"chat": chat} if chat else {})}
@@ -48,9 +54,7 @@ def _save_chat(repo, ent, name, value, previous):
     """One chat setting, from the version the person was shown (``previous``); a lost race is 409."""
     from brindle.pro.chat_link import ChatError
 
-    api = _chat_api()
-    if api is None:
-        raise ServiceError("chat_off", "Team chat needs a brindle Pro account signed in", 403)
+    api = _chat_api(ent)
     if name in CHAT_SWITCHES:
         if value not in ("on", "off"):
             raise ServiceError("invalid", "A chat switch is on or off.")
@@ -67,7 +71,7 @@ def _save_chat(repo, ent, name, value, previous):
     except ChatError as e:
         raise ServiceError("policy_changed" if e.code == "conflict" else e.code, str(e),
                            409 if e.code == "conflict" else e.status) from None
-    return read(repo)
+    return read(repo, expected=(ent.org_id, ent.sub))
 
 
 def save(body):
@@ -79,8 +83,7 @@ def save(body):
     ent = _docs_entitlement(repo)
     if ent.role not in ("owner", "admin"):
         raise ServiceError("forbidden", "only an organization owner or admin can do this", 403)
-    if ent.org_id != org or ent.sub != actor:
-        raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
+    _require_identity(ent, org, actor)
     name = _get(body, "name", required=True)
     if name in CHAT_SETTINGS:
         return _save_chat(repo, ent, name, _get(body, "value", str, required=True), _get(body, "previous", (str, int), required=True))
@@ -103,7 +106,7 @@ def save(body):
 
 def _save_row(ent, repo, org, actor, name, value, group, previous):
     for attempt in range(2):
-        current = read(repo)["policy"]
+        current = read(repo, expected=(org, actor))["policy"]
         policy = _changed_policy(current, ent, name, value, group, previous)
         request = provider_updates.start_policy_request()
         try:
