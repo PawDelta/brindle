@@ -3282,8 +3282,8 @@ export class DaemonClient {
     return this.delete<{ provider_grant?: string }>(`/integrations/trackers/${tracker}`, { org_id: org });
   }
 
-  writeSharedDesign(doc: string, tail: string, body: Record<string, unknown>) {
-    return this.post<SharedDesign>(`/shared-designs/${encodeURIComponent(doc)}/${tail}`, body);
+  writeSharedDesign(doc: string, tail: string, body: Record<string, unknown>, account?: ChatAccount) {
+    return this.post<SharedDesign>(`/shared-designs/${encodeURIComponent(doc)}/${tail}`, body, expectedAccount(account));
   }
 
   restoreSharedDesign(doc: string, rev: number, from_rev: number, repo?: string) {

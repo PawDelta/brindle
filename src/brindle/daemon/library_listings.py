@@ -87,6 +87,14 @@ def _listing_identity() -> _ListingIdentity | None:
     return identity
 
 
+def expected_identity(repo: str | None, expected: tuple[str, str]) -> _ListingIdentity:
+    identity = _listing_identity() or _ListingIdentity.capture(repo)
+    if (identity.org, identity.sub) != expected:
+        raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
+    identity.check()
+    return identity
+
+
 def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | None = None,
              query: dict[str, str] | None = None, scope: str | None = None,
              expected: tuple[str, str] | None = None) -> dict:
@@ -99,12 +107,7 @@ def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | No
     from brindle.daemon.routes_actions import _docs_entitlement, doc_scope, upstream_error
     from brindle.pro import analysis_docs, auth
 
-    identity = _listing_identity()
-    if expected is not None:
-        identity = identity or _ListingIdentity.capture(repo)
-        if (identity.org, identity.sub) != expected:
-            raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
-        identity.check()
+    identity = expected_identity(repo, expected) if expected is not None else _listing_identity()
     ent = identity or _docs_entitlement(repo)
     query = dict(query or {})
     if scope:

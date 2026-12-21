@@ -1339,8 +1339,21 @@ def shared_design_sign_off(db: DB, params: dict, body: dict) -> Any:
 
 
 def shared_design_access(db: DB, params: dict, body: dict) -> Any:
-    return _shared_design(_get(body, "repo"), lambda r: r.request_access(
-        params["doc_id"], body.get("role"), params.get("sub")))
+    from brindle.daemon.library_listings import expected_identity
+
+    repo = _get(body, "repo")
+    org, sub = params.get("expected_org"), params.get("expected_sub")
+
+    def request(reader):
+        pin = {}
+        if org is not None or sub is not None:
+            if not org or not sub:
+                raise ServiceError("invalid", "expected_org and expected_sub go together", 400)
+            identity = expected_identity(repo, (org, sub))
+            pin = dict(client=identity.client, store=identity.store, expect=identity.owns)
+        return reader.request_access(params["doc_id"], body.get("role"), params.get("sub"), **pin)
+
+    return _shared_design(repo, request)
 
 
 def shared_design_access_decline(db: DB, params: dict, body: dict) -> Any:

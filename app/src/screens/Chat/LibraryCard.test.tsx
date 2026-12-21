@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../../api/client";
+import { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext, useAppState } from "../../store/useStore";
@@ -105,10 +105,14 @@ describe("l2 Library in chat", () => {
   });
 
   it("l2 a member without access sees the title and kind, no Open, and asks for access", async () => {
-    const client = {
-      chatLibraryLinks: vi.fn(async () => ({ links: [{ doc: "doc_plan", title: "Billing plan", kind: "plan", access: false }] })),
-      writeSharedDesign: vi.fn(async () => ({ access_request: { role: "comment" } })),
-    } as unknown as DaemonClient;
+    const requests: string[] = [];
+    const client = new DaemonClient({ baseUrl: "http://localhost", token: "t", fetch: async (url) => {
+      const { pathname, searchParams } = new URL(String(url));
+      if (pathname.endsWith("/links")) return Response.json({ links: [{ doc: "doc_plan", access: false }] });
+      if (pathname.endsWith("/access-requests") && searchParams.get("expected_org") === "team"
+        && searchParams.get("expected_sub") === ME) requests.push(ME);
+      return Response.json({ access_request: { role: "comment" } });
+    } });
     render(<StoreContext.Provider value={chatStore()}>
       <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
     </StoreContext.Provider>);
@@ -116,7 +120,8 @@ describe("l2 Library in chat", () => {
     await waitFor(() => expect(card.dataset.access).toBe("closed"));
     expect(card.textContent).toContain("Billing plan");
     expect(card.querySelector("[data-action=library-open]")).toBeNull();
-    fireEvent.click(card.querySelector<HTMLElement>("[data-action=library-ask]")!);
+    await act(async () => fireEvent.click(card.querySelector<HTMLElement>("[data-action=library-ask]")!));
+    expect(requests).toEqual([ME]);
     await waitFor(() => expect(card.querySelector<HTMLElement>("[data-action=library-ask]")!.dataset.state).toBe("asked"));
   });
 
