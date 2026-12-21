@@ -182,7 +182,8 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     pytest.param(1, False, marks=pytest.mark.variant(
         "Only this case proves a single transport failure recovers without a membership change"
     )),
-    (2, False),
+    pytest.param(2, False, marks=pytest.mark.variant(
+        "Two failed reads on the same socket must force reconnection so the wake is not lost")),
     pytest.param(1, True, id="rejoin"),
 ])
 def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
@@ -1187,6 +1188,7 @@ def test_person_single_wake_recovers_lost_access_after_transient_failure(failure
     assert chat_cache.person(db, ORG, "cursor") == 1
 
 
+@pytest.mark.variant("An admin switching chat off and back on must restore membership on the same link")
 def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():
     # An admin's change reaches a member as a `settings` person event (server.md, PersonEvent): the
     # member's create form and sidebar follow it. Switched off, the person log itself is refused, and that
@@ -1413,6 +1415,7 @@ class HeldUnsubscribeConnection(FakeConnection):
         await super().send(text)
 
 
+@pytest.mark.variant("A late unsubscribe must neither delay eviction nor remove the replacement subscription")
 def test_drop_purges_and_publishes_before_blocked_unsubscribe_and_preserves_rejoin():
     from brindle import bus
 

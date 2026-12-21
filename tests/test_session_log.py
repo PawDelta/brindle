@@ -1617,6 +1617,7 @@ def test_s2_an_answer_deep_in_a_long_thread_reaches_the_session_whose_question_p
     assert [(row["agent_id"], row["sender_id"]) for row in mail] == [("root_1", "remote:person:jon")]
 
 
+@pytest.mark.variant("Leaving during page two must suppress the answer even while page one still names the session")
 def test_s2_no_answer_in_a_long_thread_is_delivered_once_the_person_left_while_it_was_read(tmp_path, monkeypatch):
     # Reply 101 answers root_1's question at 100, which the first page caches. drop() moves the epoch while
     # page two is read and deletes the row only after unsubscribing: the cache still names the channel.

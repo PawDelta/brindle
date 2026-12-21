@@ -297,7 +297,8 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
 
 @pytest.mark.parametrize("race, raised", [
     ("sign_out_during_read", "chat_off"),
-    ("conv_dropped_during_read", "not_a_member"),
+    pytest.param("conv_dropped_during_read", "not_a_member", marks=pytest.mark.variant(
+        "Losing channel membership during staging must remove the copy even when the account stays signed in")),
     pytest.param("queue_fails", sqlite3.OperationalError, marks=pytest.mark.variant(
         "the insert raises rather than answering False: catches a cleanup that no longer deletes the copy")),
     ("row_exists", "conflict"),
@@ -734,6 +735,7 @@ def test_withdrawn_write_delayed_creation(db, monkeypatch, removal):
     assert refused == ["not_a_member", "not_a_member"]
 
 
+@pytest.mark.variant("The first DM send must work before the creator receives the membership event")
 def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
     signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
     client = TestClient(Starlette(routes=CHAT_ROUTES))
