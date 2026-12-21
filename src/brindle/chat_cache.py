@@ -397,6 +397,15 @@ def mentions_session(event: dict, owner: str | None) -> bool:
         for m in event.get("mentions") or [])
 
 
+def _forget_excerpts(db: DB, owner: str | None, org: str, conv: str, deleted: list[tuple[int, int]]) -> None:
+    """After commit, invalidate the same person's Inbox even if the message was never cached."""
+    if owner and deleted:
+        from brindle import inbox_team
+
+        for root, seq in deleted:
+            inbox_team.forget_message(db, owner, org, conv, root, seq)
+
+
 def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int | None = None,
                  floor: int | None = None) -> int:
     """One fetched page, in sequence order, in one transaction that also moves ``have``: an event at
@@ -406,6 +415,7 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
     root's reply count (the replies themselves come with the thread, ``apply_thread``). Returns how
     many were applied."""
     applied, paths = 0, []
+    deleted = []
     with db.tx() as c:
         c.execute("INSERT INTO chat_convs (org, conv) VALUES (?, ?) ON CONFLICT (org, conv) DO NOTHING", (org, conv))
         if floor:
@@ -414,7 +424,7 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
         # Mail is delivered after this commits (session_log.deliver_mail): owed until then.
         offered = c.execute("SELECT 1 FROM chat_sessions WHERE org=? AND conv=? AND private=0 LIMIT 1",
                             (org, conv)).fetchone() is not None
-        me = person(db, org, "me") if offered else None
+        me = person(db, org, "me")
         owner = me.get("sub") if isinstance(me, dict) else None
         for event in sorted(events, key=lambda e: int(e["seq"])):
             seq = int(event["seq"])
@@ -432,6 +442,9 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
             pointer = event.get("t") == "thread" and isinstance(event.get("root"), int)
             if event.get("t") == "delete" and isinstance(event.get("target"), int):
                 paths += _delete(c, org, conv, event["target"], int(event.get("root") or 0))
+                deleted.append((int(event.get("root") or 0), event["target"]))
+            elif event.get("t") == "message" and event.get("deleted"):
+                deleted.append((0, seq))
             elif pointer:
                 _replied(c, org, conv, event["root"], int(event.get("thread_seq") or 0), int(event.get("at") or 0))
             elif event.get("t") == "edit" and isinstance(event.get("target"), int):
@@ -448,6 +461,7 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
+    _forget_excerpts(db, owner, org, conv, deleted)
     if paths:
         sweep_files(db, org)
     return applied
@@ -566,6 +580,9 @@ def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
                             "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message' AND (deleted=0 OR ?=1)",
                             (*_row_values(message), org, conv, message["seq"],
                              1 if message.get("deleted") else 0)).rowcount > 0
+        deleted = [(0, message["seq"])] if message.get("deleted") else []
+        owner = (person(db, org, "me") or {}).get("sub") if deleted else None
+    _forget_excerpts(db, owner, org, conv, deleted)
     if paths:
         sweep_files(db, org)
     return changed
@@ -591,6 +608,7 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
     replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)]
     new = 0
     paths = []
+    deleted = []
     with db.tx() as c:
         have = c.execute("SELECT floor FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()
         if have is None:
@@ -601,6 +619,7 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
             if _tombstoned(c, org, conv, root, reply["seq"]):
                 reply = {**reply, "deleted": True}
             if reply.get("deleted"):
+                deleted.append((root, reply["seq"]))
                 paths += _drop_message_files(c, org, conv, root, reply["seq"])
             reply = _kept(c, org, conv, root, {**reply, "root": int(root)})
             if asked is not None and c.execute(
@@ -621,6 +640,8 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
                       "kind, message, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'message', ?, ?)",
                       (org, conv, int(root), reply["seq"], int(root), reply["seq"], *values))
             new += 1
+        owner = (person(db, org, "me") or {}).get("sub") if deleted else None
+    _forget_excerpts(db, owner, org, conv, deleted)
     if paths:
         sweep_files(db, org)
     head = page.get("root")
@@ -1086,6 +1107,8 @@ def apply_floor(db: DB, org: str, conv: str, floor: int) -> None:
 def apply_delete(db: DB, org: str, conv: str, seq: int, thread: int = 0) -> None:
     with db.tx() as c:
         paths = _delete(c, org, conv, seq, thread)
+        owner = (person(db, org, "me") or {}).get("sub")
+    _forget_excerpts(db, owner, org, conv, [(thread, seq)])
     if paths:
         sweep_files(db, org)
 

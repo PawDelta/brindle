@@ -1020,6 +1020,8 @@ def section_l2(run: Run) -> None:
         checkout.mkdir()
         for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/search.git"]):
             subprocess.run(["git", *args], cwd=str(checkout), check=True, capture_output=True)
+        # Decisions publish only for linked repositories. Each section starts with a fresh organization.
+        owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(checkout)]})
         owner.api("POST", "/decisions", {"repo": str(checkout), "topic": topic, "decision": "Use Redis for the cache",
                                          "rationale": "it is already deployed"})
         doc = look("the owner's decision to reach the Library and the member's daemon to list it",

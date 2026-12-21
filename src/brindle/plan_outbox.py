@@ -700,6 +700,13 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
             conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
                          "WHERE seq=? AND client_id=? AND state='waiting'",
                          (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
+            if row["kind"] == "chat" and body.get("delete") and row["tail"].startswith("/messages/"):
+                from brindle import inbox_team
+
+                org, _, conv = doc.partition("/")
+                target = row["tail"].removeprefix("/messages/")
+                if conv and target.isdecimal():
+                    inbox_team.forget_message(db, owner, org, conv, int(body.get("root") or 0), int(target))
             if row["kind"] == "file":
                 files[row["client_id"]] = ("sent", kept.get("id"))
     return {"rows": chat_rows(db, owner, doc), "busy": busy}

@@ -1523,13 +1523,10 @@ FAILED_PRESET = "preset"      # Agent.failed_why: service.inbox.FAILED says it t
 def _queue_fail(db: DB, made: dict[str, Any], reason: str) -> str | None:
     """``fail`` for the request written to the outbox, to be sent when the link next can; the conversation
     to wake, or None when there is no one to send it for. One row per request: a repeat is the same row."""
-    from brindle.pro import chat_link
-
-    link = chat_link.active()
     org, conv = made.get("org"), str(made.get("conv") or "")
     # The accepting person, kept with the request: with no link signed in, or another account's, the row
     # waits in the outbox until that account's link next sends.
-    owner = made.get("sub") or ((link.me or {}).get("sub") if link is not None and link.org == org else None)
+    owner = made.get("sub")
     if not owner or not org:
         return None
     plan_outbox.queue_chat(db, owner, f"{org}/{conv}",

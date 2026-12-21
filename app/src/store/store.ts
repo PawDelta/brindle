@@ -89,6 +89,8 @@ export interface AppState {
   /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
      begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
   settledVisuals: Record<string, number>;
+  /* Confirmed message deletions for this chat account, including replies never opened here. */
+  deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
   recent: BusEvent[];
   error: string | null;
@@ -142,6 +144,7 @@ export const initialState: AppState = {
   sessionViews: {},
   panes: {},
   settledVisuals: {},
+  deletedMessages: new Set(),
   recent: [],
   error: null,
   appUpdate: null,
@@ -174,11 +177,12 @@ function localInboxItem(item: InboxItemDTO): boolean {
 
 // Work requests and permission prompts have their own access rules. Message excerpts
 // stay hidden after access is lost even when the daemon serves its last good feed.
-function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
+function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet<string>): boolean {
   if (!item.chat) return true;
   const { org, conv } = item.chat;
   if (org !== chat.org) return false;
   if (item.kind === "chat_work_request" || item.kind === "permission") return true;
+  if (deleted.has(JSON.stringify([org, conv, item.chat.root ?? 0, item.chat.seq]))) return false;
   // A reset clears removal history. The daemon supplies the full list with the verified account.
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
@@ -195,10 +199,11 @@ export function reduce(state: AppState, action: Action): AppState {
   // even when the app has confirmed a signed-in Library account.
   if (chat.gen !== state.chat.gen || changedOwner
     || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
-    return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter(localInboxItem) };
+    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
   }
-  if (chat.removed !== state.chat.removed && next.inbox.some((item) => !visibleInChat(item, chat))) {
-    return { ...next, chat, inbox: next.inbox.filter((item) => visibleInChat(item, chat)) };
+  if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
+    const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
+    if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
   }
   return chat === next.chat ? next : { ...next, chat };
 }
@@ -268,7 +273,7 @@ function reduceApp(state: AppState, action: Action): AppState {
           && (state.account?.signed_in || chat.whyOff !== "signed_out"));
         inbox = inbox.filter((i) => {
           if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
-          if (i.chat) return currentChat && visibleInChat(i, chat);
+          if (i.chat) return currentChat && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
@@ -442,6 +447,15 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
 
 function applyEvent(state: AppState, e: BusEvent): AppState {
   switch (e.kind) {
+    case "inbox.changed": {
+      const message = e.payload.deleted_message;
+      if (!message || typeof message !== "object") return { ...state, stale: true };
+      const { org, sub, conv, root, seq } = message as Record<string, unknown>;
+      if (!sub || sub !== state.chat.me?.sub || org !== state.chat.org || typeof conv !== "string"
+        || !Number.isSafeInteger(root) || !Number.isSafeInteger(seq)) return { ...state, stale: true };
+      const key = JSON.stringify([org, conv, root, seq]);
+      return { ...state, stale: true, deletedMessages: new Set(state.deletedMessages).add(key) };
+    }
     case "session.changed":
       return state;
     case "chat.changed":

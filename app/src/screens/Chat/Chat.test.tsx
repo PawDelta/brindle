@@ -68,11 +68,15 @@ describe("Chat", () => {
   });
 
   it("c1 a reply opens in the thread panel", async () => {
-    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "the answer", { root: 1 })]);
+    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "the answer", {
+      root: 1, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
+    }), message(2, "another post")]);
     render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
     fireEvent.click(await screen.findByTestId("reply-box"));
     const panel = await screen.findByTestId("thread-panel");
     expect(panel.textContent).toContain("the answer");
+    expect(panel.querySelector('[data-notice="not_member"]')).toBeTruthy();
+    expect(within(panel).queryByTestId("notice-add")).toBeNull();
   });
 });
 
