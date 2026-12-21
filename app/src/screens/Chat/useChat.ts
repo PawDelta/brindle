@@ -11,6 +11,7 @@ import { chatWindow, gapAt, isHeld, type ChatPageDTO, type ChatPostDTO, type Cha
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { createAppStore, type AppStore } from "../../store/store";
 import { StoreContext, useAppState, useStore } from "../../store/useStore";
+import type { Chosen } from "./MessageList";
 
 /* How many rows a window's first read, and each older page, asks for. */
 export const PAGE = 50;
@@ -78,7 +79,24 @@ export interface WindowHold {
   newer(after?: number): void;
   /* Hold the row `seq` if it is shown, or ask for older pages, or pages into its gap, until the row `seq` is in the window, or the cache holds no more. Settles when it is
      shown or no longer reachable; a window since closed or opened again ends it. */
-  through(seq: number): Promise<void>;
+  through(seq: number): Promise<"missing" | void>;
+}
+
+/* Stop waiting for an unreachable row only for this pick and this opening of the log. */
+export function useScrollTarget({ window, through }: WindowHold, at?: Chosen): Chosen | undefined {
+  const opened = window?.loaded ? window.opened : undefined;
+  const [missing, setMissing] = useState<{ at: Chosen; opened: number }>();
+  useEffect(() => {
+    if (!at || opened === undefined) return;
+    let active = true;
+    void through(at.seq).then((result) => {
+      if (active && result === "missing") setMissing({ at, opened });
+    });
+    return () => { active = false; };
+    // through is recreated on each page. Only a new pick or opening begins another walk.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, opened]);
+  return missing && missing.at === at && missing.opened === opened ? undefined : at;
 }
 
 /* The most rows one read may ask for (routes_chat.PAGE_MAX). */
@@ -232,7 +250,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     },
     through: async (seq) => {
       const first = current();
-      if (!first) return;
+      if (!first || first.opened !== w?.opened) return;
       for (;;) {
         const window = current();
         // Gone, replaced by another opening, or not read yet.
@@ -244,7 +262,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
         }
         // In a gap: read on from the row before it. Else older pages, unless the cache holds no more.
         const gap = gapAt(window, seq);
-        if (gap === undefined && (!window.more || window.oldest <= seq)) return;
+        if (gap === undefined && (!window.more || window.oldest <= seq)) return "missing";
         if (flight.current) {
           await flight.current;
           continue;
@@ -252,7 +270,8 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
         await begin(window, gap !== undefined ? { after: gap, limit: PAGE } : { before: window.oldest, limit: PAGE }, gap);
         // A page that added nothing (the read failed) ends the walk instead of asking again.
         const now = current();
-        if (now?.messages.length === window.messages.length && now.oldest === window.oldest && now.gaps.join() === window.gaps.join()) return;
+        if (!now || now.opened !== first.opened) return;
+        if (now.messages.length === window.messages.length && now.oldest === window.oldest && now.gaps.join() === window.gaps.join()) return "missing";
       }
     },
   };
