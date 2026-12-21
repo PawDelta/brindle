@@ -40,7 +40,7 @@ export function useAccountGuard(conv?: string) {
 
 // The daemon may have queued a post even when its reply never reached the composer.
 // Keep its key and staged files with the draft until acknowledgement or an edit.
-const attempts = new WeakMap<object, { body: string; files: ComposerSend["files"]; keys: string[]; client_id: string }>();
+const attempts = new WeakMap<object, ComposerSend & { doc: string | null; keys: string[]; client_id: string }>();
 
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
 /* l2: each file goes into the outbox first (its key names it in the message), and `library` (a Library doc id)
@@ -48,7 +48,7 @@ const attempts = new WeakMap<object, { body: string; files: ComposerSend["files"
 export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null) {
   const store = useStore();
   const account = verifiedChatAccount(useAppState((s) => s.chat));
-  return async ({ text, mentions, here, files = [] }: ComposerSend) => {
+  return async ({ text, mentions: resolved, here, files = [] }: ComposerSend) => {
     // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
     // Validate before staging any files, since a rejected post would leave them in the outbox.
     if (!text.trim()) throw new Error("Add a message before sending.");
@@ -65,14 +65,14 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
     if (stale()) throw changed();
     const identity = draftIdentity(chatDraftKey(store.getState().chat, conv, root));
     const doc = library?.() ?? null;
-    const body = JSON.stringify({ text, mentions, here, doc });
+    // Directory results can change while the same draft is open. Replay the original recipients.
     let attempt = attempts.get(identity);
-    if (!attempt || attempt.body !== body || attempt.files.length !== files.length ||
+    if (!attempt || attempt.text !== text || attempt.here !== here || attempt.doc !== doc || attempt.files.length !== files.length ||
         attempt.files.some((f, i) => f.name !== files[i].name || f.data_base64 !== files[i].data_base64)) {
-      attempt = { body, files, keys: [], client_id: newClientId() };
+      attempt = { text, mentions: resolved, here, doc, files, keys: [], client_id: newClientId() };
       attempts.set(identity, attempt);
     }
-    const { keys, client_id } = attempt;
+    const { keys, client_id, mentions } = attempt;
     for (const f of files.slice(keys.length)) {
       if (stale()) throw changed();
       keys.push((await client.chatUpload(conv, f, account)).file);
