@@ -3256,6 +3256,9 @@ export class FakeDaemon {
       }
       if (path === "/inbox/read") {
         // inbox_team.mark_read: team rows read for this person; the bus says the Inbox changed.
+        if (fields.expected_sub !== undefined && fields.expected_sub !== d.chat?.state.me?.sub) {
+          return error("account_changed", "The Inbox account changed", 409);
+        }
         const keys = new Set(Array.isArray(fields.item_keys) ? fields.item_keys as string[] : []);
         d.inbox = d.inbox.map((i) => (i.item_key && keys.has(i.item_key) ? { ...i, read: true } : i));
         this.publish("inbox.changed", {});

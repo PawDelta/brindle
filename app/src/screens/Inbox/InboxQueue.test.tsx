@@ -542,8 +542,9 @@ describe("the Inbox queue", () => {
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me", tag: "migrate" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
-    const { daemon, onNavigate, sync, store } = mount(items);
-    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" } };
+    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    act(() => store.dispatch({ type: "chat_state", state }));
     await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
     // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
@@ -559,11 +560,12 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
       { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2 }]);
-    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"] }));
+    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
 
     // One line until Show; the filter by who it is from, remembered.
     expect(within(chatRow("chat_answer")).queryByText("the cache is warm", { selector: "[data-field=body]" })).toBeNull();
     fireEvent.click(within(chatRow("chat_answer")).getByTestId("chat-row-show"));
+    expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
     expect(within(chatRow("chat_answer")).getByText("the cache is warm", { selector: "[data-field=body]" })).toBeTruthy();
     fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: false, name: /supervisors/ }));
     expect([...document.querySelectorAll<HTMLElement>("[data-testid=chat-row]")].map((r) => r.dataset.kind)).toEqual(["permission"]);
@@ -593,6 +595,20 @@ describe("the Inbox queue", () => {
     const unfollow = await screen.findByTestId("row-unfollow");
     return { daemon, store, state, unfollow };
   }
+
+  it("read_actor keeps the unfollowing person on the read when only the daemon has switched", async () => {
+    const { daemon, store, unfollow } = await mountThread("u_me");
+    await act(async () => {
+      fireEvent.click(unfollow);
+      expect(daemon.chatFollows).toHaveLength(1);
+      daemon.data.chat!.state.me = { sub: "u_other" };
+    });
+    expect(store.getState().chat.me?.sub).toBe("u_me");
+    expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([
+      { item_keys: ["chat-thread:c_general:2"], expected_sub: "u_me" },
+    ]);
+    expect(daemon.data.inbox[0].read).toBe(false);
+  });
 
   it("notification_account prevents unfollowing a thread for another person", async () => {
     const { daemon, unfollow } = await mountThread("u_other");
