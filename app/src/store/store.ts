@@ -163,7 +163,7 @@ export function snapshotTicket(): number {
 // stay hidden after access is lost even when the daemon serves its last good feed.
 function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
   return !item.chat || (item.chat.org === chat.org && (item.kind === "chat_work_request"
-    || item.kind === "permission" || !chat.removed.has(item.chat.conv)));
+    || item.kind === "permission" || !chat.removed.get(item.chat.org)?.has(item.chat.conv)));
 }
 
 export function reduce(state: AppState, action: Action): AppState {

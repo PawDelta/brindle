@@ -35,8 +35,10 @@ export function useChatSync(client: DaemonClient | null, store: AppStore): void 
       const current = store.getState();
       if (mine < reads.current.applied || current.chatAccount.generation !== generation) return;
       // A removal asks for a new read. An older answer cannot grant that membership back.
-      if (current.chat.removed !== removed && state.conversations?.some((row) =>
-        !row.ended_at && current.chat.removed.has(row.conv) && (current.chat.reread !== reread || !removed.has(row.conv)))) return;
+      const lost = state.org ? current.chat.removed.get(state.org) : undefined;
+      const before = state.org ? removed.get(state.org) : undefined;
+      if (lost?.size && lost !== before && state.conversations?.some((row) =>
+        !row.ended_at && lost.has(row.conv) && (current.chat.reread !== reread || !before?.has(row.conv)))) return;
       reads.current.applied = mine;
       store.dispatch({ type: "chat_state", state });
     }, () => {
