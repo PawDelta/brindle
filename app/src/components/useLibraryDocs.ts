@@ -8,7 +8,7 @@ import type { AnalysisDoc, DaemonClient } from "../api/client";
 import { sharedDocs } from "../api/libraryReads";
 import type { DesignRecord } from "../screens/Library/libraryStages";
 import { useLibraryRecords } from "./useLibraryRecords";
-import { useLibraryPlanChanges } from "../store/libraryReader";
+import { useLibraryPlanChanges, useLibrarySignIn } from "../store/libraryReader";
 
 export interface LibraryDocs {
   docs: AnalysisDoc[];
@@ -18,23 +18,25 @@ const NONE: LibraryDocs = { docs: [], records: new Map() };
 
 /* `again`: bumped to read them again (libraryReader.libraryChanged: a folder made, a design moved). */
 export function useLibraryDocs(client: DaemonClient | null | undefined, active: boolean, again = 0): LibraryDocs {
-  const [got, setGot] = useState<LibraryDocs>(NONE);
+  const signIn = useLibrarySignIn();
+  const [got, setGot] = useState<LibraryDocs & { owner: string }>();
   const planChanges = useLibraryPlanChanges(active);
   const readRecords = useLibraryRecords(client, active);
   useEffect(() => {
     if (!active || !client) return;
     let live = true;
     // The Library's own list and board read the same at the same generation: one read for both.
-    const generation = `${again}|${planChanges}`;
+    const generation = signIn.generation(again, planChanges);
     sharedDocs(client, { drafts: true }, generation)
-      .then(async ({ docs }) => ({ docs, records: await readRecords(docs, generation) }))
-      .then(
-        (next) => live && setGot(next),
-        () => live && setGot(NONE),
-      );
+      .then(async ({ docs }) => {
+        if (!live || !signIn.current()) return;
+        const records = await readRecords(docs, generation);
+        if (live && signIn.current()) setGot({ owner: signIn.key, docs, records });
+      })
+      .catch(() => { if (live && signIn.current()) setGot(undefined); });
     return () => {
       live = false;
     };
-  }, [client, active, again, planChanges, readRecords]);
-  return got;
+  }, [client, active, again, planChanges, readRecords, signIn]);
+  return got?.owner === signIn.key ? got : NONE;
 }

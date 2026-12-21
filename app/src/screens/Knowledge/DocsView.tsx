@@ -23,7 +23,7 @@ import { Markdown } from "./Markdown";
 import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "./librarySearch";
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
-import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
+import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges, useLibrarySignIn } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage, type Route } from "../../routes";
 import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { useLibraryRecords } from "../../components/useLibraryRecords";
@@ -498,7 +498,13 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
 
 const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 
-export function DocsView({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate }: DocsViewProps) {
+export function DocsView(props: DocsViewProps) {
+  const signIn = useLibrarySignIn();
+  // Drop the old listing, learned scopes, reader and pending effects together.
+  return <SignedInDocs key={signIn.key} {...props} signIn={signIn} />;
+}
+
+function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
   // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
   const [layout, setLayout] = useState<Layout>(() => (conv || focusCard ? "board" : readLayout()));
   // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
@@ -558,11 +564,13 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const learn = useCallback((more: DocScope[]) => setScopes((had) => withScopes(had, more)), []);
 
   useEffect(() => {
-    sharedScopes(client, repo).then(
-      (got) => learn(got.scopes),
+    let live = true;
+    sharedScopes(client, repo, signIn.key).then(
+      (got) => { if (live && signIn.current()) learn(got.scopes); },
       () => undefined, // without them the chips are just All and Mine
     );
-  }, [client, repo, learn]);
+    return () => { live = false; };
+  }, [client, repo, learn, signIn]);
 
   const includeDrafts = !!designReader;
   const boardScope = layout === "board" ? scope : "";
@@ -574,7 +582,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const planChanges = useLibraryPlanChanges(includeDrafts);
   const readRecords = useLibraryRecords(client, includeDrafts, repo);
   const generation = useRef("");
-  generation.current = `${changes}|${planChanges}`;
+  generation.current = signIn.generation(changes, planChanges);
   /* The records of a listing, read as soon as it is answered: with the rail's own, as the rail reads
      them, rather than a render later when the rail's have already come back. */
   const recordReads = useRef(new WeakMap<AnalysisDoc[], { asked: string; read: Promise<Map<string, DesignRecord>> }>());
@@ -583,17 +591,17 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     const asked = generation.current;
     sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined }, asked).then(
       (got) => {
-        if (!live) return;
+        if (!live || !signIn.current()) return;
         if (got.docs.length) recordReads.current.set(got.docs, { asked, read: readRecords(got.docs, asked) });
         setListing({ state: "loaded", docs: got.docs });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
-      (e: unknown) => live && setListing({ state: notEntitled(e) ? "unavailable" : "failed", error: message(e) }),
+      (e: unknown) => live && signIn.current() && setListing({ state: notEntitled(e) ? "unavailable" : "failed", error: message(e) }),
     );
     return () => {
       live = false;
     };
-  }, [client, repo, listingScope, session, includeDrafts, readRecords]);
+  }, [client, repo, listingScope, session, includeDrafts, readRecords, signIn]);
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
@@ -606,14 +614,14 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const [folderGroups, setFolderGroups] = useState<FolderGroup[]>(NO_FOLDERS);
   useEffect(() => {
     let live = true;
-    (client.libraryFolders ? sharedFolders(client as Pick<DaemonClient, "libraryFolders">, String(changes)) : undefined)?.then(
-      (got) => live && setFolderGroups(Array.isArray(got?.scopes) ? got.scopes : NO_FOLDERS),
-      () => live && setFolderGroups(NO_FOLDERS),
+    (client.libraryFolders ? sharedFolders(client as Pick<DaemonClient, "libraryFolders">, signIn.generation(changes)) : undefined)?.then(
+      (got) => live && signIn.current() && setFolderGroups(Array.isArray(got?.scopes) ? got.scopes : NO_FOLDERS),
+      () => live && signIn.current() && setFolderGroups(NO_FOLDERS),
     );
     return () => {
       live = false;
     };
-  }, [client, changes]);
+  }, [client, changes, signIn]);
 
   useEffect(() => {
     let live = true;
@@ -646,11 +654,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     // change (the same listing, or one answered the same).
     const early = recordReads.current.get(docs);
     recordReads.current.delete(docs);
-    (early?.asked === generation.current ? early.read : readRecords(docs, generation.current)).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
+    (early?.asked === generation.current ? early.read : readRecords(docs, generation.current)).then((got) => live && signIn.current() && setRecords({ records: got, recordedDocs: docs }));
     return () => {
       live = false;
     };
-  }, [readRecords, docs, changes]);
+  }, [readRecords, docs, changes, signIn]);
   // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
   // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
   const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);
