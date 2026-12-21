@@ -1484,6 +1484,27 @@ def _join_mail() -> None:
         running.join()
 
 
+def test_top_level_recovery_after_page_commit_delivers_once(tmp_path, monkeypatch):
+    from test_chat_link import FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    db = _offered_session(tmp_path, monkeypatch)
+    event = {"t": "message", "seq": 1, "id": "m1", "by": {"sub": "usr_jon", "handle": "jon"},
+             "mentions": [{"sub": "usr_me", "session": "root_1"}], "text": "Review this"}
+    # The daemon stopped after advancing the cursor, before starting the mail worker.
+    chat_cache.apply_events(db, "org_1", CONV, [event], head=1)
+    link = ChatLink(FakeApi(org="org_1", convs={CONV: [event]}), FakeTransport())
+    link.me = {"sub": "usr_me"}
+    link.members.add(CONV)
+    for _ in range(2):
+        link._mail_owed(db, CONV)
+        _join_mail()
+    bodies = [r[0] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id='root_1'")]
+    assert len(bodies) == 1 and event["text"] in bodies[0]
+    assert chat_cache.owed_state(db, "org_1", CONV, 1) == (True, {"root_1"})
+
+
 @pytest.mark.parametrize("failure", [
     "thread",
     pytest.param("discarded", marks=pytest.mark.variant("a read that ends normally without caching the reply")),

@@ -1606,8 +1606,7 @@ class ChatLink:
         return got
 
     def _mail_owed(self, db: DB, conv: str) -> None:
-        """s2: the thread pointers whose reply is still owed to a session (its thread could not be read when
-        the pointer was applied, or the daemon stopped first) are delivered again, once each."""
+        """Resume undelivered mentions and thread replies after a failed read or interrupted delivery."""
         from brindle.pro import session_log
 
         owed = chat_cache.owed_mail(db, self.org, conv)
@@ -1617,18 +1616,14 @@ class ChatLink:
     def _mail(self, db: DB, conv: str, events: list[dict], *, owed: bool = False) -> None:
         """s2: newly applied messages that mention one of this person's sessions go to its lead (5.11), on a
         thread of their own: delivering to an agent can wait on its pane, and the cache's thread never waits.
-        With ``owed``, ``events`` are pointers still owed (``_mail_owed``)."""
+        With ``owed``, ``events`` are still owed (``_mail_owed``)."""
         from brindle.pro import session_log
 
         me = self.me.get("sub")
 
-        def mentions_me(e: dict) -> bool:
-            return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
-                                                   for m in e.get("mentions") or [])
-
         if not me:
             return
-        if not owed and not any(mentions_me(e) for e in events):
+        if not owed and not any(chat_cache.mentions_session(e, me) for e in events):
             # Pointers omit mentions, even for sessions new to the thread.
             pointers = any(e.get("t") == "thread" and isinstance(e.get("root"), int) for e in events)
             if not pointers or not session_log.has_channel_session(db, self.org, conv):

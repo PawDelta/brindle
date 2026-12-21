@@ -745,7 +745,7 @@ _mail_locks = [threading.Lock() for _ in range(64)]
 
 
 def _mail_lock(org: str, conv: str, pointer: int) -> threading.Lock:
-    """Held while one pointer's reply is delivered: the next connection's attempt and the first one still
+    """Held while one event is delivered: the next connection's attempt and the first one still
     in flight (blocked on a pane) then never both deliver it."""
     key = f"{org}\0{conv}\0{pointer}".encode()
     return _mail_locks[int.from_bytes(hashlib.sha256(key).digest()[:4], "big") % len(_mail_locks)]
@@ -761,11 +761,10 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
     reply ``through``, to resolve mentions and any preceding question. ``live()``
     (``ChatLink.still_member`` for the membership the events were applied in) is checked before each
     delivery: once the person left or was removed, nothing more is queued, though the cache may still
-    hold the conversation while it is dropped. A pointer recorded as owed (``chat_cache.owed_mail``) stays
-    owed until its reply is cached and delivered, or known deleted or cut (a read that failed or was
-    discarded proves neither); each session is given a reply once, its delivery recorded with the inbox
-    row that queues it. With ``owed`` (a later attempt at what is still owed), a pointer that is not owed
-    is skipped. How many were queued."""
+    hold the conversation while it is dropped. Top-level mentions and thread pointers share a receipt
+    per session, recorded with the inbox row that queues the message. A failed or discarded thread read
+    leaves the reply owed until it is delivered or known deleted or cut. With ``owed``, skip events
+    that are no longer owed. Returns how many were queued."""
     if not me:
         return 0
     still = live or (lambda: True)
@@ -777,13 +776,11 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
     queued = 0
     for e in events:
         if e.get("t") == "message":
-            if owed:
-                continue
             seq = e.get("seq")
-            if not isinstance(seq, int) or seq <= 0:
+            if not isinstance(seq, int) or seq <= 0 or (not owed and not chat_cache.mentions_session(e, me)):
                 continue
+            thread = 0
             ref = f"chat:{e.get('id') or conv + ':' + str(seq)}"
-            got, stopped = _deliver_one(db, org, conv, e, e, {}, 0, seq, ref, me, name, still, set())
         elif e.get("t") == "thread" and isinstance(e.get("root"), int) and isinstance(e.get("seq"), int):
             seq = int(e.get("thread_seq") or 0)
             if e["root"] <= 0 or seq <= 0:
@@ -796,10 +793,15 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                 fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
                                     if t.get("t") == "thread" and t.get("root") == e["root"]))
             thread = e["root"]
-            with _mail_lock(org, conv, e["seq"]):
-                state = chat_cache.owed_state(db, org, conv, e["seq"])
-                if (state is None and owed) or (state is not None and state[0]):
-                    continue    # delivered meanwhile by another attempt, or not owed to a later one
+            ref = f"chat:{conv}:{thread}:{seq}"
+        else:
+            continue
+        with _mail_lock(org, conv, e["seq"]):
+            state = chat_cache.owed_state(db, org, conv, e["seq"])
+            if (state is None and owed) or (state is not None and state[0]):
+                continue    # delivered meanwhile by another attempt, or not owed to a later one
+            message, asked = e, {}
+            if thread:
                 message = _cached_message(db, org, conv, seq, thread=thread) or {}
                 if state is not None and not message:
                     if chat_cache.reply_gone(db, org, conv, thread, seq):
@@ -808,15 +810,12 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                     # too: a direct mention gives the asker the reply itself instead of that notice.
                     continue
                 asked = _question_before(db, org, conv, thread, seq)
-                ref = f"chat:{conv}:{thread}:{seq}"
-                done = state[1] if state is not None else set()
-                pointer = e["seq"] if state is not None else None
-                got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
-                                            done, pointer=pointer)
-                if not stopped and pointer is not None:
-                    chat_cache.owed_settled(db, org, conv, pointer)
-        else:
-            continue
+            done = state[1] if state is not None else set()
+            pointer = e["seq"] if state is not None else None
+            got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
+                                        done, pointer=pointer)
+            if not stopped and pointer is not None:
+                chat_cache.owed_settled(db, org, conv, pointer)
         queued += got
         if stopped:
             return queued
