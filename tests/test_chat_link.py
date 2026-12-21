@@ -1130,7 +1130,9 @@ class SettingsApi(FakeApi):
 
 
 @pytest.mark.parametrize("failure", [
-    "person_events",
+    pytest.param("person_events", marks=pytest.mark.variant(
+        "a failed fetch must reconnect even when no second wake arrives to start another read"
+    )),
     pytest.param("bootstrap", marks=pytest.mark.variant("a fetched settings event can fail during application")),
 ])
 def test_person_single_wake_recovers_lost_access_after_transient_failure(failure):
