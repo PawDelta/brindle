@@ -751,6 +751,30 @@ def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_pat
     assert any("secret-billing-svc" in r["summary"] for r in uploaded) == shared
 
 
+def test_rules_index_skips_linked_pack_and_linked_directories(tmp_path):
+    outside = learned_pack_path(tmp_path / "outside").parent
+    outside.mkdir(parents=True)
+    external = outside / "private.md"
+    external.write_text("Private notes", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    packs = learned_pack_path(repo).parent
+    (packs / "local").mkdir(parents=True)
+    (packs / "local" / "style.md").write_text("Use clear names", encoding="utf-8")
+    (packs / "linked.md").symlink_to(external)
+    (packs / "linked").symlink_to(outside, target_is_directory=True)
+    index = learned_rules.rules_index(str(repo), ADDRESS)
+    assert [rule["id"] for rule in index["rules"]] == ["local/style"]
+
+    # A link above the glob can redirect the entire index.
+    for name, ancestor in (("linked-rules", ".brindle/rules"), ("linked-config", ".brindle")):
+        checkout = tmp_path / name
+        link = checkout / ancestor
+        link.parent.mkdir(parents=True)
+        link.symlink_to(tmp_path / "outside" / ancestor, target_is_directory=True)
+        assert learned_rules.rules_index(str(checkout), ADDRESS)["rules"] == []
+
+
 def test_r2_a_rule_change_pushes_the_index(db, tmp_path, pro, team):
     root = str(tmp_path)
     s = suggest_one(db, root)
