@@ -12,7 +12,8 @@ import { PrincipalPicker, principalName } from "../../components/PrincipalPicker
 import { Sheet } from "../../components/Sheet";
 import { button, quiet } from "../../components/ui";
 import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
-import { useStore } from "../../store/useStore";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 
 export interface MembersProps {
@@ -45,6 +46,7 @@ function useSourceRow(client: DaemonClient, conv: string) {
 export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
+  const generation = useAppState((s) => s.chat.gen);
   const captureSource = useSourceRow(client, conv.conv);
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
   const [adding, setAdding] = useState<Who[]>([]);
@@ -127,54 +129,70 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
             })}
           </ul>
         )}
-        {channel && <Links client={client} conv={conv} />}
+        {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
       </div>
     </Sheet>
   );
 }
 
 /* The repositories linked to a channel: this machine's projects to tick, saved from the version shown. */
+const roots = (row: ChatConvDTO) => (row.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
+
 function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const store = useStore();
   const captureSource = useSourceRow(client, conv.conv);
   const [repos, setRepos] = useState<Repo[]>([]);
-  const linked = (conv.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
-  const [chosen, setChosen] = useState<string[]>(linked);
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
+  const [draft, setDraft] = useState<{ was: ChatConvDTO; chosen: string[]; account: ChatAccount } | null>(null);
+  const chosen = draft?.chosen ?? roots(conv);
   const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     client.repos().then((got) => setRepos(got.filter((r) => !r.demo)), () => setRepos([]));
   }, [client]);
   const others = (conv.links ?? []).filter((l) => !l.repo_root);
-  const dirty = chosen.slice().sort().join("\n") !== linked.slice().sort().join("\n");
+  // Without a version the daemon would use its latest snapshot for this replacement.
+  const editable = !!account && !!(draft?.was ?? conv).version;
+  const toggle = (root: string, checked: boolean) => {
+    if (!account || !editable) return;
+    const was = draft?.was ?? conv;
+    const next = checked ? [...chosen, root] : chosen.filter((x) => x !== root);
+    const original = roots(was);
+    const clean = next.length === original.length && next.every((r) => original.includes(r));
+    setDraft(clean ? null : { was, chosen: next, account: draft?.account ?? account });
+    setConflict(null);
+    setError(null);
+  };
   const save = async () => {
     const currentRow = captureSource();
     const base = currentRow();
-    if (!base) return;
+    if (!base || !draft?.was.version || !chatAccountFresh(store.getState().chat, draft.account)) return;
     setConflict(null);
     setError(null);
     let next: ChatConvDTO;
     let conflict = false;
     try {
-      next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
+      next = await client.chatLinks(conv.conv, draft.chosen, draft.was.version, draft.account);
     } catch (e) {
       const now = conflictOf(e);
       if (!now) {
-        if (currentRow()) setError(said(e));
+        if (currentRow() && chatAccountFresh(store.getState().chat, draft.account)) setError(said(e));
         return;
       }
       next = now;
       conflict = true;
     }
     const current = currentRow();
-    if (!current || next.conv !== conv.conv) return;
+    if (!current || next.conv !== conv.conv || !chatAccountFresh(store.getState().chat, draft.account)) return;
     if (current.version != null && next.version != null && current.version > next.version) return;
     const row = { ...current, ...next };
     // A conflict can include cached message and read state from before a bus update.
     for (const key of ["head", "floor", "read_seq", "mentions", "muted", "unread", "behind"] as const) {
       if (current[key] !== base[key]) Object.assign(row, { [key]: current[key] });
     }
-    if (conflict) setConflict({ was: conv, now: row });
+    if (conflict) setConflict({ was: draft.was, now: row });
+    // Keep the edit for an explicit second save only after showing what changed.
+    setDraft((active) => active !== draft ? active : conflict ? { ...draft, was: row } : null);
     store.dispatch({ type: "chat_conv", conv: conv.conv, row });
   };
   return (
@@ -186,8 +204,8 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
         {repos.map((r) => (
           <li key={r.repo_root}>
             <label className="flex items-center gap-2 text-[13px] text-ink">
-              <input type="checkbox" checked={chosen.includes(r.repo_root)}
-                onChange={(e) => setChosen((now) => e.target.checked ? [...now, r.repo_root] : now.filter((x) => x !== r.repo_root))} />
+              <input type="checkbox" checked={chosen.includes(r.repo_root)} disabled={!editable}
+                onChange={(e) => toggle(r.repo_root, e.target.checked)} />
               {r.name}
             </label>
           </li>
@@ -195,7 +213,7 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
       </ul>
       {conflict && <ConflictNote was={conflict.was} now={conflict.now} />}
       {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-      {repos.length > 0 && <div><LoadingButton className={button} disabled={!dirty} onClick={save}>Save links</LoadingButton></div>}
+      {repos.length > 0 && <div><LoadingButton className={button} disabled={!draft || !editable} onClick={save}>Save links</LoadingButton></div>}
     </section>
   );
 }

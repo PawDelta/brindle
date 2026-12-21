@@ -4,9 +4,67 @@ import { DaemonError, type DaemonClient } from "../../api/client";
 import type { ChatConvDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
+import { FakeDaemon } from "../../test/fakeDaemon";
 import { Members } from "./Members";
 
 afterEach(cleanup);
+
+describe("link_version", () => {
+  const link = (name: string) => ({ address: name, repo_root: "/" + name });
+
+  async function openLinks() {
+    const row = { conv: "c", type: "channel", version: 1, links: [link("A")] };
+    const state = { on: true, org: "org", me: { sub: "one", handle: "one" }, conversations: [row] };
+    const daemon = new FakeDaemon({
+      repos: ["A", "B", "C"].map((name) => ({ name, repo_root: "/" + name })),
+      chat: { state, messages: { c: [] }, threads: {}, pending: [], members: {}, people: [],
+        addresses: { "/A": "A", "/B": "B", "/C": "C" } },
+    });
+    const client = daemon.client();
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: structuredClone(state) });
+    const sheet = () => <StoreContext.Provider value={store}>
+      <Members client={client} conv={store.getState().chat.convs.c} onClose={vi.fn()} />
+    </StoreContext.Provider>;
+    const { rerender } = render(sheet());
+    await screen.findByRole("checkbox", { name: "A" });
+    const refresh = () => {
+      row.version++;
+      row.links = [link("A"), link("C")];
+      store.dispatch({ type: "chat_conv", conv: "c", row: structuredClone(row) });
+      rerender(sheet());
+    };
+    const save = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save links" })); });
+    return { row, state, refresh, save };
+  }
+
+  it("protects refreshed links from a stale draft", async () => {
+    const { row, refresh, save } = await openLinks();
+    fireEvent.click(screen.getByRole("checkbox", { name: "B" }));
+    refresh();
+    await save();
+    expect(row.links).toEqual([link("A"), link("C")]);
+    expect(screen.getByRole("alert").dataset.state).toBe("conflict");
+  });
+
+  it("follows a clean refresh before editing", async () => {
+    const { row, refresh, save } = await openLinks();
+    refresh();
+    expect(screen.getByRole("checkbox", { name: "C" })).toHaveProperty("checked", true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "B" }));
+    await save();
+    expect(row.links.map((l) => l.address).sort()).toEqual(["A", "B", "C"]);
+  });
+
+  it("refuses a save when the daemon switched accounts first", async () => {
+    const { state, row, save } = await openLinks();
+    fireEvent.click(screen.getByRole("checkbox", { name: "B" }));
+    state.me = { sub: "two", handle: "two" };
+    await save();
+    expect(row.links).toEqual([link("A")]);
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+});
 
 describe("stale_members", () => {
   const row = { conv: "c", type: "channel", version: 1, head: 3 };
