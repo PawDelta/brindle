@@ -2202,6 +2202,11 @@ def _push_observation(db: DB, m: Milestone) -> tuple[float, str | None, int]:
     return (0, None, value) if isinstance(value, int) else tuple(value)
 
 
+def _record_push_observation(db: DB, m: Milestone, started: float, sha: str, generation: int) -> None:
+    db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES (?, ?, ?)",
+                    (m.root_id, f"push_generation:{m.id}", json.dumps([started, sha, generation])))
+
+
 def invalidate_pushed_checks(db: DB, root_id: str, url: str | None, head_ref: str | None, sha: str,
                              *, observed_at: float | None = None, previous: str | None = None,
                              repository: str | None = None) -> None:
@@ -2220,7 +2225,7 @@ def invalidate_pushed_checks(db: DB, root_id: str, url: str | None, head_ref: st
         if m.repo or not target:
             continue
         last_read, last_head, generation = _push_observation(db, m)
-        if observed_at is not None and (when <= last_read or when < (m.checked_at or 0)):
+        if observed_at is not None and when <= last_read:
             continue
         if target.isdecimal():
             if not number or number.group(1) != target:
@@ -2237,8 +2242,7 @@ def invalidate_pushed_checks(db: DB, root_id: str, url: str | None, head_ref: st
                 continue
         changed = (observed_at is None or sha != (last_head or previous or sha)
                    or m.checked_sha is not None and m.checked_sha != sha)
-        db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES (?, ?, ?)",
-                        (root_id, f"push_generation:{m.id}", json.dumps([when, sha, generation + int(changed)])))
+        _record_push_observation(db, m, when, sha, generation + int(changed))
         if not changed:
             continue
         if m.checked_sha != sha:
@@ -2459,6 +2463,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     confirmed = False
     if completed and not pending and head_still_matches():
         commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
+        verified_at = time.time()
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
@@ -2467,6 +2472,12 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if not confirmed:
             _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)
             return False, False
+        # Compare the final head reads. A verdict can wait to be written while
+        # a later forge read is already in flight or cached for the next sweep.
+        last_read, last_head, _ = _push_observation(db, m)
+        if last_read >= verified_at and last_head != pushed:
+            return False, False
+        _record_push_observation(db, m, max(last_read, verified_at), pushed, generation)
         state, why = check_state(ok, out, bool(m.ever_passed))
         db.record_check(m.id, ok, out, pushed, state=state, state_why=why)
         failure_key = f"push_failure:{m.id}"

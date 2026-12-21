@@ -42,7 +42,6 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
@@ -521,20 +520,12 @@ def _note_pr_head(url: str, sha: str, payload: dict, observed_at: float) -> None
     """Keep the newest lookup by start time. Caller holds _pr_lock."""
     if url in _pr_observed and observed_at <= _pr_observed[url].started:
         return
-    pr = urlsplit(url)
-    repository = None
-    owner = (payload.get("headRepositoryOwner") or {}).get("login")
-    name = (payload.get("headRepository") or {}).get("name")
-    if owner and name:
-        repository = f"{pr.netloc}/{owner}/{name}".casefold()
-    elif payload.get("isCrossRepository") is False:
-        repository = (pr.netloc + pr.path.partition("/pull/")[0]).casefold()
-    _pr_observed[url] = _ObservedHead(observed_at, sha, payload.get("headRefName"), repository)
+    _pr_observed[url] = _ObservedHead(observed_at, sha, *workspaces.pr_head_target(url, payload))
 
 
 def _set_pr_state(url: str, payload: dict | None, observed_at: float | None = None) -> dict[str, Any] | None:
     with _pr_lock:
-        if observed_at is not None and payload and payload.get("state") == "OPEN" and payload.get("headRefOid"):
+        if observed_at is not None and payload and payload.get("headRefOid"):
             _note_pr_head(url, payload["headRefOid"], payload, observed_at)
         if payload and payload.get("state") == "CLOSED":
             _pr_closed.add(url)
@@ -891,6 +882,8 @@ def refresh_pr_states(db: DB) -> None:
                                         " AND url = ? AND merged_at IS NULL",
                                         (row["root_id"], row["branch"], row["url"])).rowcount
                     if retired:
+                        if observation:
+                            observation.invalidate(db, root.id, row["url"], row["pushed_sha"])
                         c.execute("DELETE FROM session_pr_heads WHERE root_id = ? AND branch = ?",
                                   (row["root_id"], row["branch"]))
                 if retired:
@@ -937,6 +930,16 @@ _merge_checks: dict[tuple[str, str, str, str], Future] = {}
 _merge_order: dict[str, list[tuple[str, str, str, str]]] = {}
 
 
+@sweep_timing.timed("check_pr_merged")
+def _read_merge(url: str, cwd: str) -> tuple[workspaces.MergedPullRequest, _ObservedHead | None] | None:
+    started = time.time()
+    merged = workspaces.merged_pull_request(url, cwd)
+    if not merged:
+        return None
+    head = _ObservedHead(started, merged.head, *merged.head_target) if merged.head else None
+    return merged, head
+
+
 @sweep_timing.timed("poll_merged_prs")
 def poll_merged(db: DB) -> None:
     """Check open PRs concurrently, with one bounded wait for the round.
@@ -957,8 +960,7 @@ def poll_merged(db: DB) -> None:
             for root_id in session_sync.unlanded(db):    # a merge whose landing an earlier round missed
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
-                read = sweep_timing.timed("check_pr_merged")(workspaces.merged_pull_request)
-                check = spawn.carry(read)
+                check = spawn.carry(_read_merge)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
                                        " WHERE url IS NOT NULL AND merged_at IS NULL").fetchall()
@@ -987,12 +989,13 @@ def poll_merged(db: DB) -> None:
             if future.cancelled():
                 continue
             try:
-                merged = future.result()
+                result = future.result()
             except Exception:  # noqa: BLE001 - an unavailable PR never stops the round
                 log.exception("brindle: couldn't check a session PR")
                 continue
-            if not merged:
+            if not result:
                 continue
+            merged, observation = result
             _, root_id, branch, url = key
             local_head = None
             if merged.head:
@@ -1011,6 +1014,14 @@ def poll_merged(db: DB) -> None:
                                         " WHERE root_id = ? AND branch = ? AND url = ? AND merged_at IS NULL"
                                         " RETURNING pushed_sha",
                                         (time.time(), root_id, branch, url)).fetchone()
+                if recorded:
+                    with _pr_lock:
+                        cached = _pr_observed.get(url)
+                    # Apply the freshest observation first. An older result can
+                    # still identify a branch for which the newer read had no ref.
+                    heads = [head for head in (cached, observation) if head]
+                    for head in sorted(heads, key=lambda h: h.started, reverse=True):
+                        head.invalidate(db, root_id, url, recorded["pushed_sha"])
                 if recorded and merged.head:
                     landed_sha = local_head or recorded["pushed_sha"]
                     conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"

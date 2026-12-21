@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from brindle import agents, autopilot, bus, ci_client, git, workspaces
 from brindle.daemon import session_review
 from test_daemon_actions import _commit, _send, lead, session_pr_forge
@@ -9,6 +11,7 @@ from test_autopilot import add_agent
 BRANCH_CHECK = "echo %BRINDLE_PUSHED_SHA%" if autopilot.pidctl.WINDOWS else "echo $BRINDLE_PUSHED_SHA"
 
 
+@pytest.mark.variant("An OPEN refresh must reopen a passed goal and yield to a newer Brindle push")
 def test_after_push_outside_push_invalidates(db, session_pr_forge, monkeypatch):
     forge = session_pr_forge
     db.add_autopilot("lead")
@@ -32,6 +35,74 @@ def test_after_push_outside_push_invalidates(db, session_pr_forge, monkeypatch):
     session_review.refresh_pr_states(db)
     observed, = db.milestones("lead")
     assert (observed.status, observed.checked_sha) == ("passed", "newer")
+
+
+@pytest.mark.parametrize("terminal", ["CLOSED", "MERGED"])
+def test_after_push_terminal_head_invalidates(db, session_pr_forge, monkeypatch, terminal):
+    forge = session_pr_forge
+    db.add_autopilot("lead")
+    autopilot.set_goal(db, "lead", "Publish", [("CI", "gh pr checks 42", None, None, None, None, "42")])
+    row, = db.milestones("lead")
+    db.record_check(row.id, True, "", "head")
+    db.update_autopilot("lead", state="done")
+    forge.payload.update(state=terminal, headRefOid="outside")
+    monkeypatch.setattr(session_review, "_head_cache", {})
+    monkeypatch.setattr(session_review, "_pr_closed", set())
+    monkeypatch.setattr(session_review, "_pr_observed", {})
+    if terminal == "MERGED":
+        monkeypatch.setattr(session_review, "_sync_after_merge", lambda *args: None)
+        session_review.poll_merged(db)
+    else:
+        session_review.refresh_pr_states(db)
+    assert not db.conn.execute("SELECT 1 FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL").fetchone()
+    assert not autopilot.ready_to_publish(db, db.milestones("lead")[0])
+
+
+@pytest.mark.variant("A forge read can finish between CI's final head read and its verdict write")
+def test_after_push_refresh_during_verdict_write(db, session_pr_forge, monkeypatch):
+    forge = session_pr_forge
+    db.add_autopilot("lead")
+    autopilot.set_goal(db, "lead", "Publish", [("CI", "gh pr checks 42", None, None, None, None, "42")])
+    row, = db.milestones("lead")
+    autopilot.wait_for_push(db, row, "42", "head", "base")
+    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "head")
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    monkeypatch.setattr(session_review, "_pr_observed", {})
+    clock = [1.0]
+    monkeypatch.setattr(session_review.time, "time", lambda: clock[0])
+
+    def green(*args):
+        clock[0] = 2.0
+        return "success"
+
+    def pr_head(*args):
+        if clock[0] == 2.0:
+            # A's final head read is returning. Cache B before A's verdict is written.
+            clock[0] = 3.0
+            forge.payload.update(headRefOid="outside", statusCheckRollup=[])
+            session_review._read_pr_state(forge.url, forge.ws.path)
+            clock[0] = 4.0
+        return "head"
+
+    monkeypatch.setattr(ci_client, "commit_ci_state", green)
+    monkeypatch.setattr(ci_client, "pr_head_sha", pr_head)
+    cfg = autopilot.workspace_config(forge.ws, session=True)
+    autopilot._verify_push(db, row, forge.ws, cfg, "42")
+    assert db.milestones("lead")[0].checked_sha == "head"
+    session_review.refresh_pr_states(db)
+    assert not autopilot.ready_to_publish(db, db.milestones("lead")[0])
+
+    # In the opposite order, the newer verification must survive a delayed sweep.
+    clock[0] = 5.0
+    session_review._read_pr_state(forge.url, forge.ws.path)
+    clock[0] = 6.0
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    autopilot._verify_push(db, db.milestones("lead")[0], forge.ws, cfg, "42")
+    session_review.refresh_pr_states(db)
+    observed, = db.milestones("lead")
+    assert (observed.status, observed.checked_sha) == ("passed", "head")
 
 
 def test_after_push_compare_url_push_invalidates(db, lead, monkeypatch):

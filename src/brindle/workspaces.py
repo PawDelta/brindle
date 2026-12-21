@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 # rewind and history are imported here, not when they're needed: brindle may
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
@@ -1172,7 +1173,8 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits,headRefName,isCrossRepository"],
+        out = spawn.read(["gh", "pr", "view", url, "--json",
+                          "state,headRefOid,commits,headRefName,isCrossRepository,headRepository,headRepositoryOwner"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1185,6 +1187,20 @@ class MergedPullRequest:
     head: str | None
     local_commits: tuple[str, ...] = ()
     same_repo_branch: str | None = None
+    head_target: tuple[str | None, str | None] = (None, None)
+
+
+def pr_head_target(url: str, payload: dict) -> tuple[str | None, str | None]:
+    """The branch and repository that supply the PR head, including fork PRs."""
+    pr = urlsplit(url)
+    repository = None
+    owner = (payload.get("headRepositoryOwner") or {}).get("login")
+    name = (payload.get("headRepository") or {}).get("name")
+    if owner and name:
+        repository = f"{pr.netloc}/{owner}/{name}".casefold()
+    elif payload.get("isCrossRepository") is False:
+        repository = (pr.netloc + pr.path.partition("/pull/")[0]).casefold()
+    return payload.get("headRefName"), repository
 
 
 def _local_pr_commits(cwd: str, head: str, commits: object) -> tuple[str, ...]:
@@ -1216,7 +1232,8 @@ def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
         head = head.strip()
         try:
             branch = payload.get("headRefName") if payload.get("isCrossRepository") is False else None
-            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")), branch)
+            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")), branch,
+                                     pr_head_target(url, payload))
         except git.GitError:
             # Leave the PR open for the next poll if the local probe was interrupted.
             return None
