@@ -663,15 +663,14 @@ def _queue_quiet(db: DB, org: str, sub: str, link: Any, conv: str, tail: str, pa
 
 def chat_read(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _account(db)
-    cached = _conv(db, org, params)
-    conv = cached["conv"]
+    conv = _conv(db, org, params)["conv"]
     read = ChatReadDTO.model_validate(body)
     with _cache_write(db, sub, link):
         if read.root:
             _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": read.seq, "root": read.root})
         else:
-            seq = min(read.seq, int(cached["head"]))
-            if chat_cache.set_read(db, org, conv, seq, 0):
+            seq = chat_cache.advance_local_read(db, org, conv, read.seq)
+            if seq is not None:
                 _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": seq})
                 _publish(db, org, "read", conv=conv)
         return _conv_dto(chat_cache.conv_row(db, org, conv))
