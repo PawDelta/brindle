@@ -273,6 +273,20 @@ def test_counter_write_failure_preserves_check_result(db, check_workspace, monke
     assert gates._run_queued(db, check_workspace, "suite", {}, 30) == (False, "failed")
 
 
+@pytest.mark.parametrize(("cores", "reserved", "starts"), [
+    pytest.param(2, 0, True, marks=pytest.mark.variant("a 2-core host's guessed reserve exceeds the budget; "
+                                                       "a 12-core one never reaches this"),
+                 id="lone-run-starts"),
+    pytest.param(3, 1, False, marks=pytest.mark.variant("with another run holding cores, the guessed reserve still holds"),
+                 id="busy-small-host-waits"),
+])
+def test_unmeasured_small_host_width(cores, reserved, starts):
+    # Windows has no CPU reading (measured=None); a 2-3 core host's guessed
+    # reserve leaves under one core of budget.
+    _, width = check_share.worker_width(cores, 0.8 * cores, None, reserved, reserved, 1, reserved)
+    assert (width >= 1) is starts
+
+
 @pytest.mark.variant("a run sized moments ago must not cancel its own reservation against load it hasn't made yet")
 def test_width_keeps_a_just_sized_run_reserved_before_its_load_shows():
     def ticket(sized_at):

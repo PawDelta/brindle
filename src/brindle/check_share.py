@@ -158,4 +158,11 @@ def worker_width(cores: int, capacity: float, measured: float | None, reserved: 
     width = math.floor(min(budget / max(2, running + waiting), free / waiting))
     # The half-budget cap mustn't hold back a run that fits: with a core of
     # budget free, a small or busy machine still admits it at width 1.
-    return free, 1 if width < 1 <= free else width
+    if width < 1 <= free:
+        width = 1
+    # Unmeasured load is a guessed reserve, not known state: on a small
+    # Windows machine it alone can exceed the budget. It never holds back a
+    # run that has the machine to itself; with other runs going it still does.
+    if measured is None and reserved == 0:
+        width = max(width, 1)
+    return free, width
