@@ -447,7 +447,7 @@ def read_item(path: str | Path, kind: str, *, name: str | None = None, pinned: b
 
 
 def push(client, store, org_id: str, *, publish: list[dict] = (), delete: list[dict] = (),
-         expect=None) -> dict:
+         expect=None, if_version: int | None = None) -> dict:
     """Publish and delete library items (``POST /orgs/{org_id}/profiles``,
     admin+); the answer is the library's new version and its items. ``expect``: see ``auth.authed``
     (the push is sent only with a record it holds for)."""
@@ -456,8 +456,10 @@ def push(client, store, org_id: str, *, publish: list[dict] = (), delete: list[d
     for it in publish:
         if it.get("kind") == "profile":
             _refuse_literal_credential(str(it.get("text", "")), f"profile {it.get('name')!r}")
-    status, body = auth.authed(client, store, "POST", _path(org_id),
-                               auth.JSONBody({"publish": list(publish), "delete": list(delete)}),
+    change = auth.JSONBody({"publish": list(publish), "delete": list(delete)})
+    if if_version is not None:
+        change["if_version"] = if_version
+    status, body = auth.authed(client, store, "POST", _path(org_id), change,
                                **({} if expect is None else {"expect": expect}))
     if status != 200:
         raise auth._error(status, body)

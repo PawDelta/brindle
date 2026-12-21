@@ -163,6 +163,41 @@ it.each(["Edit", "Remove"])("preserves a teammate's replacement during %s", asyn
   expect(screen.getByRole("alert")).toBeTruthy();
 });
 
+it.each(["Create", "Undo"])("preserves an intervening edit during %s", async action => {
+  let version = 0;
+  let rules: TeamRuleDTO[] = [];
+  const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
+    const url = new URL(String(input));
+    const snapshot = () => Response.json({ rules, version });
+    if (init?.method === "PUT" || init?.method === "DELETE") {
+      const name = url.pathname.split("/").pop()!;
+      if (action === "Create" || init.method === "DELETE") {
+        // A teammate wins just before commit, after any fresh read.
+        rules = [{ name, text: "Teammate", scope: { kind: "org" } }];
+        version++;
+      }
+      const expected = url.searchParams.get("if_version");
+      if (expected !== null && Number(expected) !== version) {
+        return Response.json({ error: { code: "version_conflict", message: "Changed" } }, { status: 409 });
+      }
+      rules = init.method === "DELETE" ? [] : [{ name, ...JSON.parse(String(init.body)) }];
+      version++;
+    }
+    return snapshot();
+  } });
+  openRules(client);
+  await waitFor(() => expect(screen.getByTestId("team-rules").dataset.state).toBe("loaded"));
+  fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Mine" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save rule" })); });
+  if (action === "Undo") {
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })); });
+  }
+  expect(rules.map(rule => rule.text)).toEqual(["Teammate"]);
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.queryByTestId("team-rules-undo")).toBeNull();
+});
+
 it("does not restore a removed rule when only a cached snapshot is available", async () => {
   const rule = { name: "first", text: "Original", scope: { kind: "org" } };
   let present = true;

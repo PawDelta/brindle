@@ -2389,13 +2389,14 @@ export class DaemonClient {
     return this.get<TeamRulesDTO>("/chat/rules", { ...expectedAccount(account), fresh: fresh ? 1 : undefined });
   }
 
-  chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }, account?: ChatAccount) {
-    return this.put<TeamRulesDTO>(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`, rule, expectedAccount(account));
+  chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }, account?: ChatAccount, ifVersion?: number) {
+    return this.put<TeamRulesDTO>(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`, rule,
+      { ...expectedAccount(account), if_version: ifVersion });
   }
 
-  chatDeleteRule(name: string, account?: ChatAccount) {
+  chatDeleteRule(name: string, account?: ChatAccount, ifVersion?: number) {
     const path = `/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`;
-    return this.request<TeamRulesDTO>(this.url(path, expectedAccount(account)), { method: "DELETE" });
+    return this.request<TeamRulesDTO>(this.url(path, { ...expectedAccount(account), if_version: ifVersion }), { method: "DELETE" });
   }
 
   chatEdit(conv: string, seq: number, text: string, root?: number, account?: ChatAccount) {
