@@ -63,14 +63,15 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
 
   // The person's sessions in the channel's Active work, on this machine.
   useEffect(() => {
+    if (!fresh()) return;
     let live = true;
-    client.chatWork(chat.conv).then((got) => {
+    client.chatWork(chat.conv, { org, sub: person }).then((got) => {
       if (!live || !fresh()) return;
       setOwn((got.people ?? []).filter((p) => p.sub === person).flatMap((p) => p.sessions.filter((r) => r.mine && r.root_id).map((r) =>
         ({ root: r.root_id!, tag: r.tag || r.session || "", handle: sessionHandle(p.handle ?? "", r.tag, r.session), goal: r.goal ?? "" }))));
     }, (e) => { if (live && fresh()) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
-  }, [client, chat.conv, person, fresh]);
+  }, [client, chat.conv, org, person, fresh]);
 
   // A send another showing of this card started: its buttons wait, then show what became of it.
   useEffect(() => {

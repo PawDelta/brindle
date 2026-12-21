@@ -5,6 +5,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
+import { FakeDaemon } from "../../test/fakeDaemon";
 import type { ChatPostDTO, ChatWorkDTO } from "../../store/chat";
 import { SessionsContext, type SessionsFeed } from "../../store/sessions";
 import { Composer, type ComposerSend } from "../Session/Chat/Composer";
@@ -24,16 +25,35 @@ const WORK: ChatWorkDTO = {
 
 const client = () => ({ chatWork: vi.fn(async () => WORK) }) as unknown as DaemonClient;
 
+function workStore(conv = "c_general") {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "o1", me: { sub: "usr_me" },
+    conversations: [{ conv, type: "channel", name: conv }] } });
+  return store;
+}
+
 describe("Active work", () => {
+  it("hides shared channel work when the daemon switches person first", async () => {
+    const store = workStore();
+    const daemon = new FakeDaemon({ chat: {
+      state: { on: true, org: "o1", me: { sub: "usr_other" }, conversations: [{ conv: "c_general", type: "channel", name: "general" }] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [], work: { c_general: WORK },
+    } });
+    render(<StoreContext.Provider value={store}><ActiveWorkPanel client={daemon.client()} conv="c_general" navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId("active-work").dataset.state).not.toBe("loading"));
+    expect(screen.queryByTestId("work-row")).toBeNull();
+    expect(screen.getByTestId("active-work").dataset.state).toBe("failed");
+  });
+
   it("s3 Active work lists a teammate's session", async () => {
-    render(<ActiveWork client={client()} conv="c_general" onTell={vi.fn()} onStatus={vi.fn()} onOpenLog={vi.fn()} navigate={vi.fn()} />);
+    render(<StoreContext.Provider value={workStore()}><ActiveWork client={client()} conv="c_general" onTell={vi.fn()} onStatus={vi.fn()} onOpenLog={vi.fn()} navigate={vi.fn()} /></StoreContext.Provider>);
     expect((await screen.findByTestId("work-row")).textContent).toContain("maya.cache");
   });
 
   it("s3 a channel whose repository has no sessions shows Active work's empty line", async () => {
     // # billing: the person is listed, with no session in the channel's repository.
     const none = { chatWork: vi.fn(async (): Promise<ChatWorkDTO> => ({ people: [{ sub: "usr_me", handle: "me", sessions: [] }], finished: [] })) } as unknown as DaemonClient;
-    render(<ActiveWork client={none} conv="c_billing" onTell={vi.fn()} onStatus={vi.fn()} onOpenLog={vi.fn()} navigate={vi.fn()} />);
+    render(<StoreContext.Provider value={workStore("c_billing")}><ActiveWork client={none} conv="c_billing" onTell={vi.fn()} onStatus={vi.fn()} onOpenLog={vi.fn()} navigate={vi.fn()} /></StoreContext.Provider>);
     await waitFor(() => expect(screen.getByTestId("active-work").dataset.state).toBe("loaded"));
     expect(screen.getByTestId("work-empty")).toBeTruthy();
     expect(screen.queryByTestId("work-person")).toBeNull();
@@ -43,7 +63,7 @@ describe("Active work", () => {
   it("s3 Tell and Check status work from a row", async () => {
     const onTell = vi.fn();
     const onStatus = vi.fn();
-    render(<ActiveWork client={client()} conv="c_general" onTell={onTell} onStatus={onStatus} onOpenLog={vi.fn()} navigate={vi.fn()} />);
+    render(<StoreContext.Provider value={workStore()}><ActiveWork client={client()} conv="c_general" onTell={onTell} onStatus={onStatus} onOpenLog={vi.fn()} navigate={vi.fn()} /></StoreContext.Provider>);
     fireEvent.click(await screen.findByTestId("work-tell"));
     fireEvent.click(screen.getByTestId("work-status"));
     expect(onTell).toHaveBeenCalledWith(expect.objectContaining({ session: "s_cache" }));
@@ -57,7 +77,9 @@ describe("Active work", () => {
     ] }], finished: [] };
     const work = { chatWork: vi.fn(async () => mine) } as unknown as DaemonClient;
     const navigate = vi.fn();
-    render(<SessionsContext.Provider value={feed}><ActiveWorkPanel client={work} conv="c_general" navigate={navigate} onClose={vi.fn()} /></SessionsContext.Provider>);
+    render(<StoreContext.Provider value={workStore()}><SessionsContext.Provider value={feed}>
+      <ActiveWorkPanel client={work} conv="c_general" navigate={navigate} onClose={vi.fn()} />
+    </SessionsContext.Provider></StoreContext.Provider>);
     fireEvent.click(await screen.findByTestId("work-open"));
     expect(navigate).toHaveBeenCalledWith({ screen: "session", root: "s_mine", repo: "/repos/search" });
   });
