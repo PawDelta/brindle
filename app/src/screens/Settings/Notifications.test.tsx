@@ -41,6 +41,23 @@ describe("stale_notifications", () => {
   });
 
   const row = { conv: "c_team", head: 1, muted: false };
+  it("notification_account protects the daemon's new profile and channel from stale settings", async () => {
+    const store = createAppStore();
+    const state = { on: true, org: "o_team", me: original, conversations: [row] };
+    store.dispatch({ type: "chat_state", state });
+    const daemon = new FakeDaemon({ chat: {
+      state: { ...state, me: { sub: "u_other", notify: "all" }, conversations: [{ ...row }] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [],
+    } });
+    const { container } = render(inTestStore(<Notifications client={daemon.client()} />, store));
+    for (const selector of ['input[value="mentions"]', "input[data-conv]"]) {
+      await act(async () => { fireEvent.click(container.querySelector(selector)!); });
+    }
+    expect(daemon.data.chat!.state.me?.notify).toBe("all");
+    expect(daemon.data.chat!.state.conversations?.[0].muted).toBe(false);
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+  });
+
   function startPreference(selector = "input[data-conv]") {
     const store = createAppStore();
     const refresh = (me: ChatMeDTO) => {
