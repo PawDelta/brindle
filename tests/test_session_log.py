@@ -159,9 +159,11 @@ def test_private_hold_is_published_only_to_the_offer_it_was_made_under(tmp_path,
     assert holds.HOLDS.held("root_1", "req_1") is not None
     boot = {"conversations": [{"conv": c, "type": "channel", "links": ["github.com/acme/search"]}
                               for c in (CONV, other)]}
-    if change == "owner_back":          # another account, then the first again, while the publish waits
-        chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_other"}})
-        chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_me"}})
+    if change == "owner_back":          # another process signs another account in, then the first again
+        with monkeypatch.context() as m:
+            m.setattr(session_log, "_switches", dict(session_log._switches))     # that process's own memory
+            chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_other"}})
+            chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_me"}})
     elif change == "owner_at_enqueue":  # another process signs another account in as the publish begins to queue
         real_tx, armed = DB.tx, [True]
 
