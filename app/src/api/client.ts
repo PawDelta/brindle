@@ -2445,12 +2445,12 @@ export class DaemonClient {
     return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
   }
 
-  chatDiscard(clientId: string, account?: ChatAccount) {
-    return this.delete<{ removed: boolean }>(`/chat/outbox/${encodeURIComponent(clientId)}`, {}, expectedAccount(account));
+  chatDiscard(conv: string, clientId: string, account?: ChatAccount) {
+    return this.delete<{ removed: boolean }>(`/chat/outbox/${encodeURIComponent(clientId)}`, {}, { conv, ...expectedAccount(account) });
   }
 
-  chatSendAgain(clientId: string, account?: ChatAccount) {
-    return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {}, expectedAccount(account));
+  chatSendAgain(conv: string, clientId: string, account?: ChatAccount) {
+    return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {}, { conv, ...expectedAccount(account) });
   }
 
   /* c2: the read marker (never moves back; `root`: a followed thread's) and the conversation's preferences
