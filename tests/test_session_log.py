@@ -761,11 +761,15 @@ def test_private_delete_signout_same_owner_returns_after_refusal_and_can_switch_
     assert server.deleted == ["root_1"] and session_log.log_delete_state(db, "root_1") is None
 
 
-def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_offline(monkeypatch):
+@pytest.mark.parametrize("finished", [
+    pytest.param(False, id="active", marks=pytest.mark.variant("A public PUT must keep a live offer open")),
+    pytest.param(True, id="finished", marks=pytest.mark.variant("A closed offer still owes a log delete")),
+])
+def test_redundant_public_private_delete_delivery_through_the_switch_route_when_offline(monkeypatch, finished):
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
     from test_chat_link import FakeApi
-    from test_routes_chat import signed_in
+    from test_routes_chat import link_repo, signed_in
 
     from brindle.daemon.routes_chat import CHAT_ROUTES
     from brindle.pro import chat_link
@@ -778,15 +782,20 @@ def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_
     ws = Workspace("ws", "/tmp/x", "search", "main", "main", None, "/tmp/x", None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
-    with db.tx() as c:
-        session_log._save(c, "root_1", org=api.org, status_at=1)
+    link_repo(db, monkeypatch, CONV)
+    assert session_log.note_offered(db, "root_1", api.org, CONV)
+    assert session_log.queue_status(db, "root_1", "start")
+    if finished:
+        assert session_log.queue_status(db, "root_1", "finish")
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
     def seen() -> dict:
         return client.get("/v1/chat/sessions/root_1").json()
 
-    # Never offered is not the person's switch: the stored switch is off, and no delete is owed.
-    assert (seen()["private"], seen()["offered"], seen()["log_delete"]) == (False, False, None)
+    assert (seen()["private"], seen()["offered"], seen()["log_delete"]) == (False, not finished, None)
+    public = client.put("/v1/chat/sessions/root_1/private", json={"private": False})
+    assert public.status_code == 200, public.text
+    assert public.json()["offered"] is not finished
     reply = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
     assert reply.status_code == 503, reply.text
     assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1
