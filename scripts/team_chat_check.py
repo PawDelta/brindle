@@ -248,6 +248,8 @@ Runner = Callable[[list[str], Path, dict], subprocess.CompletedProcess]
 
 
 def run_child(cmd: list[str], cwd: Path, env: dict) -> subprocess.CompletedProcess:
+    if cmd[0] == "npx":
+        cmd = [shutil.which("npx") or "npx", *cmd[1:]]
     return subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, check=False)
 
 

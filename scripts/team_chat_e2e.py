@@ -1633,6 +1633,7 @@ def c1_library_link(c: C1) -> str:
     every member's device."""
     topic = f"c1 cache plan {uuid.uuid4().hex[:8]}"
     root = c.checkout("library", "github.com/acme-search/search-lib")
+    c.owner.api("PUT", f"/chat/conversations/{c.general}/links", {"repos": [str(root)]})
     c.owner.api("POST", "/decisions", {"repo": str(root), "topic": topic, "decision": "Keep the cache in Redis",
                                        "rationale": "it is deployed"})
     doc = look("the owner's decision to reach the Library from the member's daemon",
