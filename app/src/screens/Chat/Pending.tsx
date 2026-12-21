@@ -5,7 +5,7 @@
 import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, quiet } from "../../components/ui";
-import { chatWindow, type ChatPendingDTO } from "../../store/chat";
+import { chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import type { ComposerSend } from "../Session/Chat/Composer";
@@ -55,11 +55,10 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
     }
     if (stale()) throw changed();
     const doc = library?.() ?? null;
-    const pending = await client.chatPost(conv, { text, client_id: newClientId(), ...(root ? { root } : {}),
+    const client_id = newClientId();
+    await sendChatPending(store, { conv, root, client_id }, () => client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
       ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
-      ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account);
-    if (stale()) return;
-    store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? root ?? null } });
+      ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account), () => !stale());
   };
 }
 
@@ -97,16 +96,13 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
             <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               const stale = begin();
-              const again = await client.chatSendAgain(pending.client_id);
-              if (stale()) return;
-              store.dispatch({ type: "chat_pending", pending: { ...pending, ...again,
-                ...(operation === "request" ? { operation, text: pending.text } : {}) } });
+              await sendChatPending(store, pending, () => client.chatSendAgain(pending.client_id), () => !stale(), "resend");
             })}>Send again</button>
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               const stale = begin();
               await client.chatDiscard(pending.client_id);
               if (stale()) return;
-              store.dispatch({ type: "chat_pending", pending, gone: true });
+              store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>
           </div>
         ) : <p className="text-[11.5px] text-ink-3" data-state="waiting">Sending…</p>}

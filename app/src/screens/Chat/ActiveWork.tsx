@@ -13,7 +13,7 @@ import { Dot } from "../../components/Sidebar";
 import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { planCardRoute } from "../Library/libraryStages";
-import type { ChatMention, ChatWorkDTO, ChatWorkRow } from "../../store/chat";
+import { sendChatPending, type ChatMention, type ChatWorkDTO, type ChatWorkRow } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { SessionsContext } from "../../store/sessions";
 import { useAppState, useStore } from "../../store/useStore";
@@ -92,9 +92,11 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
     if (!note || busy || !account || !chatAccountFresh(store.getState().chat, account)) return;
     setBusy(true);
     setError(null);
-    client.chatPost(conv, { text: `@${name} ${note}`, client_id: newClientId(), mentions: [tellMention(row, owner)] }, account).then((pending) => {
+    const client_id = newClientId();
+    sendChatPending(store, { conv, client_id }, () => client.chatPost(conv, {
+      text: `@${name} ${note}`, client_id, mentions: [tellMention(row, owner)],
+    }, account), () => chatAccountFresh(store.getState().chat, account)).then(() => {
       if (!chatAccountFresh(store.getState().chat, account)) return;
-      store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? null } });
       onClose();
     }, (e: unknown) => {
       if (!chatAccountFresh(store.getState().chat, account)) return;

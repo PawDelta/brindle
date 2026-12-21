@@ -6,7 +6,7 @@
 import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, field, main, quiet } from "../../components/ui";
-import { chatConvs, type ChatConvDTO, type ChatMemberDTO } from "../../store/chat";
+import { chatConvs, sendChatPending, type ChatConvDTO, type ChatMemberDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { StoreContext, useStore } from "../../store/useStore";
 
@@ -69,13 +69,9 @@ export function AskTeammate({ client, docId, title, convs, account }: AskTeammat
     setError(null);
     const request = { to, doc: docId, title: `Take the plan: ${title}`.slice(0, 200), client_id: newKey() };
     try {
-      const pending = await client.chatAskTeammate(conv, request, account);
+      await sendChatPending(store, { conv, client_id: request.client_id, operation: "request", text: request.title },
+        () => client.chatAskTeammate(conv, request, account), fresh);
       if (!fresh()) return;
-      // A channel refresh may already have reported the refusal before the 202 arrived.
-      const rows = store.getState().chat.open[conv]?.pending;
-      if (!rows?.some((p) => p.client_id === pending.client_id)) {
-        store.dispatch({ type: "chat_pending", pending: { ...pending, conv, operation: "request", text: request.title } });
-      }
       setState("queued");
     } catch (e) {
       if (!fresh()) return;
