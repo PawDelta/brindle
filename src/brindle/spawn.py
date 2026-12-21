@@ -59,7 +59,6 @@ import ctypes.util
 import io
 import math
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -726,22 +725,6 @@ def _posix_construct(command: str) -> str | None:
         if eq and name and (name[0].isalpha() or name[0] == "_") and all(ch.isalnum() or ch == "_" for ch in name):
             return "prefix"
     return None
-
-
-def cmd_references_variable(command: str, variable: str) -> bool:
-    """Look for a direct %NAME% expansion in an executable cmd.exe command."""
-    command = command.strip("\r\n")
-    if "\r" in command or "\n" in command:
-        return False  # shell_line replaces multiline commands with a diagnostic
-    # Double quotes and caret escapes protect command separators. Ignore REM
-    # commands and labels, whose arguments cannot scope a check.
-    for match in re.finditer(r'(?:[^"&|^]|"[^"]*"|\^.)+', command):
-        segment = match.group().lstrip(" \t@(")
-        if segment.startswith("::") or re.match(r"rem(?:\s|$)", segment, re.I):
-            continue
-        if any(name.casefold() == variable.casefold() for name in re.findall(r"%([^%]*)%", segment)):
-            return True
-    return False
 
 
 def check_refusal(command: str) -> str | None:

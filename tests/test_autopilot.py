@@ -760,44 +760,18 @@ def scoped_push(db, root, monkeypatch):
     return edit, verify, pushed
 
 
-@pytest.mark.variant("An unchanged overlapping row keeps its pass when another row recorded the same landing first")
-def test_after_push_unchanged_overlapping_rows(db, scoped_push):
-    edit, verify, pushed = scoped_push
-    scopes = (["A"], ["A", "B"])
-    rows = edit(*scopes)
-    for row in rows:
-        autopilot.wait_for_push(db, row, "678", "A", "old", source="A")
-    pushed.append("A")
-    for row in rows:
-        assert verify(row) == "passed"
-    for row in edit(*scopes):
-        assert row.status == "passed" and row.passed_sha == "A" and row.ever_passed
-
-
-@pytest.mark.parametrize("other_scopes,recover_one", [
-    pytest.param([], False, id="consolidate"),
-    pytest.param([["C"]], False, id="repurpose", marks=pytest.mark.variant(
+@pytest.mark.parametrize("other_scopes", [
+    pytest.param([], id="consolidate", marks=pytest.mark.variant(
+        "Consolidating two follows lists into one row must keep both landings' baselines")),
+    pytest.param([["C"]], id="repurpose", marks=pytest.mark.variant(
         "A predecessor assigned to C must still supply its landing to the combined row")),
-    pytest.param([], True, id="recovered", marks=pytest.mark.variant(
-        "One row has resolved the shared landing while its predecessor still stores the worker ref")),
 ])
-def test_after_push_combined_rows(db, scoped_push, repo, other_scopes, recover_one):
+def test_after_push_combined_rows(db, scoped_push, other_scopes):
     edit, verify, pushed = scoped_push
     a, b = edit(["A"], ["B"])
     shared = "shared"
-    landing = {}
-    if recover_one:
-        base = git.head(repo)
-        (repo / "shared").write_text("shared")
-        git.run(["add", "shared"], repo)
-        git.run(["commit", "-qm", "shared landing"], repo)
-        shared = git.head(repo)
-        landing = dict(parent=base, unresolved_ref=git.out(["branch", "--show-current"], repo))
     for row in (a, b):
-        autopilot.wait_for_push(db, row, "678", shared, "old", **landing)
-    if recover_one:
-        pushed.append(shared)
-        assert verify(a) == "passed"
+        autopilot.wait_for_push(db, row, "678", shared, "old")
     for row, source in ((b, "B"), (a, "A")):
         autopilot.wait_for_push(db, row, "678", source, "old", source=source)
     combined = edit(["A", "B"], *other_scopes)[0]
@@ -983,6 +957,15 @@ def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
         assert db.milestones("boss")[0].status == "pending"
 
 
+def test_after_push_remote_head_reads_exact_ref(repo):
+    sha = git.head(repo)
+    git.run(["push", "-q", "origin", "HEAD:refs/pull/42/head", "HEAD:refs/heads/fix"], repo)
+    assert autopilot.remote_head(str(repo), "42") == sha
+    assert autopilot.remote_head(str(repo), "origin/fix") == sha
+    assert autopilot.remote_head(str(repo), "43") == ""
+    assert autopilot.remote_head(str(repo), "missing/fix") is None
+
+
 def test_after_push_unreadable_remote_keeps_block(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci(mock_contains=False)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
@@ -1094,6 +1077,7 @@ def test_after_push_phase_pin(db, phase_landing_session, monkeypatch):
     assert [r[0] for r in db.conn.execute("SELECT sha FROM phase_prs")] == ["local"]
 
 
+@pytest.mark.variant("End to end: neither stale green nor in-progress CI on the pushed commit may verify the milestone")
 def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
@@ -1195,39 +1179,6 @@ def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch)
         milestone, = db.milestones("boss")
         results.append((milestone.status, milestone.checked_sha))
     assert results == [("pending", None), ("pending", None)]
-
-
-def test_after_push_windows_branch_check(db, root, monkeypatch):
-    monkeypatch.setattr(autopilot.pidctl, "WINDOWS", True)
-
-    def set_check(command):
-        autopilot.set_goal(db, "boss", "Publish", [("CI", command, None, None, None, None, "origin/main")])
-
-    with pytest.raises(autopilot.AutopilotError):
-        set_check('gh api "commits/$BRINDLE_PUSHED_SHA/status"')
-    with pytest.raises(autopilot.AutopilotError):
-        set_check('gh pr checks 678 & rem %BRINDLE_PUSHED_SHA%')
-    with pytest.raises(autopilot.AutopilotError):
-        set_check('gh api "commits/%BRINDLE_PUSHED_SHA%/$POSIX_ONLY"')
-    set_check('gh api "commits/%BRINDLE_PUSHED_SHA%/status"')
-    assert len(db.milestones("boss")) == 1
-
-
-def test_after_push_branch_requires_commit_scoped_check(db, root, monkeypatch):
-    monkeypatch.setattr(autopilot.pidctl, "WINDOWS", False)
-
-    def set_check(cmd):
-        autopilot.set_goal(db, "boss", "Publish", [("CI", cmd, None, None, None, None, "origin/main")])
-
-    for cmd in ("gh pr checks 678", "gh pr checks 678 # $BRINDLE_PUSHED_SHA",
-                "gh api 'commits/$BRINDLE_PUSHED_SHA/status'", r"gh api commits/\$BRINDLE_PUSHED_SHA/status",
-                'gh pr checks "${BRINDLE_PUSHED_SHA:+678}"', 'gh pr checks "${PR_NUMBER:-$BRINDLE_PUSHED_SHA}"',
-                'gh api "commits/$$BRINDLE_PUSHED_SHA/status"'):
-        with pytest.raises(autopilot.AutopilotError):
-            set_check(cmd)
-    set_check('gh api "commits/$BRINDLE_PUSHED_SHA/status"')
-    set_check('gh api "commits/${BRINDLE_PUSHED_SHA}/status"')
-    assert len(db.milestones("boss")) == 1
 
 
 @pytest.mark.variant("Incremental checks must retain earlier passes and finish the goal only after the last milestone passes")

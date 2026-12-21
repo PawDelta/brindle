@@ -1616,40 +1616,7 @@ def _identity_hint(proc: subprocess.CompletedProcess) -> str:
     return ""
 
 
-def identify_landing(path: str | Path, parent: str, worker: str, base: str,
-                     squash: bool | None, intent_id: str | None = None) -> str | None:
-    """Identify the direct child of parent that landed worker. Older snapshots lack the merge mode."""
-    if parent == base:
-        return None
-    history = out_once(["rev-list", "--first-parent", "--parents", f"{parent}..{base}"], path)
-    row = next((line.split() for line in history.splitlines() if line.split()[1:2] == [parent]), None)
-    if not row:
-        raise GitError(f"cannot identify the landing of {worker} after {parent}")
-    landed, _, *others = row
-    if squash is False or others:
-        return landed if squash is not True and others == [worker] else None
-    trailers = out_once(["show", "-s", "--format=%(trailers:key=Brindle-Landing,valueonly)", landed], path)
-    prefix = f"{parent} {worker} "
-    if intent_id:
-        return landed if prefix + intent_id in trailers.splitlines() else None
-    if any(line.startswith(prefix) for line in trailers.splitlines()):
-        return landed
-    trees = out_once(["rev-parse", f"{landed}^{{tree}}", f"{worker}^{{tree}}"], path).splitlines()
-    if trees[0] == trees[1]:
-        return landed
-    # A squash hook may stage additional files. Every worker edit must survive.
-    names = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none"]
-    changed = set(paths([*names, parent, worker], path))
-    if changed and changed.isdisjoint(paths([*names, parent, landed], path)):
-        return None
-    if changed and changed.isdisjoint(paths([*names, worker, landed], path)):
-        return landed
-    raise GitError(f"cannot identify the landing of {worker} after {parent}")
-
-
-def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool, *,
-               base: str | None = None, expected: tuple[str, str] | None = None,
-               intent_id: str | None = None) -> str | None:
+def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool) -> None:
     """Merge ``branch`` into whatever is checked out at ``target_path``.
 
     Only tracked changes block this: stray untracked files (build output,
@@ -1657,25 +1624,14 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
     merge. If the merge would actually overwrite one, git itself refuses and
     that failure surfaces below as a GitError."""
     with checkout_lock(target_path):
-        source_branch = branch
-        if base and out(["symbolic-ref", "HEAD"], target_path) != f"refs/heads/{base}":
-            raise GitError(f"{base} is no longer checked out at {target_path}")
-        if expected:
-            parent, worker = expected
-            if out(["rev-parse", "HEAD", f"refs/heads/{branch}"], target_path).splitlines() != [parent, worker]:
-                raise GitError(f"{base} or {branch} moved before merging")
-            branch = worker
         install_attribution_hook(target_path)
         if dirty_files(target_path, tracked_only=True):
             raise GitError(f"{target_path} has uncommitted changes; commit or stash them first")
         if squash:
             proc = _retry_transient(["merge", "--squash", branch], target_path)
             if proc.returncode == 0:
-                message = f"Squash merge {source_branch}"
-                if expected and intent_id:
-                    message += f"\n\nBrindle-Landing: {parent} {worker} {intent_id}"
                 proc = _retry_transient(
-                    ["commit", "--no-edit", "-m", message], target_path
+                    ["commit", "--no-edit", "-m", f"Squash merge {branch}"], target_path
                 )
         else:
             proc = _retry_transient(["merge", "--no-ff", "--no-edit", branch], target_path)
@@ -1685,19 +1641,6 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
                 f"merging {branch} failed (aborted): {proc.stderr.strip() or proc.stdout.strip()}"
                 + _identity_hint(proc)
             )
-        try:
-            landed = out(["rev-parse", f"refs/heads/{base}"], target_path) if base else head(target_path)
-        except GitError:
-            return None
-        if expected:
-            if not squash and landed == parent and is_ancestor(target_path, worker, parent):
-                return parent
-            # Git merged the pinned worker under this lock. A squash hook may
-            # rewrite its files, so verify the resulting commit's parents.
-            parents = out_once(["rev-list", "--parents", "-1", landed], target_path).split()[1:]
-            if parents != ([parent] if squash else [parent, worker]):
-                raise GitError(f"cannot identify the landing of {worker} on {base}")
-        return landed
 
 
 # A merge that fails only because another git process held the index for a

@@ -231,8 +231,6 @@ def effective(user: dict | None, store=None, *, group=...,
     group membership and policy before resolving storage."""
     ent = entitlement(store)
     if ent is None:
-        if learn is not None:
-            raise RuntimeError("cannot resolve library policy without the account entitlement")
         return analysis_policy.resolve_switch(SWITCH, user, policy={"switches": {}, "groups": {}},
                                               org="", plan="free")
     group = _account(store).get("group", ...) if group is ... else group
@@ -241,19 +239,10 @@ def effective(user: dict | None, store=None, *, group=...,
         group = learn()
         policy = analysis_policy.read_cached(ent.org_id)
         if policy is None:
-            raise RuntimeError("library policy unavailable after checking the team")
+            return False
     # Every cached enforcement counts (fail closed), the team's included.
     return analysis_policy.resolve_switch(SWITCH, user, group=None if group is ... else group, policy=policy or {},
                                           org=ent.org_id, plan=ent.plan, store=store)
-
-
-def may_queue_upload(store) -> bool:
-    """Does local evidence allow deferring the decision to the sender?
-
-    When the choice is unknown, test whether even a server choice would be
-    allowed by cached policy. Only the sender resolves missing settings.
-    """
-    return effective(_switch(choice(store) or SERVER), store)
 
 
 def location(store=None, *, fetch: Callable[[], dict] | None = None,

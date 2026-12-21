@@ -26,7 +26,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
 
 # rewind and history are imported here, not when they're needed: brindle may
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
@@ -1173,8 +1172,7 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json",
-                          "state,headRefOid,commits,headRefName,isCrossRepository,headRepository,headRepositoryOwner"],
+        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits,headRefName,isCrossRepository"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1187,20 +1185,6 @@ class MergedPullRequest:
     head: str | None
     local_commits: tuple[str, ...] = ()
     same_repo_branch: str | None = None
-    head_target: tuple[str | None, str | None] = (None, None)
-
-
-def pr_head_target(url: str, payload: dict) -> tuple[str | None, str | None]:
-    """The branch and repository that supply the PR head, including fork PRs."""
-    pr = urlsplit(url)
-    repository = None
-    owner = (payload.get("headRepositoryOwner") or {}).get("login")
-    name = (payload.get("headRepository") or {}).get("name")
-    if owner and name:
-        repository = f"{pr.netloc}/{owner}/{name}".casefold()
-    elif payload.get("isCrossRepository") is False:
-        repository = (pr.netloc + pr.path.partition("/pull/")[0]).casefold()
-    return payload.get("headRefName"), repository
 
 
 def _local_pr_commits(cwd: str, head: str, commits: object) -> tuple[str, ...]:
@@ -1232,8 +1216,7 @@ def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
         head = head.strip()
         try:
             branch = payload.get("headRefName") if payload.get("isCrossRepository") is False else None
-            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")), branch,
-                                     pr_head_target(url, payload))
+            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")), branch)
         except git.GitError:
             # Leave the PR open for the next poll if the local probe was interrupted.
             return None
@@ -1246,8 +1229,7 @@ def pull_request_checks(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json",
-                          "state,mergeable,statusCheckRollup,headRefOid,headRefName,headRepository,headRepositoryOwner,isCrossRepository"],
+        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1367,8 +1349,7 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
 def _search_open_pull_requests(sha: str, cwd: str, *, limit: int | None = None) -> list[object] | None:
     if not shutil.which("gh"):
         return None
-    args = ["gh", "pr", "list", "--state", "open", "--search", sha, "--json",
-            "number,title,url,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"]
+    args = ["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName,headRefOid"]
     if limit is not None:
         args += ["--limit", str(limit)]
     try:
@@ -1480,8 +1461,7 @@ def _default_pr_body(ws: Workspace, target: str, head: str) -> str:
 
 
 def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
-                      body: str | None = None, sha: str | None = None, *,
-                      on_pushed: Callable[[str], None] | None = None) -> str | None:
+                      body: str | None = None, sha: str | None = None) -> str | None:
     """Push (``sha``: exactly that commit), then open a PR with ``gh``: its
     URL (or the one already open for the branch), or None when ``gh`` isn't
     there or can't open one. Refuse to push a head with no changes to land."""
@@ -1501,8 +1481,6 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
         if draft:
             args.append("--draft")
     git.push(ws.path, ws.branch, head)
-    if on_pushed:
-        on_pushed(head)
     if not args:
         return None
     proc = spawn.action(args, cwd=ws.path)
@@ -1537,11 +1515,9 @@ def delete_branches_on_merge(repo_root: str) -> bool:
     return proc.returncode == 0
 
 
-def merge_back(db: DB, ws: Workspace, squash: bool = False, *,
-               expected: tuple[str, str] | None = None, intent_id: str | None = None) -> str | tuple[str, str | None]:
+def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
     """Merge the workspace branch into its base, in whichever checkout has the
-    base branch checked out (usually the main one). A caller supplying the
-    expected parent and worker also receives the landing read under the lock."""
+    base branch checked out (usually the main one)."""
     base = require_base(ws)
     target = git.worktree_for_branch(ws.repo_root, base)
     if not target:
@@ -1553,10 +1529,13 @@ def merge_back(db: DB, ws: Workspace, squash: bool = False, *,
     # already approved this tree.
     if git.dirty_files(ws.path, tracked_only=True):
         raise WorkspaceError(f"{ws.name} has uncommitted changes; commit them first")
-    landed = git.merge_into(ws.repo_root, target, ws.branch, squash, base=base, expected=expected,
-                            intent_id=intent_id)
+    git.merge_into(ws.repo_root, target, ws.branch, squash)
     from brindle import plan_ownership
 
+    try:
+        landed = git.head(target)
+    except git.GitError:
+        landed = None
     if landed:      # where a plan worker's merge landed, kept past its workspace (never raises)
         plan_ownership.keep_work(db, ws, landed)
-    return (target, landed) if expected else target
+    return target

@@ -21,15 +21,13 @@ own checkout instead (``autopilot.check_in_background``)."""
 
 from __future__ import annotations
 
-import json
+import hashlib
 import os
-import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-from brindle import autopilot, gates, git, repos, session_sync, workspaces
+from brindle import autopilot, gates, git, repos, workspaces
 from brindle.config import RepoConfig, load_repo_config
 from brindle.db import DB, Milestone, Workspace, check_state
-from brindle.milestone_carry import settle_archived_landing
 
 SLOW_SECONDS = 60.0
 _WORKER_MODES = ("handoff", "handoff_detached", "assign")
@@ -60,6 +58,16 @@ class Early:
     head: str
     base: str
     outcome: Outcome
+
+
+def landing_owner_lock(root_id: str):
+    """Serialize provisional push parts with handover and archive for this goal.
+
+    Take after merge_lock and base_lock, and before a database transaction.
+    """
+    from brindle import pipeline
+
+    return pipeline._reentrant_lock("landing-" + hashlib.sha1(root_id.encode()).hexdigest()[:16])
 
 
 def for_branch(db: DB, ws: Workspace) -> Gate | None:
@@ -291,191 +299,6 @@ def push_baseline(db: DB, m: Milestone, target: str) -> str | None:
         return autopilot.remote_head(checkout.path, target) if checkout else None
     except (git.GitError, workspaces.WorkspaceError):
         return None
-
-
-@dataclass
-class LandingIntent:
-    """The gate inputs that cannot be reconstructed after Git moves the base."""
-
-    root_id: str
-    source: str
-    parent: str
-    worker: str
-    branch: str
-    squash: bool
-    followers: list[tuple[int, str | None, str, str | None]]
-    recorded: bool = False
-    intent_id: str | None = None
-    already_merged: bool = False
-    docs: list[dict] | None = None
-    drafts_published: bool = False
-    local_pass: tuple[int, str, str, str] | None = None  # milestone, command, checked tree, output
-    gate_finished: bool = False
-    rechecks_finished: bool = False
-    task_id: str = ""
-    landed_sha: str | None = None
-
-    @classmethod
-    def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool,
-                baselines: dict | None = None) -> LandingIntent:
-        if baselines is None:
-            baselines = {}
-        already_merged = not squash and git.is_ancestor(ws.path, worker, parent)
-        intent = cls(gate.root_id, gate.milestone.title, parent, worker, workspaces.require_base(ws), squash, [],
-                     intent_id=uuid.uuid4().hex, already_merged=already_merged, task_id=gate.task_id)
-        if already_merged:
-            return intent
-        for m, target in push_milestones(db, gate.root_id, gate.milestone.title, ws):
-            key = (gate.root_id, m.repo, target)
-            if key not in baselines:
-                baselines[key] = push_baseline(db, m, target)
-            intent.followers.append((m.id, m.repo, target, baselines[key]))
-        return intent
-
-    def save(self, db: DB, ws: Workspace, gate: Gate | None = None) -> str | None:
-        saved = json.dumps(asdict(self))
-        with landing_owner_lock(), db.tx() as c:
-            if gate is not None and gate != for_branch(db, ws):
-                return None
-            c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?, 'landing_intent', ?)",
-                      (ws.id, saved))
-            for m, _ in self._pending_followers(db, ws):
-                autopilot._push_pending(db, m, "waiting for landing")
-        return saved
-
-    def base_head(self, ws: Workspace) -> str:
-        return git.out(["rev-parse", f"refs/heads/{self.branch}"], ws.repo_root)
-
-    def _pending_followers(self, db: DB, ws: Workspace) -> list[tuple[Milestone, str]]:
-        # Goal edits can replace milestone rows while the probe or Git merge runs.
-        if self.already_merged:
-            return []
-        followers = push_milestones(db, self.root_id, self.source, ws)
-        ap = db.get_autopilot(self.root_id)
-        if followers and ap and ap.state in ("done", "auditing"):
-            db.update_autopilot(self.root_id, state="running")
-        return followers
-
-    def record(self, db: DB, ws: Workspace, landed: str | None) -> list[tuple[Milestone, str]]:
-        baselines = {(repo, target): baseline for _, repo, target, baseline in self.followers}
-        with landing_owner_lock(), db.tx() as c:
-            self.root_id = json.loads(db.mark(ws.id, "landing_intent"))["root_id"]
-            if db.get_agent(self.root_id) is None:
-                settle_archived_landing(db, self.root_id, ws.id, landed=landed)
-            db.set_merged(ws.id, self.worker)
-            followers = self._pending_followers(db, ws)
-            for m, target in followers:
-                autopilot.wait_for_push(db, m, target, landed or self.worker, baselines.get((m.repo, target)),
-                                        parent=self.parent, source=self.source,
-                                        unresolved_ref=None if landed else self.branch, squash=self.squash)
-            self.recorded = True
-            self.landed_sha = landed
-            c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind='landing_intent'",
-                      (json.dumps(asdict(self)), ws.id))
-        return followers
-
-    def delivery_progress(self, db: DB, ws: Workspace, *, queue_docs: list | None = None) -> None:
-        with db.tx() as c:
-            if queue_docs:
-                key = self.intent_id or f"{ws.id}:{self.parent}:{self.worker}"
-                c.executemany("INSERT OR IGNORE INTO landing_docs(repo_root, intent_id, part, document) "
-                              "VALUES(?,?,?,?)", ((ws.repo_root, key, i, json.dumps(doc.landing_snapshot()))
-                                                  for i, doc in enumerate(queue_docs) if doc.owner))
-                self.docs = []
-            c.execute("UPDATE agent_marks SET value=json_set(value, '$.docs', json(?), '$.drafts_published', json(?)) "
-                      "WHERE agent_id=? AND kind='landing_intent'",
-                      (json.dumps(self.docs), json.dumps(self.drafts_published), ws.id))
-
-    def clear(self, db: DB, ws: Workspace) -> None:
-        with db.tx() as c:
-            row = c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='landing_intent' "
-                            "AND json_extract(value, '$.intent_id') IS ? AND json_extract(value, '$.parent')=? "
-                            "AND json_extract(value, '$.worker')=? RETURNING json_extract(value, '$.root_id')",
-                            (ws.id, self.intent_id, self.parent, self.worker)).fetchone()
-            if row and not self.recorded and db.get_agent(row[0]) is None:
-                settle_archived_landing(db, row[0], ws.id, discarded=True)
-
-    def checks_progress(self, db: DB, ws: Workspace) -> None:
-        with db.tx() as c:
-            c.execute("UPDATE agent_marks SET value=json_set(value, '$.gate_finished', ?, '$.rechecks_finished', ?) "
-                      "WHERE agent_id=? AND kind='landing_intent' AND json_extract(value, '$.intent_id') IS ?",
-                      (self.gate_finished, self.rechecks_finished, ws.id, self.intent_id))
-
-
-def landing_owner_lock():
-    """Keep landing claims and records out of the handover's snapshot-to-transfer window."""
-    from brindle import pipeline
-
-    return pipeline._reentrant_lock("landing-handover")
-
-
-def landing_pending(db: DB, m: Milestone) -> bool:
-    rows = db.conn.execute("SELECT agent_id, value FROM agent_marks WHERE kind='landing_intent' "
-                           "AND json_extract(value, '$.root_id')=?", (m.root_id,))
-    for workspace_id, saved in rows:
-        intent = LandingIntent(**json.loads(saved))
-        if not intent.recorded and not intent.already_merged and (ws := db.get_workspace(workspace_id)):
-            if any(row.id == m.id for row, _ in push_milestones(db, m.root_id, intent.source, ws)):
-                return True
-    return False
-
-
-def finish_landing_task(db: DB, ws: Workspace, gate: Gate | None) -> str:
-    from brindle import tasks
-
-    tasks.on_merged(db, ws)
-    return reconcile(db, gate) if gate and gate.waiting else ""
-
-
-def _resume_gate(db: DB, ws: Workspace, intent: LandingIntent, checkout: Workspace | None) -> Gate | None:
-    m = next((m for m in db.milestones(intent.root_id) if m.title == intent.source), None)
-    if m is None:
-        return None
-    # Older claims didn't save the task ID. Use the task link while it still exists.
-    task_id = intent.task_id
-    if not task_id and (original := for_branch(db, ws)) and original.root_id == intent.root_id:
-        task_id = original.task_id
-    push = autopilot.push_target(db, m)
-    gate = Gate(intent.root_id, m, _same_repo(db, intent.root_id, m, ws), task_id,
-                _parts_left(db, intent.root_id, m.title, task_id), push)
-    if intent.gate_finished or gate.waiting or not m.check_cmd or push:
-        return gate
-    proof = intent.local_pass
-    recorded = False
-    if proof and gate.here and checkout and git.current_branch(checkout.path) == intent.branch:
-        row_id, command, tree, output = proof
-        if row_id == m.id and command == m.check_cmd:
-            _, recorded = after_merge(db, gate, Outcome(True, output, tree), checkout.path)
-    if not recorded and (home := _home(db, gate.root_id)):
-        _dispatch(db, gate, home)
-    intent.gate_finished = True
-    intent.checks_progress(db, ws)
-    return gate
-
-
-def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
-    from brindle import pipeline
-    from brindle.pro.analysis_docs import Doc
-
-    intent = LandingIntent(**json.loads(saved))
-    if not intent.recorded:
-        landed = git.identify_landing(ws.repo_root, intent.parent, intent.worker, intent.base_head(ws), intent.squash,
-                                      intent.intent_id)
-        if not landed:
-            intent.clear(db, ws)
-            return
-        intent.record(db, ws, landed)
-    home = session_sync.session_checkout(db, ws)
-    gate = _resume_gate(db, ws, intent, home)
-    if not intent.rechecks_finished and home:
-        autopilot.recheck_after_merge(db, home, intent.parent, intent.base_head(ws))
-        intent.rechecks_finished = True
-        intent.checks_progress(db, ws)
-    docs = (pipeline._deliverables(db, ws) if intent.docs is None
-            else [Doc.from_landing_snapshot(doc) for doc in intent.docs])
-    pipeline._upload_deliverables(db, ws, docs, intent)
-    finish_landing_task(db, ws, gate)
-    intent.clear(db, ws)
 
 
 def observe_push(db: DB, m: Milestone, target: str) -> str:

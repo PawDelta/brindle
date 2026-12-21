@@ -281,7 +281,9 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     (not when the old supervisor itself is calling: it ends its own turn).
     A live supervisor with an unfinished goal of its own keeps it: a new
     supervisor is started beside it, and ``why`` says so."""
-    from brindle import milestone_gate
+    from brindle import autopilot as pilot
+    from brindle.milestone_carry import capture_milestones
+    from brindle.milestone_gate import landing_owner_lock
 
     old = db.get_agent(old_root_id)
     if old is None:
@@ -313,8 +315,42 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
                            claim_goals=False)
     elif db.get_autopilot(new.id) is None:
         db.add_autopilot(new.id)
-    with milestone_gate.landing_owner_lock():
-        moved = _transfer_session(db, old_root_id, new, dest)
+    with landing_owner_lock(old_root_id):
+        ap = db.get_autopilot(old_root_id)
+        if ap and ap.goal:
+            snapshot = capture_milestones(db, old_root_id)
+            old_ms = [m for m, _ in snapshot]
+            pilot.set_goal(db, new.id, ap.goal,
+                           [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
+                           summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True,
+                           carry_from=snapshot)
+            for prev, m in zip(old_ms, db.milestones(new.id)):
+                if pilot.push_target(db, m):
+                    continue  # The goal transaction already copied the source's complete check result.
+                if prev.status != "pending":
+                    db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
+                                    passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
+                                    ever_passed=prev.ever_passed)
+                if ap.state == "done":
+                    # Copying a historical result is not a fresh check.
+                    with db.tx() as c:
+                        c.execute("UPDATE milestones SET checked_at=? WHERE id=?", (prev.checked_at, m.id))
+            db.update_autopilot(new.id, goal_sha=ap.goal_sha, audit_history=ap.audit_history)   # the audit reviews the whole goal's work
+            if ap.state == "done":
+                # Handover changes the supervisor, not the completed goal's verdict.
+                db.update_autopilot(new.id, state="done", audit_sha=ap.audit_sha, audit_ok=ap.audit_ok)
+            if ap.state != "done":
+                pilot.remove_goals_file(db, old_root_id)  # active work lives in the new session's file
+            pilot.sync_goals_file(db, new.id)
+        if ap and ap.state != "done":
+            db.update_autopilot(old_root_id, state="blocked", note=f"{HANDED_AWAY}{new.id}", question=None)
+        pages: list[tuple[Path, Path]] = []
+        try:
+            moved = _hand_over_rows(db, old_root_id, new, dest, pages)
+        except BaseException:
+            for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
+                dst.rename(src)
+            raise
     if not moved and plans_clash(db, old_root_id, new.id):
         # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
         stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
@@ -342,47 +378,6 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     return Handover(new, why)
 
 
-def _transfer_session(db: DB, old_root_id: str, new: Agent, dest: Workspace) -> list[tuple[str, str]]:
-    from brindle import autopilot as pilot
-    from brindle.milestone_carry import capture_milestones
-
-    ap = db.get_autopilot(old_root_id)
-    if ap and ap.goal:
-        snapshot = capture_milestones(db, old_root_id)
-        old_ms = [m for m, _ in snapshot]
-        pilot.set_goal(db, new.id, ap.goal,
-                       [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
-                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True,
-                       carry_from=snapshot)
-        for prev, m in zip(old_ms, db.milestones(new.id)):
-            if pilot.push_target(db, m):
-                continue  # The goal transaction already copied the source's complete check result.
-            if prev.status != "pending":
-                db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
-                                passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
-                                ever_passed=prev.ever_passed)
-            if ap.state == "done":
-                # Copying a historical result is not a fresh check.
-                with db.tx() as c:
-                    c.execute("UPDATE milestones SET checked_at=? WHERE id=?", (prev.checked_at, m.id))
-        db.update_autopilot(new.id, goal_sha=ap.goal_sha, audit_history=ap.audit_history)   # the audit reviews the whole goal's work
-        if ap.state == "done":
-            # Handover changes the supervisor, not the completed goal's verdict.
-            db.update_autopilot(new.id, state="done", audit_sha=ap.audit_sha, audit_ok=ap.audit_ok)
-        if ap.state != "done":
-            pilot.remove_goals_file(db, old_root_id)  # active work lives in the new session's file
-        pilot.sync_goals_file(db, new.id)
-    if ap and ap.state != "done":
-        db.update_autopilot(old_root_id, state="blocked", note=f"{HANDED_AWAY}{new.id}", question=None)
-    pages: list[tuple[Path, Path]] = []
-    try:
-        return _hand_over_rows(db, old_root_id, new, dest, pages)
-    except BaseException:
-        for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
-            dst.rename(src)
-        raise
-
-
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
                     pages: list[tuple[Path, Path]]) -> list[tuple[str, str]]:
     """:func:`handover_to`'s one transaction: the workers, their open items
@@ -390,11 +385,8 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
-    from brindle.milestone_carry import transfer_landing_intents
 
     with db.tx() as c:
-        # A cleared goal has no milestone rows to carry its outstanding landings.
-        transfer_landing_intents(db, old_root_id, new.id)
         # Preserve only messages this supervisor sent while it still owned
         # these descendants. A sender-wide alias would also trust unrelated
         # messages it sends after handover, or messages to workers it never

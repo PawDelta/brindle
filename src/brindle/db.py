@@ -19,16 +19,14 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
 
 from brindle import bus, filelock, paths
 from brindle.config import db_path
-from brindle.milestone_carry import (
-    after_push_marks, archive_landing_intents, restore_after_push_marks, restore_landing_intents,
-)
+from brindle.milestone_carry import after_push_marks, restore_after_push_marks
 from brindle.redact import mask
 
 # Claude Code's own subagents (native_subagents table, see below). A crash
@@ -351,13 +349,6 @@ CREATE TABLE IF NOT EXISTS agent_marks (
     kind TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (agent_id, kind)
-);
-CREATE TABLE IF NOT EXISTS landing_docs (
-    repo_root TEXT NOT NULL,
-    intent_id TEXT NOT NULL,
-    part INTEGER NOT NULL,
-    document TEXT NOT NULL,
-    PRIMARY KEY (repo_root, intent_id, part)
 );
 -- An agent stopped for a provider cause (brindle.limit_report.park), which
 -- the learner never counts against its model. ``cause`` (limit | rate_limited
@@ -3509,14 +3500,6 @@ class DB:
             rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at")
         return [_load(Workspace, r) for r in rows]
 
-    def landing_intents(self, ws: Workspace) -> list[tuple[Workspace, str]]:
-        rows = self.conn.execute(
-            "SELECT w.*, m.value FROM workspaces w JOIN agent_marks m ON m.agent_id=w.id "
-            f"WHERE m.kind='landing_intent' AND {_same_path('w.repo_root')} AND w.base_branch=?",
-            (_path_arg(ws.repo_root), ws.base_branch),
-        )
-        return [(_load(Workspace, row), row["value"]) for row in rows]
-
     def repo_activity(self) -> dict[str, tuple[float, list[str]]]:
         """Every repo with a workspace: when it was last used (its newest
         workspace or agent) and the session chats there that may still be
@@ -3570,7 +3553,7 @@ class DB:
 
     def delete_workspace(self, ws_id: str) -> None:
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
-        with self.tx() as c:
+        with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
             # Capture the roots under the same write lock as the cascade. Their
             # written plans survive, but no longer have a session to act on them.
@@ -4500,7 +4483,7 @@ class DB:
         """``opened`` False: its launch never opened a pane, so the task it was
         registered for has no worker and may start again."""
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
-        with self.tx() as c:
+        with self._goal_archive_tx(kept) as c:
             if not opened:
                 c.execute("DELETE FROM task_launches WHERE agent_id=?", (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
@@ -6474,8 +6457,18 @@ class DB:
         else:
             kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (workspace_id,))
         if kept:
-            with self.tx():
+            with self._goal_archive_tx(kept):
                 self._archive_goals(kept)
+
+    @contextmanager
+    def _goal_archive_tx(self, kept: dict[str, dict]) -> Iterator[sqlite3.Connection]:
+        from brindle.milestone_gate import landing_owner_lock
+
+        with ExitStack() as locks:
+            for root_id in sorted(kept):
+                locks.enter_context(landing_owner_lock(root_id))
+            with self.tx() as c:
+                yield c
 
     def _goal_archive_extras(self, sql: str, args: tuple) -> dict[str, dict]:
         """For each session root ``sql`` selects, what only git and the files
@@ -6512,7 +6505,6 @@ class DB:
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
                 "offer_goal_at": ap.offer_goal_at,
-                "landing_intents": archive_landing_intents(self, root_id),
                 "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
                                 "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
@@ -6579,7 +6571,6 @@ class DB:
                     c.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) "
                               "SELECT id, ? FROM milestones WHERE root_id=? AND position=?",
                               (m["kind"], root_id, position))
-            restore_landing_intents(self, archived_root, root_id, g.get("landing_intents", {}))
             self.bump_progress(root_id)
         return True
 
@@ -6706,7 +6697,7 @@ class DB:
     # -- merges --------------------------------------------------------------
 
     def set_merged(self, workspace_id: str, sha: str) -> None:
-        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+        with self.tx() as c:
             c.execute(
                 "INSERT INTO merges (workspace_id, sha, merged_at) VALUES (?,?,?) "
                 "ON CONFLICT(workspace_id) DO UPDATE SET sha=excluded.sha, "

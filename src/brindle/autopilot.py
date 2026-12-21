@@ -99,9 +99,8 @@ to be asked each step.
   with `after_push` set to the PR number or remote/branch and a separate
   local regression milestone. Link workers to the local milestone. CI follows
   all local milestones by default, or just the titles in its `follows` list.
-  For a remote/branch, scope the CI query to
-  `$BRINDLE_PUSHED_SHA` (on Windows, `%BRINDLE_PUSHED_SHA%`). Tell the user the plan in a few lines, then
-  start. If the session started with a goal, call `get_progress`.
+  The pushed head is exported as `BRINDLE_PUSHED_SHA`. Tell the user the plan
+  in a few lines, then start. If the session started with a goal, call `get_progress`.
 - A later request in this session becomes new milestones on this session's
   goal. Call `set_goal` with the new or updated milestones. Omitted milestones
   keep their results and follow the supplied ones. To pause or remove a
@@ -860,104 +859,6 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
     return items
 
 
-def _maximum_weight_pairs(weights: list[list[int]]) -> list[tuple[int, int]]:
-    """Maximum-weight assignment within one group of duplicate milestone rows."""
-    rows, columns = len(weights), len(weights[0])
-    if rows > columns:
-        transposed = [list(column) for column in zip(*weights)]
-        return [(row, column) for column, row in _maximum_weight_pairs(transposed)]
-    # Hungarian algorithm on negated weights. Each row takes one column,
-    # and extra columns stay unmatched. Column zero starts each augmenting path.
-    row_price = [0] * (rows + 1)
-    column_price = [0] * (columns + 1)
-    owner = [0] * (columns + 1)
-    for new_row in range(1, rows + 1):
-        owner[0] = new_row
-        column = 0
-        visited = set()
-        distance = [float("inf")] * (columns + 1)
-        predecessor = [0] * (columns + 1)
-        while owner[column]:
-            visited.add(column)
-            row = owner[column]
-            next_column = 0
-            for candidate in range(1, columns + 1):
-                if candidate in visited:
-                    continue
-                weight = weights[row - 1][candidate - 1]
-                cost = -weight - row_price[row] - column_price[candidate]
-                if cost < distance[candidate]:
-                    distance[candidate] = cost
-                    predecessor[candidate] = column
-                if distance[candidate] < distance[next_column]:
-                    next_column = candidate
-            delta = distance[next_column]
-            for used in visited:
-                row_price[owner[used]] += delta
-                column_price[used] -= delta
-            for candidate in range(1, columns + 1):
-                if candidate not in visited:
-                    distance[candidate] -= delta
-            column = next_column
-        while column:
-            previous = predecessor[column]
-            owner[column] = owner[previous]
-            column = previous
-    return [(owner[column] - 1, column - 1) for column in range(1, columns + 1) if owner[column]]
-
-
-def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milestone],
-                         items: list[tuple]) -> dict[int, Milestone]:
-    groups = {}
-    for row in previous:
-        target = push_target(db, row)
-        follows = push_follows(db, row) if target else None
-        key = row.title, target, row.repo if target else row.check_cmd
-        sources = set()
-        if target:
-            parts, _ = _push_snapshot(db.mark(row.root_id, f"push_snapshot:{row.id}"))
-            sources = {part[2] for part in parts if part[2] is not None}
-            if follows and any(part[2] is None for part in parts):
-                sources.update(follows)  # Legacy ranges have only the old scope to identify them.
-        groups.setdefault(key, []).append((row, follows, sources))
-
-    current_groups = {}
-    for row, item in zip(current, items):
-        target = item[6] if len(item) > 6 else None
-        follows = item[7] if len(item) > 7 else None
-        key = row.title, target, row.repo if target else row.check_cmd
-        current_groups.setdefault(key, []).append((row, follows))
-
-    matches = {}
-    for key, new_rows in current_groups.items():
-        old_rows = groups.get(key, [])
-        if not old_rows:
-            continue
-        if key[1] is None or len(new_rows) == len(old_rows) == 1:
-            matches.update((new.id, old) for (new, _), (old, _, _) in zip(new_rows, old_rows))
-            continue
-        # Each priority outweighs the total possible gain in lower priorities
-        # across the group: exact scope, unchanged command within that scope,
-        # retained sources, then unchanged command for edited scopes.
-        count = min(len(new_rows), len(old_rows)) + 1
-        exact_command = (1 + sum(len(sources) for _, _, sources in old_rows)) * count
-        exact_scope = exact_command * count
-        weights = []
-        for row, follows in new_rows:
-            scores = []
-            for old, old_follows, sources in old_rows:
-                same_check = row.check_cmd == old.check_cmd
-                retained = sources if follows is None else sources.intersection([row.title, *follows])
-                score = len(retained) * count + same_check
-                if _same_push_scope(follows, old_follows):
-                    score += exact_scope + (exact_command if same_check else 0)
-                scores.append(score)
-            weights.append(scores)
-        for new_index, old_index in _maximum_weight_pairs(weights):
-            matches[new_rows[new_index][0].id] = old_rows[old_index][0]
-    return matches
-
-
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
@@ -989,9 +890,6 @@ def set_goal(db: DB, root_id: str, goal: str,
             raise AutopilotError("after_push needs a PR number or remote/branch")
         if not (item[1] or "").strip():
             raise AutopilotError("after_push needs a check command")
-        if not item[6].isdecimal() and not _checks_pushed_sha(item[1]):
-            variable = "%BRINDLE_PUSHED_SHA%" if pidctl.WINDOWS else "$BRINDLE_PUSHED_SHA"
-            raise AutopilotError(f"A remote/branch after_push check must reference {variable}")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
         if refusal:
@@ -1039,45 +937,43 @@ def set_goal(db: DB, root_id: str, goal: str,
         # Row ids change on every edit. Bind their marks in the goal transaction:
         # a gate seeing a new row must already see its after-push designation.
         current = db.milestones(root_id)
-        matches = _previous_milestones(db, previous, current, milestones)
-        # Verdicts have one predecessor. Landing evidence belongs to every
-        # matching target and scope, even if its old row is repurposed.
+        previous_by_key = {}
         group_parts = {}
         for old in previous:
             if target := push_target(db, old):
+                key = (old.title, target, old.repo)
                 parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{old.id}"))
-                group_parts.setdefault((old.title, target, old.repo), []).extend(parts)
+                group_parts.setdefault(key, []).extend(parts)
+            else:
+                key = (old.title, old.check_cmd)
+            previous_by_key[key] = old
         for m, item in zip(current, milestones):
-            prev = matches.get(m.id)
             target = item[6] if len(item) > 6 else None
             follows = item[7] if len(item) > 7 else None
+            key = (m.title, target, m.repo) if target else (m.title, m.check_cmd)
+            prev = previous_by_key.get(key)
             if target:
                 if follows is not None:
                     c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                               (root_id, f"push_follows:{m.id}", json.dumps(follows)))
                 c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                           (root_id, f"after_push:{m.id}", target))
-                evidence = group_parts.get((m.title, target, m.repo), [])
+                evidence = group_parts.get(key, [])
                 kept = _ordered_push_parts(part for part in evidence if follows is None or part[2] is None
                                            or part[2] == m.title or part[2] in follows)
                 parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
-                if kept != parts:
-                    if kept:
-                        c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                                  (root_id, f"push_snapshot:{m.id}", json.dumps([kept, kept[-1][3]])))
-                    # Copies of a landing can have different sequence numbers.
-                    # Only the evidence and its relative order affect the verdict.
-                    if [part[:4] for part in kept] != [part[:4] for part in parts]:
-                        continue
-                elif prev:
-                    c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
-                              (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
+                if kept:
+                    c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                              (root_id, f"push_snapshot:{m.id}", json.dumps([kept, kept[-1][3]])))
+                if [part[:4] for part in kept] != [part[:4] for part in parts]:
+                    continue
                 if not prev or not _same_push_scope(follows, push_follows(db, prev)):
                     continue  # Recheck the edited scope before restoring a verdict.
             if prev and m.check_cmd != prev.check_cmd:
                 continue  # The merge evidence still applies, but the verdict belongs to the old command.
             if target and prev:
-                c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
+                c.execute("INSERT INTO agent_marks(agent_id, kind, value) SELECT agent_id, ?, value "
+                          "FROM agent_marks WHERE agent_id=? AND kind=?",
                           (f"push_failure:{m.id}", root_id, f"push_failure:{prev.id}"))
             if prev and prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
@@ -1087,9 +983,9 @@ def set_goal(db: DB, root_id: str, goal: str,
                 c.execute("UPDATE milestones SET output=?, state_why=?, passed_sha=?, ever_passed=? WHERE id=?",
                           (prev.output, prev.state_why, prev.passed_sha, prev.ever_passed, m.id))
         for m in previous:
-            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?,?)",
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
                       (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}",
-                       f"push_failure:{m.id}", f"push_follows:{m.id}", f"push_generation:{m.id}"))
+                       f"push_failure:{m.id}", f"push_follows:{m.id}"))
         if carry_from is not None:
             carry_after_push(db, carry_from, root_id)
         db.bump_progress(root_id)
@@ -2193,64 +2089,10 @@ def remote_head(path: str, target: str) -> str | None:
 
 
 def _push_pending(db: DB, m: Milestone, why: str) -> None:
-    db.conn.execute("UPDATE milestones SET status='pending', state=NULL, state_why=?, output=?, "
-                    "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
-
-
-def _push_observation(db: DB, m: Milestone) -> tuple[float, str | None, int]:
-    value = json.loads(db.mark(m.root_id, f"push_generation:{m.id}") or "0")
-    return (0, None, value) if isinstance(value, int) else tuple(value)
-
-
-def _record_push_observation(db: DB, m: Milestone, started: float, sha: str, generation: int) -> None:
-    db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES (?, ?, ?)",
-                    (m.root_id, f"push_generation:{m.id}", json.dumps([started, sha, generation])))
-
-
-def invalidate_pushed_checks(db: DB, root_id: str, url: str | None, head_ref: str | None, sha: str,
-                             *, observed_at: float | None = None, previous: str | None = None,
-                             repository: str | None = None) -> None:
-    """Fence CI on a pushed ref, or on a fresh forge observation of a changed head."""
-    from brindle import ci_client
-
-    number = re.search(r"/pull/(\d+)/?$", url or "")
-    root = db.get_agent(root_id)
-    workspace = db.get_workspace(root.workspace_id) if root else None
-    repositories: dict[str, str | None] = {}
-    destination = repository
-    when = observed_at if observed_at is not None else time.time()
-    reopened = False
-    for m in db.milestones(root_id):
-        target = push_target(db, m)
-        if m.repo or not target:
-            continue
-        last_read, last_head, generation = _push_observation(db, m)
-        if observed_at is not None and when <= last_read:
-            continue
-        if target.isdecimal():
-            if not number or number.group(1) != target:
-                continue
-        else:
-            remote, _, branch = target.partition("/")
-            if branch != head_ref or workspace is None:
-                continue
-            if not repositories and observed_at is None:
-                destination = ci_client.remote_repository(workspace.path, "origin", push=True)
-            if remote not in repositories:
-                repositories[remote] = ci_client.remote_repository(workspace.path, remote)
-            if not destination or destination != repositories[remote]:
-                continue
-        changed = (observed_at is None or sha != (last_head or previous or sha)
-                   or m.checked_sha is not None and m.checked_sha != sha)
-        _record_push_observation(db, m, when, sha, generation + int(changed))
-        if not changed:
-            continue
-        if m.checked_sha != sha:
-            _push_pending(db, m, f"waiting for CI on {sha}")
-            reopened = True
-    if reopened:
-        db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
-                        (root_id,))
+    changed = db.conn.execute("UPDATE milestones SET status='pending', state=NULL, state_why=?, output=?, "
+                              "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
+    if changed.rowcount:
+        db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state='done'", (m.root_id,))
 
 
 def ready_to_publish(db: DB, m: Milestone) -> bool:
@@ -2286,15 +2128,12 @@ def _ordered_push_parts(parts: Iterable[list]) -> list:
 
 
 def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None, *,
-                  parent: str | None = None, unresolved_ref: str | None = None, source: str | None = None,
-                  squash: bool | None = None) -> str:
+                  parent: str | None = None, source: str | None = None) -> int | None:
     key = f"push_snapshot:{m.id}"
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         parts, _ = _push_snapshot(db.mark(m.root_id, key))
-        end = {"branch": unresolved_ref, "worker": sha} if unresolved_ref else sha
-        if unresolved_ref and squash is not None:
-            end["squash"] = squash
-        part = [parent or f"{sha}^1", end, source or m.title]
+        part = [parent or f"{sha}^1", sha, source or m.title]
+        order = None
         if not any(old[:3] == part for old in parts):
             # Allocate across all rows under the goal transaction so distinct
             # scopes can later be combined in the order their landings occurred.
@@ -2306,38 +2145,28 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
         c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                   (m.root_id, key, snapshot))
         _push_pending(db, m, f"waiting for push of {sha} to {target}")
-        return snapshot
+        return order
+
+
+def remove_push_parts(db: DB, root_id: str, parent: str, worker: str, source: str, orders: set[int]) -> None:
+    """Remove this merge's additions even if a goal edit carried them to new rows."""
+    with db.tx() as c:
+        snapshots = c.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
+                              (root_id,)).fetchall()
+        for key, snapshot in snapshots:
+            parts, _ = _push_snapshot(snapshot)
+            kept = [part for part in parts if part[4] not in orders or part[:3] != [parent, worker, source]]
+            if len(kept) == len(parts):
+                continue
+            if kept:
+                c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                          (json.dumps([kept, kept[-1][3]]), root_id, key))
+            else:
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, key))
 
 
 def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
     return any(push_target(db, m) for m in db.milestones(root_id) if position is None or position == m.position)
-
-
-def _checks_pushed_sha(command: str | None) -> bool:
-    from brindle.permissions import shell_references_variable
-
-    if pidctl.WINDOWS:
-        return spawn.cmd_references_variable(command or "", "BRINDLE_PUSHED_SHA")
-    return shell_references_variable(command or "", "BRINDLE_PUSHED_SHA")
-
-
-def _resolve_push_parts(path: str, parts: list) -> list | None:
-    """Recover a missing landing SHA from the saved base and worker tree."""
-    from brindle import git
-
-    resolved = []
-    try:
-        for parent, end, *source in parts:
-            if isinstance(end, dict):
-                base = git.out(["rev-parse", f"refs/heads/{end['branch']}"], path)
-                landed = git.identify_landing(path, parent, end["worker"], base, end.get("squash"))
-                if not landed:
-                    return None
-                end = landed
-            resolved.append([parent, end, *source])
-    except git.GitError:
-        return None
-    return resolved
 
 
 def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | None:
@@ -2381,37 +2210,16 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
 def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                  target: str) -> tuple[bool, bool]:
     """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
-    from brindle import ci_client, milestone_gate, workspaces
+    from brindle import ci_client, workspaces
 
     key = f"push_snapshot:{m.id}"
-
-    def landing_pending() -> bool:
-        if milestone_gate.landing_pending(db, m):
-            _push_pending(db, m, "waiting for landing")
-            return True
-        return False
-
-    def push_generation() -> int:
-        return _push_observation(db, m)[2]
-
-    with db.tx():
-        if landing_pending():
-            return False, False
-        snapshot = db.mark(m.root_id, key)
-        generation = push_generation()
+    snapshot = db.mark(m.root_id, key)
     parts, baseline = _push_snapshot(snapshot)
-    resolved = _resolve_push_parts(checkout.path, parts)
-    if resolved is None:
-        return False, False
-    resolved = _ordered_push_parts(resolved)
-    if resolved != parts:
-        baseline = resolved[-1][3]
-        recovered = json.dumps([resolved, baseline])
-        if not db.swap_mark(m.root_id, key, snapshot, recovered):
-            return False, False
-        parts, snapshot = resolved, recovered
     pushed = remote_head(checkout.path, target)
-    if parts and baseline is None and pushed is not None:
+    contains = False
+    if any(isinstance(part[1], dict) for part in parts):
+        contains = None  # Older unresolved snapshots cannot prove a landing.
+    elif parts and baseline is None and pushed is not None:
         # A missing merge-time reading can't prove this is a new push. Wait for
         # another change, preserving any newer baseline a merge recorded meanwhile.
         parts[-1][3] = pushed
@@ -2419,8 +2227,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if not db.swap_mark(m.root_id, key, snapshot, observed):
             return False, False
         snapshot = observed
-    contains = False
-    if pushed and parts and baseline is not None and pushed != baseline:
+    elif pushed and parts and baseline is not None and pushed != baseline:
         contains = _push_contains_merges(checkout.path, target, pushed, parts)
     waiting = not contains
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
@@ -2430,11 +2237,11 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     def ci_matches_push() -> bool:
         if target.isdecimal():
             return ci_client.pr_head_sha(checkout.path, target, env) == pushed
-        return _checks_pushed_sha(m.check_cmd)
+        return True
 
     ready = gh_env is not None and ci_matches_push()
     with db.tx():
-        if landing_pending() or db.mark(m.root_id, key) != snapshot or push_generation() != generation:
+        if db.mark(m.root_id, key) != snapshot:
             return False, False
         if pushed is None or contains is None:
             # A failed verdict still blocks its own head, or an unknown head.
@@ -2463,21 +2270,14 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     confirmed = False
     if completed and not pending and head_still_matches():
         commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
-        verified_at = time.time()
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
-        if landing_pending() or db.mark(m.root_id, key) != snapshot or push_generation() != generation:
+        if db.mark(m.root_id, key) != snapshot:
             return False, False
         if not confirmed:
             _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)
             return False, False
-        # Compare the final head reads. A verdict can wait to be written while
-        # a later forge read is already in flight or cached for the next sweep.
-        last_read, last_head, _ = _push_observation(db, m)
-        if last_read >= verified_at and last_head != pushed:
-            return False, False
-        _record_push_observation(db, m, max(last_read, verified_at), pushed, generation)
         state, why = check_state(ok, out, bool(m.ever_passed))
         db.record_check(m.id, ok, out, pushed, state=state, state_why=why)
         failure_key = f"push_failure:{m.id}"
@@ -2596,7 +2396,6 @@ def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, n
     if newly_passed:
         db.bump_progress(root_id)
     with db.tx():
-        # LandingIntent.save invalidates affected passes under the same write lock.
         ms = db.milestones(root_id)
         publishable = done is not False and bool(ms) and all(ready_to_publish(db, m) for m in ms)
         done = publishable and all(m.status == "passed" for m in ms)

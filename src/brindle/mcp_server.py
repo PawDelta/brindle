@@ -2422,7 +2422,7 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     milestone. By default, merges for every local milestone arm the CI check.
     Set "follows" to a list of milestone titles to narrow that scope. A task
     linked directly to the CI milestone also arms it. CI must pass on a later
-    push containing all armed merges (exported as BRINDLE_PUSHED_SHA).
+    push containing all armed merges. The pushed head is exported as BRINDLE_PUSHED_SHA.
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to
