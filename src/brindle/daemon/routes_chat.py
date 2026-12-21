@@ -1684,40 +1684,6 @@ def _check_branch_free(repo: str, branch: str) -> None:
                            "it starts only on a new branch of its own", 409, branch=branch)
 
 
-def _held(repo: str, path: str | None, branch: str | None, claim: str | None) -> bool:
-    """Whether git registers the worktree at ``path`` as locked with ``claim`` (the lock git put on it as
-    it made it for this request: one removed and made again, at the same path or not, never has it), with
-    ``branch`` checked out (None: whichever). A failed read is not proof."""
-    from brindle import git
-
-    if not path or not claim:
-        return False
-    try:
-        return git.worktree_claim(repo, path, branch) == claim
-    except git.GitError:
-        return False
-
-
-def _own_worktree(launch: dict, branch: str) -> str | None:
-    """The worktree an earlier attempt of this accepted request made, when it provably still is: see _held."""
-    path = launch.get("worktree")
-    return path if _held(launch["repo"], path, branch, launch.get("claim")) else None
-
-
-def _release_claim(launch: dict) -> None:
-    """Unlock the request's own worktree once its lock proves nothing more (the session is recorded, or the
-    request failed), so it can be cleaned up like any other. Only a worktree still holding the claim."""
-    from brindle import git
-
-    path = launch.get("worktree")
-    if _held(launch["repo"], path, None, launch.get("claim")):
-        try:
-            git.unlock_worktree(launch["repo"], path)
-        except git.GitError:
-            logging.getLogger(__name__).warning("brindle: could not unlock work request worktree %s", path,
-                                                exc_info=True)
-
-
 def _about_repo(view: dict) -> str | None:
     """The repository address the request is about, or None for a request about no repository."""
     address = (view.get("about") or {}).get("repo")
@@ -1827,7 +1793,7 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
 
     # The server omits the preset for teammates. Their work gets the same restrictions on launch and resume.
     preset = view.get("preset") or "restricted"
-    branch = _branch_for(view)
+    branch = launch.get("branch") or _branch_for(view)     # the branch the reserved attempt made
     root = launch.get("root")
     where = (sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}")
     # The checkout was recorded when the person accepted, maybe long before this drain: it must still
@@ -1854,34 +1820,15 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                         "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where))
         root = None
     if not root:
-        own = _own_worktree(launch, branch)
-        if own is None:
-            # Checked again at the reservation (an accept that waited offline may find the branch taken
-            # since), and git makes the branch itself, refusing it if taken even after this check. Git locks
-            # the new worktree with this claim as it makes it; the claim is kept with the intent first, so a
-            # stop at any later point leaves a worktree a later attempt can prove is its own.
-            _check_branch_free(launch["repo"], branch)
-            launch.pop("worktree", None)
-            keep(claim=uuid.uuid4().hex)
-        claim, placed_at = launch["claim"], []
-
-        def holds_claim(path: str) -> None:
-            # The checkout the session would run in must be the one this request made, on its branch.
-            # Anything else (made again in its place, or switched to another branch) is refused and
-            # nothing launches there.
-            if not _held(launch["repo"], path, branch, claim):
-                raise ServiceError("branch_taken", f"{path} is not the worktree this request made", 409,
-                                   branch=branch)
-
-        def placed(ws: Any) -> None:
-            holds_claim(ws.path)
-            placed_at.append(ws.path)
-            if own is None:
-                keep(worktree=ws.path)
-
-        def launching() -> None:
-            check_account()
-            holds_claim(placed_at[-1])      # again, as late as it can be: just before the CLI starts there
+        # Every attempt gets a new branch and worktree of its own, never anything that is there already,
+        # an earlier attempt's included: the first takes the request's branch, a later one (after a stop
+        # left the first's worktree behind) the same name with its number. The branch is checked here (an
+        # accept that waited offline may find it taken since), and git makes it itself, refusing it if it
+        # is taken even after this check. The attempt is kept with the intent before anything is made.
+        attempt = int(launch.get("attempt") or 0) + 1
+        branch = _branch_for(view) + ("" if attempt == 1 else f"-{attempt}")
+        _check_branch_free(launch["repo"], branch)
+        keep(attempt=attempt, branch=branch)
 
         def reserve(agent: Any) -> None:
             # The session's row exists and its CLI has not started: keep its id before anything runs,
@@ -1890,18 +1837,9 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             # intent is no longer there to hold it, nothing launches (spawn fails the session).
             keep(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
 
-        # A new worktree on a new branch, or (recovering) only the worktree registered at the claimed path
-        # with the branch and the claim, checked before anything is adopted or done in it.
-        try:
-            started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
-                                     worktree=own, claim=claim, preset=preset, before_launch=launching,
-                                     on_row=reserve, on_place=placed,
-                                     write_files=bool((view.get("allow") or {}).get("write_files")))
-        except _LeaveForRetry:
-            raise       # a later attempt needs the lock to prove the worktree is its own
-        except Exception:
-            _release_claim(launch)      # the request fails: nothing will take the worktree up again
-            raise
+        started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
+                                 new_branch=True, preset=preset, before_launch=check_account, on_row=reserve,
+                                 write_files=bool((view.get("allow") or {}).get("write_files")))
         root = started.agent.id
     with cache_lock:
         check_account()
@@ -1914,7 +1852,6 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                                                     repo=launch["workspace"], branch=branch), None)
             title, text = str(view.get("title") or ""), str(view.get("text") or "")
             db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
-    _release_claim(launch)      # recorded: a later drain resumes the root, never the worktree's lock
     return root
 
 
