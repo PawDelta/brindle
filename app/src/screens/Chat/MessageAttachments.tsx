@@ -4,7 +4,7 @@
    (client.chatLibraryLinks); until then, and when that read fails, the message's own snapshot (title and
    kind) is shown and Open is offered, since the Library itself still decides what the person may read. */
 
-import { useContext, useEffect, useState, type ReactElement } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import { FileIcon } from "../../components/icons";
@@ -31,19 +31,45 @@ const noted = (text: string | undefined, name: string | undefined) =>
   !!name && `, ${MASKED_NOTE.exec(text ?? "")?.[1] ?? ""}, `.includes(`, ${name}, `);
 
 function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient }): ReactElement {
+  const store = useContext(StoreContext);
+  const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
+  const cancel = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => cancel.current?.(), [store, client, file.file]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const download = () => {
+  const download = async () => {
+    if (cancel.current || !store || !account || !chatAccountFresh(store.getState().chat, account)) return;
+    const controller = new AbortController();
+    const fresh = () => !controller.signal.aborted && chatAccountFresh(store.getState().chat, account);
+    const finish = () => {
+      unsubscribe();
+      cancel.current = null;
+      setBusy(false);
+    };
+    const abort = () => {
+      finish();
+      controller.abort();
+    };
+    const unsubscribe = store.subscribe(() => {
+      if (!fresh()) abort();
+    });
+    cancel.current = abort;
     setBusy(true);
     setError(null);
-    client.chatFileBytes(file.file).then((blob) => {
+    try {
+      const blob = await client.chatFileBytes(file.file, account, controller.signal);
+      if (!fresh()) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = file.name || file.file;
       a.click();
       URL.revokeObjectURL(url);
-    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+    } catch (e) {
+      if (fresh()) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (cancel.current === abort) finish();
+    }
   };
   return (
     <li className="flex items-center gap-2 text-[12.5px]" data-testid="chat-file" data-file={file.file}>
