@@ -2482,24 +2482,24 @@ export class DaemonClient {
     return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act });
   }
 
-  chatAgents() {
-    return this.get<{ agents: ChatAgentDTO[] }>("/chat/agents");
+  chatAgents(account?: ChatAccount) {
+    return this.get<{ agents: ChatAgentDTO[] }>("/chat/agents", expectedAccount(account));
   }
 
-  chatCreateAgent(body: { name: string; grants: ChatGrantsDTO; callback_url?: string }) {
-    return this.post<ChatAgentDTO>("/chat/agents", body);
+  chatCreateAgent(body: { name: string; grants: ChatGrantsDTO; callback_url?: string }, account?: ChatAccount) {
+    return this.post<ChatAgentDTO>("/chat/agents", body, expectedAccount(account));
   }
 
-  chatPatchAgent(agent: string, change: { grants?: ChatGrantsDTO; callback_url?: string | null; if_version: number }) {
-    return this.patch<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}`, change);
+  chatPatchAgent(agent: string, change: { grants?: ChatGrantsDTO; callback_url?: string | null; if_version: number }, account?: ChatAccount) {
+    return this.patch<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}`, change, expectedAccount(account));
   }
 
-  chatRevokeAgent(agent: string) {
-    return this.delete<{ revoked: boolean; requests_removed: number }>(`/chat/agents/${encodeURIComponent(agent)}`, {});
+  chatRevokeAgent(agent: string, account?: ChatAccount) {
+    return this.delete<{ revoked: boolean; requests_removed: number }>(`/chat/agents/${encodeURIComponent(agent)}`, {}, expectedAccount(account));
   }
 
-  chatRotateAgent(agent: string) {
-    return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {});
+  chatRotateAgent(agent: string, account?: ChatAccount) {
+    return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {}, expectedAccount(account));
   }
 
   /* s3: supervisors in chat. Active work and a teammate's session log wait on the server and are not cached;
@@ -3935,8 +3935,8 @@ export class DaemonClient {
     });
   }
 
-  private patch<T>(path: string, body: unknown): Promise<T> {
-    return this.request<T>(this.url(path), {
+  private patch<T>(path: string, body: unknown, query?: Query): Promise<T> {
+    return this.request<T>(this.url(path, query), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
