@@ -636,6 +636,15 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
             if named:
                 body["files"] = [files[f][1] if f in files and files[f][1] else f for f in named]
             body["idempotency_key"] = row["client_id"]
+            # An earlier send can outlive access to the conversation. Recheck the
+            # snapshot without keeping a read transaction open during transport.
+            current = conn.execute(
+                "SELECT 1 FROM plan_outbox o WHERE seq=? AND owner=? AND doc=? AND client_id=? "
+                f"AND kind=? AND tail=? AND payload=? AND launch IS ? AND state='waiting' AND NOT {_STAGED}",
+                (row["seq"], owner, doc, row["client_id"], row["kind"], row["tail"], row["payload"], row["launch"]),
+            ).fetchone()
+            if current is None:
+                continue
             try:
                 reply = send(row["tail"], body) or {}
             except Exception as exc:
