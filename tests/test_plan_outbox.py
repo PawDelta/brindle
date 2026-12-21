@@ -619,9 +619,10 @@ def test_sent_retention_kept_receipts_do_not_slow_a_delivery_pass(db):
     doc, history = "org_a/c_general", iter(range(10**6))
 
     def keep_receipts(n):       # receipts retention must keep (a notice each) pile up beside the pending work
-        db.conn.executemany("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,sent_at) "
-                            "VALUES('usr_me',?,?,'/messages','{\"notices\":[{\"sub\":\"usr_x\"}]}','chat','sent',1)",
-                            [(doc, f"old{next(history)}") for _ in range(n)])
+        with db.tx() as conn:    # one commit per batch, not one per row
+            conn.executemany("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,sent_at) "
+                             "VALUES('usr_me',?,?,'/messages','{\"notices\":[{\"sub\":\"usr_x\"}]}','chat','sent',1)",
+                             [(doc, f"old{next(history)}") for _ in range(n)])
 
     def steps_of_a_pass():
         counted = [0]
