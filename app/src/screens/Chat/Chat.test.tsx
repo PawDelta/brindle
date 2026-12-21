@@ -1181,6 +1181,11 @@ describe("Chat screens", () => {
     expect(await within(row).findByText("Maya")).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "1 reply" }));
     expect(await within(await screen.findByTestId("thread-panel")).findByText("Jon")).toBeTruthy();
+    const box = screen.getByTestId("thread-composer").querySelector("textarea")!;
+    fireEvent.change(box, { target: { value: "@maya check this" } });
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    expect(daemon.data.chat!.pending[0]?.root).toBe(1);
+    expect(daemon.chatSent[0].mentions).toMatchObject([{ handle: "maya", sub: "u_maya" }]);
     fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Search" }));
     const bar = screen.getByTestId("search-bar");
     fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "warm" } });

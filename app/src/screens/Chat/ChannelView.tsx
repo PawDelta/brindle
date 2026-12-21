@@ -222,7 +222,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
         </div>
       </section>
       {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} focus={work} onClose={() => setWorking(false)} />}
-      {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
+      {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
         onGroup={(made) => {
           if (!current()) return;

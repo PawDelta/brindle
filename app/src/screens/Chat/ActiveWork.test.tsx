@@ -33,6 +33,34 @@ function workStore(conv = "c_general") {
 }
 
 describe("Active work", () => {
+  it("keeps one queued Tell after a lost response but sends an edited note separately", async () => {
+    const conv = "c_general";
+    const daemon = new FakeDaemon({ chat: {
+      state: { on: true, org: "o1", me: { sub: "usr_me" }, conversations: [{ conv, type: "channel", name: "general" }] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [], work: { [conv]: WORK },
+    } });
+    const client = daemon.client();
+    const post = client.chatPost.bind(client);
+    const lose = async (...args: Parameters<typeof post>) => {
+      await post(...args);
+      throw new TypeError("connection lost");
+    };
+    vi.spyOn(client, "chatPost").mockImplementationOnce(lose).mockImplementationOnce(lose);
+    render(<StoreContext.Provider value={workStore()}><ActiveWorkPanel client={client} conv={conv} navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
+    fireEvent.click(await screen.findByTestId("work-tell"));
+    const box = within(screen.getByTestId("tell-sheet")).getByRole("textbox");
+    fireEvent.change(box, { target: { value: "first" } });
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByTestId("tell-send"));
+      await screen.findByRole("alert");
+    }
+    expect(daemon.chatSent).toHaveLength(2);
+    expect(daemon.data.chat!.pending).toHaveLength(1);
+    fireEvent.change(box, { target: { value: "second" } });
+    await act(async () => fireEvent.click(screen.getByTestId("tell-send")));
+    expect(daemon.data.chat!.pending.map((p) => p.text)).toEqual(["@maya.cache first", "@maya.cache second"]);
+  });
+
   it("hides shared channel work when the daemon switches person first", async () => {
     const store = workStore();
     const daemon = new FakeDaemon({ chat: {
