@@ -2089,6 +2089,154 @@ def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_
     license.clear_cache()
 
 
+def test_quick_return_after_a_logout_uploads_nothing_written_while_signed_out(monkeypatch, tmp_path):
+    """An authoritative logout, then the same owner signs back in before the 300s check. The old link's
+    uploader kept queuing a native session's transcript while signed out; its next delivery sends none of
+    it, the logout retires its queue and the session's offer, and the fresh link offers the session again
+    from a fresh boundary: only what is written after that reaches the session's log."""
+    import time
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from pro_fixtures import BASE, TEST_KID, claims, sign
+
+    from brindle import plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.native.events import EventLog
+    from brindle.pro import auth, credentials, license, session_log
+
+    db = DB()
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)
+    store = credentials.default_store()
+    rechecks = Rechecks()
+    db.add_workspace(Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0))
+    transcript = tmp_path / "events.jsonl"
+    db.add_agent(Agent("root_1", "ws", "supervisor", "native", None, "interactive", "idle", "", None, 200,
+                       transcript_path=str(transcript)))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    log_file = EventLog(transcript)
+    boot = {"settings": {"team_chat": True}, "me": {"sub": "usr_me", "head": 0}, "conversations": [
+        {"conv": "c_general", "type": "channel", "links": ["github.com/acme/search"]}]}
+    logged: list[str] = []
+
+    def authed(client, store, method, path, form=None, **kwargs):
+        if path.endswith("/log"):           # the session's log, as the server appends a batch
+            logged.extend(e["text"] for e in form["events"])
+            return 200, {"head": form["first"] + len(form["events"]) - 1}
+        return 200, {}
+
+    monkeypatch.setattr(auth, "authed", authed)
+
+    def sign_in() -> None:
+        token = sign(key, claims(sub="usr_me", org_id=ORG, features=["analysis_docs"]))
+        store.save({"access_token": "at", "refresh_token": "rt", "access_expires_at": int(time.time()) + 900,
+                    "entitlement": token, "base_url": BASE})
+        license.clear_cache()
+
+    class IdleLink(ChatLink):
+        def start(self) -> None:
+            """What the link's own run does first: read the bootstrap. Its socket and loop aren't needed."""
+            self.me = boot["me"]
+            self.uploader = session_log.Uploader(DB, live=lambda db: {"root_1": db.get_agent("root_1")},
+                                                 holds=object())
+            self.uploader.org = self.org
+            cache = DB()
+            self._save(cache, boot, *chat_cache.bootstrap_base(cache, self.org), self._gen)
+
+    def make(org: str) -> ChatLink:
+        return IdleLink(chat_link.ChatApi(org, device=lambda: "d1"), FakeTransport(), clock=lambda: 100.0)
+
+    def next_check() -> asyncio.Future:
+        rechecks._parked = asyncio.get_running_loop().create_future()
+        return rechecks._parked
+
+    async def scenario() -> None:
+        sign_in()
+        acct = AccountLink(make=make, wait=rechecks.wait)
+        first = next_check()
+        task = asyncio.create_task(acct.run())
+        await first
+        old = acct.link
+        old.uploader.tick(1)                # offered in #general
+        log_file.record("assistant", text="before")
+        old.uploader.tick(2)
+        await old.deliver_session("root_1")
+        assert logged == ["before"]
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "not sent yet"}))
+
+        auth.logout(None, store)            # authoritative: the sign-in marker moves and the credentials go
+        log_file.record("assistant", text="signed out")
+        old.uploader.tick(3)                # the old link's uploader still runs: it queues that event
+        sign_in()                           # the same owner is back before the next 300s check
+        auth._note_signin()
+
+        rechecked = next_check()
+        # The old link's next delivery (it may end with the link, which the switch stops meanwhile).
+        await asyncio.gather(old.deliver_session("root_1"), return_exceptions=True)
+        assert logged == ["before"]
+        await rechecked                     # the refusal had the account link check at once
+        new = acct.link
+        assert old._stopping and new is not old and new is not None
+        assert plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "draft")["state"] == "refused"
+
+        new.uploader.tick(4)                # offered again: a new start, from the transcript's end
+        log_file.record("assistant", text="fresh")
+        new.uploader.tick(5)
+        await new.deliver_session("root_1")
+        assert logged == ["before", "fresh"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    with license._test_signing_key(TEST_KID, key.public_key()):
+        asyncio.run(scenario())
+    license.clear_cache()
+
+
+def test_quick_return_seen_after_a_failed_cleanup_still_retires_the_old_cache(monkeypatch):
+    """A logout and the same owner's return, seen by a check whose cleanup then fails: the next check of
+    the same owner (or a restart) must not reuse the cache read under the old sign-in."""
+    import sqlite3
+
+    from brindle import plan_outbox
+    from brindle.pro import session_log
+
+    db = DB()
+    rechecks = Rechecks()
+    signin = ["g1"]
+    forget = chat_cache.forget_org
+
+    def broken(db, org):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG)
+        acct = AccountLink(account=lambda: (ORG, "usr_me"), signin=lambda: signin[0], make=make,
+                           wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        assert chat_cache.person(db, ORG, "me")["sub"] == "usr_me"      # the cache the old link read
+        with db.tx() as c:          # a session offered in the channel, and a send not yet delivered
+            c.execute("INSERT INTO chat_sessions (root_id, org, conv, log_seq) VALUES ('boss', ?, 'c_general', 5)",
+                      (ORG,))
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "not sent yet"}))
+
+        monkeypatch.setattr(chat_cache, "forget_org", broken)
+        signin[0] = "g2"            # logged out and back in as the same owner
+        await rechecks.next()       # the old link stops, but its cleanup fails
+        assert acct.link is None
+        monkeypatch.setattr(chat_cache, "forget_org", forget)
+        await rechecks.next()       # the same owner, checked again
+        assert acct.link is not None
+        assert plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "draft")["state"] == "refused"
+        assert session_log.row(db, "boss") is None
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
 def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
     db = DB()
