@@ -63,6 +63,25 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it("detail_actor: a stale page cannot read another organization's request with the same id", async () => {
+  const store = createAppStore();
+  const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] };
+  store.dispatch({ type: "chat_state", state });
+  const chat = {
+    state: { ...state, org: "o_other" },
+    messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [waiting],
+  };
+  const client = new FakeDaemon({ chat }).client();
+  await act(async () => {
+    render(<StoreContext.Provider value={store}><WorkRequestPage client={client} request={waiting.request} navigate={() => undefined} /></StoreContext.Provider>);
+  });
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  expect(screen.getByRole("alert")).not.toBeNull();
+  await act(async () => store.dispatch({ type: "chat_state", state: chat.state }));
+  expect(screen.getByTestId("work-request")).not.toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("request_account: a stale card cannot accept another organization's request with the same id", async () => {
   const request = { ...waiting, about: { plan: "doc_plan" } };
   const chat = {
