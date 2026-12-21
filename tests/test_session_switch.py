@@ -93,6 +93,11 @@ def test_supervisor_moves_in_place_once(db, repo, world, monkeypatch, scenario):
         agents.resume(db, "root")
         first = session_switch.switch(db, "root", "codex", NOW)
     elif scenario == "pin":
+        report = "Finished the change\nDetails from the worker"
+        pointer = agents._message_text(db, db.get_agent("root"), report, "worker", condensed=True)
+        message_id = int(pointer.rsplit("message_id=", 1)[1].rstrip(")"))
+        pointer_id = db.enqueue("root", pointer, "worker")
+
         def first_dispatch(connection, agent, workspace, **kwargs):
             if agent.parent_id:
                 return
@@ -106,6 +111,8 @@ def test_supervisor_moves_in_place_once(db, repo, world, monkeypatch, scenario):
 
         monkeypatch.setattr(agents, "_launch", first_dispatch)
         first = session_switch.switch(db, "root", "codex", NOW)
+        assert db.get_message(first["root_id"], pointer_id).body == pointer
+        assert report in agents.full_message(db, first["root_id"], message_id)
     else:
         db.add_agent(Agent("existing", ws.id, "supervisor", "codex", None, "interactive", "idle", "@existing", None, NOW))
         db.add_agent(Agent("unrelated", ws.id, "developer-sonnet", "claude", "existing", "assign", "running",
@@ -152,6 +159,28 @@ def test_supervisor_moves_in_place_once(db, repo, world, monkeypatch, scenario):
 
 def launch(db, agent, ws, **kwargs):
     db.set_status(agent.id, "processing")
+
+
+def test_pause_after_admission_keeps_task_pending(db, repo, world, monkeypatch):
+    from brindle import tasks
+
+    ws = _session(db, repo)
+    task = tasks.enqueue(db, db.get_agent("root"), ws, "developer-sonnet", "Update files", "assign",
+                         isolate=False, branch=None, done_when=None, files=None, depends_on=None)
+    start = tasks.start_queued
+
+    def pause_before_start(db, admitted):
+        assert db.get_task(task.id).state == "starting"
+        db.conn.execute("INSERT INTO session_switches (root_id, to_provider, state, created_at) "
+                        "VALUES ('root', 'codex', 'switching', ?)", (NOW,))
+        db.set_status("root", "paused")
+        return start(db, admitted)
+
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: "Source model unavailable")
+    monkeypatch.setattr(tasks, "start_queued", pause_before_start)
+    tasks.sweep(db)
+    assert db.get_agent("root").status == "paused"
+    assert db.get_task(task.id).state == "pending"
 
 
 def move_paused_workers(db, *, paid_workers=()):

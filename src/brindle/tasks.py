@@ -2148,6 +2148,10 @@ def session_queue_lock(db: DB, caller_id: str | None, *, transfer: bool = False)
     return filelock.locked(os.path.realpath(db.path) + f".queue-{owner}.lock", shared=not transfer)
 
 
+class _SessionPaused(agents.AgentError):
+    """The session paused between queue admission and launch."""
+
+
 def start_queued(db: DB, task: Task) -> Agent | None:
     with session_queue_lock(db, task.caller_id):
         return _start_owned_task(db, task)
@@ -2167,6 +2171,9 @@ def _start_owned_task(db: DB, task: Task) -> Agent | None:
     if not current or current.state != "starting" or current.caller_id != task.caller_id:
         raise agents.AgentError("Queued task ownership changed before launch")
     task = current
+    # A switch releases the queue lock between pausing and transferring ownership.
+    if session_paused(db, task):
+        raise _SessionPaused("The session paused before the worker could start.")
     caller_ws = db.get_workspace(task.caller_ws_id)
     if caller_ws is None:
         raise agents.AgentError(f"workspace {task.caller_ws_id} for queued task {task.id} is gone")
@@ -2615,7 +2622,7 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             if isinstance(e, agents.Cancelled):
                 # A stopped resume stays queued if no worker launched.
                 raise
-            if state != "pending":
+            if state != "pending" or isinstance(e, _SessionPaused):
                 return False
             reason = str(e).strip()
             if not isinstance(e, agents.AgentError) or not reason:
@@ -2844,7 +2851,7 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         try:
             worker = start_queued(db, new)
         except BaseException as e:
-            if _release_failed_start(db, new) == "pending":
+            if _release_failed_start(db, new) == "pending" and not isinstance(e, _SessionPaused):
                 _cancel(db, new.id, f"it could not start: {e}")
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e

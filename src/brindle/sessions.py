@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -520,7 +521,16 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
                       (new.id, old_root_id))
             c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
         if worker_routes is not None:
-            c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL", (new.id, old_root_id))
+            unread = c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                               "RETURNING body, sender_id", (new.id, old_root_id)).fetchall()
+            # agents._message_text stores the full report as already delivered.
+            # Move only the held copy referenced by each transferred one-liner.
+            for row in unread:
+                pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
+                if pointer:
+                    c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
+                              "AND held=1 AND delivered_at IS NOT NULL",
+                              (new.id, pointer[1], old_root_id, row["sender_id"]))
         else:
             c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                       "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
