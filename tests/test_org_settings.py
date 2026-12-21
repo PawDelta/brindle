@@ -36,6 +36,34 @@ def library(team, monkeypatch):
     return team
 
 
+def test_policy_settings_identity_at_dispatch(library, monkeypatch):
+    from brindle.daemon import org_settings
+    from brindle.pro import analysis_docs, warm_token
+    from brindle.service.errors import ServiceError
+
+    holder = warm_token.WarmToken(library.store, library)
+    monkeypatch.setattr(auth, "_warm", holder)
+    holder.renew()
+    state = org_settings.read()
+    dispatch = analysis_docs.api
+
+    def swap_before_put(method, path, *args, **kwargs):
+        if method == "PUT":
+            login(library, team_claims(sub="second_admin", role="admin", plan="enterprise",
+                                       features=["analysis_docs", "analysis_docs_enterprise"]))
+            with auth.refresh_lock():
+                auth._note_signin()
+            holder.renew()
+        return dispatch(method, path, *args, **kwargs)
+
+    monkeypatch.setattr(analysis_docs, "api", swap_before_put)
+    with pytest.raises(ServiceError):
+        org_settings.save({"org_id": ORG, "actor_sub": state["actor_sub"], "name": "prompt_analysis",
+                           "previous": "enforced_off", "value": "enforced_on"})
+    assert library.changes == []
+    assert org_settings.read()["actor_sub"] == "second_admin"
+
+
 @pytest.mark.parametrize("concurrent", [False, True])
 @pytest.mark.variant("Enterprise and Team admins reach the setting through different gates")
 def test_admin_changes_one_setting_and_member_reads_lock(library, concurrent):

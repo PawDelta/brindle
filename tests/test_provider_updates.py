@@ -150,6 +150,43 @@ def test_ask_queues_an_inbox_update(db, machine):
     assert updates.inbox_items(db) == []
 
 
+def test_chat_settings_identity_after_link_swap(db, monkeypatch):
+    from brindle.pro import chat_link
+    from brindle.service.errors import ServiceError
+
+    ent = SimpleNamespace(org_id="org_test", sub="person", role="admin", plan="enterprise",
+                          features=["analysis_docs_enterprise"])
+    monkeypatch.setattr(org_settings, "docs_org_api", lambda *args, **kwargs: {"switches": {}, "groups": {}})
+
+    def link(org, sub):
+        settings = {"slack": False}
+        api = SimpleNamespace(settings=lambda: {"settings": settings, "version": 1},
+                              put_settings=lambda body: settings.update(slack=body["slack"]))
+        return SimpleNamespace(org=org, expected_sub=sub, api=api)
+
+    original = link(ent.org_id, ent.sub)
+    monkeypatch.setattr(chat_link, "_active", original)
+
+    def entitlement(repo):
+        chat_link._active = replacement
+        return ent
+
+    monkeypatch.setattr(org_settings, "_docs_entitlement", entitlement)
+    body = {"org_id": ent.org_id, "actor_sub": ent.sub, "name": "slack", "previous": 1, "value": "on"}
+    for replacement in (link("org_other", ent.sub), link(ent.org_id, "other"), link(ent.org_id, None)):
+        chat_link._active = original
+        state = org_settings.read()
+        chat_link._active = original
+        with pytest.raises(ServiceError) as error:
+            org_settings.save(body)
+        assert error.value.http_status == 409
+        assert not replacement.api.settings()["settings"]["slack"]
+        assert "chat" not in state
+
+    replacement = original
+    assert org_settings.save(body)["chat"]["settings"]["slack"]
+
+
 def test_org_lock_overrides_member_and_refuses_personal_edit(db, machine, monkeypatch):
     ent = SimpleNamespace(org_id="org_test", sub="person", role="admin", plan="enterprise",
                           features=["analysis_docs_enterprise"])

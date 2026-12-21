@@ -2845,20 +2845,24 @@ def _log_unexplained(e: BaseException) -> None:
 
 
 def docs_org_api(method: str, tail: str, body: dict | None = None, *, repo: str | None = None,
-                 admin: bool = False, org_id: str | None = None) -> dict:
+                 admin: bool = False, org_id: str | None = None, actor_sub: str | None = None) -> dict:
     """``/orgs/<org>/analysis-docs/<tail>`` for the verified entitlement's org;
     ``admin`` refuses (403, nothing sent) unless its role is owner or admin.
     ``org_id``: the org the caller read, refused (409, nothing sent) if the
     active one is another, so a form loaded for one org never writes to a second.
+    With ``actor_sub``, pin the Library session to this admin through token renewal.
     Permissions beyond that are the Library's to check."""
     from urllib.parse import quote
 
     ent = _docs_entitlement(repo)
     if org_id is not None and org_id != ent.org_id:
         raise ServiceError("org_changed", "your active organization changed since this was loaded; reload it", 409)
+    if actor_sub is not None and actor_sub != ent.sub:
+        raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
     if admin and ent.role not in ("owner", "admin"):
         raise ServiceError("forbidden", "only an organization owner or admin can do this", 403)
-    return docs_api(method, f"/orgs/{quote(ent.org_id, safe='')}/analysis-docs/{tail}", body, repo=repo)
+    pin = {"expected": (ent.org_id, actor_sub)} if actor_sub is not None else {}
+    return docs_api(method, f"/orgs/{quote(ent.org_id, safe='')}/analysis-docs/{tail}", body, repo=repo, **pin)
 
 
 def put_org_settings(db: DB, params: dict, body: Body) -> Any:

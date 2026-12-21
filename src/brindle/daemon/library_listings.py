@@ -88,7 +88,8 @@ def _listing_identity() -> _ListingIdentity | None:
 
 
 def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | None = None,
-             query: dict[str, str] | None = None, scope: str | None = None) -> dict:
+             query: dict[str, str] | None = None, scope: str | None = None,
+             expected: tuple[str, str] | None = None) -> dict:
     """One call to the library: ``scope`` is ``user`` or ``team:<id>`` /
     ``org:<id>``. Entitlement is checked before sending anything. Library
     refusals are translated by :func:`upstream_error`."""
@@ -99,6 +100,11 @@ def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | No
     from brindle.pro import analysis_docs, auth
 
     identity = _listing_identity()
+    if expected is not None:
+        identity = identity or _ListingIdentity.capture(repo)
+        if (identity.org, identity.sub) != expected:
+            raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
+        identity.check()
     ent = identity or _docs_entitlement(repo)
     query = dict(query or {})
     if scope:

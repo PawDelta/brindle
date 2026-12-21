@@ -75,6 +75,12 @@ describe("Chat", () => {
   });
 });
 
+function deferred<T>() {
+  let done!: (v: T) => void;
+  const promise = new Promise<T>((r) => { done = r; });
+  return { promise, done };
+}
+
 describe("Chat draft_isolation", () => {
   const as = (sub: string, org = "org_a"): ChatStateDTO => ({ on: true, link: "live", org, me: { sub, handle: sub },
     conversations: [{ conv: "c_general", type: "channel", name: "general", head: 2 }] });
@@ -112,11 +118,6 @@ describe("Chat draft_isolation", () => {
   });
 
   /* A request begun by the first person, still out when the second signs in directly, answers after. */
-  const deferred = <T,>() => {
-    let done!: (v: T) => void;
-    const promise = new Promise<T>((r) => { done = r; });
-    return { promise, done };
-  };
   it.each(["switch", "removed", "unmounted", "updated"])("stale_channel pending mute respects channel changes (%s)", async (change) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
@@ -623,7 +624,7 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
       <Shell />
     </UsageProvider></SessionsProvider></AppUpdateProvider>, { client, store }, { daemon: true, providers: true }));
   const created = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations").map((r) => r.body);
-  return { daemon, store, created };
+  return { daemon, client, store, created };
 }
 
 const sidebarRow = (conv: string) => waitFor(() => {
@@ -930,7 +931,7 @@ describe("Chat screens", () => {
   });
 
   it("l2 the composer links a Library document and resolves mentions before sentence punctuation", async () => {
-    const { daemon } = chatApp([channelRow("c_search", { name: "search" })],
+    const { daemon, client } = chatApp([channelRow("c_search", { name: "search" })],
       { libraryDocs: [{ doc_id: "doc_plan", title: "Cache plan", kind: "plan" }] });
     daemon.data.chat!.people = [...PEOPLE,
       { kind: "person", sub: "u_dot", handle: "jon." },
@@ -938,21 +939,32 @@ describe("Chat screens", () => {
       { kind: "session", sub: "s_cache", owner: "maya", tag: "cache" }];
     fireEvent.click(await sidebarRow("c_search"));
     await screen.findByTestId("channel-header");
+    const box = screen.getByTestId("composer").querySelector("textarea")!;
+    const release = deferred<void>();
+    const post = client.chatPost.bind(client);
+    vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+      const pending = await post(...args);
+      await release.promise;
+      return pending;
+    });
+    fireEvent.change(box, { target: { value: "First message" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
     const pick = await screen.findByRole("combobox", { name: "Library document to link" });
     await waitFor(() => expect(within(pick).queryByRole("option", { name: "Cache plan" })).toBeTruthy());
     fireEvent.change(pick, { target: { value: "doc_plan" } });
+    await act(async () => { release.done(); });
     expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
-    const box = screen.getByTestId("composer").querySelector("textarea")!;
     const text = "The plan for @maya.cache. Reviewed by @jon. and @ana.lee. Thanks @maya.";
     fireEvent.change(box, { target: { value: text } });
     fireEvent.keyDown(box, { key: "Escape" });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
-    expect(daemon.chatSent).toEqual([{ conv: "c_search", text, library: "doc_plan", mentions: [
+    await waitFor(() => expect(daemon.chatSent).toHaveLength(2));
+    expect(daemon.chatSent[1]).toEqual({ conv: "c_search", text, library: "doc_plan", mentions: [
       { handle: "maya", sub: "u_maya" }, { handle: "jon.", sub: "u_dot" }, { handle: "ana.lee", sub: "u_lee" },
       { handle: "maya.cache", sub: "u_maya", session: "s_cache", tag: "cache" },
-    ] }]);
+    ] });
     expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });
 });
