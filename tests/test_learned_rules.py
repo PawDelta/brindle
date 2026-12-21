@@ -693,6 +693,7 @@ def _switch_private_elsewhere(db_path, root_id, barrier, conn):
 
 
 @pytest.mark.slow("spawns a second Python process that imports brindle, as the daemon and the helper are")
+@pytest.mark.variant("the reported leak: a switch in another process commits mid-dispatch past a thread lock")
 def test_r2_detached_privacy_switch_in_another_process_waits_for_the_dispatch(db, tmp_path, pro, team,
                                                                                monkeypatch):
     """The grouping runs in a detached process. A switch to private made by another process while a batch
