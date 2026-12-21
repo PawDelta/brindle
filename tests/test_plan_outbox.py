@@ -613,6 +613,8 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db)
                     "waiting"}
 
 
+@pytest.mark.variant("which index a query uses is invisible to line coverage: only the pass's SQLite step count "
+                     "shows it walking the kept receipts")
 def test_sent_retention_kept_receipts_do_not_slow_a_delivery_pass(db):
     doc, history = "org_a/c_general", iter(range(10**6))
 
