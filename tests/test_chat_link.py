@@ -178,6 +178,56 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
 
 
+@pytest.mark.parametrize("failures, rejoin", [
+    pytest.param(1, False, marks=pytest.mark.variant(
+        "Only this case proves a single transport failure recovers without a membership change"
+    )),
+    (2, False),
+    pytest.param(1, True, id="rejoin"),
+])
+def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
+    conv = "c_general"
+    log = [message(conv, n, str(n)) for n in range(1, 5)]
+    api = FakeApi(convs={conv: log})
+    db = DB()
+    chat_cache.apply_events(db, ORG, conv, log[:1], head=1)
+
+    async def notify(seq):
+        await link.on_thin_event({"org": ORG, "conv": conv, "seq": seq, "t": "message"})
+
+    class InterruptedLink(ChatLink):
+        reads = 0
+
+        async def _server(self, fn, *args):
+            if fn == api.events:
+                self.reads += 1
+                if self.reads <= failures:
+                    if rejoin:
+                        await self.drop(conv)
+                        self.members.add(conv)
+                        chat_cache.apply_events(db, ORG, conv, log[:2], head=2)
+                    await notify(3)
+                    await notify(4)
+                    if failures == 2:
+                        raise ChatError(503, "unavailable")
+                    raise OSError("offline")
+            return await super()._server(fn, *args)
+
+    link = InterruptedLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add(conv)
+
+    async def scenario():
+        await notify(2)
+        catching = link._catching[conv]
+        await catching
+        assert link._catching[conv] is catching
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert cached(db, conv) == ([1, 2, 3, 4] if failures == 1 else [1])
+    assert link.reads == 2
+
+
 class JoiningApi(FakeApi):
     """The person is added to ``c_new`` once the link reads the person log (its bootstrap before that
     does not list it). A message is posted there after the bootstrap that lists it and before its
