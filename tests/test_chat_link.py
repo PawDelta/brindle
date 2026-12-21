@@ -2426,3 +2426,103 @@ def test_busy_conversation_on_startup_holds_up_neither_the_socket_nor_other_conv
     assert api.sent.count("c_busy") == 1                # and started no second send
     assert "c_other" in api.sent                        # the other conversation's row left all the same
     assert [r["state"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/c_busy")] == ["waiting"]
+
+
+class BusySessionApi(FakeApi):
+    """``root_busy``'s status answers every send with ``chat_busy``; ``root_free``'s is taken."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.sent: list[str] = []
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.free_sent = asyncio.Event()
+
+    def session_status(self, session: str, body: dict) -> dict:
+        self.sent.append(session)
+        if session == "root_busy":
+            raise ChatError(429, "chat_busy")
+        self.loop.call_soon_threadsafe(self.free_sent.set)
+        return {}
+
+
+class CountedUploader:
+    """The uploader's pass (status, renewal, log), counted."""
+
+    org: str | None = None
+
+    def __init__(self) -> None:
+        self.ticks = 0
+
+    def tick(self, now: float) -> None:
+        self.ticks += 1
+
+
+def test_busy_session_waits_alone_while_upload_ticks_and_other_roots_go_on_and_settles_on_disconnect(monkeypatch):
+    from brindle import plan_outbox
+    from brindle.pro import session_log
+
+    monkeypatch.setattr(session_log, "on_queued", None)    # the pass sets it: put back after the test
+    api = BusySessionApi()
+    db = DB()
+    for root in ("root_busy", "root_free"):     # the busy root's row is the older: it is sent first
+        session_log.note_offered(db, root, ORG, "c_general")
+        plan_outbox.queue_chat(db, "usr_me", session_log.doc(ORG, root),
+                               (f"k_{root}", "/status", {"tag": "index"}), kind="session")
+    uploader = CountedUploader()
+    busy_waiting = asyncio.Event()
+    uploading: list[asyncio.Task] = []
+
+    def disconnect() -> None:
+        link.live = False
+        link._ended.set()
+
+    def awaiting(task: asyncio.Task) -> list[str]:
+        """The coroutines ``task`` is suspended in, outermost first."""
+        names, coro = [], task.get_coro()
+        while coro is not None and hasattr(coro, "cr_code"):
+            names.append(coro.cr_code.co_name)
+            coro = coro.cr_await
+        return names
+
+    async def turn() -> None:
+        loop = asyncio.get_running_loop()
+        turned = loop.create_future()
+        loop.call_soon(turned.set_result, None)     # after any callback already queued (a wake's)
+        await turned
+
+    async def wait(seconds: float) -> None:
+        if seconds != chat_link.UPLOAD_EVERY:       # waiting out chat_busy
+            busy_waiting.set()
+            if "_busy_wait" in awaiting(uploading[0]):
+                # The upload pass itself waits it out: no tick and no other root until it ends.
+                disconnect()
+                return
+            await asyncio.Event().wait()    # the server stays busy: only the disconnect ends this wait
+        if uploader.ticks >= 2:
+            await busy_waiting.wait()
+            await api.free_sent.wait()
+            link.wake_session("root_busy")  # a row queued meanwhile wakes the root already in flight
+            await turn()
+            disconnect()
+
+    link = ChatLink(api, FakeTransport(), clock=FakeClock(), wait=wait)
+    link.uploader = uploader
+    link.me = {"sub": "usr_me"}
+
+    async def scenario() -> None:
+        api.loop = link._loop = asyncio.get_running_loop()
+        link._ended, link.live = asyncio.Event(), True
+        uploading.append(asyncio.ensure_future(link.upload_sessions()))
+        try:
+            await uploading[0]
+            await asyncio.gather(*link._tasks)      # the busy root's delivery settles on the disconnect
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+
+    assert uploader.ticks == 2                          # the renewal pass came round again while root_busy waited
+    assert "root_free" in api.sent                      # the other root's row left all the same
+    assert api.sent.count("root_busy") == 1             # the second pass and the wake joined its one delivery
+    states = [r["state"] for r in plan_outbox.chat_rows(db, "usr_me", session_log.doc(ORG, "root_busy"))]
+    assert states == ["waiting"]                        # left for the next connect
