@@ -413,7 +413,7 @@ def _read(ctx: _Ctx, args: Args) -> str:
         # Through the reply named, a page at a time: one past the first page is not in the first.
         fill_thread(ctx.db, ctx.org, conv, root,
                     lambda after, limit: _server(ctx, ctx.link.api.thread, conv, root, after, limit), keep,
-                    live=live, through=seq)
+                    live=live, through=seq, max_pages=seq)
         with _cache_write(ctx.db, ctx.sub, ctx.link):
             found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
             head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)

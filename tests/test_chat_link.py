@@ -593,6 +593,49 @@ class BlockingApi(FakeApi):
         return page
 
 
+@pytest.mark.parametrize("joined", [
+    pytest.param(False, id="catchup", marks=pytest.mark.variant(
+        "A failed removal lookahead left catch-up waiting on a silent socket"
+    )),
+    pytest.param(True, id="joined", marks=pytest.mark.variant(
+        "A subscription confirmation can be the only read that sees the removal"
+    )),
+])
+def test_paged_rejoin_recovers_when_the_second_page_fails(monkeypatch, joined):
+    monkeypatch.setattr(chat_link, "PAGE", 2)
+    conv = "c_back"
+    removed = {"seq": 2, "t": "member", "sub": "usr_me", "change": "removed"}
+
+    class InterruptedApi(FakeApi):
+        failed = False
+
+        def events(self, conv, after, limit):
+            if after == 2 and not self.failed:
+                self.failed = True
+                raise ChatError(503, "unavailable")
+            return super().events(conv, after, limit)
+
+    api = InterruptedApi(convs={conv: [message(conv, 1, "before"), removed,
+                                      {**removed, "seq": 3, "change": "added"}, message(conv, 4, "after")]})
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    db = DB()
+
+    async def scenario():
+        await link.refresh()
+        original = link._conn = FakeConnection([])
+        if joined:
+            await link._since_joined(conv)
+        else:
+            await link._catch_up_in_turn(conv)
+        assert original.closed and link._dropped
+        assert conv in link.members and chat_cache.conv_row(db, ORG, conv)["have"] == 0
+        await link.resume()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert cached(db, conv) == [1, 2, 3, 4]
+
+
 def test_paged_rejoin_keeps_only_the_channel_with_a_later_add(monkeypatch):
     monkeypatch.setattr(chat_link, "PAGE", 2)
     removed = {"seq": 2, "t": "member", "sub": "usr_me", "change": "removed"}
