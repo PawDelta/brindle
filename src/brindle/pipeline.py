@@ -550,7 +550,7 @@ def _review_slot(db: DB, reviewer: Agent) -> str | None:
 def _report_only(worker: Agent, ws: Workspace) -> bool:
     """A review profile's worker, or one whose branch finished with no commits
     and no tracked edits: there is nothing for the pipeline to review or merge."""
-    if agents.is_review_profile(worker.profile, ws.repo_root):
+    if agents.is_review_profile(worker.profile, ws.repo_root, worker.agent):
         return True
     try:
         if git.ahead_behind(ws.path, workspaces.require_base(ws))[1]:

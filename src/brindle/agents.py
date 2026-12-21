@@ -41,7 +41,7 @@ from brindle.model_availability import (
 from brindle.pro import route_health
 from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
+from brindle.profiles import agent_root, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -255,9 +255,17 @@ PERMISSION_GUIDANCE = (
 )
 
 
-def is_review_profile(profile_name: str, repo_root: str) -> bool:
+def is_review_profile(profile_name: str, repo_root: str, agent: str | None = None) -> bool:
     """Whether ``profile_name`` is a reviewer (or extends one): it reads a
-    branch and reports, so it has nothing to commit, test or merge."""
+    branch and reports, so it has nothing to commit, test or merge. A
+    composed agent (``agent``, the role layer on that model) works in the
+    role it is composed on (profiles.compose), whatever role the model's own
+    profile has; an agent that can't be read falls back to the profile."""
+    if agent:
+        try:
+            return agent_root(agent, repo_root) == "reviewer"
+        except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
+            pass
     name: str | None = profile_name
     seen: set[str] = set()
     while name and name not in seen:
@@ -344,7 +352,7 @@ def review_brief(ws: Workspace, branch_review: bool) -> str:
 def short_lived_tools(agent: Agent, ws: Workspace) -> tuple[str, ...] | None:
     """The brindle tools a reviewer or light worker uses, or None for any
     other agent (it keeps them all)."""
-    if agent.mode == "review" or (agent.mode in _WORKER_MODES and is_review_profile(agent.profile, ws.repo_root)):
+    if agent.mode == "review" or (agent.mode in _WORKER_MODES and is_review_profile(agent.profile, ws.repo_root, agent.agent)):
         return REVIEWER_TOOLS
     if agent.mode in _WORKER_MODES and (agent.weight == "light" or agent.profile.endswith("-light")):
         return LIGHT_WORKER_TOOLS
@@ -764,7 +772,7 @@ def spawn(
         from brindle import codemap
         prompt = decorate_worker_prompt(prompt, agent_id, ws, done_when, provider, headless,
                                         plan_first=plan_first, supervisor_id=parent_id,
-                                        report_only=is_review_profile(profile.name, ws.repo_root),
+                                        report_only=is_review_profile(profile.name, ws.repo_root, agent_name),
                                         decisions=knowledge.brief_decisions(db, ws.repo_root, agent_id, files),
                                         chunks=knowledge.brief_chunks(db, ws.repo_root, agent_id, prompt, files,
                                                                       codemap.graph_path(ws)))
@@ -1276,7 +1284,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             # agent of this profile. decorate_worker_prompt, spawn and
             # _request_review leave it out of the task.
             brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
-                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
+                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root, agent.agent)))
             profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
         keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
         if keep is not None:
@@ -3669,7 +3677,7 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
             a.task, a.id, ws, a.done_when, provider, bool(a.headless),
             plan_first=bool(a.plan_first) and a.plan_state != "approved",
             supervisor_id=a.parent_id,
-            report_only=is_review_profile(a.profile, ws.repo_root),
+            report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
             chunks=knowledge.replay_chunks(db, a.id)) + note
     return (a.task + note) if a.task else None
