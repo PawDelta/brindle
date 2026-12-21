@@ -205,11 +205,13 @@ def failure(ws: Workspace, gate: Gate, out: str) -> str:
             f"merged code:\n{out}\nSend this to the worker to fix.")
 
 
-def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: RepoConfig) -> tuple[str, bool]:
+def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str,
+                cfg: RepoConfig) -> tuple[str, bool, Workspace | None]:
     """After the gated branch merged into checkout ``target``: record the
     milestone as passed at the merged commit and move the goal on, or (for a
     milestone checked in another repo) start its check there. Returns the
-    sentence for the merge's reply and whether the milestone was recorded.
+    sentence for the merge's reply, whether the milestone was recorded, and
+    the checkout to audit after the merge locks are released.
 
     If any earlier pass needs verification, the merge queues the affected
     checks in touched mode, or dispatches the legacy recheck here in merge mode."""
@@ -217,13 +219,13 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     ap = db.get_autopilot(gate.root_id)
     home = _home(db, gate.root_id)
     if m is None or ap is None or ap.state == "done" or home is None:
-        return "", False
+        return "", False, None
     if not gate.here:
-        return f" Milestone {m.position} ({m.title}): {_dispatch(db, gate, home)}", False
+        return f" Milestone {m.position} ({m.title}): {_dispatch(db, gate, home)}", False, None
     sha = git.out(["rev-parse", "HEAD"], target)
     if outcome is None or outcome.tree is None or git.out(["rev-parse", "HEAD^{tree}"], target) != outcome.tree:
         return (f" Milestone {m.position} ({m.title}) passed on the branch, but not on a clean copy of "
-                f"exactly what merged: call check_milestone to record it."), False
+                f"exactly what merged: call check_milestone to record it."), False, None
     state, why = check_state(True, outcome.out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
     newly = m.status != "passed" and m.passed_sha != sha
     db.record_check(m.id, True, outcome.out, sha, state=state, state_why=why)
@@ -238,13 +240,15 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
                                                         position=m.position)
         if done and audit is None:
             text += " " + autopilot.GOAL_REACHED
+        elif done and audit == "start":
+            text += " The goal is ready for its completion audit."
         elif done:
             text += " " + autopilot.AUDIT_HOLD[audit].format(note=(ap.note if ap else None) or "")
-        return text, True
+        return text, True, home if done and audit == "start" else None
     autopilot.settle_checked(db, gate.root_id, session_cfg, None, newly_passed=newly, position=m.position, done=False)
     if session_cfg.recheck == "merge" and all(x.status == "passed" for x in others):
         text += f" Every other milestone passed earlier: {_dispatch(db, gate, home)}"
-    return text, True
+    return text, True, None
 
 
 def _dispatch(db: DB, gate: Gate, home: Workspace) -> str:
