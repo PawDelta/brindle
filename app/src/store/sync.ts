@@ -5,7 +5,7 @@
 
 import type { DaemonClient } from "../api/client";
 import { EventStream, type EventStreamOptions } from "../api/events";
-import type { ChatState } from "./chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "./chatAccount";
 import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
@@ -25,22 +25,18 @@ export interface Sync {
   idle(): Promise<void>;
 }
 
-function inboxOwner(chat: ChatState) {
-  return chat.on && chat.org && chat.me?.sub ? { gen: chat.gen, org: chat.org, sub: chat.me.sub } : null;
-}
-
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
-  let awaitingOwner = false;
+  let lastOwner: ChatAccount | null | undefined;
   const busy = new BusyReads(() => store.getState());
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
     const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
-    const chatOwner = inboxOwner(chat);
-    awaitingOwner = !chatOwner;
+    const chatOwner = verifiedChatAccount(chat);
+    lastOwner = chatOwner;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
     const lanes = busy.mark();
@@ -113,12 +109,14 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       } else if (!busy.holding && store.getState().stale) void refresh();
     },
   });
-  // The first Inbox read can race chat startup. Read again under the known account,
-  // whether the unowned read has already landed or is still running.
+  // Startup and direct account switches can both race an Inbox read. Queue one
+  // read for the new owner, even if the previous owner's read is still running.
   const unsubscribe = store.subscribe(() => {
-    if (!awaitingOwner || !inboxOwner(store.getState().chat)) return;
-    awaitingOwner = false;
-    if (!busy.holding) void refresh();
+    if (lastOwner === undefined) return;
+    const { chat } = store.getState();
+    if (lastOwner && chatAccountFresh(chat, lastOwner)) return;
+    lastOwner = verifiedChatAccount(chat);
+    if (lastOwner && !busy.holding) void refresh();
   });
   stream.start();
 

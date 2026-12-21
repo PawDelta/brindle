@@ -84,6 +84,7 @@ export interface ChatChanged {
   org: string;
   what: string;
   conv?: string;
+  removed?: boolean;
   seq?: number;
   root?: number;
   client_id?: string;
@@ -97,7 +98,7 @@ export function chatChanged(e: Pick<BusEvent, "kind" | "payload">): ChatChanged 
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
   const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
   return { org: p.org, what: p.what, conv: str(p.conv), seq: num(p.seq), root: num(p.root),
-    client_id: str(p.client_id), session: str(p.session) };
+    client_id: str(p.client_id), session: str(p.session), removed: p.removed === true || undefined };
 }
 
 export type StreamState = "connecting" | "open" | "closed" | "unauthorized";

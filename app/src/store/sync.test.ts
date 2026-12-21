@@ -17,8 +17,9 @@ function setup() {
 }
 
 describe("startSync", () => {
-  const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" } } as const;
-  const other = { on: true, org: "o_acme", me: { sub: "u_other", notify: "all" } } as const;
+  const conversations = [{ conv: "c_general" }];
+  const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" }, conversations } as const;
+  const other = { ...original, me: { sub: "u_other", notify: "all" } } as const;
   const signedOut = { on: false, why_off: "signed_out" };
   const mention = {
     kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
@@ -38,7 +39,7 @@ describe("startSync", () => {
     expect(store.getState()).toMatchObject({ synced: true, inbox: [] });
 
     daemon.data.inbox = [mention, waiting];
-    store.dispatch({ type: "chat_state", state: original });
+    store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
     await sync.idle();
     expect(badge).toBe(2);
     expect(bodies).toHaveLength(1);
@@ -63,7 +64,7 @@ describe("startSync", () => {
     expect(store.getState().inbox).toEqual([waiting]);
 
     store.dispatch({ type: "chat_state", state: other });
-    await sync.refresh();
+    await sync.idle();
     expect(store.getState().inbox).toEqual([waiting, mention]);
   });
 
@@ -94,11 +95,37 @@ describe("startSync", () => {
     expect.soft(bodies.join(" ")).not.toContain("private excerpt");
     expect.soft(badge).toBe(1);
     expect.soft(first).toMatchObject({ workspaces: [root], inbox: [waiting] });
-    if (start !== original) {
-      if (!next.on) store.dispatch({ type: "chat_state", state: other });
-      await sync.idle();
-      expect(store.getState().inbox).toEqual([fresh]);
-    }
+    if (!next.on) store.dispatch({ type: "chat_state", state: other });
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([fresh]);
+  });
+
+  it("drops revoked excerpts despite a late Inbox and a failed feed refresh", async () => {
+    const { daemon, client, store, sync } = setup();
+    const request = { kind: "chat_work_request", item_key: "chat-req:r", reason: "Work", inbox_group: "needs_you",
+      chat: { key: "chat-req:r", org: original.org, conv: "c_general", request: "r", waiting: true } };
+    daemon.data.inbox = [mention, request, waiting];
+    store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
+    await flush();
+    await sync.idle();
+    let finish!: (items: typeof daemon.data.inbox) => void;
+    vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("offline"));
+    const read = sync.refresh();
+    const remove = (org: string) => daemon.publish("chat.changed", { repo_root: REPO,
+      payload: { what: "conv", removed: true, org, conv: "c_general" } });
+    remove("o_elsewhere");
+    await flush();
+    expect(store.getState().inbox).toEqual(daemon.data.inbox);
+    remove(original.org);
+    await flush();
+    expect.soft(store.getState().inbox).toEqual([request, waiting]);
+    finish(daemon.data.inbox);
+    await read;
+    expect.soft(store.getState().inbox).toEqual([request, waiting]);
+    await sync.refresh();
+    expect(store.getState().error).toBeTruthy();
+    expect(store.getState().inbox).toEqual([request, waiting]);
   });
 
   it.each(["plan offer", "visual answer", "visual dismiss", "visual read", "plan verdict"])("does not restore a settled %s from an older refresh", async (action) => {

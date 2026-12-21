@@ -412,6 +412,7 @@ export interface ChatState {
   me: ChatMeDTO | null;
   settings: Record<string, unknown> | null;
   convs: Record<string, ChatConvDTO>;        // by conv id
+  removed: ReadonlyMap<string, ReadonlySet<string>>; // confirmed losses by org, even before the first GET
   order: string[];                           // sidebar order: channels by name, then DMs by newest
   open: Record<string, ChatWindow>;          // conversations with a loaded window, by conv id
   threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
@@ -446,7 +447,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  convs: {}, order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0,
+  convs: {}, removed: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -674,8 +675,6 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
     case "chat_state": {
       const s = action.state;
       const org = s.org ?? null;
-      const rows = s.on ? (s.conversations ?? []).filter((r) => !r.ended_at) : [];
-      const convs = Object.fromEntries(rows.map((r) => [r.conv, r]));
       // Signed out, chat turned off, another organization or another person (a direct switch, with no
       // sign-out between): nothing read before is this one's.
       const sub = s.me?.sub ?? null;
@@ -684,21 +683,38 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       // next person arrives, as nothing would then show that the account had changed.
       const reset = (state.on && !s.on) || (state.org !== null && org !== state.org)
         || (state.me?.sub != null && sub !== state.me.sub);
+      const rows = s.on ? (s.conversations ?? (reset ? [] : Object.values(state.convs))).filter((r) => !r.ended_at) : [];
+      const convs = Object.fromEntries(rows.map((r) => [r.conv, r]));
+      // Only a complete list can establish that a previously joined conversation disappeared.
+      const lost = new Set(!reset && org ? state.removed.get(org) : undefined);
+      if (!reset && s.conversations) {
+        for (const id of state.order) if (!Object.hasOwn(convs, id)) lost.add(id);
+      }
+      for (const row of s.conversations ?? []) {
+        if (row.ended_at) lost.add(row.conv);
+        else lost.delete(row.conv);
+      }
+      // A connecting response may still have no org. Once known, keep only its losses.
+      const removed = org ? new Map([[org, lost]]) : reset ? initialChat.removed : state.removed;
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
-        me: s.me ?? null, settings: s.settings ?? null, convs, order: sidebarOrder(rows),
+        me: s.me ?? null, settings: s.settings ?? null, convs, removed, order: sidebarOrder(rows),
         open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_conv": {
+      const removed = new Map(state.removed);
+      const lost = new Set(state.org ? removed.get(state.org) : undefined);
+      if (state.org) removed.set(state.org, lost);
       if (action.row === null || action.row.ended_at) {
-        if (!state.convs[action.conv]) return state;
+        lost.add(action.conv);
         const convs = { ...state.convs };
         delete convs[action.conv];
-        return { ...state, convs, order: state.order.filter((c) => c !== action.conv), ...withoutConv(state, action.conv) };
+        return { ...state, convs, removed, order: state.order.filter((c) => c !== action.conv), ...withoutConv(state, action.conv) };
       }
+      lost.delete(action.conv);
       const convs = { ...state.convs, [action.conv]: action.row };
-      return replaceWindows({ ...state, convs, order: sidebarOrder(Object.values(convs)) }, state.convs);
+      return replaceWindows({ ...state, convs, removed, order: sidebarOrder(Object.values(convs)) }, state.convs);
     }
     case "chat_open": {
       if (!state.convs[action.conv] || chatWindow(state, action.conv, action.root)) return state;
@@ -772,6 +788,14 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  if (e.what === "conv" && e.removed && e.conv && e.org) {
+    if (state.org === null) {
+      const removed = new Map(state.removed);
+      removed.set(e.org, new Set(removed.get(e.org)).add(e.conv));
+      return { ...reread, removed };
+    }
+    return reduceChat(reread, { type: "chat_conv", conv: e.conv, row: null });
+  }
   // A `message` with no conversation is the offline retention sweep: it deleted rows from any conversation and
   // moved no floor, so a window cannot learn which of its rows went by reading past its newest one.
   if (!e.conv && e.what === "message") return replaceWindows(reread);

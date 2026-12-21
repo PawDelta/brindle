@@ -44,6 +44,45 @@ describe("chat_pages", () => {
     return { promise, finish };
   }
 
+  it.each(["known", "startup", "other org"])("guards a GET begun before a removal (%s)", async (phase) => {
+    const client = daemonWithChat().client();
+    const state = await client.chatState();
+    const store = createAppStore();
+    if (phase === "known") store.dispatch({ type: "chat_state", state });
+    const first = pendingRead();
+    const second = pendingRead();
+    client.chatState = () => first.promise;
+    renderHook(() => useChatSync(client, store));
+    await act(async () => {});
+    client.chatState = () => second.promise;
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", kind: "chat.changed", id: 1, ts: 1, repo_root: null, root_id: null,
+      task_id: null, agent_id: null, workspace_id: null,
+      payload: { org: phase === "other org" ? "org_b" : state.org, what: "conv", conv, removed: true },
+    } }));
+    await act(async () => first.finish(state));
+    if (phase === "other org") expect(store.getState().chat.convs[conv]).toBeDefined();
+    else expect.soft(store.getState().chat.convs[conv]).toBeUndefined();
+    if (phase === "startup") {
+      const { gen } = store.getState().chat;
+      const chat = { org: "org_a", conv, key: "chat:c_general:1", seq: 1 };
+      const snapshot: Action = { type: "snapshot", workspaces: [], chatOwner: { gen, org: chat.org, sub: ME.sub },
+        inbox: [{ kind: "chat_mention", reason: "Mention", excerpt: "private", chat }] };
+      // The replacement GET may never succeed. Even if it returns an empty list,
+      // the first owned Inbox still cannot restore the revoked excerpt.
+      store.dispatch(snapshot);
+      expect.soft(store.getState().inbox).toHaveLength(0);
+      await act(async () => second.finish({ ...state, conversations: [] }));
+      expect(store.getState().chat.me?.sub).toBe(ME.sub);
+      store.dispatch(snapshot);
+      expect(store.getState().inbox).toHaveLength(0);
+      store.dispatch({ type: "chat_state", state });
+      store.dispatch(snapshot);
+      expect(store.getState().inbox).toHaveLength(1);
+    } else await act(async () => second.finish(state));
+    expect(store.getState().chat.convs[conv]).toBeDefined();
+  });
+
   it("remembers the first account through an incomplete update before chat loads", async () => {
     const client = daemonWithChat().client();
     const state = await client.chatState();

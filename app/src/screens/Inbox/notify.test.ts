@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
+import type { ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { READY_TITLE, watchInbox } from "./notify";
 
@@ -226,7 +227,8 @@ it("c2 pause holds a notification and raises it when the pause ends", () => {
   }
 });
 
-it.each<[string, { on: boolean; why_off?: string; org?: string; me?: { sub: string; notify: "all"; pause_until: number } }]>([
+it.each<[string, ChatStateDTO]>([
+  ["conversation removed during refresh", { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 }, conversations: [] }],
   ["sign-out", { on: false, why_off: "signed_out" }],
   ["chat turned off", { on: false, why_off: "disabled", org: "o_acme" }],
   // Another person, paused longer: the old wake would raise the first person's excerpt when it ends.
@@ -242,14 +244,15 @@ it.each<[string, { on: boolean; why_off?: string; org?: string; me?: { sub: stri
       kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
       excerpt: "@david the private plan", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4 },
     };
-    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } } });
+    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 },
+      conversations: [{ conv: "c_general" }] } });
     let badge = 0;
     const stop = watchInbox(store, { notify, count: (n) => { badge = n; } });
     snapshot();
     snapshot(mention);
     expect(badge).toBe(1);
     store.dispatch({ type: "chat_state", state: next });
-    expect(badge).toBe(0);
+    expect.soft(badge).toBe(0);
     vi.advanceTimersByTime(180_000);
     expect(notify).not.toHaveBeenCalled();
     stop();
