@@ -179,14 +179,17 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
 
 
-@pytest.mark.parametrize("failures, rejoin", [
-    pytest.param(1, False, marks=pytest.mark.variant(
-        "Only this case proves a single transport failure recovers without a membership change"
+@pytest.mark.parametrize("failures, rejoin, silent", [
+    pytest.param(1, False, True, id="silent", marks=pytest.mark.variant(
+        "A single wake must catch up even when the live socket sends nothing after the failed GET"
     )),
-    (2, False),
-    pytest.param(1, True, id="rejoin"),
+    pytest.param(1, False, False, marks=pytest.mark.variant(
+        "Coalesced kicks still recover a failed fetch without a live socket"
+    )),
+    (2, False, False),
+    pytest.param(1, True, False, id="rejoin"),
 ])
-def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
+def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin, silent):
     conv = "c_general"
     log = [message(conv, n, str(n)) for n in range(1, 5)]
     api = FakeApi(convs={conv: log})
@@ -207,8 +210,9 @@ def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoi
                         await self.drop(conv)
                         self.members.add(conv)
                         chat_cache.apply_events(db, ORG, conv, log[:2], head=2)
-                    await notify(3)
-                    await notify(4)
+                    if not silent:
+                        await notify(3)
+                        await notify(4)
                     if failures == 2:
                         raise ChatError(503, "unavailable")
                     raise OSError("offline")
@@ -218,6 +222,8 @@ def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoi
     link.members.add(conv)
 
     async def scenario():
+        if silent:
+            link._conn = FakeConnection([])
         await notify(2)
         catching = link._catching[conv]
         await catching
@@ -2305,6 +2311,43 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await acct.stop()
+
+    asyncio.run(scenario())
+
+
+def test_login_after_signed_out_startup_wakes_chat_before_the_periodic_check(monkeypatch):
+    from brindle.daemon import lifecycle, routes_actions
+
+    identity = None
+    rechecks = Rechecks()
+
+    def login(*args, **kwargs):
+        nonlocal identity
+        identity = (ORG, "usr_me")
+
+    monkeypatch.setattr(routes_actions, "_pro_account", lambda out: SimpleNamespace(cmd_login=login))
+    monkeypatch.setattr(routes_actions, "_spawn", lambda run: run())
+    monkeypatch.setattr(lifecycle, "_poll_review_queue", lambda: None)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        idle, make = offline_links(ORG)
+        acct = AccountLink(account=lambda: identity, make=make, wait=rechecks.wait)
+        parked = rechecks._parked = loop.create_future()
+        acct.start()
+        try:
+            await parked
+            assert acct.link is None
+            routes_actions.account_login(DB(), {}, {})
+            # Drain callbacks queued by the job without advancing the periodic timer.
+            barrier = loop.create_future()
+            loop.call_soon(barrier.set_result, None)
+            await barrier
+            assert acct._kicked.is_set()
+            await idle[ORG]
+            assert chat_link.active() is acct.link and acct.link.expected_sub == "usr_me"
+        finally:
+            await acct.stop()
 
     asyncio.run(scenario())
 

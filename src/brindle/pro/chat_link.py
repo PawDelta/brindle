@@ -1376,7 +1376,8 @@ class ChatLink:
         """``events(after=have)`` while ``have < head``; each page applied in one transaction that moves
         ``have``. Returns how many events were applied."""
         applied, owed = 0, True
-        used_wake = False
+        conn = self._conn
+        used_extra_read = False
         live = self.still_member(conv)
         epoch = self._epoch_of(conv)
         while live():
@@ -1405,12 +1406,13 @@ class ChatLink:
                             or (e.status < 500 and e.status not in (408, 429))
                         ):
                             raise
-                        # Honor one coalesced wake in this task. Further failures wait for a fresh
-                        # dispatch, even if notifications keep arriving during every read.
-                        if used_wake or conv not in self._again or not live():
+                        # A live socket may never send another wake. Share one extra read with
+                        # any coalesced kicks, leaving a disconnected socket to the next bootstrap.
+                        connected = conn is not None and conn is self._conn
+                        if used_extra_read or not live() or (not connected and conv not in self._again):
                             raise
                         self._again.discard(conv)
-                        used_wake = owed = True
+                        used_extra_read = owed = True
                         continue
                     self.stats["fetches"] += 1
                     got = await self._take_page(conv, epoch, page, have)
@@ -2093,6 +2095,7 @@ class ChatLink:
 
 
 _active: ChatLink | None = None
+_monitor: AccountLink | None = None
 # Route workers can outlive their link. Serialize their final owner check and
 # local writes with cache removal, never with a network request or link shutdown.
 cache_lock = threading.Lock()
@@ -2113,6 +2116,13 @@ def active() -> ChatLink | None:
     """The daemon's running chat link, for the local chat routes (``daemon/routes_chat.py``): None
     until an account is signed in, and outside the daemon."""
     return _active
+
+
+def recheck_account() -> None:
+    """Wake the daemon's monitor even when it started signed out and has no active link."""
+    monitor = _monitor
+    if monitor is not None:
+        monitor.recheck()
 
 
 def signed_in_account() -> tuple[str, str] | None:
@@ -2181,7 +2191,9 @@ class AccountLink:
         return ChatLink(api, ChatTransport(api.bearer), upload=True)
 
     def start(self) -> None:
+        global _monitor
         self._task = asyncio.get_running_loop().create_task(self.run())
+        _monitor = self
 
     async def run(self) -> None:
         self._loop, self._kicked = asyncio.get_running_loop(), asyncio.Event()
@@ -2287,7 +2299,9 @@ class AccountLink:
                 db.conn.close()
 
     async def stop(self) -> None:
-        global _active
+        global _active, _monitor
+        if _monitor is self:
+            _monitor = None
         if self._task is not None and not self._task.done():
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
