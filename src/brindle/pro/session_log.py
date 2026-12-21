@@ -473,15 +473,27 @@ def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str) ->
     of this offer. A status the server confirmed for it: that status again, finished. None confirmed but one
     sent whose answer never came: a minimal close, that status's repository, branch and tag with no goal.
     Otherwise None: the server holds nothing of this offer to close."""
+    conv = before["conv"]
+    if not conv:
+        # A local finish clears conv before delivery. Recover only the channel of a
+        # still-waiting close, never its unsent goal or a receipt from an older offer.
+        closing = db.conn.execute(
+            "SELECT json_extract(payload, '$.conv') FROM plan_outbox "
+            "WHERE doc=? AND owner=? AND kind='session' AND tail='/status' "
+            "AND state='waiting' AND json_extract(payload, '$.event')='finish' "
+            "ORDER BY seq DESC LIMIT 1", (doc(before["org"], root_id), owner)).fetchone()
+        if not closing or not closing[0]:
+            return None
+        conv = closing[0]
     published = before["sent"].get("published")
     if (isinstance(published, dict) and published.get("org") == before["org"]
-            and published.get("conv") == before["conv"]):
+            and published.get("conv") == conv):
         base, goal = published, published.get("goal") if isinstance(published.get("goal"), str) else ""
     else:
         tried = db.conn.execute("SELECT payload FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
                                 "AND tail='/status' AND state='waiting' AND attempted=1 "
                                 "AND json_extract(payload, '$.conv')=? ORDER BY seq DESC LIMIT 1",
-                                (doc(before["org"], root_id), owner, before["conv"])).fetchone()
+                                (doc(before["org"], root_id), owner, conv)).fetchone()
         if tried is None:
             return None
         base, goal = json.loads(tried["payload"]), ""
@@ -537,20 +549,23 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                     delete_id = delete_id or key
                 if before and before["org"]:
                     where = doc(before["org"], root_id)
-                    if delete_log and owner and before["conv"] and not before["sent"].get("finished"):
-                        finish = _private_finish(db, root_id, before, owner)
-                    # The first switch withdrew ordinary uploads. Repeating it must keep the safe
-                    # finish in front of its delete, even after the channel has been cleared.
+                    waiting = c.execute(
+                        "SELECT seq, client_id FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
+                        "AND tail=? AND state='waiting' ORDER BY seq LIMIT 1",
+                        (where, owner, LOG_DELETE)).fetchone()
                     if not before["private"]:
-                        c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
+                        if delete_log and owner and not waiting:
+                            finish = _private_finish(db, root_id, before, owner)
+                        # A previous switch already sanitized the close ahead of its pending delete.
+                        # Reopening can only have added new uploads behind that delete.
+                        c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE} "
+                                  "AND NOT (owner=? AND seq<? AND tail='/status' AND state='waiting' "
+                                  "AND json_extract(payload, '$.event') IS 'finish')",
+                                  (where, owner, waiting["seq"] if waiting else 0))
                     if finish is not None and owner:
                         _queue(db, before["org"], owner, root_id, "/status", finish)
                     if delete_log and owner:
                         # This person's own waiting delete is the one owed; another account's is not.
-                        waiting = c.execute(
-                            "SELECT client_id FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
-                            "AND tail=? AND state='waiting' ORDER BY seq LIMIT 1",
-                            (where, owner, LOG_DELETE)).fetchone()
                         delete_id = waiting["client_id"] if waiting else _queue(
                             db, before["org"], owner, root_id, LOG_DELETE, {})
                 # Decisions the session queued for the Library while it was public are withdrawn too; a

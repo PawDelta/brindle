@@ -122,6 +122,14 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
           ? await client.chatSessionLog(owner, device, session, query, account)
           : await client.chatSessionLog(owner, device, session, query);
         if (!fresh()) return;
+        // A delete and recreation between reads can succeed with a smaller head.
+        // Discard the old turns before reading the replacement from the beginning.
+        if (page.head != null && page.head < head.current) {
+          head.current = 0;
+          setEvents([]);
+          if (page.head > 0) continue;
+          break;
+        }
         const got = (page.events ?? []) as unknown as NativeEvent[];
         if (got.length) setEvents((was) => [...was, ...got.filter((e) => typeof e.seq !== "number" || e.seq > (was[was.length - 1]?.seq ?? 0))]);
         const next = page.head ?? head.current;
