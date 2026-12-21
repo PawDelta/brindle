@@ -745,10 +745,10 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const gen = useAppState((s) => s.chat.gen);
   const org = useAppState((s) => s.chat.org);
   const sub = useAppState((s) => s.chat.me?.sub);
-  const currentAccount = () => {
+  const currentAccount = useCallback(() => {
     const chat = store.getState().chat;
     return chat.on && chat.gen === gen && chat.org === org && chat.me?.sub === sub;
-  };
+  }, [store, gen, org, sub]);
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
   const settings = useAppState((s) => s.chat.settings);

@@ -755,6 +755,15 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
 # -- the outbox's sender for session rows -----------------------------------------------------------
 
 
+def confirm_log_delete(db: DB, root_id: str, org: str, owner: str) -> None:
+    """Withdraw pending uploads under the session lock. Keep log_seq so deleted events stay read."""
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
+                  "AND tail='/log' AND state IN ('waiting','refused')", (doc(org, root_id), owner))
+        if _owner(db, org) == owner:
+            c.execute("UPDATE chat_sessions SET uploaded_seq=0 WHERE root_id=? AND org=?", (root_id, org))
+
+
 def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
              account: tuple[str, str] | None = None) -> dict:
     """One session row's server call. A log batch's ``first`` is the server's head as it last answered,
