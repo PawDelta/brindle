@@ -632,6 +632,40 @@ def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
     assert f"key {pooled_key}" in learned_rules.build_prompt([], [], team.pooled)
 
 
+@pytest.mark.variant("a switch during the first upload invalidates both a later finding and its group's wording")
+def test_r2_private_batch_rechecks_findings_and_shared_wording(db, tmp_path, pro, team, monkeypatch):
+    from collections import defaultdict
+    from threading import Lock
+
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    root = str(tmp_path)
+    monkeypatch.setattr(learned_rules, "FINDINGS_PER_CALL", 2)
+    # Keep the two sessions on distinct locks regardless of Python's hash seed.
+    monkeypatch.setattr(session_log, "_lock", defaultdict(Lock).__getitem__)
+    for name in ("public", "changing"):
+        db.add_workspace(Workspace(name, root, name, "worktree", name, "main", root, None, "", 0))
+        db.add_agent(Agent(name, name, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    for branch in ("a", "b", "changing", "public"):
+        review(db, root, branch, f"issue on {branch}", reviewer="changing" if branch == "changing" else "public")
+
+    upload = team.upload_findings
+
+    def send(repo, batch):
+        result = upload(repo, batch)
+        if len(team.uploads) == 1:
+            session_log.set_private(db, "changing", True)
+        return result
+
+    monkeypatch.setattr(team, "upload_findings", send)
+    learned_rules.refresh(db, root, FakeModel(
+        lambda ids: bare_except(ids[:2]) + bare_except(ids[2:], title="secret billing issue")))
+    [(_, first), (_, second)] = team.uploads
+    assert [r["branch"] for r in first] == ["a", "b"]
+    assert [(r["branch"], r["summary"]) for r in second] == [("public", "issue on public")]
+
+
 def _private_session(db, root, branch):
     """A private session working on ``branch``: its lead in the main checkout, a worker and its reviewer in
     the branch's workspace."""
