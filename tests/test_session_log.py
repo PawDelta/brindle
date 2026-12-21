@@ -880,6 +880,7 @@ def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path
     return transcript
 
 
+@pytest.mark.variant("Only a returning owner with a nonzero server head loses the first batch after sign-out")
 def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch):
     from brindle.native.events import EventLog
 
