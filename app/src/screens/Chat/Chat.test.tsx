@@ -334,7 +334,10 @@ describe("Chat draft_isolation", () => {
     const again = deferred<ChatPendingDTO>();
     const discard = deferred<void>();
     const client = { chatSendAgain: vi.fn(() => again.promise), chatDiscard: vi.fn(() => discard.promise) } as unknown as DaemonClient;
-    render(<StoreContext.Provider value={store}><PendingRow client={client} pending={{ ...waiting, state: "refused" }} me="usr_a" /></StoreContext.Provider>);
+    const refused: ChatPendingDTO = { ...waiting, state: "refused" };
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    store.dispatch({ type: "chat_pending", pending: refused });
+    render(<StoreContext.Provider value={store}><PendingRow client={client} pending={refused} me="usr_a" /></StoreContext.Provider>);
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     await waitFor(() => expect(client.chatSendAgain).toHaveBeenCalled());
     switchTo(store, "usr_b");
@@ -642,7 +645,7 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 }
 
 describe("Chat screens", () => {
-  it("keeps refusal actions when a refresh beats the initial POST response", async () => {
+  it.each(["keep", "discard", "resend"])("keeps the refreshed outbox state across late POST responses (%s)", async (action) => {
     const conv = "c_search";
     const { client, daemon } = chatApp([channelRow(conv, { name: "search" })]);
     fireEvent.click(await sidebarRow(conv));
@@ -659,10 +662,36 @@ describe("Chat screens", () => {
     fireEvent.change(box, { target: { value: "First message" } });
     fireEvent.keyDown(box, { key: "Enter" });
     const pending = await posted.promise;
-    daemon.data.chat!.pending = [{ ...pending, state: "refused", code: "not_member" }];
-    act(() => { daemon.publish("chat.changed", { payload: { org: "o_acme", what: "pending", conv, client_id: pending.client_id } }); });
-    await waitFor(() => expect(screen.getByTestId("pending-row").dataset.state).toBe("refused"));
+    const refuse = async (code: string) => {
+      daemon.data.chat!.pending = [{ ...pending, state: "refused", code }];
+      act(() => { daemon.publish("chat.changed", { payload: { org: "o_acme", what: "pending", conv, client_id: pending.client_id } }); });
+      await waitFor(() => expect(screen.getByTestId("pending-row").textContent).toContain(code));
+    };
+    await refuse("not_member");
+    if (action === "discard") {
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      await waitFor(() => expect(screen.queryByTestId("pending-row")).toBeNull());
+    } else if (action === "resend") {
+      const resent = deferred<void>();
+      const again = deferred<void>();
+      const resend = client.chatSendAgain.bind(client);
+      vi.spyOn(client, "chatSendAgain").mockImplementationOnce(async (id) => {
+        const response = await resend(id);
+        resent.done();
+        await again.promise;
+        return response;
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+      await resent.promise;
+      await refuse("forbidden");
+      await act(async () => { again.done(); });
+      expect(screen.getByTestId("pending-row").dataset.state).toBe("refused");
+    }
     await act(async () => { release.done(); });
+    if (action === "discard") {
+      expect(screen.queryByTestId("pending-row")).toBeNull();
+      return;
+    }
     const row = screen.getByTestId("pending-row");
     expect(row.dataset.state).toBe("refused");
     expect(within(row).getAllByRole("button")).toHaveLength(2);

@@ -8,6 +8,7 @@
 
 import type { StreamMessage } from "../api/events";
 import { chatChanged } from "../api/events";
+import type { AppStore } from "./store";
 
 // -- the daemon's chat DTOs (section 5.6) ----------------------------------------------------------
 
@@ -621,6 +622,32 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
   return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
+}
+
+/* A refresh can show a refusal and the person can even discard it before the POST
+   answers. Remember a change to this key only for the lifetime of this attempt.
+   A resend may replace only the exact refusal the person acted on. */
+export async function sendChatPending(store: AppStore, target: ChatPendingDTO, post: () => Promise<ChatPendingDTO>,
+  fresh: () => boolean, mode: "insert" | "resend" = "insert"): Promise<void> {
+  const { conv, root, client_id, operation } = target;
+  const expected = mode === "resend" ? target : undefined;
+  let superseded = false;
+  const check = () => {
+    if (superseded || !conv) return;
+    const w = chatWindow(store.getState().chat, conv, root ?? undefined);
+    superseded = w?.pending.find((p) => p.client_id === client_id) !== expected;
+  };
+  check();
+  const unsubscribe = store.subscribe(check);
+  try {
+    const row = await post();
+    if (superseded || !fresh()) return;
+    store.dispatch({ type: "chat_pending", mode, pending: { ...target, ...row,
+      conv: row.conv ?? conv, root: row.root ?? root ?? null,
+      ...(operation === "request" ? { operation, text: target.text } : {}) } });
+  } finally {
+    unsubscribe();
+  }
 }
 
 function withPending(w: ChatWindow, { pending, mode = "insert" }: Extract<ChatAction, { type: "chat_pending" }>): ChatWindow {
