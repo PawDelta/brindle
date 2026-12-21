@@ -37,6 +37,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlencode
+from uuid import NAMESPACE_URL, uuid5
 
 from brindle import paths
 from brindle.pro import analysis_policy
@@ -77,15 +79,18 @@ class Doc:
     paths: list[tuple[Path, bytes]] = field(default_factory=list)   # each local copy and what was sent
     plan: bool = False      # an approved plan: kept in the library on this Mac when it isn't uploaded
     owner: dict[str, str] | None = None  # authorized recipient of a deferred landing upload
+    repo_identity: str | None = None
+    delivery_id: str | None = None  # derived from the durable row when drained
 
     def landing_snapshot(self) -> dict:
         return dict(files=self.files, source=self.source, paths=[str(path) for path, _ in self.paths],
-                    plan=self.plan, owner=self.owner)
+                    plan=self.plan, owner=self.owner, repo_identity=self.repo_identity)
 
     @classmethod
     def from_landing_snapshot(cls, saved: dict) -> Doc:
         paths = [(Path(path), file["md"].encode("utf-8")) for path, file in zip(saved["paths"], saved["files"])]
-        return cls(saved["files"], saved["source"], paths, saved["plan"], saved.get("owner"))
+        return cls(saved["files"], saved["source"], paths, saved["plan"], saved.get("owner"),
+                   saved.get("repo_identity"))
 
 
 def _read(path: Path) -> bytes | None:
@@ -115,6 +120,7 @@ def collect(repo_root: str, branch: str, source: dict, *, landing: bool = False)
         if not candidates:
             return []
         owner = None
+        identity = None
         if landing:
             from brindle.pro import local_library
 
@@ -122,6 +128,9 @@ def collect(repo_root: str, branch: str, source: dict, *, landing: bool = False)
             if sender is None or not local_library.may_queue_upload(sender._store):
                 return []  # keep the files local
             owner = sender._store.owner
+            identity = sender._identity()
+            if not identity:
+                return []
         for name, p in candidates:
             data = _read(p)
             if data is not None and len(files) < MAX_FILES:
@@ -130,7 +139,7 @@ def collect(repo_root: str, branch: str, source: dict, *, landing: bool = False)
     except OSError:
         log.info("analysis doc for %s unreadable; skipped", branch)
         return []
-    return [Doc(files=files, source=source, paths=paths, owner=owner)] if files else []
+    return [Doc(files=files, source=source, paths=paths, owner=owner, repo_identity=identity)] if files else []
 
 
 def _delete_local(doc: Doc) -> None:
@@ -304,13 +313,16 @@ class AnalysisDocs:
                 rows = db.conn.execute(f"SELECT rowid FROM landing_docs WHERE {paths.sql_same('repo_root')} "
                                        "ORDER BY rowid", (paths.sql_arg(self.repo_root),)).fetchall()
                 for (row_id,) in rows:
-                    saved, = db.conn.execute("SELECT document FROM landing_docs WHERE rowid=?", (row_id,)).fetchone()
+                    saved, intent, part = db.conn.execute(
+                        "SELECT document, intent_id, part FROM landing_docs WHERE rowid=?", (row_id,)).fetchone()
                     snapshot = json.loads(saved)
                     owner = snapshot.get("owner")
-                    if not owner:  # older snapshots have no evidence of an authorized recipient
+                    if not owner or not snapshot.get("repo_identity"):  # older snapshots cannot be routed safely
                         continue
                     sender = self._landing_sender(owner)
-                    if sender is None or not sender._send_one(Doc.from_landing_snapshot(snapshot), deferred=True):
+                    doc = Doc.from_landing_snapshot(snapshot)
+                    doc.delivery_id = str(uuid5(NAMESPACE_URL, json.dumps(["brindle/landing-docs", intent, part])))
+                    if sender is None or not sender._send_one(doc, deferred=True):
                         continue
                     db.conn.execute("DELETE FROM landing_docs WHERE rowid=?", (row_id,))
         finally:
@@ -365,7 +377,7 @@ class AnalysisDocs:
         if ent is None:
             return None
         if not repo_key:
-            identity = self._identity()
+            identity = doc.repo_identity if doc.owner is not None else self._identity()
             if identity is None:
                 return None
             repo_key = self.keys.get(ent.org_id).repo_key(identity)
@@ -374,12 +386,25 @@ class AnalysisDocs:
         client, store = self._deps()
         body = {"scope": {"kind": "user", "id": ent.sub}, "files": mask_data(doc.files),
                 "source": mask_data(doc.source), "repo_key": repo_key}
-        status, resp = auth.authed(client, store, "POST", "/analysis-docs", auth.JSONBody(body))
-        if status != 200:
-            log.info("analysis doc not stored (HTTP %s)", status)
-            return None
+        doc_id = None
+        if doc.delivery_id:
+            # The Library stores and lists source.ref. Keep the branch visible
+            # and distinguish separate deliveries even when their files match.
+            ref = f"{body['source'].get('ref', '')}@{doc.delivery_id}"
+            body["source"]["ref"] = ref
+            query = urlencode({"scope_kind": "user", "scope_id": ent.sub})
+            listed = api("GET", f"/analysis-docs?{query}", client=client, store=store)
+            for existing in listed["docs"]:
+                if (existing.get("source") or {}).get("ref") == ref:
+                    doc_id = existing["doc_id"]
+                    break
+        if doc_id is None:
+            status, resp = auth.authed(client, store, "POST", "/analysis-docs", auth.JSONBody(body))
+            if status != 200:
+                log.info("analysis doc not stored (HTTP %s)", status)
+                return None
+            doc_id = (resp.get("doc_id") or resp.get("id")) if isinstance(resp, dict) else None
         session = doc.source.get("session")
-        doc_id = (resp.get("doc_id") or resp.get("id")) if isinstance(resp, dict) else None
         if doc.plan and isinstance(doc_id, str) and doc_id:
             self._place_uploaded_plan(doc_id, ent.sub, client, store)
         if isinstance(session, str) and session and isinstance(doc_id, str):

@@ -1,5 +1,7 @@
 """The analysis-doc library client: what is uploaded after a merge, the local
 copy deleted only after a 200, and the cases where nothing is sent."""
+import json
+import sqlite3
 import threading
 
 import pytest
@@ -25,12 +27,17 @@ def write_doc(repo_root, branch="feat"):
 @pytest.fixture
 def remote(backend):
     backend.docs, backend.switches, backend.status = [], {"store": "on", "assist": "on"}, 200   # opt-in
+    stored = []
 
     def store(form, headers):
         backend.docs.append(dict(form))
-        return backend.status, {"id": f"d{len(backend.docs)}", "version": 1}
+        doc_id = f"d{len(backend.docs)}"
+        if backend.status == 200:
+            stored.append({"doc_id": doc_id, "source": form["source"]})
+        return backend.status, {"id": doc_id, "version": 1}
 
     backend.routes["POST /analysis-docs"] = store
+    backend.routes["GET /analysis-docs?scope_kind=user&scope_id=user_1"] = lambda f, h: (200, {"docs": stored})
     backend.routes["GET /me/analysis-docs/settings"] = lambda f, h: (200, {"switches": backend.switches})
     return backend
 
@@ -40,6 +47,37 @@ def uploader(tmp_path, remote, notices):
     keys = credentials.FileStore(tmp_path / "pro", account="learning-keys")
     return ad.AnalysisDocs(str(tmp_path), client=auth.Client(None, remote), store=store, key_store=keys,
                            identity=lambda: "a" * 40, notice=notices.append, start_thread=False), store
+
+
+@pytest.fixture
+def landing_doc(db, tmp_path, remote, fixed_identity, monkeypatch):
+    up, store = uploader(tmp_path, remote, [])
+    login_as(remote, store, features=("analysis_docs",))
+    monkeypatch.setitem(ad._instances, str(tmp_path), up)
+    write_doc(tmp_path)
+    doc, = ad.collect(str(tmp_path), "feat", SOURCE, landing=True)
+    db.conn.execute("INSERT INTO landing_docs(repo_root, intent_id, part, document) VALUES (?, ?, ?, ?)",
+                    (str(tmp_path), "intent", 0, json.dumps(doc.landing_snapshot())))
+    return up
+
+
+def test_landing_doc_replay_not_duplicated(db, remote, landing_doc):
+    db.conn.execute("CREATE TRIGGER interrupted BEFORE DELETE ON landing_docs "
+                    "BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        landing_doc._drain_landings(db.path)
+    assert len(remote.docs) == 1
+    db.conn.execute("DROP TRIGGER interrupted")
+    landing_doc._drain_landings(db.path)
+    assert len(remote.docs) == 1
+    assert not db.conn.execute("SELECT 1 FROM landing_docs").fetchone()
+
+
+def test_landing_doc_pins_repo_identity(db, remote, landing_doc, monkeypatch):
+    expected = landing_doc.keys.get(landing_doc.entitlement().org_id).repo_key(landing_doc._identity())
+    monkeypatch.setattr(landing_doc, "_identity", lambda: "b" * 40)
+    landing_doc._drain_landings(db.path)
+    assert [doc["repo_key"] for doc in remote.docs] == [expected]
 
 
 @pytest.mark.parametrize("status", [200, pytest.param(500, marks=pytest.mark.variant(
