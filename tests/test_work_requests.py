@@ -361,6 +361,10 @@ def existing_checkout(repo, monkeypatch, tmp_path):
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
     pytest.param("released_origin_changed", marks=pytest.mark.variant(
         "If the checkout origin changes after gate release was recorded, recovery must leave the gate closed")),
+    pytest.param("recovered_checkout", marks=pytest.mark.variant(
+        "A branch switch after recording release must prevent reopening the gate")),
+    pytest.param("recovered_checkout_after_open", marks=pytest.mark.variant(
+        "A branch switch while opening the gate must prevent instruction delivery to the live CLI")),
 ])
 def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch, pane):
     api, launched, _, repo = accepting
@@ -395,18 +399,30 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
         db.update_agent(reserved, tmux_window="%9")
         panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
-    if pane in ("released", "released_and_used", "released_origin_changed"):   # release recorded, then cut off
+    if pane.startswith(("released", "recovered_checkout")):   # release recorded, then cut off
         db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
         if pane == "released_and_used":     # after its gate opened and the shell started the CLI
             gate.open()
-    if pane == "released_origin_changed":
-        # The checkout's origin now names another repository: its pane is neither let through nor closed,
-        # it is given no work, and the request is failed.
-        addresses[repo] = "github.com/acme/other"
+    if pane == "released_origin_changed" or pane.startswith("recovered_checkout"):
+        path = db.get_workspace(db.get_agent(reserved).workspace_id).path
+        if pane == "released_origin_changed":
+            addresses[repo] = "github.com/acme/other"
+        elif pane == "recovered_checkout":
+            git.run(["checkout", "-q", "-b", "elsewhere"], path)
+        else:
+            def open_and_switch(channel, again=False):
+                gate.open(again)
+                git.run(["checkout", "-q", "-b", "elsewhere"], path)
+
+            monkeypatch.setattr(tmux, "open_gate", open_and_switch)
         link = signed_in(monkeypatch, api)
         asyncio.run(link.drain_outbox())
         asyncio.run(link.drain_outbox())
-        assert not gate.passes() and gate.opened == 0 and panes and not launched
+        assert panes and not launched
+        if pane == "recovered_checkout_after_open":
+            assert gate.passes() and panes[0].launched
+        else:
+            assert not gate.passes() and gate.opened == 0
         assert db.get_agent(reserved).status == "starting"
         assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=?", (reserved,)).fetchone()
         assert session_log.session_for_request(db, ORG, "usr_me", "req_1") is None and api.requests["req_1"]["state"] == "failed"
