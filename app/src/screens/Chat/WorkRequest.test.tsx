@@ -63,6 +63,28 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it("pending_decision blocks both answers across remount and clears when settled", async () => {
+  const queued = { ...waiting, pending_decision: "accept" as const, actions: [] };
+  const { client, change } = live(queued);
+  client.chatAct = async () => ({ request: queued, pending: true });
+  const props = { client, repos: ["/repo"], onDone: () => undefined };
+  const first = render(<WorkRequest {...props} request={waiting} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Accept" })); });
+  const checkPending = () => {
+    const card = screen.getByTestId("work-request");
+    expect(card.querySelector('[data-state="pending"]')).toBeTruthy();
+    expect(within(card).queryAllByRole("button")).toHaveLength(0);
+  };
+  checkPending();
+  first.unmount();
+  render(<WorkRequestPage client={client} request={waiting.request} navigate={() => undefined} />);
+  await screen.findByTestId("work-request");
+  checkPending();
+  await change({ ...waiting, state: "working", actions: [] });
+  await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("working"));
+  expect(screen.getByTestId("work-request").querySelector('[data-state="pending"]')).toBeNull();
+});
+
 it("detail_actor: a stale page cannot read another organization's request with the same id", async () => {
   const store = createAppStore();
   const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] };
