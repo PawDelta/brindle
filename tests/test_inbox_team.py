@@ -461,8 +461,10 @@ def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
             "request": None, "session": None, "id": None, **fields}
 
 
-@pytest.mark.parametrize("bootstrap", [False, pytest.param(True, marks=pytest.mark.variant(
-    "a missing conversation on reconnect bypasses the live drop path"))])
+@pytest.mark.parametrize("bootstrap", [
+    pytest.param(False, marks=pytest.mark.variant("a live drop must evict excerpts before any reconnect")),
+    pytest.param(True, marks=pytest.mark.variant("a missing conversation on reconnect bypasses the live drop path")),
+])
 def test_inbox_removal(db, library, daemon, monkeypatch, bootstrap):
     from test_chat_link import ChatLink, FakeApi, FakeTransport
 
