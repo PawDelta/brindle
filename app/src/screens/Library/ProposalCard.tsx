@@ -12,7 +12,7 @@ import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 
 const WHAT: Record<string, string> = { document: "Document", decision: "Decision", backlog_item: "Backlog item" };
 
-type Phase = NonNullable<ChatProposalDTO["publication"]> | "checking" | "open" | "rejected" | "closed";
+type Phase = NonNullable<ChatProposalDTO["publication"]> | "checking" | "unavailable" | "open" | "rejected" | "closed";
 
 export interface ProposalCardProps {
   proposal: ChatProposalDTO;
@@ -29,32 +29,38 @@ export function ProposalCard(props: ProposalCardProps): ReactElement | null {
 function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { chat: LibraryChat }): ReactElement {
   const [phase, setPhase] = useState<Phase>(proposal.publication ?? (fromChat ? "checking" : "open"));
   const [code, setCode] = useState(proposal.code);
-  const [error, setError] = useState("");
+  const [decisionError, setDecisionError] = useState("");
+  const [lookupError, setLookupError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const delivery = useAppState((s) => s.chat.libraryDelivery);
   const { conv, proposal: id } = proposal;
+  const approved = phase === "queued" || phase === "unavailable";
+  const checking = phase === "checking";
   // Chat messages carry the original suggestion. Read its current state on mount,
   // and check the receipt after delivery, including a send that beat the decision reply.
   useEffect(() => {
-    if ((phase !== "checking" && phase !== "queued") || !chat.fresh()) return;
+    if ((!checking && !approved) || !chat.fresh()) return;
     let live = true;
     client.chatProposals(conv, chat.account, id).then((got) => {
       if (!live || !chat.fresh()) return;
       const card = got.proposals.find((p) => p.proposal === id && p.conv === conv);
       setCode(card?.code);
-      if (!card || card.publication) setError("");
-      setPhase(card?.publication ?? (phase === "queued" ? "queued" : card ? "open" : "closed"));
+      setLookupError("");
+      if (!card || card.publication) setDecisionError("");
+      setPhase(card?.publication ?? (approved ? "unavailable" : card ? "open" : "closed"));
     }, (e: unknown) => {
-      if (live && chat.fresh()) setError(e instanceof Error ? e.message : String(e));
+      if (!live || !chat.fresh()) return;
+      setLookupError(e instanceof Error ? e.message : String(e));
+      if (approved) setPhase("unavailable");
     });
     return () => { live = false; };
-  }, [chat, client, conv, id, phase, delivery, refresh]);
+  }, [chat, client, conv, id, checking, approved, delivery, refresh]);
   const agent = proposal.proposed_by || "an outside agent";
   const decide = (action: "add" | "not_now") => {
     if (busy || !chat.fresh()) return;
     setBusy(true);
-    setError("");
+    setDecisionError("");
     client.chatDecide(id, { action, conv }, chat.account).then((got) => {
       if (!chat.fresh()) return;
       setBusy(false);
@@ -62,7 +68,7 @@ function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { ch
     }, (e: unknown) => {
       if (!chat.fresh()) return;
       setBusy(false);
-      setError(e instanceof Error ? e.message : String(e));
+      setDecisionError(e instanceof Error ? e.message : String(e));
       // A lost reply can follow acceptance. Check for an intent before offering Reject again.
       if (action === "add") setPhase("checking");
     });
@@ -78,13 +84,16 @@ function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { ch
       <span className="text-[13.5px] font-semibold leading-[1.3] text-ink" data-remote="proposal-title">{proposal.title || "A proposal"}</span>
       <span className="text-xs text-ink-2" data-field="destination">Organization Library ({chat.account.org}) · Approval shares this with the organization under your name.</span>
       {proposal.text && <div tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-[1.4] text-ink-3" data-remote="proposal-text">{proposal.text}</div>}
-      {error && <p role="alert" className="text-xs text-sap">{error}</p>}
+      {(lookupError || decisionError) && <p role="alert" className="text-xs text-sap">{lookupError || decisionError}</p>}
       {phase === "published" ? (
         <p role="status" className="text-xs text-ink">Published in the Library.</p>
-      ) : phase === "queued" || phase === "checking" ? (
+      ) : approved || checking ? (
         <>
-          <p role="status" className="text-xs text-ink-2">{phase === "queued" ? "Approved. Library publication is queued." : "Checking proposal status…"}</p>
-          {(phase === "queued" || error) && <button type="button" className={button} onClick={() => setRefresh((n) => n + 1)}>Check status</button>}
+          <p role="status" className="text-xs text-ink-2">
+            {phase === "unavailable" ? "Approved. Library publication status is unavailable."
+              : approved ? "Approved. Library publication is queued." : "Checking proposal status…"}
+          </p>
+          {(approved || lookupError) && <button type="button" className={button} onClick={() => setRefresh((n) => n + 1)}>Check status</button>}
         </>
       ) : phase === "refused" || phase === "unfinished" ? (
         <>

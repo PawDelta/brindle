@@ -6,6 +6,7 @@ import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { LibraryBoard } from "./LibraryBoard";
 import { LibraryList } from "./LibraryList";
+import { ProposalCard } from "./ProposalCard";
 import { docQueue, groupDocs, type DesignRecord } from "./libraryStages";
 
 afterEach(cleanup);
@@ -110,6 +111,8 @@ it("UC-84 an outside agent's proposal is a Drafting card with its name, and chan
   expect(card.querySelector("[data-remote=proposal-text]")?.textContent).toBe(proposal.text);
   expect(card.querySelector("[data-field=destination]")?.textContent).toContain("org_a");
   expect(chatDecide).not.toHaveBeenCalled();
+  const queued = { proposals: [{ ...proposal, publication: "queued" as const }] };
+  chatProposals.mockResolvedValueOnce(queued);
   fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
   await vi.waitFor(() => expect(card.dataset.state).toBe("queued"));
   chatProposals.mockResolvedValueOnce({ proposals: [{ ...proposal, publication: "refused", code: "forbidden" }] });
@@ -120,14 +123,28 @@ it("UC-84 an outside agent's proposal is a Drafting card with its name, and chan
   } }));
   await within(card).findByRole("alert");
   expect(card.dataset.state).toBe("refused");
+  chatProposals.mockResolvedValueOnce(queued);
   fireEvent.click(within(card).getByRole("button"));
   await vi.waitFor(() => expect(card.dataset.state).toBe("queued"));
+  chatProposals.mockResolvedValueOnce({ proposals: [] });
+  await act(async () => { fireEvent.click(within(card).getByRole("button")); });
+  expect(card.dataset.state).toBe("unavailable");
   chatProposals.mockResolvedValueOnce({ proposals: [{ ...proposal, publication: "published" }] });
   fireEvent.click(within(card).getByRole("button"));
   await vi.waitFor(() => expect(card.dataset.state).toBe("published"));
   expect(onOpen).not.toHaveBeenCalled();
   await act(async () => { store.dispatch({ type: "chat_state", state: signedIn("b") }); });
   expect(screen.getByTestId("library-proposal").dataset.state).toBe("open");
+
+  chatProposals.mockRejectedValueOnce(new Error("offline"));
+  const message = render(<StoreContext.Provider value={store}>
+    <ProposalCard fromChat proposal={proposal} client={{ chatProposals, chatDecide }} />
+  </StoreContext.Provider>);
+  const chatCard = within(message.container);
+  await chatCard.findByRole("alert");
+  await act(async () => { fireEvent.click(chatCard.getByRole("button")); });
+  expect(chatCard.getByTestId("library-proposal").dataset.state).toBe("open");
+  expect(chatCard.queryByRole("alert")).toBeNull();
 });
 
 it("the board shows one card per plan, with its version", () => {
