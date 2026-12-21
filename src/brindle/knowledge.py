@@ -374,27 +374,74 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
     item = (decision["id"], "/library", {
         "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
         "ref": f"decision {decision['id'][:8]}", "repo": address})
-    with db.tx():
+    with _privacy_guard(session), db.tx():
         # The daemon can make the session private, switch chat off and drop the cache, or drop the
         # channel that links the repository, while the sign-in was read: what the checks above saw is
         # stale, so they are read again with the write.
-        if session:
-            found = session_log.row(db, session)
-            if found and found["private"]:
-                return False
-            # The uploader may not have marked a pre-activation root private yet.
-            root = db.get_agent(session)
-            if root and session_log.started_before_chat(
-                    found, org, chat_cache.person(db, org, "on_since"), root.created_at):
-                return False
+        if session and _session_withheld(db, session, org):
+            return False
         if link is None and org not in chat_cache.chat_on_orgs(db):
             return False
         if not chat_cache.repo_linked(db, org, address):
             return False
+        # The row carries the decision's id alone: which session made it stays in this machine's decisions.
         queued = plan_outbox.queue_chat(db, str(sub), f"{org}/library", item, kind="decision")
     if link is not None:
         link.wake("library")
     return queued
+
+
+def _privacy_guard(session: str | None):
+    """The lock the person's privacy switch holds (``session_log.set_private``), for ``session``'s root; a
+    decision with no session has no switch to wait for."""
+    from contextlib import nullcontext
+
+    from brindle.pro import session_log
+
+    return session_log._lock(session) if session else nullcontext()
+
+
+def _session_withheld(db: DB, session: str, org: str) -> bool:
+    """Whether ``session``'s decisions stay on this machine: the session is private, or started while Team
+    chat was off for ``org`` and was not shared since (the uploader may not have marked it private yet)."""
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    found = session_log.row(db, session)
+    if found and found["private"]:
+        return True
+    root = db.get_agent(session)
+    return bool(root and session_log.started_before_chat(
+        found, org, chat_cache.person(db, org, "on_since"), root.created_at))
+
+
+def send_decision(db: DB, org: str, key: str | None, send):
+    """A ``decision`` row of ``<org>/library`` sent (``send()``) as the delivery pass reaches it. The pass
+    selected its rows before sending any, and the person may have switched the deciding session private
+    since: under the switch's lock, a row the switch cancelled is not sent, and one of a session withheld
+    now is cancelled here. The session is read from this machine's decisions, never from the row. A row
+    that names no recorded decision (an accepted proposal) has no session and is sent. ``{}`` when not sent."""
+    found = db.conn.execute("SELECT author_session FROM decisions WHERE id=?", (key,)).fetchone() if key else None
+    session = found["author_session"] if found else None
+    if not session:
+        return send()
+    with _privacy_guard(session):
+        with db.tx() as c:
+            where = "doc=? AND client_id=? AND kind='decision' AND state='waiting'"
+            args = (f"{org}/library", key)
+            if c.execute(f"SELECT 1 FROM plan_outbox WHERE {where}", args).fetchone() is None:
+                return {}
+            if _session_withheld(db, session, org):
+                c.execute(f"DELETE FROM plan_outbox WHERE {where}", args)
+                return {}
+        return send()
+
+
+def cancel_session_decisions(c, session: str) -> int:
+    """Inside the caller's transaction (the switch to private): ``session``'s decisions not yet sent to the
+    Library are cancelled. The decisions themselves stay on this machine. How many rows went."""
+    return c.execute("DELETE FROM plan_outbox WHERE kind='decision' AND state IN ('waiting','refused') "
+                     "AND client_id IN (SELECT id FROM decisions WHERE author_session=?)", (session,)).rowcount
 
 
 def propose_decision(db: DB, repo_key: str, topic: str, body: str, rationale: str = "",

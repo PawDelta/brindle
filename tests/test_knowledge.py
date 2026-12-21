@@ -210,6 +210,45 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
     assert sent == ["Decision: ledger", "Backlog"]
 
 
+@pytest.mark.parametrize("when", [
+    pytest.param("queued", marks=pytest.mark.variant(
+        "the switch itself must cancel the row: a switch back to public before delivery must not revive it")),
+    "mid-batch",
+])
+def test_private_decision_queued_before_the_switch_never_leaves(db, monkeypatch, when):
+    """A decision queued while the session was public is withdrawn by the switch to private: the waiting row
+    is cancelled (a switch back to public does not revive it), and a delivery pass that had already selected
+    it before the switch landed checks again as it sends. The decision itself stays on this machine."""
+    from brindle import plan_outbox
+    from brindle.pro import chat_link, session_log
+
+    _mcp_process(monkeypatch, ("org_a", "usr_me"))
+    _link_channel(db, "org_a", ["github.com/acme/search"])
+    plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("proposal-r1", "/library", {
+        "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
+    made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis", session="lead")
+    assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", "org_a/library")] == ["proposal-r1", made["id"]]
+
+    if when == "queued":
+        session_log.set_private(db, "lead", True)
+        assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", "org_a/library")] == ["proposal-r1"]
+        session_log.set_private(db, "lead", False, org="org_a")
+
+    api = chat_link.ChatApi("org_a")
+    sent = []
+
+    def request(method, path, form):
+        sent.append(form["title"])
+        if when == "mid-batch":       # the switch lands after the pass selected both rows
+            session_log.set_private(db, "lead", True)
+        return {"id": "doc_1"}
+
+    monkeypatch.setattr(api, "_request", request)
+    plan_outbox.deliver_chat(db, "usr_me", "org_a/library", lambda tail, body: api.outbox_send("library", tail, body))
+    assert sent == ["Backlog"]
+    assert knowledge.get_decision(db, made["id"]) == made
+
+
 def _mcp_process(monkeypatch, account):
     """The stdio MCP process: no daemon link (``chat_link.active()`` is None); who is signed in is read
     from the sign-in."""
