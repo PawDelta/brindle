@@ -139,8 +139,10 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     setUndo(null);
     setError("The team library changed. Review the latest rules before making another change.");
   };
-  const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null, guard?: Undo) => {
+  const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null, undoing?: Undo) => {
     if (!fresh() || busy || load.state !== "loaded") return;
+    const before = rules.find(rule => rule.name === then?.name);
+    const guard = undoing ?? (before && { name: before.name, expected: before, version: load.got.version });
     const n = ++asked.current;
     setBusy(true);
     setError(null);
