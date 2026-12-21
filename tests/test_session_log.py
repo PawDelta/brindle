@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -190,6 +191,8 @@ def test_removed_link_revokes_the_offer_before_the_next_tick(tmp_path, monkeypat
             {"t": "message", "seq": 3, "id": f"{conv}:3", "by": jon, "mentions": [me], "text": "Ready."},
         ]
         chat_cache.apply_events(db, "org_1", conv, events, head=3)
+        chat_cache.apply_thread(db, "org_1", conv, 1, {"replies": [
+            {"seq": 1, "root": 1, "id": f"{conv}:r1", "by": jon, "text": "Yes."}]})
         assert session_log.deliver_mail(db, "org_1", conv, events, "usr_me") == expected
         assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='root_1'").fetchone()[0] == expected
 
@@ -1421,6 +1424,79 @@ def test_deleted_mention_in_thread_skips_second_recipient(tmp_path, monkeypatch)
     monkeypatch.setattr(gates, "tell_remote", deliver_then_delete)
     session_log.deliver_mail(db, "org_1", CONV, [pointer], "usr_me")
     assert [r[0] for r in db.conn.execute("SELECT agent_id FROM inbox")] == ["root_1"]
+
+
+def _join_mail() -> None:
+    for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
+        running.join()
+
+
+@pytest.mark.parametrize("failure", [
+    "thread",
+    pytest.param("discarded", marks=pytest.mark.variant("a read that ends normally without caching the reply")),
+    pytest.param("recorded", marks=pytest.mark.variant("the second session's copy was queued, its record failed")),
+])
+def test_mention_recovery_a_failed_thread_fill_is_delivered_once_after_reconnect(tmp_path, monkeypatch, failure):
+    # The channel cursor passes a reply's pointer before its thread is read: a read that fails then, or a
+    # page the link discards as it stops, or a failure as the second session's copy is recorded, must leave
+    # the mention owed, delivered by the next connection, to each session once, and by no later one.
+    from test_chat_link import FakeApi, FakeConnection, FakeTransport
+
+    from brindle.pro.chat_link import ChatError, ChatLink
+
+    db = _offered_session(tmp_path, monkeypatch)
+    db.add_agent(Agent("root_2", db.get_agent("root_1").workspace_id, "supervisor", "claude", None, "interactive",
+                       "idle", "", None, 0))
+    assert session_log.note_offered(db, "root_2", "org_1", CONV)
+    mentions = [{"kind": "person", "sub": "usr_me", "session": root} for root in ("root_1", "root_2")]
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    # root_1 asked the root question: the reply that mentions it is its answer, given as the reply itself.
+    log = [{"t": "message", "seq": 1, "id": "m1", "at": 1, "by": mentions[0], "kind": "question", "text": "Patch?"},
+           {"t": "thread", "seq": 2, "at": 2, "by": jon, "root": 1, "thread_seq": 1}]
+    reply = {"seq": 1, "root": 1, "id": "r1", "at": 2, "by": jon, "mentions": mentions, "text": "Review this"}
+    record = chat_cache.owed_delivered
+    refused = ["root_2"] if failure == "recorded" else []
+
+    def record_unless_refused(db, org, conv, seq, root_id, **kwargs):
+        if root_id in refused:
+            refused.remove(root_id)
+            raise sqlite3.OperationalError("database is locked")
+        return record(db, org, conv, seq, root_id, **kwargs)
+
+    monkeypatch.setattr(chat_cache, "owed_delivered", record_unless_refused)
+
+    class Api(FakeApi):
+        down = failure in ("thread", "discarded")
+
+        def bootstrap(self) -> dict:
+            boot = super().bootstrap()
+            for row in boot["conversations"]:
+                row["links"] = ["github.com/acme/search"]
+            return boot
+
+        def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+            if self.down and failure == "thread":
+                raise ChatError(503, "unavailable")
+            if self.down:
+                link._stopping = True       # the link stops while the page is read: it keeps nothing of it
+            return {"replies": [reply] if after < 1 else [], "more": False}
+
+    api = Api(org="org_1", convs={CONV: log})
+    link = ChatLink(api, FakeTransport(FakeConnection([]), FakeConnection([])))
+    link.me = {"sub": "usr_me"}
+    link.members.add(CONV)
+    link._apply(db, CONV, link._epoch_of(CONV), {"events": log, "head": 2})
+    _join_mail()
+    assert chat_cache.conv_row(db, "org_1", CONV)["have"] == 2
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='root_2'").fetchone()[0] == 0
+
+    api.down, link._stopping = False, False
+    for _ in range(2):
+        asyncio.run(link.resume())
+        _join_mail()
+    mail = db.conn.execute("SELECT agent_id, body FROM inbox ORDER BY agent_id").fetchall()
+    assert [row["agent_id"] for row in mail] == ["root_1", "root_2"]
+    assert all("Review this" in row["body"] for row in mail)
 
 
 @pytest.mark.variant("A pointer hides a direct mention in an unrelated thread or one that also answers the session")
