@@ -9,6 +9,7 @@ import type { Route } from "../../routes";
 import { quiet } from "../../components/ui";
 import { chatDraftKey, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
 import { saveLastConv } from "../../store/storage";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
@@ -193,10 +194,14 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
     if (latest && next.muted != null) store.dispatch({ type: "chat_conv", conv, row: { ...latest, muted: next.muted } });
   };
   // A notice's Add (UC-22): the person (or the session's owner) joins and is told of that message.
+  const actor = verifiedChatAccount(useAppState((s) => s.chat));
   const addFromNotice = (seq: number) => (n: ChatNotice) => {
     const sub = n.type === "owner_not_member" ? n.owner?.sub : n.sub;
     if (!sub) return Promise.reject(new Error("Nobody to add."));
-    return client.chatAddMembers(conv, [{ kind: "person", id: sub }], seq);
+    if (!actor || !current() || !chatAccountFresh(store.getState().chat, actor)) {
+      return Promise.reject(new Error("The Team chat account changed."));
+    }
+    return client.chatAddMembers(conv, [{ kind: "person", id: sub }], seq, actor);
   };
 
   return (

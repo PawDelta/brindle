@@ -92,11 +92,19 @@ describe("chat marks", () => {
     // A mention of a session whose owner is not in the channel (F-inbox-supervisors-12) offers the owner.
     const offered = (type: string) => document.querySelector<HTMLElement>(`li[data-notice="${type}"]`)!;
     await waitFor(() => expect(offered("not_member")).toBeTruthy());
+    const chat = daemon.data.chat!;
+    const original = chat.state;
+    chat.state = { ...original, org: "other" };
+    await act(async () => { fireEvent.click(within(offered("not_member")).getByTestId("notice-add")); });
+    expect(chat.members.c_general ?? []).toHaveLength(0);
+    expect(offered("not_member").dataset.state).toBe("failed");
+    chat.state = original;
+    const before = daemon.requests.length;
     for (const type of ["not_member", "owner_not_member"]) {
       fireEvent.click(within(offered(type)).getByTestId("notice-add"));
       await waitFor(() => expect(offered(type).dataset.state).toBe("added"));
     }
-    expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_general/members").map((r) => r.body))
+    expect(daemon.requests.slice(before).filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_general/members").map((r) => r.body))
       .toEqual([{ add: [{ kind: "person", id: "u_ana" }], notify_seq: 4 }, { add: [{ kind: "person", id: "u_bo" }], notify_seq: 2 }]);
 
     // A pause: a mention still moves the Inbox number but notifies only when the pause ends.
