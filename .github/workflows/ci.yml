@@ -207,8 +207,8 @@ jobs:
   # When no test finishes for 60 seconds, the tests in progress are recorded as hung and their
   # workers stopped, and the rest still run (scripts/windows/suite_triage.py). test-windows then holds the results to that list: a failure
   # it doesn't list fails the job, and so does a listed test that passes now or is gone (delete its
-  # line). To make the list anew from a run: download the windows-results-* artifacts into one folder
-  # and run `python scripts/windows/known_failures.py write <folder>`.
+  # line). Each attempt of a part uploads its own artifact, and the check reads only a part's newest attempt.
+  # To make the list anew from a run: download the windows-results-* artifacts into one folder and run `python scripts/windows/known_failures.py write <folder>`.
   test-windows-part:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -258,7 +258,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-results-${{ matrix.part }}
+          name: windows-results-${{ matrix.part }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}\suite\*.json
             ${{ runner.temp }}\suite\*.log
@@ -283,7 +283,6 @@ jobs:
         if: env.CODE == 'true'
         with:
           pattern: windows-results-*
-          merge-multiple: true
           path: ${{ runner.temp }}/results
       # A part that did not finish leaves test files with no result, which the check names.
       - name: Every failure is a known one, and every known one still fails
