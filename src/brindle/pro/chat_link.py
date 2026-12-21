@@ -739,6 +739,8 @@ class ChatLink:
         self._tasks: set[asyncio.Task] = set()
         self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
+        self._session_out: dict[str, asyncio.Task] = {}     # session root -> its one delivery in flight
+        self._session_again: set[str] = set()       # roots woken while their delivery was in flight
         self._ended: asyncio.Event | None = None    # set when this connection ends: a busy wait stops there
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
@@ -1713,20 +1715,26 @@ class ChatLink:
         """On the link's loop: the conversation's one delivery. One already in flight is not started
         again (that would send the same waiting row twice at once): it makes one more pass when its
         current one ends, for whatever was queued meanwhile."""
-        running = self._outbound.get(conv)
-        if running is not None and not running.done():
-            self._outbound_again.add(conv)
-            return running
+        return self._one_delivery(self._outbound, self._outbound_again, conv, self._deliver_rows)
+
+    def _one_delivery(self, running: dict[str, asyncio.Task], again: set[str], key: str,
+                      make: Callable[[str], Awaitable[None]]) -> asyncio.Task | None:
+        """On the link's loop: ``key``'s one delivery task in ``running``. One in flight is joined and
+        marked in ``again``, so it makes one more pass for what was queued meanwhile."""
+        current = running.get(key)
+        if current is not None and not current.done():
+            again.add(key)
+            return current
         if self._stopping:
             return None
-        task = asyncio.get_running_loop().create_task(self._deliver_rows(conv))
-        self._outbound[conv] = task
+        task = asyncio.get_running_loop().create_task(make(key))
+        running[key] = task
         self._tasks.add(task)
 
         def done(t: asyncio.Task) -> None:
             self._tasks.discard(t)
-            if self._outbound.get(conv) is t:
-                del self._outbound[conv]
+            if running.get(key) is t:
+                del running[key]
             if not t.cancelled() and t.exception() is not None:
                 log.debug("brindle: a chat delivery failed", exc_info=t.exception())
 
@@ -1831,21 +1839,33 @@ class ChatLink:
         if loop is None or self._stopping or loop.is_closed() or not self.live:
             return
         try:
-            loop.call_soon_threadsafe(lambda: self._spawn(self.deliver_session(root_id)))
+            loop.call_soon_threadsafe(self._kick_session, root_id)
         except RuntimeError:      # the loop closed meanwhile
             pass
 
     async def deliver_sessions(self) -> None:
+        """Every session with waiting rows, each on its own delivery, started and not waited for: one
+        waiting out ``chat_busy`` holds up neither the others nor the uploader's next pass."""
         from brindle import plan_outbox
 
         owner = self.me.get("sub")
         if not owner:
             return
         for doc in await self._db(plan_outbox.chat_docs_waiting, owner, f"{self.org}/s/"):
-            await self.deliver_session(doc.split("/s/", 1)[1])
+            self._kick_session(doc.split("/s/", 1)[1])
+
+    def _kick_session(self, root_id: str) -> asyncio.Task | None:
+        """On the link's loop: the session's one delivery (joined, for one more pass, if in flight)."""
+        return self._one_delivery(self._session_out, self._session_again, root_id, self._deliver_session_rows)
 
     async def deliver_session(self, root_id: str) -> None:
-        """A session's waiting rows (``<org>/s/<root>``), in order, through ``session_log.send_row``."""
+        """A session's waiting rows (``<org>/s/<root>``), in order, through ``session_log.send_row``, on
+        its one delivery."""
+        task = self._kick_session(root_id)
+        if task is not None:
+            await asyncio.shield(task)
+
+    async def _deliver_session_rows(self, root_id: str) -> None:
         from brindle import plan_outbox
         from brindle.pro import session_log
 
@@ -1871,8 +1891,15 @@ class ChatLink:
                     db.conn.close()
 
         while not self._stopping:
+            self._session_again.discard(root_id)
             result = await self._server(send)
-            if result["busy"] is None or not await self._busy_wait(result["busy"]):
+            if self._stopping:
+                return
+            if result["busy"] is None:
+                if root_id in self._session_again:
+                    continue
+                return
+            if not await self._busy_wait(result["busy"]):
                 return
 
     async def stop(self) -> None:
