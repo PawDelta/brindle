@@ -329,8 +329,11 @@ def _queue(db: DB, org: str, sub: str, link: Any, conv: str, live: Callable[[], 
     doc = f"{org}/{conv}"
     with conversation_write(db, sub, link, conv, live):
         plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload))
-        row = plan_outbox.chat_row(db, sub, f"{org}/", client_id) or {
-            "client_id": client_id, "state": "waiting", "body": payload}
+        row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id)
+        if not row or row["tail"] != tail:
+            raise ServiceError("conflict", "this key belongs to another operation", 409)
+        if row["state"] == "sent":
+            return JSONResponse({"client_id": client_id, "conv": conv, "state": "sent"})
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
     return JSONResponse(_pending_dto(conv, row), 202)

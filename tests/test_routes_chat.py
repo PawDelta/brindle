@@ -444,6 +444,33 @@ def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monk
     assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
 
 
+def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatch):
+    class SendingApi(FakeApi):
+        def outbox_send(self, conv, tail, body):
+            self.log[conv].append(body)
+            return {}
+
+    api = SendingApi(convs={"c_general": [], "c_general2": []})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/messages"
+    other = "/v1/chat/conversations/c_general2/messages"
+    body = {"text": "hello", "client_id": K1}
+    assert client.post(path, json=body).status_code == 202
+    asyncio.run(link.drain_outbox())
+    assert len(api.log["c_general"]) == 1
+    replay = client.post(path, json=body)
+    assert replay.status_code == 200
+    assert replay.json() == {"client_id": K1, "conv": "c_general", "state": "sent"}
+
+    assert client.post(other, json=body).status_code == 202
+    assert client.post(path, json=body).json() == replay.json()
+    assert client.get(path).json()["pending"] == []
+    assert [p["client_id"] for p in client.get(other).json()["pending"]] == [K1]
+    asyncio.run(link.drain_outbox())
+    assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
+
+
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender

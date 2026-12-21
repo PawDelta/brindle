@@ -413,6 +413,17 @@ def chat_row(db, owner, prefix, client_id):
     row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND kind!='plan' AND client_id=? "
                           "AND substr(doc, 1, ?)=? ORDER BY seq DESC LIMIT 1",
                           (owner, client_id, len(prefix), prefix)).fetchone()
+    return _chat_row(row)
+
+
+def chat_row_in_doc(db, owner, doc, client_id):
+    """Read the same key queue_chat inserts, even if another conversation reused the client id."""
+    row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind='chat'",
+                          (owner, doc, client_id)).fetchone()
+    return _chat_row(row)
+
+
+def _chat_row(row):
     if row is None:
         return None
     return {"doc": row["doc"], "kind": row["kind"], "client_id": row["client_id"], "tail": row["tail"],
