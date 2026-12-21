@@ -10,6 +10,7 @@ import type { Route } from "../../routes";
 import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
+import type { MentionScope } from "../Session/Visuals/Mentions";
 import { RailShell } from "../Session/Visuals/ReviewRail";
 import { useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
@@ -21,6 +22,7 @@ export interface ThreadPanelProps {
   client: DaemonClient;
   conv: string;
   root: number;
+  people?: MentionScope;
   /* A reply (its thread_seq) to bring into view, a search hit's. */
   at?: Chosen;
   onClose(): void;
@@ -28,7 +30,7 @@ export interface ThreadPanelProps {
   navigate(route: Route): void;
 }
 
-export function ThreadPanel({ client, conv, root, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
+export function ThreadPanel({ client, conv, root, people, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
   const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
@@ -76,7 +78,7 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
         empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-3 pb-3">
-        <Composer value={text} onText={setText} onSend={send} placeholder="Reply in thread" draftKey={draftKey} attach={false} testId="thread-composer" />
+        <Composer value={text} onText={setText} onSend={send} people={people} placeholder="Reply in thread" draftKey={draftKey} attach={false} testId="thread-composer" />
       </div>
     </RailShell>
   );

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
+import { FakeDaemon } from "../../test/fakeDaemon";
 import { StoreContext, useAppState } from "../../store/useStore";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
 import { PendingRow } from "./Pending";
@@ -123,6 +124,44 @@ describe("l2 Library in chat", () => {
     await act(async () => fireEvent.click(card.querySelector<HTMLElement>("[data-action=library-ask]")!));
     expect(requests).toEqual([ME]);
     await waitFor(() => expect(card.querySelector<HTMLElement>("[data-action=library-ask]")!.dataset.state).toBe("asked"));
+  });
+
+  it("resubmits a lost teammate request once per recipient and clears it on account change", async () => {
+    const conv = "c_backlog";
+    const state = { on: true, org: "team", me: { sub: ME }, conversations: [{ conv, type: "channel" as const, name: "backlog" }] };
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state });
+    const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
+      members: { [conv]: [{ sub: "usr_jon", kind: "person" }, { sub: "usr_ana", kind: "person" }] } } });
+    const client = daemon.client();
+    const ask = client.chatAskTeammate.bind(client);
+    vi.spyOn(client, "chatAskTeammate").mockImplementation(async (...args) => {
+      await ask(...args);
+      throw new TypeError("connection lost");
+    });
+    function Board() {
+      const props = useAskTeammate(client);
+      return props && <AskTeammate {...props} docId="doc_plan" title="Billing plan" />;
+    }
+    const { container } = render(<StoreContext.Provider value={store}><Board /></StoreContext.Provider>);
+    fireEvent.click(container.querySelector("[data-action=ask-teammate]")!);
+    const [where, who] = screen.getAllByRole("combobox");
+    fireEvent.change(where, { target: { value: conv } });
+    await waitFor(() => expect(who.querySelector('option[value="usr_jon"]')).toBeTruthy());
+    const send = async () => {
+      fireEvent.click(container.querySelector("[data-action=ask-teammate-send]")!);
+      await screen.findByRole("alert");
+    };
+    fireEvent.change(who, { target: { value: "usr_jon" } });
+    await send();
+    await send();
+    expect(daemon.chatAsks).toHaveLength(2);
+    expect(daemon.data.chat!.pending).toHaveLength(1);
+    fireEvent.change(who, { target: { value: "usr_ana" } });
+    await send();
+    expect(daemon.data.chat!.pending).toHaveLength(2);
+    act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "usr_other" } } }));
+    expect(container.querySelector("[data-field=ask-teammate-form]")).toBeNull();
   });
 
   it("l2 Ask a teammate queues a plan request and exposes a refusal in the channel", async () => {

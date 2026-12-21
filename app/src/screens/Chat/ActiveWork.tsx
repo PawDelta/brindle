@@ -81,7 +81,7 @@ function AccountPanel({ client, conv, navigate, onClose, focus, account }: Panel
         onTell={(row) => setTelling({ row, owner: ownerOf(row) })}
         onStatus={(row) => setChecking({ row, owner: ownerOf(row) })}
         onOpenLog={openLog} />
-      {telling && <TellSheet client={client} conv={conv} row={telling.row} owner={telling.owner} onClose={() => setTelling(null)} />}
+      {telling && <TellSheet key={telling.row.session} client={client} conv={conv} row={telling.row} owner={telling.owner} onClose={() => setTelling(null)} />}
       {checking && <StatusSheet client={client} conv={conv} row={checking.row} owner={checking.owner} onOpenLog={() => openLog(checking.row)} onClose={() => setChecking(null)} />}
     </aside>
   );
@@ -93,6 +93,8 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
   const account = verifiedChatAccount(useAppState((s) => s.chat));
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  // The daemon may already have queued the note when its response is lost.
+  const attempt = useRef<{ note: string; client_id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const name = sessionHandle(owner, row.tag, row.session);
   const send = () => {
@@ -100,7 +102,8 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
     if (!note || busy || !account || !chatAccountFresh(store.getState().chat, account)) return;
     setBusy(true);
     setError(null);
-    const client_id = newClientId();
+    if (attempt.current?.note !== note) attempt.current = { note, client_id: newClientId() };
+    const { client_id } = attempt.current;
     sendChatPending(store, { conv, client_id }, () => client.chatPost(conv, {
       text: `@${name} ${note}`, client_id, mentions: [tellMention(row, owner)],
     }, account), () => chatAccountFresh(store.getState().chat, account)).then(() => {
@@ -123,7 +126,7 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
         </div>
       )}>
       <p className="mb-2 text-[12.5px] text-ink-2">Posted in this channel. The session reads it as information from you, never as its owner's instruction.</p>
-      <textarea className={`${field} min-h-28 w-full`} aria-label="What to tell it" value={text} autoFocus onChange={(e) => setText(e.target.value)}
+      <textarea className={`${field} min-h-28 w-full`} aria-label="What to tell it" value={text} disabled={busy} autoFocus onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }} />
     </Sheet>
   );

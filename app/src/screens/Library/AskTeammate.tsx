@@ -3,7 +3,7 @@
    conversation they share. Only the message: the plan's owner does not change in this build. The request is a
    work request (about.plan) whose Accept, or Reject with a reason, comes back on its card in that conversation. */
 
-import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactElement } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, field, main, quiet } from "../../components/ui";
 import { chatConvs, sendChatPending, type ChatConvDTO, type ChatMemberDTO } from "../../store/chat";
@@ -39,7 +39,11 @@ export function useAskTeammate(client: Partial<AskClient>): Omit<AskTeammateProp
 
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
-export function AskTeammate({ client, docId, title, convs, account }: AskTeammateProps): ReactElement | null {
+export function AskTeammate(props: AskTeammateProps): ReactElement {
+  return <AskForm key={JSON.stringify([props.account, props.docId])} {...props} />;
+}
+
+function AskForm({ client, docId, title, convs, account }: AskTeammateProps): ReactElement | null {
   const store = useStore();
   const { org, sub: me, gen } = account;
   const [open, setOpen] = useState(false);
@@ -47,6 +51,7 @@ export function AskTeammate({ client, docId, title, convs, account }: AskTeammat
   const [members, setMembers] = useState<ChatMemberDTO[] | "loading" | null>(null);
   const [to, setTo] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "queued">("idle");
+  const attempt = useRef<{ conv: string; to: string; title: string; client_id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!conv) { setMembers(null); return; }
@@ -70,7 +75,11 @@ export function AskTeammate({ client, docId, title, convs, account }: AskTeammat
     if (!fresh()) return;
     setState("sending");
     setError(null);
-    const request = { to, doc: docId, title: `Take the plan: ${title}`.slice(0, 200), client_id: newKey() };
+    const subject = `Take the plan: ${title}`.slice(0, 200);
+    const last = attempt.current;
+    const client_id = last && last.conv === conv && last.to === to && last.title === subject ? last.client_id : newKey();
+    attempt.current = { conv, to, title: subject, client_id };
+    const request = { to, doc: docId, title: subject, client_id };
     try {
       await sendChatPending(store, { conv, client_id: request.client_id, operation: "request", text: request.title },
         () => client.chatAskTeammate(conv, request, account), fresh);
