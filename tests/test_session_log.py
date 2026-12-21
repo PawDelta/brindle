@@ -880,8 +880,13 @@ def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path
     return transcript
 
 
-@pytest.mark.variant("Only a returning owner with a nonzero server head loses the first batch after sign-out")
-def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [
+    pytest.param(False, id="current", marks=pytest.mark.variant(
+        "A returning owner must resume the acknowledged head across intervening owners and devices")),
+    pytest.param(True, id="upgrade", marks=pytest.mark.variant(
+        "Sign-out before the first post-upgrade append removes the only legacy counter")),
+])
+def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch, legacy):
     from brindle.native.events import EventLog
 
     db = DB()
@@ -899,7 +904,15 @@ def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch):
         assert uploader.upload_log(db, "root_1") == 1
         deliver(db, target, owner)
 
-    share(server, "before")
+    if legacy:
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+        with db.tx() as c:
+            session_log._save(c, "root_1", uploaded_seq=1, status_at=1)
+        server.head = 1
+        server.events.append({"text": "before"})
+        chat_cache.set_person(db, "org_1", "device_registered", f"usr_me:{server.device_id()}")
+    else:
+        share(server, "before")
     log_file.record("assistant", text="waiting")
     uploader.upload_log(db, "root_1")
     chat_cache.forget_org(db, "org_1")

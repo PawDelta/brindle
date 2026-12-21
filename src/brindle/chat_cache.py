@@ -908,11 +908,29 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     return gone
 
 
+def _keep_legacy_heads(db: DB, org: str) -> None:
+    """An upgrade can go straight to sign-out before a single append records a device head."""
+    try:
+        me = person(db, org, "me")
+        marker = person(db, org, "device_registered")
+    except (TypeError, ValueError):
+        return  # An unreadable identity must not prevent cache removal.
+    owner, _, device = marker.rpartition(":") if isinstance(marker, str) else ("", "", "")
+    if not owner or not isinstance(me, dict) or me.get("sub") != owner or not re.fullmatch(r"[0-9a-f]{32}", device):
+        return
+    # Once any device has a record, uploaded_seq is only a mirror and may belong to another device.
+    db.conn.execute(
+        "INSERT INTO chat_log_heads (root_id, org, owner, device, head) "
+        "SELECT root_id, org, ?, ?, uploaded_seq FROM chat_sessions AS s WHERE org=? AND uploaded_seq>0 "
+        "AND NOT EXISTS (SELECT 1 FROM chat_log_heads WHERE root_id=s.root_id)", (owner, device, org))
+
+
 def forget_org(db: DB, org: str) -> None:
     """Team chat is off, the plan lost it, or the person left the organization: its whole cache."""
     from brindle import plan_outbox
 
     with db.tx() as c:
+        _keep_legacy_heads(db, org)
         for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
