@@ -145,6 +145,7 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const account = verifiedChatAccount(useAppState((s) => s.chat));
   const [draft, setDraft] = useState<{ was: ChatConvDTO; chosen: string[]; account: ChatAccount } | null>(null);
   const chosen = draft?.chosen ?? roots(conv);
+  const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -152,7 +153,7 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   }, [client]);
   const others = (conv.links ?? []).filter((l) => !l.repo_root);
   // Without a version the daemon would use its latest snapshot for this replacement.
-  const editable = !!account && !!(draft?.was ?? conv).version;
+  const editable = !saving && !!account && !!(draft?.was ?? conv).version;
   const toggle = (root: string, checked: boolean) => {
     if (!account || !editable) return;
     const was = draft?.was ?? conv;
@@ -171,6 +172,7 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
     setError(null);
     let next: ChatConvDTO;
     let conflict = false;
+    setSaving(true);
     try {
       next = await client.chatLinks(conv.conv, draft.chosen, draft.was.version, draft.account);
     } catch (e) {
@@ -181,6 +183,8 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
       }
       next = now;
       conflict = true;
+    } finally {
+      setSaving(false);
     }
     const current = currentRow();
     if (!current || next.conv !== conv.conv || !chatAccountFresh(store.getState().chat, draft.account)) return;

@@ -106,20 +106,35 @@ describe("stale_members", () => {
       repos: async () => [{ repo_root: "/project", name: "project" }],
       chatLinks: () => pending,
     } as unknown as DaemonClient;
-    const { unmount } = render(<StoreContext.Provider value={store}>
-      <Members client={client} conv={row} onClose={vi.fn()} />
-    </StoreContext.Provider>);
+    const sheet = () => <StoreContext.Provider value={store}>
+      <Members client={client} conv={store.getState().chat.convs.c} onClose={vi.fn()} />
+    </StoreContext.Provider>;
+    const { unmount, rerender } = render(sheet());
     fireEvent.click(await screen.findByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Save links" }));
     const finish = async (conflict = false) => {
-      const next = { conv: "c", version: 2, head: 3, links: [{ address: "project" }] };
+      const next = { conv: "c", version: 2, head: 3, links: [{ address: "project", repo_root: "/project" }] };
       await act(async () => {
         if (conflict) reject(Object.assign(new DaemonError("conflict", "", 409), { conversation: next }));
         else resolve(next);
       });
     };
-    return { store, unmount, finish, current: () => store.getState().chat.convs.c };
+    return { store, unmount, finish, refresh: () => rerender(sheet()), current: () => store.getState().chat.convs.c };
   }
+
+  it("link_version locks the selection until a pending save settles", async () => {
+    const { finish, refresh } = await saving();
+    const box = screen.getByRole("checkbox") as HTMLInputElement;
+    act(() => box.click());
+    const pendingSelection = box.checked;
+    await finish();
+    refresh();
+    expect(pendingSelection).toBe(true);
+    expect(box.checked).toBe(true);
+    act(() => box.click());
+    expect(box.checked).toBe(false);
+    expect(screen.getByRole("button", { name: "Save links" })).toHaveProperty("disabled", false);
+  });
 
   it("drops a link conflict after another person opens the same channel", async () => {
     const { store, finish, current } = await saving();
