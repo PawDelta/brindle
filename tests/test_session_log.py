@@ -57,9 +57,14 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     db = DB()
     chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
         {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
-    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    branch = "feature/" + "nested/" * 40 + "search"
+    ws = Workspace("ws", str(tmp_path), "search", "main", branch, None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    milestone = "Index search results " * 15
+    db.add_autopilot("root_1")
+    db.set_milestones("root_1", [(milestone, "true", "")])
+    db.record_check(db.milestones("root_1")[0].id, True, "")
     monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
     session_log.note_offered(db, "root_1", "org_1", CONV)     # the uploader found it offered in #search
     assert session_log.queue_status(db, "root_1", "start")
@@ -80,6 +85,8 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     assert [(e["payload"]["what"], e["payload"]["session"]) for e in changed] == [("session", "root_1")]
     assert [kind for kind, _ in server.got] == ["status", "log", "log"]
     assert set(server.got[0][1]) <= STATUS_FIELDS                       # the outbox's key stays off the status
+    assert server.got[0][1]["branch"] == branch[:255]
+    assert server.got[0][1]["milestone"] == milestone[:200]
     assert [body["first"] for _, body in server.got[1:]] == [1, 2]      # each batch after the server's head
 
     session_log.publish_permission(db, "root_1", {**hold, "id": "req_2"})   # still waiting when made private
