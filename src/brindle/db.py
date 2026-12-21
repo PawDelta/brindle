@@ -2097,6 +2097,12 @@ CREATE TABLE IF NOT EXISTS chat_owed_mail (
     settled INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, conv, seq)
 );
+CREATE TABLE IF NOT EXISTS chat_file_cleanup (
+    org TEXT NOT NULL,
+    path TEXT NOT NULL,
+    folder INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, path)
+);
 CREATE TABLE IF NOT EXISTS chat_files (
     org TEXT NOT NULL,
     conv TEXT NOT NULL,
@@ -2111,6 +2117,11 @@ CREATE TABLE IF NOT EXISTS chat_files (
     at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, file)
 );
+CREATE INDEX IF NOT EXISTS chat_files_path ON chat_files(path COLLATE NOCASE);
+-- The invalidation and the obligation to remove its bytes survive a restart together.
+CREATE TRIGGER IF NOT EXISTS chat_files_cleanup AFTER DELETE ON chat_files WHEN OLD.path!='' BEGIN
+    INSERT OR IGNORE INTO chat_file_cleanup(org, path) VALUES (OLD.org, OLD.path);
+END;
 -- team chat: s2
 -- One row per local session ever offered to Team chat (spec.md 5.4, 5.11), keyed by its root agent;
 -- brindle.pro.session_log alone writes it. private: the person's switch (or a session started while

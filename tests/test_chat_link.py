@@ -9,6 +9,7 @@ import json
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -2531,19 +2532,117 @@ def test_quick_return_seen_after_a_failed_cleanup_still_retires_the_old_cache(mo
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("mode", [
+    pytest.param("retention", marks=pytest.mark.variant(
+        "A failed unlink must still return the committed retention count and leave work for a sweep without a policy")),
+    pytest.param("windows", marks=pytest.mark.variant(
+        "Windows cache keys can change case across the entire path, including the state folder")),
+    "case_insensitive_volume",
+])
+def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes(db, monkeypatch, mode):
+    from brindle import paths
+    from brindle.daemon.routes_chat import _store_download
+
+    removal = mode != "retention"
+    conv = "c_general"
+    files = ["1" * 32, "2" * 32, "3" * 32]
+    event = message(conv, 1, "old", files=[{"id": file} for file in files])
+    chat_cache.apply_events(db, ORG, conv, [event], head=1)
+    for file in files:
+        _store_download(db, ORG, conv, file, chat_cache.file_message(db, ORG, file), b"old")
+    stale, reused, sibling = [Path(chat_cache.cached_file(db, ORG, file)["path"]) for file in files]
+    unlink = Path.unlink
+
+    def locked(path, **kw):
+        if path in (stale, reused):
+            raise PermissionError
+        return unlink(path, **kw)
+
+    now = event["at"] + 2 * chat_cache.DAY
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        if removal:
+            patch.setattr(chat_cache.shutil, "rmtree", lambda *a, **kw: None)
+            chat_cache.forget_conv(db, ORG, conv)
+            assert chat_cache.conv_row(db, ORG, conv) is None
+        else:
+            assert chat_cache.apply_retention(db, ORG, 1, now) == 1
+    assert stale.exists() and reused.exists() and not sibling.exists()
+    assert all(chat_cache.cached_file(db, ORG, file) is None for file in files)
+    if removal:
+        conv = "c_General"
+    fresh = message(conv, 1 if removal else 2, "new", at=now, files=[{"id": reused.name}])
+    chat_cache.apply_events(db, ORG, conv, [fresh], head=fresh["seq"])
+    if mode == "case_insensitive_volume":
+        monkeypatch.setattr(paths, "windows", lambda: False)
+        alias = chat_cache.files_dir(ORG, conv)
+        if not alias.exists():  # Give case-sensitive test volumes the same physical directory under both names.
+            alias.symlink_to(reused.parent, target_is_directory=True)
+    with monkeypatch.context() as patch:
+        if mode == "windows":
+            patch.setattr(chat_cache, "files_dir", lambda org, conv: reused.parent)
+        _store_download(db, ORG, conv, reused.name, chat_cache.file_message(db, ORG, reused.name), b"new")
+    if mode == "windows":
+        # A rejoined member's cache can spell the same Windows path differently.
+        monkeypatch.setattr(paths, "windows", lambda: True)
+        chat_cache.keep_file(db, ORG, conv, reused.name, str(reused).swapcase())
+    elif mode == "case_insensitive_volume":
+        assert chat_cache.cached_file(db, ORG, reused.name)["path"] == str(alias / reused.name)
+    chat_cache.apply_retention(db, ORG, 0, now)
+    assert not stale.exists()
+    assert reused.read_bytes() == b"new"
+
+
+@pytest.mark.variant("Rejoining before cleanup leaves only the outbox to distinguish reclaimed uploads from stale ones")
+def test_attachment_cleanup_rejoined_org_reaps_only_unclaimed_staged_files(db, monkeypatch):
+    from brindle import plan_outbox
+
+    conv = "c_general"
+    doc = f"{ORG}/{conv}"
+    folder = chat_cache.files_dir(ORG, conv)
+    folder.mkdir(parents=True)
+    chat_cache.note_head(db, ORG, conv, 1)
+    stale, reclaimed = folder / "old.txt", folder / "reclaimed.txt"
+    for path in (stale, reclaimed):
+        path.write_bytes(b"staged")
+        plan_outbox.queue_chat(db, "me", doc, (path.name, "/files", {"path": str(path)}), kind="file")
+
+    def locked(path, **kw):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_cache.shutil, "rmtree", lambda *a, **kw: None)
+        patch.setattr(Path, "unlink", locked)
+        chat_cache.forget_org(db, ORG)
+    assert stale.exists() and reclaimed.exists()
+    chat_cache.note_head(db, ORG, conv, 2)
+    assert plan_outbox.resend_chat(db, "me", doc, reclaimed.name) == "moved"
+    chat_cache.apply_retention(db, ORG, 0, 0)
+    assert not stale.exists()
+    assert reclaimed.read_bytes() == b"staged"
+
+
 @pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
-def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
+def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left(monkeypatch):
     db = DB()
     chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
     assert chat_cache.orgs(db) == [ORG]
+    folder = chat_cache.files_dir(ORG, "c_general")
+    folder.mkdir(parents=True)
+    (folder / "staged").write_bytes(b"old")
     rechecks = Rechecks()
 
     async def scenario() -> None:
         parked = rechecks._parked = asyncio.get_running_loop().create_future()
         acct = AccountLink(account=lambda: None, wait=rechecks.wait)     # the daemon was stopped before the sign-out
-        task = asyncio.create_task(acct.run())
-        await parked                    # the first check answered: definitively signed out
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache.shutil, "rmtree", lambda *a, **kw: None)
+            task = asyncio.create_task(acct.run())
+            await parked                    # the first check answered: definitively signed out
         assert acct.link is None and chat_cache.orgs(db) == []
+        assert folder.exists()
+        await rechecks.next()
+        assert not folder.exists()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
