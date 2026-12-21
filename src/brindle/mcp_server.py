@@ -2925,11 +2925,14 @@ def _report_server_exit(error: Exception | None = None) -> None:
     )
     logger = logging.getLogger(__name__)
     logger.error(notice, exc_info=error is not None)
+    agent_id = os.environ.get("BRINDLE_AGENT_ID")
+    if not agent_id:
+        # No recipient. Creating an empty database here can race the replacement's schema check.
+        return
     try:
         db = DB()
         try:
-            agent_id = os.environ.get("BRINDLE_AGENT_ID")
-            agent = db.get_agent(agent_id) if agent_id else None
+            agent = db.get_agent(agent_id)
             if agent is None or agent.provider == "native" or not agents.is_alive(agent):
                 return
             # send_message normally holds the body for read_messages. Push
