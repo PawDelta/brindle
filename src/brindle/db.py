@@ -2102,7 +2102,7 @@ CREATE TABLE IF NOT EXISTS chat_files (
 -- One row per local session ever offered to Team chat (spec.md 5.4, 5.11), keyed by its root agent;
 -- brindle.pro.session_log alone writes it. private: the person's switch (or a session started while
 -- chat was off). conv: the channel its repository is linked to; session_conv: the server's log
--- conversation. uploaded_seq: events queued for the log so far; log_seq: the transcript seq read so
+-- conversation. uploaded_seq: last acknowledged server head; log_seq: the transcript seq read so
 -- far. sent: the last status sent ({"state", "milestone", "finished"}); status_at: when it was sent.
 -- pending: the permission requests published and not yet settled ([{"id", "agent"}]).
 CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -2118,6 +2118,15 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     sent TEXT NOT NULL DEFAULT '{}',
     status_at REAL,
     pending TEXT NOT NULL DEFAULT '[]'
+);
+-- Only the remote sequence survives sign-out. Never use it as a local transcript position.
+CREATE TABLE IF NOT EXISTS chat_log_heads (
+    root_id TEXT NOT NULL,
+    org TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    device TEXT NOT NULL,
+    head INTEGER NOT NULL,
+    PRIMARY KEY (root_id, org, owner, device)
 );
 -- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
 -- process running it (pid, and its birth as procs.birth_of reads it), the machine's boot it ran

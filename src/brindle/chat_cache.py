@@ -35,11 +35,11 @@ _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an org or conversation id, as
 # -- identity (section 5.1) ------------------------------------------------------------------------
 
 
-def device_id(home: Path | None = None) -> str:
+def device_id(home: Path | None = None, *, create: bool = True) -> str:
     """The first 32 hex characters of the SHA-256 of the install's Ed25519 public key (D-33)."""
     from brindle.pro import audit_chain
 
-    public = audit_chain.public_key_hex(home)
+    public = audit_chain.public_key_hex(home, create=create)
     if not public:
         raise RuntimeError("this install has no signing key")
     return hashlib.sha256(bytes.fromhex(public)).hexdigest()[:32]
@@ -912,11 +912,46 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     return gone
 
 
+def _keep_legacy_heads(db: DB, org: str) -> None:
+    """An upgrade can go straight to sign-out before a single append records a device head."""
+    # Once any device has a record, uploaded_seq is only a mirror and may belong to another device.
+    legacy = db.conn.execute(
+        "SELECT root_id, uploaded_seq FROM chat_sessions AS s WHERE org=? AND uploaded_seq>0 "
+        "AND NOT EXISTS (SELECT 1 FROM chat_log_heads WHERE root_id=s.root_id)", (org,)).fetchall()
+    if not legacy:
+        return
+    try:
+        me = person(db, org, "me")
+        marker = person(db, org, "device_registered")
+    except (TypeError, ValueError):
+        return  # An unreadable identity must not prevent cache removal.
+    owner = me.get("sub") if isinstance(me, dict) else None
+    if not isinstance(owner, str) or not owner:
+        return
+    if marker is None:
+        # Registration is best effort. Use the same identity as authenticated requests,
+        # without creating a new key or blocking sign-out if the old one is gone.
+        from brindle.pro import audit_chain
+
+        try:
+            device = device_id(create=False)
+        except (OSError, RuntimeError, audit_chain.AuditError):
+            return
+    else:
+        registered, _, device = marker.rpartition(":") if isinstance(marker, str) else ("", "", "")
+        if registered != owner or not re.fullmatch(r"[0-9a-f]{32}", device):
+            return
+    db.conn.executemany(
+        "INSERT INTO chat_log_heads (root_id, org, owner, device, head) VALUES (?,?,?,?,?)",
+        ((root, org, owner, device, head) for root, head in legacy))
+
+
 def forget_org(db: DB, org: str) -> None:
     """Team chat is off, the plan lost it, or the person left the organization: its whole cache."""
     from brindle import plan_outbox
 
     with db.tx() as c:
+        _keep_legacy_heads(db, org)
         for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)

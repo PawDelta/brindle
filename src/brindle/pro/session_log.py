@@ -4,7 +4,7 @@ the request and preset fields of the status body and the preset check, in a func
 
 Every write goes through the outbox (kind ``session``, doc ``<org>/s/<root_id>``), in order per session:
 ``/status`` rows carry a status body, ``/log`` rows a batch of masked events. A log row's ``first`` is
-set when it is sent, from ``chat_sessions.uploaded_seq`` (the server's head as it last answered), so a
+set when it is sent, from ``chat_log_heads`` (the server's head as it last answered), so a
 refused row never leaves a gap that would stop every later batch. ``send_row`` is the outbox's sender
 for these rows; the chat link runs it.
 
@@ -599,6 +599,7 @@ def forget(db: DB, root_id: str) -> None:
         if found and found["org"]:
             c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (doc(found["org"], root_id),))
         c.execute("DELETE FROM chat_sessions WHERE root_id=?", (root_id,))
+        c.execute("DELETE FROM chat_log_heads WHERE root_id=?", (root_id,))
 
 
 # -- permission events (section 5.13) ---------------------------------------------------------------
@@ -803,7 +804,16 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
 # -- the outbox's sender for session rows -----------------------------------------------------------
 
 
-def confirm_log_delete(db: DB, root_id: str, org: str, owner: str) -> None:
+def _record_head(db: DB, c: sqlite3.Connection, root_id: str, org: str, owner: str, device: str, head: int) -> None:
+    # Sign-out can remove the offer while the request is in flight. Keep only the
+    # acknowledged sequence for that identity, without recreating the offer.
+    c.execute("INSERT OR REPLACE INTO chat_log_heads (root_id, org, owner, device, head) VALUES (?,?,?,?,?)",
+              (root_id, org, owner, device, head))
+    if _owner(db, org) == owner:
+        c.execute("UPDATE chat_sessions SET uploaded_seq=? WHERE root_id=? AND org=?", (head, root_id, org))
+
+
+def confirm_log_delete(db: DB, root_id: str, org: str, owner: str, device: str) -> None:
     """Withdraw pending uploads under the session lock. Keep log_seq so deleted events stay read."""
     with db.tx() as c:
         c.execute("DELETE FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
@@ -814,8 +824,7 @@ def confirm_log_delete(db: DB, root_id: str, org: str, owner: str) -> None:
             "UPDATE plan_outbox SET state='sent', code=NULL, sent_at=? WHERE state='refused' AND seq=("
             "SELECT MAX(seq) FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=?)",
             (time.time(), doc(org, root_id), owner, LOG_DELETE)).rowcount
-        if _owner(db, org) == owner:
-            c.execute("UPDATE chat_sessions SET uploaded_seq=0 WHERE root_id=? AND org=?", (root_id, org))
+        _record_head(db, c, root_id, org, owner, device, 0)
     if cleared:
         tell_session_changed(db, org, root_id)
 
@@ -837,23 +846,28 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
         # deliver_chat snapshots waiting rows. A private switch can drop this batch
         # even if the session is public again by the time we take the lock.
         with _lock(root_id):
-            if account and _owner(db, account[0]) != account[1]:
+            if not org or not owner or _owner(db, org) != owner:
                 return {}
             found = row(db, root_id)
-            if not found or found["private"] or not found["org"]:
+            if not found or found["private"] or found["org"] != org:
                 return {}
             waiting = db.conn.execute(
-                "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
+                "SELECT 1 FROM plan_outbox WHERE doc=? AND owner=? AND client_id=? AND kind='session' "
                 "AND tail='/log' AND state='waiting'",
-                (doc(found["org"], root_id), body["idempotency_key"])).fetchone()
+                (doc(org, root_id), owner, body["idempotency_key"])).fetchone()
             if waiting is None:
                 return {}
-            reply = api.log_append(root_id, {**body, "first": int(found["uploaded_seq"] or 0) + 1})
+            device = api.device_id()
+            # Only installations predating per-device heads need the old session counter.
+            # Once any identity has a record, a different identity starts at zero.
+            saved = db.conn.execute(
+                "SELECT MAX(CASE WHEN org=? AND owner=? AND device=? THEN head ELSE 0 END) "
+                "FROM chat_log_heads WHERE root_id=?", (org, owner, device, root_id)).fetchone()[0]
+            head = found["uploaded_seq"] if saved is None else saved
+            reply = api.log_append(root_id, {**body, "first": head + 1})
             if isinstance(reply.get("head"), int):
                 with db.tx() as c:
-                    if account and _owner(db, account[0]) != account[1]:
-                        return reply
-                    _save(c, root_id, uploaded_seq=reply["head"])
+                    _record_head(db, c, root_id, org, owner, device, reply["head"])
             return reply
     if tail == "/status":
         # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
@@ -930,6 +944,7 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                 raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
             if live is None or tuple(live) != tuple(account):
                 raise ChatError(503, "account_changed", "the signed-in account is not the one that queued the delete")
+        device = api.device_id()
         try:
             reply = api.log_delete(root_id)
         except ChatError as e:
@@ -938,8 +953,8 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
             reply = {}      # no log on the server: nothing left to delete
         # Keep batches queued after reopening. They follow this delete in the same pass.
         with _lock(root_id), db.tx() as c:
-            if org and owner and _owner(db, org) == owner:
-                c.execute("UPDATE chat_sessions SET uploaded_seq=0 WHERE root_id=? AND org=?", (root_id, org))
+            if org and owner:
+                _record_head(db, c, root_id, org, owner, device, 0)
         return reply
     raise ValueError(f"the session outbox has no route for {tail!r}")
 
