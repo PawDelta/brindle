@@ -650,14 +650,13 @@ def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch, pa
     assert session_log.row(db, "root_1")["log_seq"] == saved
     assert session_log.offered(db, "root_1")
 
+    log_file.record("assistant", text="later")      # paused: written after the end its finish captured
     db.conn.execute("DROP TRIGGER fail_log")
-    later = [] if paused else ["later"]
-    for text in later:
-        log_file.record("assistant", text=text)
     uploader.tick(3)
     uploader.tick(4)
-    assert logged_texts(db) == ["saved", "interrupted", *later]
+    assert logged_texts(db) == ["saved", "interrupted", *([] if paused else ["later"])]
     if paused:
+        assert session_log.row(db, "root_1")["log_seq"] == saved + 1
         statuses = [json.loads(p) for (p,) in db.conn.execute(
             "SELECT payload FROM plan_outbox WHERE kind='session' AND tail='/status' ORDER BY seq")]
         last_log = db.conn.execute("SELECT MAX(seq) FROM plan_outbox WHERE tail='/log'").fetchone()[0]

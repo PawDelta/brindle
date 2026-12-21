@@ -827,6 +827,9 @@ class Uploader:
         self._live = live
         self._holds = holds
         self._followers: dict[str, Any] = {}
+        # A finishing session's captured end, kept with the (org, conv) of the offer it was captured for, until
+        # its finish is queued: a failed drain is tried again up to that end, never to a later one.
+        self._finish_ends: dict[str, tuple[tuple[Any, Any], int]] = {}
         self.org: str | None = None
 
     def tick(self, now: float) -> None:
@@ -848,6 +851,7 @@ class Uploader:
         live = self._live(db)
         addresses: dict[str, str | None] = {}
         for root_id in live:
+            self._finish_ends.pop(root_id, None)     # running again: its next finish captures a new end
             try:
                 self._step(db, org, root_id, now, addresses, holds)
             except Exception:  # noqa: BLE001 - one session's trouble never stops the others
@@ -869,6 +873,7 @@ class Uploader:
                     with db.tx() as c:
                         _save(c, root_id, conv="")
                 self._followers.pop(root_id, None)
+                self._finish_ends.pop(root_id, None)
                 tell_session_changed(db, org, root_id)
 
     def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any) -> None:
@@ -898,8 +903,16 @@ class Uploader:
     def drain_log(self, db: DB, root_id: str) -> int:
         """At a session's finish: every event still to share, through the transcript's end as it stands now,
         in as many batches as that takes, so nothing written since the last tick is left behind. Each batch
-        is checked as a tick's is: once the session is private or no longer offered, nothing more goes."""
-        end = _transcript_end(db, root_id)
+        is checked as a tick's is: once the session is private or no longer offered, nothing more goes. A drain
+        that failed is tried again up to the end it captured for the same offer, not to the transcript's end then."""
+        found = row(db, root_id) or {}
+        offer = (found.get("org"), found.get("conv"))
+        pending = self._finish_ends.get(root_id)
+        if pending is not None and pending[0] == offer:
+            end = pending[1]
+        else:
+            end = _transcript_end(db, root_id)
+            self._finish_ends[root_id] = (offer, end)
         queued = 0
         while True:
             before = int((row(db, root_id) or {}).get("log_seq") or 0)
