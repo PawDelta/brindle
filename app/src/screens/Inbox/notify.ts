@@ -86,7 +86,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     // Permission and a failed native toast can each outlive this account or membership.
     const { chat } = store.getState();
     const account = verifiedChatAccount(chat);
-    const { conv, org } = item.chat;
+    const { conv, org, root, seq } = item.chat;
     if (!account || account.org !== org) return;
     const membership = chat.rejoins.get(conv);
     const key = itemKey(item);
@@ -99,6 +99,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
       if (chatPaused(prefs) || (prefs.notify !== "all" && prefs.notify !== "mentions")) return false;
       return activeRows(state.inbox, partOf(item), null, prefs).some((row) => row.items.some((live) =>
         live.chat?.org === org && live.chat.conv === conv && itemKey(live) === key && live.kind === item.kind
+        && (live.chat.root ?? 0) === (root ?? 0) && live.chat.seq === seq
         && !live.read && chatNotifies(live, prefs) && describe(live) === body));
     });
   };

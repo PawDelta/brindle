@@ -515,6 +515,59 @@ def test_inbox_removal(db, library, daemon, monkeypatch, bootstrap):
                for e in bus.tail(db, before, kinds=("chat.changed",)))
 
 
+def test_inbox_delete_during_poll(db, library, daemon, monkeypatch):
+    from test_chat_link import ChatLink, FakeApi, FakeClock, FakeTransport
+
+    from brindle import plan_outbox
+
+    conv = "c_general"
+    api = FakeApi(org="o_acme", convs={conv: [{"t": "delete", "seq": 1, "root": 7, "target": 4}]})
+    api.sub = ME
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    library.items = [
+        _chat_item("reply", "mention", root=7),
+        _chat_item("main", "mention"),
+        _chat_item("other", "mention", root=8),
+        _chat_item("work", "work_request", root=7, request="r_9"),
+        _chat_item("perm", "permission", root=7, session="s_1", id="p_2"),
+    ]
+    assert inbox_team.poll(db)
+    call = library.call
+
+    async def delete():
+        try:
+            await link.refresh()
+            await link.catch_up(conv)
+        finally:
+            await link.stop()
+
+    offline = []
+
+    def keys():
+        return {r["item_key"] for r in _inbox(daemon) if r.get("chat")}
+
+    def held_feed(method, path, body, token):
+        response = call(method, path, body, token)
+        asyncio.run(delete())
+        monkeypatch.setattr(library, "call", lambda *a, **kw: (503, {}))
+        inbox_team.poll(db)
+        offline.append(keys())
+        return response
+
+    monkeypatch.setattr(library, "call", held_feed)
+    inbox_team.poll(db)
+    assert offline == [keys()] == [{"main", "other", "work", "perm"}]
+    deleted = {"org": api.org, "conv": conv, "root": 7, "seq": 4, "sub": ME}
+    assert any(e["payload"].get("deleted_message") == deleted for e in bus.tail(db, kinds=(inbox_team.CHANGED,)))
+
+    # A local delete can be acknowledged before the conversation log catches up.
+    doc = f"{api.org}/{conv}"
+    plan_outbox.queue_chat(db, ME, doc, ("delete-main", "/messages/4", {"delete": True}))
+    assert "main" in keys()
+    plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {})
+    assert keys() == {"other", "work", "perm"}
+
+
 @pytest.mark.parametrize("reset", [
     pytest.param("off", marks=pytest.mark.variant("chat off purges the org while keeping the same link")),
     pytest.param("return", marks=pytest.mark.variant("a new sign-in replaces the link for the same account")),

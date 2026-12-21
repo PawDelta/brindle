@@ -6,7 +6,13 @@ import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
-it.each(["account switches during permission", "membership changes before toast fallback"])("drops a chat notification when %s", async (scenario) => {
+function deletedMessage(root: number) {
+  return { type: "stream", message: { type: "event", id: 1, ts: 1000, kind: "inbox.changed",
+    repo_root: null, root_id: null, agent_id: null, workspace_id: null, task_id: null,
+    payload: { deleted_message: { org: "o_acme", sub: "u_me", conv: "c_general", root, seq: 4 } } } } as const;
+}
+
+it.each(["account switches during permission", "membership changes before toast fallback", "message deleted during permission"])("drops a chat notification when %s", async (scenario) => {
   const store = createAppStore();
   const state = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" as const }, conversations: [{ conv: "c_general" }] };
   store.dispatch({ type: "chat_state", state });
@@ -36,9 +42,15 @@ it.each(["account switches during permission", "membership changes before toast 
     snapshot(mention);
     await vi.advanceTimersByTimeAsync(0);
     if (fallback) expect(toasts).toBe(1);
-    store.dispatch({ type: "chat_state", state: fallback ? { ...state, conversations: [] } : { ...state, me: { ...state.me, sub: "u_other" } } });
-    store.dispatch({ type: "chat_state", state });
-    snapshot({ ...mention });
+    if (scenario === "message deleted during permission") {
+      // A grouped row can already point at identical text in a different thread.
+      snapshot({ ...mention, chat: { ...mention.chat!, root: 7 } });
+      store.dispatch(deletedMessage(0));
+    } else {
+      store.dispatch({ type: "chat_state", state: fallback ? { ...state, conversations: [] } : { ...state, me: { ...state.me, sub: "u_other" } } });
+      store.dispatch({ type: "chat_state", state });
+      snapshot({ ...mention });
+    }
     release();
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toEqual([]);
@@ -256,6 +268,13 @@ it("c2 pause holds a notification and raises it when the pause ends", () => {
     snapshot(mention(4));
     expect(notify).not.toHaveBeenCalled();
     expect(count).toHaveBeenLastCalledWith(1);          // the Inbox number still moves while paused
+
+    const reply = { ...mention(4), item_key: "reply", chat: { ...mention(4).chat!, key: "reply", root: 7 } };
+    snapshot(mention(4), reply);
+    store.dispatch(deletedMessage(7));
+    expect.soft(store.getState().inbox).toEqual([mention(4)]);
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [mention(4), reply], since: 0 });
+    expect.soft(store.getState().inbox).toEqual([mention(4)]);
 
     vi.advanceTimersByTime(59_000);
     expect(notify).not.toHaveBeenCalled();
