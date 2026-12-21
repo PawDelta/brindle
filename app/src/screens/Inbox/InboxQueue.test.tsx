@@ -542,7 +542,7 @@ describe("the Inbox queue", () => {
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me", tag: "migrate" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
-    const state = { on: true, org: "o_acme", me: { sub: "u_me" } };
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
     const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state }));
     await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
@@ -761,7 +761,7 @@ describe("the Inbox queue", () => {
         sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
     // The Inbox of the person signed in to Team chat on this device.
     const signedIn = async (sub: string) => {
-      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub, handle: sub }, conversations: [] };
+      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub, handle: sub }, conversations: [{ conv: "c_general" }] };
       const got = mount([mention], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
       act(() => { got.store.dispatch({ type: "chat_state", state }); });
       await waitFor(() => expect(screen.getByTestId("inbox-filter")).toBeTruthy());

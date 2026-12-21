@@ -1118,8 +1118,7 @@ class ChatLink:
         self._joining.clear()
 
         def forget(db: DB) -> None:
-            with cache_lock:
-                chat_cache.forget_org(db, self.org)
+            _forget_org(db, self.org, self.expected_sub or self.me.get("sub"))
             self._publish(db, "state")
 
         await self._db(forget)
@@ -2099,6 +2098,17 @@ _active: ChatLink | None = None
 cache_lock = threading.Lock()
 
 
+def _forget_org(db: DB, org: str, sub: str | None) -> None:
+    from brindle import inbox_team
+
+    with cache_lock:
+        owner = sub or (chat_cache.person(db, org, "me") or {}).get("sub")
+        chat_cache.forget_org(db, org)
+    # The next bootstrap has no old conversation rows to report as gone.
+    if owner:
+        inbox_team.forget_conv(db, owner, org, None)
+
+
 def active() -> ChatLink | None:
     """The daemon's running chat link, for the local chat routes (``daemon/routes_chat.py``): None
     until an account is signed in, and outside the daemon."""
@@ -2235,13 +2245,12 @@ class AccountLink:
         """Retire the previous link and clear foreign caches before publishing the new link."""
         global _active
         old, link = self._identity, self.link
-        old_org = old[0] if isinstance(old, tuple) else None
         if link is not None:
             self.link, self._identity = None, _UNCHECKED    # unfinished: the next check switches again
             if _active is link:
                 _active = None
             await link.stop()
-        await asyncio.to_thread(self._forget, old_org, identity, signin)
+        await asyncio.to_thread(self._forget, old if isinstance(old, tuple) else None, identity, signin)
         if identity:
             org, sub = identity
             link = self._make(org)
@@ -2254,7 +2263,7 @@ class AccountLink:
         else:
             self._identity, self._signin = None, None       # checked, signed out, and cleaned up
 
-    def _forget(self, old: str | None, keep: tuple[str, str] | None, signin: str | None = None) -> None:
+    def _forget(self, old: tuple[str, str] | None, keep: tuple[str, str] | None, signin: str | None = None) -> None:
         """On startup too, reuse only a cache known to belong to the signed-in person and read under the
         current sign-in: one kept from before a logout and return (seen only now, after a restart or a
         switch that failed part way) goes, with its queue and session offers."""
@@ -2263,14 +2272,14 @@ class AccountLink:
         db = self._db_factory()
         try:
             chat_cache.sweep_files(db)
-            for other in sorted({*chat_cache.orgs(db), *([old] if old else [])}):
-                if other != old and keep and other == keep[0]:
+            old_org = old[0] if old else None
+            for other in sorted({*chat_cache.orgs(db), *([old_org] if old_org else [])}):
+                if other != old_org and keep and other == keep[0]:
                     cached = chat_cache.person(db, other, "me") or {}
                     if (cached.get("sub") == keep[1]
                             and chat_cache.person(db, other, SIGNIN) == signin_key(signin)):
                         continue
-                with cache_lock:
-                    chat_cache.forget_org(db, other)
+                _forget_org(db, other, old[1] if old and other == old_org else None)
                 bus.publish(db, "chat.changed", org=other, what="state")
             self._pending_files = chat_cache.pending_files(db)
         finally:

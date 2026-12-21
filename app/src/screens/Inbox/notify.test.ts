@@ -248,7 +248,7 @@ it("c2 pause holds a notification and raises it when the pause ends", () => {
     const account = { on: true, org: "o_acme" };
     store.dispatch({ type: "chat_state", state: { ...account, me: { notify: "all" } } });
     snapshot(mention(1)); // still connecting
-    store.dispatch({ type: "chat_state", state: { ...account, me: { sub: "u_me" } } });
+    store.dispatch({ type: "chat_state", state: { ...account, me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] } });
     snapshot(mention(2)); // preferences not loaded
     expect(notify).not.toHaveBeenCalled();
     // Paused for a minute from now.

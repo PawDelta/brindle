@@ -14,6 +14,7 @@ import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
 import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
@@ -162,8 +163,12 @@ export function snapshotTicket(): number {
 // Work requests and permission prompts have their own access rules. Message excerpts
 // stay hidden after access is lost even when the daemon serves its last good feed.
 function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
-  return !item.chat || (item.chat.org === chat.org && (item.kind === "chat_work_request"
-    || item.kind === "permission" || !chat.removed.get(item.chat.org)?.has(item.chat.conv)));
+  if (!item.chat) return true;
+  const { org, conv } = item.chat;
+  if (org !== chat.org) return false;
+  if (item.kind === "chat_work_request" || item.kind === "permission") return true;
+  // A reset clears removal history. The daemon supplies the full list with the verified account.
+  return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
 export function reduce(state: AppState, action: Action): AppState {

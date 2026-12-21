@@ -39,7 +39,7 @@ describe("startSync", () => {
     expect(store.getState()).toMatchObject({ synced: true, inbox: [] });
 
     daemon.data.inbox = [mention, waiting];
-    store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
+    store.dispatch({ type: "chat_state", state: original });
     await sync.idle();
     expect(badge).toBe(2);
     expect(bodies).toHaveLength(1);
@@ -100,14 +100,22 @@ describe("startSync", () => {
     expect(store.getState().inbox).toEqual([fresh]);
   });
 
-  it("drops revoked excerpts despite a late Inbox and a failed feed refresh", async () => {
+  it.each(["removal", "inbox_reset"])("drops revoked excerpts from stale Inbox data after %s", async (mode) => {
     const { daemon, client, store, sync } = setup();
     const request = { kind: "chat_work_request", item_key: "chat-req:r", reason: "Work", inbox_group: "needs_you",
       chat: { key: "chat-req:r", org: original.org, conv: "c_general", request: "r", waiting: true } };
     daemon.data.inbox = [mention, request, waiting];
-    store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
+    store.dispatch({ type: "chat_state", state: original });
     await flush();
     await sync.idle();
+    if (mode === "inbox_reset") {
+      expect(store.getState().inbox).toEqual(daemon.data.inbox);
+      store.dispatch({ type: "chat_state", state: signedOut });
+      store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
+      await sync.idle();
+      expect(store.getState().inbox).toEqual([request, waiting]);
+      return;
+    }
     let finish!: (items: typeof daemon.data.inbox) => void;
     vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
       .mockRejectedValueOnce(new Error("offline"));

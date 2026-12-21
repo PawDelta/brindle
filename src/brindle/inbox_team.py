@@ -230,14 +230,16 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     return changed
 
 
-def forget_conv(db: DB, sub: str, org: str, conv: str) -> None:
-    """Evict message excerpts. Work and permission requests have their own lifetimes."""
+def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
+    """Evict one conversation's excerpts, or the whole org's on reset.
+    Work and permission requests have their own lifetimes."""
     with _lock:
         # Even the first poll for this account could be carrying a message from before removal.
         _read_versions[sub] = _read_versions.get(sub, 0) + 1
         rows = _seen.get(sub, [])
         kept = [r for r in rows if r["kind"] in ("work_request", "permission")
-                or not (chat := r.get("chat")) or chat["org"] != org or chat["conv"] != conv]
+                or not (chat := r.get("chat")) or chat["org"] != org
+                or (conv is not None and chat["conv"] != conv)]
         if len(kept) == len(rows):
             return
         _seen[sub] = kept
