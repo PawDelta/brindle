@@ -156,14 +156,15 @@ const BEATEN_AT_MOST = 2;
    are saved leaves them saving, and a board opened on the channel meanwhile shows them and adds its moves after
    them, so a newer move is never saved before an older one. A channel's entry goes once its moves are saved. */
 const unsavedOrders = new WeakMap<object, Map<string, Unsaved>>();
-const orderKey = (chat: LibraryChat, conv: string) => JSON.stringify([chat.account, conv]);
+const orderKey = (chat: LibraryChat, conv: string) => JSON.stringify([chat.account, conv, chat.membership(conv)]);
 
 const unsavedShown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
 
 /* Saves ``u``'s moves in turn, to the channel and client they were made for, whether or not a board still shows
    them; a board that does is told what was saved. */
 async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
-  const { account, fresh } = u.chat;
+  const { account } = u.chat;
+  const fresh = () => u.chat.fresh(u.conv);
   u.saving = true;
   let beaten = 0;                                                         // saves of this batch another member beat
   try {
@@ -209,7 +210,7 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
   const board = useRef<OrderBoard | undefined>(undefined);
   const conv = order?.conv, client = order?.client;
   useEffect(() => {
-    if (!conv || !client || !chat?.fresh()) return;
+    if (!conv || !client || !chat?.fresh(conv)) return;
     const key = orderKey(chat, conv);
     const n = ++asked.current;
     let live = true;
@@ -220,13 +221,13 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
     if (busy) {
       busy.board = me;
       me.show(unsavedShown(busy));
-    } else sharedOrder(client, conv, chat.account).then((got) => {
-      if (n !== asked.current || !chat.fresh()) return;
+    } else sharedOrder(client, conv, chat.account, chat.membership(conv)).then((got) => {
+      if (n !== asked.current || !chat.fresh(conv)) return;
       const joined = unsavedOrders.get(client)?.get(key);
       me.show(joined ? unsavedShown(joined) : got);
     }, () => undefined);
-    if (client.chatWork) sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv, chat.account).then((got) => {
-      if (live && chat.fresh()) setWork({ conv, builders: buildersOf([{ conv, work: got }]) });
+    if (client.chatWork) sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv, chat.account, chat.membership(conv)).then((got) => {
+      if (live && chat.fresh(conv)) setWork({ conv, builders: buildersOf([{ conv, work: got }]) });
     }, () => undefined);
     return () => {
       asked.current++;
@@ -239,7 +240,7 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
   const builders = work && work.conv === conv ? work.builders : undefined;
   const current = state && state.conv === conv ? state.order : null;
   const save = (move: CardMove) => {
-    if (!conv || !client || !current || !chat?.fresh()) return;
+    if (!conv || !client || !current || !chat?.fresh(conv)) return;
     asked.current++;                                                      // a read still on its way no longer counts
     let byConv = unsavedOrders.get(client);
     if (!byConv) unsavedOrders.set(client, (byConv = new Map()));
@@ -260,17 +261,17 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
 export type BoardProposalsProps = { conv?: string | null; client: Pick<DaemonClient, "chatProposals" | "chatDecide"> };
 
 function useProposals(chat: LibraryChat | null, props?: BoardProposalsProps | null): ChatProposalDTO[] {
-  const [got, setGot] = useState<{ conv: string; list: ChatProposalDTO[] } | null>(null);
+  const [got, setGot] = useState<{ conv: string; chat: LibraryChat; list: ChatProposalDTO[] } | null>(null);
   const conv = props?.conv ?? "", client = props?.client;
   useEffect(() => {
-    if (!client || !chat?.fresh()) return;
+    if (!client || !chat?.fresh(conv)) return;
     let live = true;
     client.chatProposals(conv || undefined, chat.account).then((r) => {
-      if (live && chat.fresh()) setGot({ conv, list: r.proposals ?? [] });
+      if (live && chat.fresh(conv)) setGot({ conv, chat, list: (r.proposals ?? []).filter((p) => chat.fresh(p.conv)) });
     }, () => undefined);
     return () => { live = false; };
   }, [client, conv, chat]);
-  return got && got.conv === conv ? got.list : [];
+  return got && got.conv === conv ? got.list.filter((p) => got.chat.fresh(p.conv)) : [];
 }
 
 /* The arrows (the keyboard path) and the drag handle's label for a card in an ordered column. */
@@ -300,7 +301,11 @@ function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
   );
 }
 
+export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => d.draft || d.local_only).map((d) => d.id));
+
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  /* A whole-order save must also exclude local cards hidden by search or other filters. */
+  localIds?: ReadonlySet<string>;
   /* r2: the channel the order is, with its switcher (absent without one, or while Team chat is off). */
   channel?: BoardChannelProps | null;
   /* UC-84: outside agents' proposals, Drafting cards marked with the agent's name (absent while Team chat is off). */
@@ -315,11 +320,17 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
 
 export function LibraryBoard(props: LibraryBoardProps) {
   const chat = useLibraryChat();
+  const order = chat?.fresh(props.order?.conv) ? props.order : null;
+  const proposals = chat?.fresh(props.proposals?.conv ?? undefined) ? props.proposals : null;
+  const channel = chat && !chat.fresh(props.channel?.conv) ? null : props.channel;
   // Reset the displayed order, builders, notes, drag and proposals together, even on a return to the same account.
-  return <Board key={JSON.stringify([chat?.account, props.order?.conv, props.proposals?.conv])} {...props} chat={chat} />;
+  const key = [chat?.account, order?.conv, order && chat?.membership(order.conv),
+    proposals?.conv, proposals?.conv && chat?.membership(proposals.conv)];
+  return <Board key={JSON.stringify(key)} {...props}
+    chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -348,13 +359,16 @@ function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means,
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs, records));
+  const local = localCardIds(docs);
+  localIds?.forEach((id) => local.add(id));
   const move = (column: OrderColumn, shown: string[], id: string, index: number) => {
+    if (!shown.includes(id)) return;
     const next = board.order && cardMove(board.order, id, column, column, index, shown);
-    if (next) board.save(next);
+    if (next) board.save({ ...next, local });
   };
   const builtBy = (d: AnalysisDoc): ReactNode => {
     const b = (builders ?? board.builders)?.get(d.id);
-    if (!b || !navigate) return null;
+    if (!b || !navigate || (chat && !chat.fresh(b.conv))) return null;
     return <button key="builder" type="button" className="text-[11.5px] text-ink-2 hover:underline" data-testid="card-builder" onClick={() => navigate(builderRoute(b))}>Built by {b.tag}</button>;
   };
   const withFooter = (got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode }, ...more: ReactNode[]) => {
@@ -380,7 +394,13 @@ function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means,
           const inColumn = sorted.filter((d) => stageOf(d.id, queue, records.get(d.id)) === column.id);
           const key = ORDER_COLUMNS[column.id];
           const cards = key && board.order ? orderedColumn(inColumn, board.order.columns?.[key] ?? []) : inColumn;
-          const ids = cards.map((d) => d.id);
+          // Drops use the number of shared cards above the target, even over a local card.
+          const ids: string[] = [];
+          const positions = cards.map((d) => {
+            const index = ids.length;
+            if (!local.has(d.id)) ids.push(d.id);
+            return index;
+          });
           const proposals = column.id === "drafting" && proposing ? proposed : [];
           const drop = (index: number) => (e: DragEvent) => {
             e.preventDefault();
@@ -403,13 +423,14 @@ function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means,
               </h5>
               {proposing && proposals.map((p) => <ProposalCard key={p.proposal} proposal={p} client={proposing.client} />)}
               {cards.map((d, i) => {
-                const arrows = key && board.order
-                  ? <OrderArrows key="order" title={d.title || d.id} first={i === 0} last={i === cards.length - 1} onMove={(by) => move(key, ids, d.id, i + by)} /> : null;
+                const index = positions[i];
+                const arrows = key && board.order && !local.has(d.id)
+                  ? <OrderArrows key="order" title={d.title || d.id} first={index === 0} last={index === ids.length - 1} onMove={(by) => move(key, ids, d.id, index + by)} /> : null;
                 const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, arrows);
                 return (
-                  <div key={d.id} draggable={!!(key && board.order)} data-card={d.id} data-focused={focus === d.id || undefined}
-                    onDragStart={() => setDragging({ id: d.id, column: column.id })} onDragEnd={() => setDragging(null)}
-                    onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); drop(i)(e); }}>
+                  <div key={d.id} draggable={!!arrows} data-card={d.id} data-focused={focus === d.id || undefined}
+                    onDragStart={() => { if (arrows) setDragging({ id: d.id, column: column.id }); }} onDragEnd={() => setDragging(null)}
+                    onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); drop(index)(e); }}>
                     <Card doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...shown} />
                   </div>
                 );

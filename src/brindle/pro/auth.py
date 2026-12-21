@@ -569,11 +569,14 @@ def poll_device_token(client: Client, auth: DeviceAuthorization, *,
     ``expired_token``. Returns the token set. Within :func:`login`, stops
     (code ``restarted``) once its watch says a newer sign-in replaced it."""
     sleep, clock = sleep or time.sleep, clock or time.time
+    # Consume login's watch before polling can raise. Later standalone flows must not inherit it.
+    watch = _polling_for.get()
+    _polling_for.set(None)
     interval = auth.interval
     deadline = clock() + auth.expires_in
     while True:
         sleep(interval)
-        _check(_polling_for.get())
+        _check(watch)
         if clock() > deadline:
             raise AuthError("the login code expired; run login again", code="expired_token")
         try:
@@ -930,7 +933,6 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
              f"and enter the code: {auth.user_code}")
         _polling_for.set(watch)      # each login sets its own before it polls
         creds = poll_device_token(client, auth, sleep=sleep, clock=clock)
-        _polling_for.set(None)
     creds["base_url"] = client.base
     # This sign-in's own id: refreshes and org switches keep it, a new sign-in gets another
     # (brindle.pro.team_seat switches only the sign-in it decided for).
