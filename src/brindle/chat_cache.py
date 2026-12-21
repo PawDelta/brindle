@@ -23,6 +23,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from brindle import paths
 from brindle.db import DB
 
 DAY = 86400.0
@@ -88,13 +89,15 @@ def _clean(c: sqlite3.Connection, org: str, path: str, folder: bool) -> None:
                 shutil.rmtree(root, ignore_errors=True)
                 root.lstat()  # only absence confirms success, including after a partial tree removal
                 return
-        elif not c.execute("SELECT 1 FROM chat_files WHERE path=?", (path,)).fetchone():
+        elif not c.execute(f"SELECT 1 FROM chat_files WHERE {paths.sql_same('path')}",
+                           (paths.sql_arg(path),)).fetchone():
             Path(path).unlink(missing_ok=True)
     except FileNotFoundError:
         pass
     except OSError:
         return
-    c.execute("DELETE FROM chat_file_cleanup WHERE org=? AND path=?", (org, path))
+    c.execute("DELETE FROM chat_file_cleanup WHERE org=? AND path=?",
+              (org, path))  # spelling-ok: the cleanup row's own primary key
 
 
 def pending_files(db: DB) -> bool:

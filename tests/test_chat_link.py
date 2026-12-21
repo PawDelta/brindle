@@ -2568,6 +2568,12 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
     fresh = message(conv, 1 if removal else 2, "new", at=now, files=[{"id": reused.name}])
     chat_cache.apply_events(db, ORG, conv, [fresh], head=fresh["seq"])
     _store_download(db, ORG, conv, reused.name, chat_cache.file_message(db, ORG, reused.name), b"new")
+    if removal:
+        from brindle import paths
+
+        # A rejoined member's cache can spell the same Windows path differently.
+        monkeypatch.setattr(paths, "windows", lambda: True)
+        chat_cache.keep_file(db, ORG, conv, reused.name, str(reused).swapcase())
     chat_cache.apply_retention(db, ORG, 0, now)
     assert not stale.exists()
     assert reused.read_bytes() == b"new"
