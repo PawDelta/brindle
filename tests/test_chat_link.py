@@ -2716,6 +2716,8 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
 
 
 def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch):
+    import hashlib
+
     from brindle import plan_outbox
 
     conv = "c_general"
@@ -2733,9 +2735,11 @@ def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch
     join()
     path = chat_cache.files_dir(ORG, conv) / "staged.txt"
     path.parent.mkdir(parents=True)
-    path.write_bytes(b"staged")
+    data = b"staged"
+    path.write_bytes(data)
     doc = f"{ORG}/{conv}"
-    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", {"path": str(path)}), kind="file")
+    staged = {"path": str(path), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", staged), kind="file")
     plan_outbox.queue_chat(db, server.sub, doc, ("post", "/messages", {"files": ["draft"]}))
 
     def locked(path, **kw):
