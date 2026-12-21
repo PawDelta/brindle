@@ -584,20 +584,20 @@ describe("the Inbox queue", () => {
     expect(row(review.kind)).toBeNull();
   });
 
-  async function mountThread(sub: string) {
+  async function mountThread() {
     const key = "chat-thread:c_general:2";
-    const state = { on: true, org: "o_acme", me: { sub }, conversations: [{ conv: "c_general" }] };
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const { daemon, store } = mount([{
       kind: "chat_thread_reply", reason: "reply", inbox_group: "from_team", item_key: key, read: false,
       chat: { key, org: state.org, conv: "c_general", root: 2 },
     }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
-    act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_me" } } }));
+    act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { ...state.me } } }));
     const unfollow = await screen.findByTestId("row-unfollow");
     return { daemon, store, state, unfollow };
   }
 
   it("read_actor keeps the unfollowing person on the read when only the daemon has switched", async () => {
-    const { daemon, store, unfollow } = await mountThread("u_me");
+    const { daemon, store, unfollow } = await mountThread();
     await act(async () => {
       fireEvent.click(unfollow);
       expect(daemon.chatFollows).toHaveLength(1);
@@ -611,14 +611,15 @@ describe("the Inbox queue", () => {
   });
 
   it("notification_account prevents unfollowing a thread for another person", async () => {
-    const { daemon, unfollow } = await mountThread("u_other");
+    const { daemon, unfollow } = await mountThread();
+    daemon.data.chat!.state.me = { sub: "u_other" };
     await act(async () => { fireEvent.click(unfollow); });
     expect(daemon.chatFollows).toEqual([]);
     expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
   });
 
   it("notification_account ignores an unfollow completion for a matching thread after a switch", async () => {
-    const { daemon, store, state, unfollow } = await mountThread("u_me");
+    const { daemon, store, state, unfollow } = await mountThread();
     const inbox = store.getState().inbox;
     await act(async () => {
       fireEvent.click(unfollow);
