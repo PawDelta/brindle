@@ -1484,6 +1484,7 @@ def _join_mail() -> None:
         running.join()
 
 
+@pytest.mark.variant("A restart after page commit can lose a top-level mention even when thread recovery works")
 def test_top_level_recovery_after_page_commit_delivers_once(tmp_path, monkeypatch):
     from test_chat_link import FakeApi, FakeTransport
 
