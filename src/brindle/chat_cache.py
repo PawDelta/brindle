@@ -75,17 +75,36 @@ def files_dir(org: str, conv: str | None = None) -> Path | None:
     return base / conv if conv is not None else base
 
 
+def _same_location(candidate: Path, live: Path) -> bool:
+    """Case sensitivity belongs to the volume. Let other stat errors defer cleanup in _clean."""
+    if paths.same(candidate, live):
+        return True
+    try:
+        return candidate.samefile(live)
+    except FileNotFoundError:
+        return False
+
+
 def _held(c: sqlite3.Connection, path: str, folder: bool) -> bool:
-    """A download or a waiting upload owns these bytes, including through a Windows alias."""
+    """Narrow to possible aliases, then verify ownership on the actual volume."""
+    candidate = Path(path)
     if folder:
         # The trailing separator excludes sibling folders with a common prefix.
-        match = "instr(path_key(path), ?)=1"
+        match = "substr(path_key(path), 1, length(?1))=?1 COLLATE NOCASE"
         key = paths.key(path) + ("\\" if paths.windows() else "/")
     else:
-        match, key = paths.sql_same("path"), paths.sql_arg(path)
-    return c.execute(f"SELECT 1 FROM chat_files WHERE {match} UNION ALL "
-                     "SELECT 1 FROM (SELECT json_extract(payload, '$.path') AS path FROM plan_outbox "
-                     f"WHERE kind='file' AND state='waiting') WHERE {match} LIMIT 1", (key, key)).fetchone() is not None
+        match, key = paths.sql_same("path") + " COLLATE NOCASE", paths.sql_arg(path)
+    rows = c.execute("SELECT path FROM (SELECT path FROM chat_files UNION ALL "
+                     "SELECT json_extract(payload, '$.path') AS path FROM plan_outbox "
+                     f"WHERE kind='file' AND state='waiting') WHERE {match}", (key,))
+    for (owned,) in rows:
+        live = Path(owned)
+        if folder:
+            # Compare the directory at the same depth, whether removing an org or a conversation.
+            live = Path(*live.parts[:len(candidate.parts)])
+        if _same_location(candidate, live):
+            return True
+    return False
 
 
 def _clean(c: sqlite3.Connection, org: str, path: str, folder: bool) -> None:
@@ -95,9 +114,10 @@ def _clean(c: sqlite3.Connection, org: str, path: str, folder: bool) -> None:
             root = Path(path)
             conv = None if paths.same(root, files_dir(org)) else root.name
             # Org and conversation IDs are the folder components. A rejoin may change their case.
-            live = c.execute(f"SELECT 1 FROM chat_convs WHERE {paths.sql_same('org')} "
-                             f"AND (? IS NULL OR {paths.sql_same('conv')}) LIMIT 1",
-                             (paths.sql_arg(org), conv, paths.sql_arg(conv or ""))).fetchone()
+            owners = c.execute("SELECT org, conv FROM chat_convs WHERE org=? COLLATE NOCASE "
+                               "AND (? IS NULL OR conv=? COLLATE NOCASE)", (org, conv, conv))
+            live = any(_same_location(root, owner) for o, name in owners
+                       if (owner := files_dir(o, name if conv is not None else None)) is not None)
             if not live and paths.same(root, files_dir(org, conv)) and not _held(c, path, True):
                 shutil.rmtree(root, ignore_errors=True)
                 root.lstat()  # only absence confirms success, including after a partial tree removal

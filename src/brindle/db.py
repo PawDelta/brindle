@@ -2117,7 +2117,7 @@ CREATE TABLE IF NOT EXISTS chat_files (
     at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, file)
 );
-CREATE INDEX IF NOT EXISTS chat_files_path ON chat_files(path);
+CREATE INDEX IF NOT EXISTS chat_files_path ON chat_files(path COLLATE NOCASE);
 -- The invalidation and the obligation to remove its bytes survive a restart together.
 CREATE TRIGGER IF NOT EXISTS chat_files_cleanup AFTER DELETE ON chat_files WHEN OLD.path!='' BEGIN
     INSERT OR IGNORE INTO chat_file_cleanup(org, path) VALUES (OLD.org, OLD.path);

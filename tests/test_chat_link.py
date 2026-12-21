@@ -2532,14 +2532,18 @@ def test_quick_return_seen_after_a_failed_cleanup_still_retires_the_old_cache(mo
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("removal", [
-    pytest.param(False, marks=pytest.mark.variant(
+@pytest.mark.parametrize("mode", [
+    pytest.param("retention", marks=pytest.mark.variant(
         "A failed unlink must still return the committed retention count and leave work for a sweep without a policy")),
-    True,
+    pytest.param("windows", marks=pytest.mark.variant(
+        "Windows cache keys can change case across the entire path, including the state folder")),
+    "case_insensitive_volume",
 ])
-def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes(db, monkeypatch, removal):
+def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes(db, monkeypatch, mode):
+    from brindle import paths
     from brindle.daemon.routes_chat import _store_download
 
+    removal = mode != "retention"
     conv = "c_general"
     files = ["1" * 32, "2" * 32, "3" * 32]
     event = message(conv, 1, "old", files=[{"id": file} for file in files])
@@ -2569,16 +2573,21 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
         conv = "c_General"
     fresh = message(conv, 1 if removal else 2, "new", at=now, files=[{"id": reused.name}])
     chat_cache.apply_events(db, ORG, conv, [fresh], head=fresh["seq"])
+    if mode == "case_insensitive_volume":
+        monkeypatch.setattr(paths, "windows", lambda: False)
+        alias = chat_cache.files_dir(ORG, conv)
+        if not alias.exists():  # Give case-sensitive test volumes the same physical directory under both names.
+            alias.symlink_to(reused.parent, target_is_directory=True)
     with monkeypatch.context() as patch:
-        if removal:  # Simulate both conversation IDs writing to one physical directory on Windows.
+        if mode == "windows":
             patch.setattr(chat_cache, "files_dir", lambda org, conv: reused.parent)
         _store_download(db, ORG, conv, reused.name, chat_cache.file_message(db, ORG, reused.name), b"new")
-    if removal:
-        from brindle import paths
-
+    if mode == "windows":
         # A rejoined member's cache can spell the same Windows path differently.
         monkeypatch.setattr(paths, "windows", lambda: True)
         chat_cache.keep_file(db, ORG, conv, reused.name, str(reused).swapcase())
+    elif mode == "case_insensitive_volume":
+        assert chat_cache.cached_file(db, ORG, reused.name)["path"] == str(alias / reused.name)
     chat_cache.apply_retention(db, ORG, 0, now)
     assert not stale.exists()
     assert reused.read_bytes() == b"new"
