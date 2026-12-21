@@ -915,6 +915,7 @@ def set_goal(db: DB, root_id: str, goal: str,
         root = db.get_agent(root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
         fields["goal_sha"] = _commit(ws, tracked_only=True)
+    new_push_targets = []
     # Sweeps must see the old goal and its landing claims, or the complete
     # replacement. Preserved check results belong to the same transaction.
     with db.tx() as c:
@@ -938,11 +939,14 @@ def set_goal(db: DB, root_id: str, goal: str,
         # a gate seeing a new row must already see its after-push designation.
         current = db.milestones(root_id)
         previous_by_key = {}
+        previous_by_scope = {}
         group_parts = {}
         for old in previous:
             if target := push_target(db, old):
                 key = (old.title, target, old.repo)
-                parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{old.id}"))
+                scope = push_follows(db, old)
+                previous_by_scope[key, frozenset(scope) if scope is not None else None] = old
+                parts, _, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{old.id}"))
                 group_parts.setdefault(key, []).extend(parts)
             else:
                 key = (old.title, old.check_cmd)
@@ -953,6 +957,7 @@ def set_goal(db: DB, root_id: str, goal: str,
             key = (m.title, target, m.repo) if target else (m.title, m.check_cmd)
             prev = previous_by_key.get(key)
             if target:
+                prev = previous_by_scope.get((key, frozenset(follows) if follows is not None else None), prev)
                 if follows is not None:
                     c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                               (root_id, f"push_follows:{m.id}", json.dumps(follows)))
@@ -961,10 +966,12 @@ def set_goal(db: DB, root_id: str, goal: str,
                 evidence = group_parts.get(key, [])
                 kept = _ordered_push_parts(part for part in evidence if follows is None or part[2] is None
                                            or part[2] == m.title or part[2] in follows)
-                parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
-                if kept:
+                parts, _, goal_baseline = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
+                if kept or goal_baseline is not None:
                     c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                              (root_id, f"push_snapshot:{m.id}", json.dumps([kept, kept[-1][3]])))
+                              (root_id, f"push_snapshot:{m.id}", _encode_push_snapshot(kept, goal_baseline)))
+                elif not prev and carry_from is None:
+                    new_push_targets.append((m, target))
                 if [part[:4] for part in kept] != [part[:4] for part in parts]:
                     continue
                 if not prev or not _same_push_scope(follows, push_follows(db, prev)):
@@ -989,8 +996,15 @@ def set_goal(db: DB, root_id: str, goal: str,
         if carry_from is not None:
             carry_after_push(db, carry_from, root_id)
         db.bump_progress(root_id)
-    from brindle import visuals
+    from brindle import milestone_gate, visuals
 
+    for m, target in new_push_targets:
+        baseline = milestone_gate.push_baseline(db, m, target)
+        if baseline is not None:
+            with db.tx() as c:
+                if push_target(db, m) == target:
+                    c.execute("INSERT OR IGNORE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                              (root_id, f"push_snapshot:{m.id}", json.dumps([[], baseline])))
     visuals.claim_approvals(db, root_id, goal.strip())   # a design approved before this goal is its plan
     bus.publish_agent(db, "autopilot.goal", root_id, goal=goal.strip(), milestones=len(milestones))
     write_goals_file(db, root_id)
@@ -2102,8 +2116,8 @@ def ready_to_publish(db: DB, m: Milestone) -> bool:
         and (not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of ")))
 
 
-def _push_snapshot(value: str | None) -> tuple[list, str | None]:
-    parts, baseline = json.loads(value) if value else ([], None)
+def _push_snapshot(value: str | None) -> tuple[list, str | None, str | None]:
+    parts, baseline, *saved = json.loads(value) if value else ([], None)
     if isinstance(parts, str):  # goals armed by an earlier version
         parts = [[f"{parts}^1", parts]]
     parts = parts or []
@@ -2112,7 +2126,18 @@ def _push_snapshot(value: str | None) -> tuple[list, str | None]:
         if len(part) < 5:
             source = part[2] if len(part) == 3 else None
             parts[index] = [*part[:2], source, baseline if index == len(parts) - 1 else None, 0]
-    return parts, baseline
+    goal_baseline = (saved[0] if saved else None) if parts else baseline
+    return parts, baseline, goal_baseline
+
+
+def _encode_push_snapshot(parts: list, goal_baseline: str | None) -> str:
+    if not parts:
+        return json.dumps([[], goal_baseline])
+    # Keep the goal-time head available if all tentative landings are rolled back.
+    snapshot = [parts, parts[-1][3]]
+    if goal_baseline is not None:
+        snapshot.append(goal_baseline)
+    return json.dumps(snapshot)
 
 
 def _ordered_push_parts(parts: Iterable[list]) -> list:
@@ -2131,7 +2156,7 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
                   parent: str | None = None, source: str | None = None) -> int | None:
     key = f"push_snapshot:{m.id}"
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
-        parts, _ = _push_snapshot(db.mark(m.root_id, key))
+        parts, _, goal_baseline = _push_snapshot(db.mark(m.root_id, key))
         part = [parent or f"{sha}^1", sha, source or m.title]
         order = None
         if not any(old[:3] == part for old in parts):
@@ -2141,7 +2166,7 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
                                "FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
                                (m.root_id,)).fetchone()
             parts.append([*part, baseline, order])
-        snapshot = json.dumps([parts, parts[-1][3]])
+        snapshot = _encode_push_snapshot(parts, goal_baseline)
         c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                   (m.root_id, key, snapshot))
         _push_pending(db, m, f"waiting for push of {sha} to {target}")
@@ -2154,13 +2179,13 @@ def remove_push_parts(db: DB, root_id: str, parent: str, worker: str, source: st
         snapshots = c.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
                               (root_id,)).fetchall()
         for key, snapshot in snapshots:
-            parts, _ = _push_snapshot(snapshot)
+            parts, _, goal_baseline = _push_snapshot(snapshot)
             kept = [part for part in parts if part[4] not in orders or part[:3] != [parent, worker, source]]
             if len(kept) == len(parts):
                 continue
-            if kept:
+            if kept or goal_baseline is not None:
                 c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
-                          (json.dumps([kept, kept[-1][3]]), root_id, key))
+                          (_encode_push_snapshot(kept, goal_baseline), root_id, key))
             else:
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, key))
 
@@ -2214,21 +2239,21 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
 
     key = f"push_snapshot:{m.id}"
     snapshot = db.mark(m.root_id, key)
-    parts, baseline = _push_snapshot(snapshot)
+    parts, baseline, goal_baseline = _push_snapshot(snapshot)
     pushed = remote_head(checkout.path, target)
     contains = False
     if any(isinstance(part[1], dict) for part in parts):
         contains = None  # Older unresolved snapshots cannot prove a landing.
-    elif parts and baseline is None and pushed is not None:
-        # A missing merge-time reading can't prove this is a new push. Wait for
-        # another change, preserving any newer baseline a merge recorded meanwhile.
-        parts[-1][3] = pushed
-        observed = json.dumps([parts, pushed])
+    elif baseline is None and pushed is not None:
+        # The first observation establishes a baseline. Only a later push qualifies.
+        if parts:
+            parts[-1][3] = pushed
+        observed = _encode_push_snapshot(parts, goal_baseline if parts else pushed)
         if not db.swap_mark(m.root_id, key, snapshot, observed):
             return False, False
         snapshot = observed
-    elif pushed and parts and baseline is not None and pushed != baseline:
-        contains = _push_contains_merges(checkout.path, target, pushed, parts)
+    elif pushed and baseline is not None and pushed != baseline:
+        contains = not parts or _push_contains_merges(checkout.path, target, pushed, parts)
     waiting = not contains
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None

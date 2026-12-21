@@ -298,20 +298,20 @@ def test_after_push_follows_expansion(db, repo, session, monkeypatch):
 def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
     _, part, _ = session
     web, branch = attach_web(db, tmp_path, monkeypatch)
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
     autopilot.set_goal(db, "boss", "Publish", [
         ("Web", "pytest", None, None, "web"),
         ("Home CI", "gh pr checks 678", None, None, None, None, "678"),
         ("Web CI", "gh pr checks 679", None, None, "web", None, "679")])
-    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
     ws = part("web-change", {"a": "a"}, "Web", in_repo=web, base=branch)
     boss = db.get_agent("boss")
     assert pipeline.merge(db, boss, ws).startswith("Merged")
-    assert db.mark("boss", f"push_snapshot:{milestone(db, 'Web CI').id}")
+    assert json.loads(db.mark("boss", f"push_snapshot:{milestone(db, 'Web CI').id}"))[0]
     home_key = f"push_snapshot:{milestone(db, 'Home CI').id}"
-    assert db.mark("boss", home_key) is None
+    assert not json.loads(db.mark("boss", home_key))[0]
     direct = part("web-direct", {"b": "b"}, "Home CI", in_repo=web, base=branch)
     assert pipeline.merge(db, boss, direct).startswith("Merged")
-    assert db.mark("boss", home_key) is None
+    assert not json.loads(db.mark("boss", home_key))[0]
 
 
 @pytest.mark.variant("A push during the post-merge upload must still verify against the pre-landing baseline")
@@ -378,7 +378,7 @@ def test_after_push_refused_squash_can_merge_after_base_commit(db, session, monk
     worker = db.merged_sha(ws.id)
     parent = git.out(["merge-base", worker, base], ws.path)
     ci = milestone(db, "CI")
-    parts, _ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
+    parts, *_ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
     assert [part[:4] for part in parts] == [[parent, worker, "CI", "old"]]
 
 
@@ -387,15 +387,35 @@ def landing_ci(db, session, monkeypatch):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
-    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     pushed = [git.head(home.path)]
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed[-1])
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed[-1])
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     return boss, home, part, pushed
+
+
+@pytest.mark.variant("Rolling back the first landing after a goal edit must preserve the baseline for a direct push")
+def test_after_push_no_parts_after_failed_first_merge(db, landing_ci, monkeypatch):
+    boss, home, part, pushed = landing_ci
+    ws = part("worker", {"a": "a"}, "CI")
+    original = db.mark(boss.id, f"push_snapshot:{milestone(db, 'CI').id}")
+    pushed.append("merge-time-head")
+
+    def refuse(*args, **kwargs):
+        autopilot.set_goal(db, boss.id, "Publish", [("Other", "true", None)])
+        raise git.GitError("merge conflict")
+
+    monkeypatch.setattr(workspaces, "merge_back", refuse)
+    assert pipeline.merge(db, boss, ws).startswith("Not merged")
+    pushed.append("direct-commit")
+    autopilot._verify_push(db, milestone(db, "CI"), home, RepoConfig(), "678")
+    assert milestone(db, "CI").checked_sha == "direct-commit"
+    assert milestone(db, "CI").status == "passed"
+    assert db.mark(boss.id, f"push_snapshot:{milestone(db, 'CI').id}") == original
 
 
 @pytest.mark.variant("A failed merge without a handover must leave no part on its own root")
@@ -410,7 +430,7 @@ def test_failed_merge_removes_appended_push_part(db, landing_ci, monkeypatch):
     tip = git.head(second.path)
 
     def refuse(*args, **kwargs):
-        parts, _ = json.loads(db.mark(boss.id, key))
+        parts, *_ = json.loads(db.mark(boss.id, key))
         assert parts[-1][1:4] == [tip, "CI", pushed[-1]]
         autopilot.set_goal(db, boss.id, "Publish", [("Other", "true", None)])
         raise git.GitError("merge conflict")
@@ -469,7 +489,7 @@ def test_after_push_handover_during_merge(db, landing_ci, monkeypatch):
         new = handover.result()
 
     ci, = db.milestones(new.id)
-    parts, _ = json.loads(db.mark(new.id, f"push_snapshot:{ci.id}"))
+    parts, *_ = json.loads(db.mark(new.id, f"push_snapshot:{ci.id}"))
     assert [part[1] for part in parts] == [db.merged_sha(landed.id)]
 
 
@@ -481,7 +501,7 @@ def test_after_push_up_to_date_merge(db, landing_ci):
     assert pipeline.merge(db, boss, ws).startswith("Merged")
     assert db.merged_sha(ws.id) == git.head(home.path) == pushed[0]
     assert milestone(db, "CI").checked_sha == pushed[0]
-    assert db.mark(boss.id, f"push_snapshot:{ci.id}") is None
+    assert json.loads(db.mark(boss.id, f"push_snapshot:{ci.id}")) == [[], pushed[0]]
 
 
 @pytest.mark.variant("A tag sharing the base branch name points at an older commit")
@@ -491,7 +511,7 @@ def test_after_push_full_base_ref(db, landing_ci):
     git.run(["tag", ws.base_branch, "HEAD^"], home.path)
     assert pipeline.merge(db, boss, ws).startswith("Merged")
     ci = milestone(db, "CI")
-    parts, _ = json.loads(db.mark(boss.id, f"push_snapshot:{ci.id}"))
+    parts, *_ = json.loads(db.mark(boss.id, f"push_snapshot:{ci.id}"))
     assert parts[0][:2] == [pushed[0], git.head(ws.path)]
 
 
@@ -527,7 +547,7 @@ def test_after_push_landing_pinned(db, landing_ci, monkeypatch):
     monkeypatch.setattr(workspaces, "merge_back", switch_checkout)
     pipeline.merge(db, boss, ws)
     ci = milestone(db, "CI")
-    parts, _ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
+    parts, *_ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
     assert parts[0][:2] == [pushed[0], git.head(ws.path)]
 
 
@@ -624,7 +644,7 @@ def test_after_push_last_worker_merges(db, session, monkeypatch):
     m = milestone(db, "CI")
     assert m.status == "pending"
     home = db.get_workspace(boss.workspace_id)
-    parts, baseline = json.loads(db.mark("boss", f"push_snapshot:{m.id}"))
+    parts, baseline, *_ = json.loads(db.mark("boss", f"push_snapshot:{m.id}"))
     worker = db.merged_sha(last.id)
     parent = git.out(["merge-base", worker, "HEAD^1"], home.path)
     assert parts[-1][:3] == [parent, worker, "CI"]

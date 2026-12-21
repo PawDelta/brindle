@@ -760,6 +760,19 @@ def scoped_push(db, root, monkeypatch):
     return edit, verify, pushed
 
 
+@pytest.mark.variant("A direct push before the first check must verify without a worker landing")
+def test_after_push_no_parts(db, scoped_push):
+    edit, verify, pushed = scoped_push
+    pushed.append("old")
+    _, b = edit(["A"], ["B"])
+    assert verify(b) == "pending"
+    autopilot.wait_for_push(db, b, "678", "worker-b", "old", source="B")
+    a, _ = edit(["A"], ["B"])
+    pushed[:] = ["direct-commit"]
+    assert verify(a) == "passed"
+    assert db.milestones("boss")[0].checked_sha == "direct-commit"
+
+
 @pytest.mark.parametrize("other_scopes", [
     pytest.param([], id="consolidate", marks=pytest.mark.variant(
         "Consolidating two follows lists into one row must keep both landings' baselines")),
