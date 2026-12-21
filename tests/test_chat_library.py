@@ -223,6 +223,23 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
 
 
+def test_staged_attachment_changed_before_delivery_refuses_the_post(db, monkeypatch):
+    api = LibraryApi(convs={CONV: []})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, [])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    route = f"/v1/chat/conversations/{CONV}"
+    key = client.post(f"{route}/files", json={"name": "notes.txt", "data_base64": "YWJj"}).json()["file"]
+    post = "1" * 32
+    client.post(f"{route}/messages", json={"text": "notes", "client_id": post, "files": [key]})
+    doc = f"{ORG}/{CONV}"
+    row = plan_outbox.chat_row_in_doc(db, "usr_me", doc, key)
+    Path(row["body"]["path"]).write_bytes(b"xyz")  # same length, different contents
+    plan_outbox.deliver_chat(db, "usr_me", doc, lambda tail, body: api.outbox_send(CONV, tail, body))
+    assert not api.uploads and not api.sent
+    assert all(plan_outbox.chat_row_in_doc(db, "usr_me", doc, item)["state"] == "refused" for item in (key, post))
+
+
 def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_and_posts_once_allowed(
         db, tmp_path, monkeypatch):
     signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
