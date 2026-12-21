@@ -625,6 +625,22 @@ class MarksApi(FakeApi):
                        "pause_until": body.get("pause_until")}}
 
 
+def test_c2_partial_read_keeps_mentions_until_the_head(db, monkeypatch):
+    signed_in(monkeypatch, MarksApi(convs={"c_general": []}))
+    with db.tx() as c:
+        c.execute("UPDATE chat_convs SET head=100, mentions=2 WHERE org=? AND conv=?", (ORG, "c_general"))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/read"
+
+    partial = client.put(path, json={"seq": 90}).json()
+    assert (partial["read_seq"], partial["mentions"], partial["unread"]) == (90, 2, True)
+    # The server can refine the count at the same marker. Re-reading it must keep that count.
+    assert chat_cache.set_read(db, ORG, "c_general", 90, 1)
+    assert client.put(path, json={"seq": 90}).json()["mentions"] == 1
+    full = client.put(path, json={"seq": 100}).json()
+    assert (full["read_seq"], full["mentions"], full["unread"]) == (100, 0, False)
+
+
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
     message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
                "text": "hi"}
