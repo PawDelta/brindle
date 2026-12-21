@@ -527,7 +527,7 @@ function replaceWindows(state: ChatState, previous?: ChatState["convs"]): ChatSt
         const floor = state.convs[conv].floor ?? 0;
         if (floor <= (previous[conv]?.floor ?? 0) || (root !== undefined && Number(root) >= floor)) return [key, window];
       }
-      return [key, { ...EMPTY, opened: ++opened }];
+      return [key, { ...EMPTY, pending: window.pending, opened: ++opened }];
     }));
   const open = fresh(state.open);
   const threads = fresh(state.threads);
@@ -758,10 +758,14 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
 }
 
 /* The bus: a chat.changed for a conversation with a window marks it stale (the screen then reads
-   what is past its newest row); a gap in the stream (resnapshot) marks every window stale. Either asks
+   what is past its newest row). Lost events may hide a retention sweep, so reopen every window. Either asks
    for the conversation rows again (`reread`), except an outbox row's change, which no row shows. */
 function applyStream(state: ChatState, m: StreamMessage): ChatState {
-  if (m.type === "resnapshot") return m.reason === "reads_free" ? state : { ...markStale(state, null, 0), reread: state.reread + 1 };
+  if (m.type === "resnapshot") {
+    if (m.reason === "reads_free") return state;
+    const refreshed = m.reason === "events_lost" ? replaceWindows(state) : markStale(state, null, 0);
+    return { ...refreshed, reread: state.reread + 1 };
+  }
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;

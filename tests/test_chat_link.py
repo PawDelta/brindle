@@ -1081,6 +1081,35 @@ class GatedBootstrapApi(SettingsApi):
                 gate[1].wait()
 
 
+@pytest.mark.variant("a newer bootstrap retires removal markers without changing the chat generation")
+def test_overlapping_removal_late_bootstrap_preserves_newer_memberships():
+    api = GatedBootstrapApi(convs={"c_gone": [], "c_back": []})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario():
+        await link.refresh()
+        asked, answer = api.gate()
+        first = asyncio.create_task(link.refresh())
+        try:
+            await asyncio.to_thread(asked.wait)
+            for seq, conv in enumerate(("c_gone", "c_back"), 1):
+                api.members[conv] = False
+                await link.on_person_event({"seq": seq, "t": "member", "conv": conv, "change": "removed"})
+            # B sees a real rejoin and retires both removal markers before A answers.
+            api.members["c_back"] = True
+            await link.refresh()
+            assert link.members == {"c_back"}
+        finally:
+            answer.set()
+            await first
+            await link.stop()
+        assert {row["conv"] for row in chat_cache.convs(db, ORG)} == {"c_back"}
+        assert link.members == {"c_back"}
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("initially_on", [
     pytest.param(True, marks=pytest.mark.variant("a late successful bootstrap must not restore the deleted cache")),
     False,
