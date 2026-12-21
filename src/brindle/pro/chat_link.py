@@ -309,25 +309,38 @@ class ChatApi:
     def send_file(self, conv: str, body: dict) -> dict:
         """A ``file`` row's upload: ``{"id": the server's file id}``, which the row keeps and the message
         that names it is sent with. The bytes stay in the folder, kept under that id for downloads."""
+        from brindle import plan_outbox
+        from brindle.daemon.routes_chat import conversation_write
+        from brindle.service.errors import ServiceError
+
+        link = active()
+        live = link.still_member(conv, cached=True) if link and link.api is self else None
+        owner = (link.expected_sub or link.me.get("sub")) if link else None
+        key = body.get("idempotency_key")
         path = Path(str(body.get("path") or ""))
         try:
             data = path.read_bytes()
         except OSError:     # the copy is gone: the row is refused (and so the message that names it)
             raise ChatError(400, "file_missing", "the file's copy is no longer on this machine", {}) from None
         made = self.upload_file(conv, str(body.get("name") or path.name), data,
-                                str(body.get("type") or "application/octet-stream"),
-                                body.get("idempotency_key")).get("file") or {}
+                                str(body.get("type") or "application/octet-stream"), key).get("file") or {}
         file = made.get("id")
         if not isinstance(file, str) or not file:
             raise ChatError(502, "bad_reply", "the server did not answer with a file id", made)
+        if link is None or live is None or not owner or not key:
+            return {"id": file}
         db = DB()
         try:
-            with cache_lock:
-                link = active()
-                if link is not None and link.api is self and not link.off:
+            with conversation_write(db, owner, link, conv, live):
+                row = plan_outbox.chat_row_in_doc(db, owner, f"{self.org}/{conv}", key)
+                if (row and row["state"] == "waiting" and row["kind"] == "file"
+                        and row["tail"] == "/files" and row["body"].get("path") == str(path)):
                     chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
                                          type=str(made.get("type") or ""), size=len(data),
                                          sha256=str(body.get("sha256") or ""))
+        except ServiceError:
+            # The server accepted the upload, but this membership no longer owns the copy.
+            pass
         finally:
             db.conn.close()
         return {"id": file}
