@@ -1766,7 +1766,8 @@ def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the
 
         monkeypatch.setattr(disk, "size_of", sizing)
     else:
-        import fcntl
+        if sys.platform != "win32":   # skipped there (pytestmark_shared_cache): no fcntl
+            import fcntl
 
         manifests = disk._manifests
 
