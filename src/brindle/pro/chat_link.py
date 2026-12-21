@@ -963,6 +963,7 @@ class ChatLink:
         await self.refresh()
         conn = await self.transport.connect(self._address(self._delivery))
         self._conn = conn
+        self._dropped = False      # the previous socket may have ended while chat was switched off
         ended = self._ended = asyncio.Event()
         try:
             if self.me.get("sub"):

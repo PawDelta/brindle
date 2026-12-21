@@ -1560,25 +1560,47 @@ class EndedConnection(FakeConnection):
 
 
 @pytest.mark.variant("A server-ended subscription must disable the link even when settings were already off")
-def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_switches_the_link_off():
+def test_settings_off_2_ended_subscription_switches_off_then_catchup_recovers_after_reactivation():
     api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
     conn = EndedConnection(api)
     waits: list[float] = []
 
+    class Replacement(FakeConnection):
+        closed_by_fetch = False
+
+        async def recv(self):
+            await link._catching["c_general"]
+            # Observe the socket before resume's unconditional close, even on a broken link.
+            self.closed_by_fetch = self.closed
+            return None
+
+    class Link(ChatLink):
+        async def _server(self, fn, *args):
+            if self._conn is replacement and fn == api.events:
+                raise OSError("offline")
+            return await super()._server(fn, *args)
+
     async def wait(seconds: float) -> None:
         waits.append(seconds)
-        link._stopping = True
+        if len(waits) == 1:
+            assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
+            api.settings["team_chat"] = True
+        elif len(waits) == 2:
+            assert replacement.closed_by_fetch
+        else:
+            link._stopping = True
 
-    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+    replacement = Replacement([])
+    link = Link(api, FakeTransport(conn, replacement, FakeConnection([])), clock=FakeClock(), wait=wait)
 
     async def scenario() -> None:
         await link.run()
         await link.stop()
 
     asyncio.run(scenario())
-    assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
-    assert waits == [RECHECK]       # nothing would hear it come on: checked again as when off at connect
+    assert waits == [RECHECK, *live_docs.BACKOFF[:2]]
+    assert cached(db, "c_general") == [1]
 
 
 class RefusingConnection(FakeConnection):
