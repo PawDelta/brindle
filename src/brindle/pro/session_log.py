@@ -370,6 +370,8 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
                 current[0]["org"], current[0]["conv"], current[1]) != (first[0]["org"], first[0]["conv"], first[1]):
             return False
         found, owner = current
+        if "published" in found["sent"]:
+            sent["published"] = found["sent"]["published"]      # what the server holds stays known
         with db.tx() as c:
             _queue(db, found["org"], owner, root_id, "/status", body)
             _save(c, root_id, sent=sent, status_at=now if now is not None else time.time(),
@@ -396,6 +398,34 @@ def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
 
 LOG_DELETE = "/log/delete"      # the outbox row that deletes a session's uploaded log (kept until delivered)
 _DROPPABLE = "kind='session' AND state IN ('waiting','refused') AND tail IN ('/status','/log')"
+# The status fields a delivered status is remembered by (``sent["published"]``), all a private finish repeats.
+PUBLISHED = ("repo", "branch", "tag", "goal", "conv")
+
+
+def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str) -> dict[str, Any] | None:
+    """The ``finish`` the switch to private queues, built only from what the server is known or may be known to
+    hold, never from the session as it is now (a goal set since would be published by the very switch that
+    withdraws it). Read before the switch drops the waiting rows. Only evidence of the offer the session stands
+    in now counts (its organization and channel): a reopening clears the record, and older receipts say nothing
+    of this offer. A status the server confirmed for it: that status again, finished. None confirmed but one
+    sent whose answer never came: a minimal close, that status's repository, branch and tag with no goal.
+    Otherwise None: the server holds nothing of this offer to close."""
+    published = before["sent"].get("published")
+    if (isinstance(published, dict) and published.get("org") == before["org"]
+            and published.get("conv") == before["conv"]):
+        base, goal = published, published.get("goal") if isinstance(published.get("goal"), str) else ""
+    else:
+        tried = db.conn.execute("SELECT payload FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
+                                "AND tail='/status' AND state='waiting' AND attempted=1 "
+                                "AND json_extract(payload, '$.conv')=? ORDER BY seq DESC LIMIT 1",
+                                (doc(before["org"], root_id), owner, before["conv"])).fetchone()
+        if tried is None:
+            return None
+        base, goal = json.loads(tried["payload"]), ""
+    fields = {k: base[k] for k in ("repo", "branch", "tag", "conv") if isinstance(base.get(k), str)}
+    if not {"repo", "branch", "tag"} <= fields.keys():
+        return None
+    return {**fields, "goal": goal, "event": "finish", "state": "finished"}
 
 
 def _transcript_end(db: DB, root_id: str) -> int:
@@ -410,7 +440,8 @@ def _transcript_end(db: DB, root_id: str) -> int:
 
 def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> dict[str, Any]:
     """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped,
-    except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
+    except a log delete), and a session that had sent a status sends ``finish`` (``_private_finish``: only
+    what the server already holds, none when nothing reached it); when ``delete_log`` says
     so, the delete of the uploaded log is queued in the same transaction as the switch, so a cut-off or a
     restart cannot leave a private session whose log is still there (``send_row`` delivers it). A delete the
     signed-in account queued before a sign-out (which clears the row's organization) and that is not known
@@ -424,11 +455,6 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
         if private:
             delete_log = bool(before and before["org"] and before["status_at"])
             finish = None
-            if delete_log and before["conv"] and not before["sent"].get("finished"):
-                try:
-                    finish = status_body(db, root_id, "finish")
-                except ValueError:
-                    finish = None
             owner = _owner(db, before["org"]) if before and before["org"] else None
             delete_id = None
             # Deletes this machine's signed-in account queued before a sign-out cleared the row's organization:
@@ -445,6 +471,8 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                     delete_id = delete_id or key
                 if before and before["org"]:
                     where = doc(before["org"], root_id)
+                    if delete_log and owner and before["conv"] and not before["sent"].get("finished"):
+                        finish = _private_finish(db, root_id, before, owner)
                     c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
                     if finish is not None and owner:
                         _queue(db, before["org"], owner, root_id, "/status", finish)
@@ -712,20 +740,31 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                     "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
                     "AND tail='/status' AND state='waiting'", (doc(found["org"], root_id), key)).fetchone() is None):
                 return {}
+            if key is not None:
+                # From here the server may hold this status even if no answer comes back (``_private_finish``).
+                with db.tx() as c:
+                    c.execute("UPDATE plan_outbox SET attempted=1 WHERE doc=? AND client_id=? AND kind='session' "
+                              "AND tail='/status'", (doc(found["org"], root_id), key))
             try:
                 reply = api.session_status(root_id, body)
             except ChatError as e:
                 suggest = e.reply.get("suggest")
                 if e.code != "tag_taken" or not isinstance(suggest, str) or not TAG.match(suggest):
                     raise
-                reply = api.session_status(root_id, {**body, "tag": suggest})
+                body = {**body, "tag": suggest}
+                reply = api.session_status(root_id, body)
             fields: dict[str, Any] = {}
             if isinstance(reply.get("tag"), str) and TAG.match(reply["tag"]):
                 fields["tag"] = reply["tag"]
             if isinstance(reply.get("session_conv"), str):
                 fields["session_conv"] = reply["session_conv"]
+            found = row(db, root_id) or {}
+            if found.get("org"):
+                # What the server now holds of the session, for a private switch's finish to repeat and no more.
+                held = {k: body[k] for k in PUBLISHED if isinstance(body.get(k), str)}
+                fields["sent"] = {**found["sent"], "published": {**held, "tag": fields.get("tag", held.get("tag")),
+                                                                 "org": found["org"]}}
             if fields:
-                found = row(db, root_id) or {}
                 with db.tx() as c:
                     if account and _owner(db, account[0]) != account[1]:
                         return reply
