@@ -178,7 +178,7 @@ def log_delete_state(db: DB, root_id: str) -> str | None:
         return None
     # A sign-out clears the row's organization, but the deletes its owner queued stay in the outbox: those of
     # the account signed in to each organization now still owe what they owed (another account's say nothing).
-    states = {org: last for org, _, last in _recorded_deletes(db, root_id) if last is not None}
+    states = {org: last for org, _, last in _recorded_deletes(db, root_id, private=bool(found["private"]))}
     if found["private"] and found["org"] and found["status_at"] and found["org"] not in states:
         return "unconfirmed"  # No delete recorded for this account, or its identity is unknown.
     if any(state not in ("waiting", "sent") for state in states.values()):
@@ -198,20 +198,38 @@ def _delete_refused(db: DB, org: str, root_id: str, owner: str) -> bool:
     return _last_delete(db.conn, org, root_id, owner) not in (None, "waiting", "sent")
 
 
-def _recorded_deletes(db: DB, root_id: str) -> list[tuple[str, str, str | None]]:
-    """``(org, owner, state)`` for each organization whose outbox holds a delete row of the session, with the
-    account signed in to it now and the state of that account's own latest one (None: only others queued
-    any). An organization whose signed-in account this machine can't name is left out."""
+def _recorded_deletes(db: DB, root_id: str, *, private: bool) -> list[tuple[str, str, str]]:
+    """Latest delete per signed-in account, including uploads still owed a private switch's delete."""
     suffix = doc("", root_id)
     docs = db.conn.execute("SELECT DISTINCT doc FROM plan_outbox WHERE kind='session' AND tail=? "
                            "AND substr(doc, -?) = ?", (LOG_DELETE, len(suffix), suffix)).fetchall()
-    out = []
+    states = {}
     for (where,) in docs:
         org = where[:-len(suffix)]
         owner = _owner(db, org) if org else None
-        if owner:
-            out.append((org, owner, _last_delete(db.conn, org, root_id, owner)))
-    return out
+        if owner and (last := _last_delete(db.conn, org, root_id, owner)):
+            states[org, owner] = last
+    # Sign-out removes the public offer. A positive head survives until confirmation,
+    # and can also represent a new upload after an older delete was sent.
+    if private:
+        heads = db.conn.execute("SELECT org, owner, device FROM chat_log_heads WHERE root_id=? AND head>0",
+                                (root_id,)).fetchall()
+        if heads:
+            from brindle.pro import audit_chain
+
+            try:
+                device = chat_cache.device_id(create=False)
+            except (OSError, RuntimeError, audit_chain.AuditError):
+                device = None
+            for org, owner, recorded in heads:
+                if owner != _owner(db, org) or states.get((org, owner)) not in (None, "sent"):
+                    continue
+                if device is None:
+                    # Warn the owner, but a head alone cannot authorize a delete on an unknown device.
+                    states[org, owner] = "device_unknown"
+                elif recorded == device:
+                    states[org, owner] = "unconfirmed"
+    return [(org, owner, state) for (org, owner), state in states.items()]
 
 
 def tell_session_changed(db: DB, org: str, root_id: str) -> None:
@@ -507,10 +525,8 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
             finish = None
             owner = _owner(db, before["org"]) if before and before["org"] else None
             delete_id = None
-            # Deletes this machine's signed-in account queued before a sign-out cleared the row's organization:
-            # one not known to have gone (refused, or never answered) is owed again by this switch.
-            owed = [(o, who) for o, who, last in _recorded_deletes(db, root_id)
-                    if last not in (None, "sent") and not (delete_log and o == before["org"])]
+            owed = [(o, who) for o, who, last in _recorded_deletes(db, root_id, private=True)
+                    if last not in ("sent", "device_unknown") and not (delete_log and o == before["org"])]
             with db.tx() as c:
                 for o, who in owed:
                     waiting = c.execute(

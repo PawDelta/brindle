@@ -707,6 +707,58 @@ def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monk
     assert server.got[-1][1]["first"] == 1
 
 
+@pytest.mark.parametrize("paused", [
+    pytest.param(True, marks=pytest.mark.variant("A paused session has no offer row after sign-out")),
+    pytest.param(False, marks=pytest.mark.variant("A live session can already be private on the next tick")),
+])
+def test_private_signin_deletes_returning_owners_public_log(tmp_path, monkeypatch, paused):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    events = EventLog(native_session(db, tmp_path, monkeypatch))
+    server = Deleting()
+    monkeypatch.setattr(chat_cache, "device_id", lambda **kw: server.device_id())
+    running = {"root_1": db.get_agent("root_1")}
+    uploader = session_log.Uploader(lambda: db, live=lambda db: running, holds=object())
+    uploader.org = "org_1"
+    uploader.tick(1)
+    events.record("assistant", text="public")
+    if paused:
+        running.clear()
+    uploader.tick(2)
+    deliver(db, server)
+    assert server.events
+    chat_cache.forget_org(db, "org_1")
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": []})
+    chat_cache.set_person(db, "org_1", "on_since", 1)
+    uploader.tick(3)
+    if not paused:
+        assert session_log.row(db, "root_1")["private"]
+        assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+
+        def unavailable(**kw):
+            raise OSError("device key unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache, "device_id", unavailable)
+            assert session_log.set_private(db, "root_1", True)["private"]
+            assert waiting_deletes(db) == 0
+            assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    assert session_log.set_private(db, "root_1", True)["delete_id"]
+    deliver_as(server)
+    assert session_log.log_delete_state(db, "root_1") == "waiting"
+    chat_cache.forget_org(db, "org_1")
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_b"}, "conversations": []})
+    assert session_log.log_delete_state(db, "root_1") is None
+    assert not session_log.set_private(db, "root_1", True)["delete_log"]
+    assert waiting_deletes(db, "usr_b") == 0
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": []})
+    server.up = True
+    deliver_as(server)
+    assert not server.events and session_log.log_delete_state(db, "root_1") is None
+    assert not session_log.set_private(db, "root_1", True)["delete_log"]
+
+
 def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
     db = DB()
     uploaded(db)
