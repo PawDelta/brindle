@@ -915,6 +915,35 @@ def test_channel_gap_access_lost_and_restored_between_ticks_shares_nothing_from_
     assert _waiting_status_events(db)[-1] == "start"
 
 
+def test_channel_gap_access_lost_after_the_tick_chose_the_channel_is_not_recorded_over_the_gap(
+        tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    uploader.tick(1)                                # offered in #search
+    log_file.record("assistant", text="shared")
+    uploader.tick(2)
+    context = session_log._context
+
+    def chosen_then_removed(*args):
+        conv = context(*args)
+        monkeypatch.setattr(session_log, "_context", context)     # only this one choice is overtaken
+        chat_cache.forget_conv(db, "org_1", CONV)                   # removed before the offer is recorded
+        return conv
+
+    monkeypatch.setattr(session_log, "_context", chosen_then_removed)
+    uploader.tick(3)
+    log_file.record("assistant", text="gap")
+    _link(db, "org_1", CONV)                        # back before the uploader looked again
+    uploader.tick(4)                                # a new start from the end it has now
+    log_file.record("assistant", text="after")
+    uploader.tick(5)
+    assert logged_texts(db) == ["shared", "after"]
+
+
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
     db = DB()
     framed = wake.frame(db, "Is the index rebuilt?", "remote:person:jon", "n0nce")

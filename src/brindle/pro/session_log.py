@@ -179,7 +179,7 @@ def tell_session_changed(db: DB, org: str, root_id: str) -> None:
     bus.publish(db, "chat.changed", org=org, what="session", root_id=root_id, session=root_id)
 
 
-def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
+def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | None = None) -> bool:
     """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
     offered there before (a ``start`` is due: the first offer, offered again, or in another organization or
     channel). A private session stays private.
@@ -187,10 +187,18 @@ def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     A new start shares the transcript only from its end now: nothing written before the offer is uploaded to
     its new audience. When that end can't be read, the error is raised and nothing is saved, so the session
     stays unoffered until the uploader's next check can read it. A failed move away from a standing offer
-    finishes that offer first, so a return to it is a new start too, never a resumption over the gap."""
+    finishes that offer first, so a return to it is a new start too, never a resumption over the gap.
+
+    ``address``: the session's repository address the uploader chose ``conv`` for (``_context``). The cache
+    may have lost that channel since the choice (and retired the offer, ``chat_cache._retire_offers``): it is
+    checked again in the transaction that records it, still linked to ``address`` with someone signed in,
+    and a choice that no longer holds records nothing."""
     with _lock(root_id):
         with db.tx() as c:
             if _is_shell(db.get_agent(root_id)):
+                return False
+            if address is not None and (_owner(db, org) is None
+                                        or conv not in chat_cache.linked_channels(db, org, address)):
                 return False
             before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
                                (root_id,)).fetchone()
@@ -898,7 +906,13 @@ class Uploader:
                 _finish_offer(db, root_id, now)
                 tell_session_changed(db, org, root_id)       # no longer offered
             return
-        if note_offered(db, root_id, org, conv):
+        root = db.get_agent(root_id)
+        ws = db.get_workspace(root.workspace_id) if root else None
+        # The address ``_context`` chose the channel for: the offer is recorded only while it still links it.
+        if ws is not None and ws.repo_root not in addresses:
+            addresses[ws.repo_root] = chat_cache.repo_address(ws.repo_root)
+        address = (addresses.get(ws.repo_root) if ws else None) or ""
+        if note_offered(db, root_id, org, conv, address=address):
             queue_status(db, root_id, "start", now)
             tell_session_changed(db, org, root_id)           # offered (again), with a tag that may not change
         else:
