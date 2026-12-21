@@ -138,7 +138,7 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
     (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
     for SCOPES_KEPT_SECONDS per account and org; reads asked together are
     one server call."""
-    from brindle.daemon.routes_actions import DOC_SCOPES, docs_api, scope_spec
+    from brindle.daemon.routes_actions import DOC_SCOPES, docs_api, refused_for_now, scope_spec
 
     identity = _listing_identity() or _ListingIdentity.capture(repo)
     key = identity.key
@@ -151,6 +151,10 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
             token = _identity.set(identity)
             try:
                 scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+            except ServiceError as e:
+                if not refused_for_now(e):
+                    denied_scope("", e)
+                raise
             finally:
                 _identity.reset(token)
             previous = kept
@@ -206,24 +210,32 @@ _current: ContextVar[_ListingRead | None] = ContextVar("library_read", default=N
 
 def _listing_scope(key: tuple) -> str:
     # After (base, sub, org), topics key by ("topics", scope), docs by (scope, filters, ...).
-    return key[4] if key[3] == "topics" else key[3]
+    return key[4] if key[3] == "topics" and isinstance(key[4], str) else key[3]
+
+
+def _server_scope(spec: str) -> tuple[str, str]:
+    from brindle.daemon.routes_actions import DOC_SCOPES
+
+    kind, _, identifier = spec.partition(":")
+    return DOC_SCOPES.get(kind, kind), "" if kind == "user" else identifier
 
 
 def _invalidate(identity: _ListingIdentity, scopes: set[str], error: ServiceError) -> None:
     """Drop matching docs and topics, including every aggregate and query variant."""
+    denied = {_server_scope(spec) for spec in scopes}
     with _listings_lock:
         current = _current.get()
         for key in set(_listings).union(_pending):
             if key[:3] != identity.key:
                 continue
             scope = _listing_scope(key)
-            if scope and scope not in scopes and "" not in scopes:
+            if scope and "" not in scopes and _server_scope(scope) not in denied:
                 continue
             _listings.pop(key, None)
             if pending := _pending.pop(key, None):
                 pending.denied = error
                 # The aggregate discovering the loss reads only the remaining scopes.
-                if not scope and current and current.reads is pending:
+                if not scope and "" not in scopes and current and current.reads is pending:
                     current.start()
 
 

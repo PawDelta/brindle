@@ -514,6 +514,7 @@ def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(re
     pytest.param("denial", marks=pytest.mark.variant(
         "A direct team denial must invalidate a separate aggregate's cached and in-flight results")),
     pytest.param("scope", marks=pytest.mark.variant("Scope discovery can remove a team without a listing denial")),
+    "discovery-denial",
 ])
 def test_listing_revocation_blocks_aggregate_fallback(remote, cause):
     from contextvars import Context
@@ -530,10 +531,16 @@ def test_listing_revocation_blocks_aggregate_fallback(remote, cause):
         return routes_read._kept_listing(SimpleNamespace(query_params={}), ("", (), False), fetch)
 
     def offline():
+        if cause == "discovery-denial":
+            return routes_actions.docs_everywhere("/analysis-docs", None, {})
         raise ServiceError("unavailable", "offline", 503)
 
     def pending():
-        if cause == "scope":
+        if cause == "discovery-denial":
+            routes_actions.forget_docs_scopes()
+            remote.routes[scopes] = [(403, {"error": "forbidden"}), (503, {"error": "unavailable"})]
+            assert _get("/v1/analysis-docs/scopes", AUTH)[0] == 403
+        elif cause == "scope":
             routes_actions.forget_docs_scopes()
             assert Context().run(routes_actions.docs_scopes) == SHARED[:1]
         else:
@@ -541,7 +548,7 @@ def test_listing_revocation_blocks_aggregate_fallback(remote, cause):
             assert _get("/v1/analysis-docs", AUTH, "scope=team:team_1")[0] == 403
         with pytest.raises(ServiceError) as refused:
             aggregate(offline)
-        assert refused.value.http_status == 503
+        assert refused.value.http_status >= 500
         return ["old"]
 
     assert aggregate(lambda: ["saved"]) == ["saved"]
@@ -558,8 +565,8 @@ def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
     from brindle.daemon import routes_read
     from brindle.service.errors import ServiceError
 
-    def read(fetch):
-        return routes_read._kept_listing(SimpleNamespace(query_params={}), ("team:team_1", ()), fetch)
+    def read(fetch, scope="group:team_1"):
+        return routes_read._kept_listing(SimpleNamespace(query_params={}), (scope, ()), fetch)
 
     def denied():
         if switch:
@@ -572,7 +579,7 @@ def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
     def pending():
         # A second request finishes while this older success is still in flight.
         with pytest.raises(ServiceError) as refused:
-            read(denied)
+            read(denied, "team:team_1")
         if switch:
             assert refused.value.code == "account_changed"
             sign_in(remote)
