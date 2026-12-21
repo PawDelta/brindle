@@ -39,6 +39,8 @@ export interface AppState {
   /* Shared identity and the ticket of the newest account read applied. */
   account: AccountInfo | null;
   accountBegan: number;
+  /* Last confirmed IDs survive partial account reads. Only account resets fence GET /chat. */
+  chatAccount: { sub?: string; org?: string; generation: number };
   /* The newest bus event id applied: what a reconnect resumes from. */
   lastEventId: number;
   /* The last event that may change the Library's list of local plans. */
@@ -115,6 +117,7 @@ export const initialState: AppState = {
   lifecycleVersion: 0,
   account: null,
   accountBegan: 0,
+  chatAccount: { generation: 0 },
   lastEventId: 0,
   libraryPlanEvent: 0,
   libraryUnscopedEvent: 0,
@@ -158,11 +161,36 @@ export function reduce(state: AppState, action: Action): AppState {
   return chat === next.chat ? next : { ...next, chat };
 }
 
+function accountOrg(account: AccountInfo | null) {
+  return account?.org_id || account?.orgs?.find((org) => org.current)?.id;
+}
+
+function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountInfo): Pick<AppState, "chat" | "chatAccount"> {
+  // Chat can verify the person before the account read, or keep that identity through
+  // an incomplete account read. Only two known, different IDs establish a switch.
+  const sub = chat.me?.sub || chatAccount.sub;
+  const org = chat.org || chatAccount.org;
+  const nextOrg = accountOrg(next);
+  const signedOut = next.signed_in === false;
+  const reset = signedOut ? account?.signed_in !== false || chat.on
+    : (sub && next.subject && sub !== next.subject) || (org && nextOrg && org !== nextOrg);
+  const generation = chatAccount.generation + (reset ? 1 : 0);
+  if (reset) {
+    chat = { ...initialChat, gen: chat.gen + 1, opened: chat.opened, reread: chat.reread + 1,
+      whyOff: signedOut ? "signed_out" : null };
+  } else if (account?.signed_in === false && next.signed_in) {
+    chat = { ...chat, reread: chat.reread + 1 };
+  }
+  return { chat, chatAccount: signedOut ? { generation }
+    : { generation, sub: next.subject || sub, org: nextOrg || org } };
+}
+
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
       if (action.began !== undefined && action.began < state.accountBegan) return state;
-      return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan };
+      return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan,
+        ...chatForAccount(state, action.account) };
     case "app_update":
       return { ...state, appUpdate: action.status };
     case "inbox_action": {
