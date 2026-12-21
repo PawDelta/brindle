@@ -648,6 +648,29 @@ describe("the Inbox queue", () => {
     return { ...mounted, state, release: () => release() };
   }
 
+  it("keeps the original remaining recipients after a partial All and an individual send", async () => {
+    const { daemon, client, release } = mountPassOn();
+    daemon.data.sessions.push({ ...session, id: "sup3" });
+    const sessions = daemon.data.chat!.work!.c_general.people![0].sessions;
+    sessions.push({ ...sessions[0], session: "sup3", root_id: "sup3", tag: "third" });
+    vi.mocked(client.chatSessionTell).mockRejectedValueOnce(new Error("unavailable"));
+    const toggle = () => fireEvent.click(screen.getByTestId("chat-row-show"));
+    fireEvent.click(await screen.findByTestId("chat-row-show"));
+    fireEvent.click(await screen.findByRole("button", { name: "All" }));
+    await act(async () => release());
+    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "migrate" })));
+    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1", "sup2"]);
+    toggle();
+    sessions.push({ ...sessions[0], session: "sup4", root_id: "sup4", tag: "newcomer" });
+    await act(async () => { toggle(); });
+    const card = within(screen.getByTestId("pass-on"));
+    expect(card.queryByRole("button", { name: "newcomer" })).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "third" }));
+    await waitFor(() => expect(screen.getByTestId("pass-on").dataset.state).toBe("passed"));
+    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1", "sup2", "sup3"]);
+  });
+
   it("hides shared channel targets when the daemon switches organizations first", async () => {
     const { daemon } = mountPassOn(true);
     const show = await screen.findByTestId("chat-row-show");

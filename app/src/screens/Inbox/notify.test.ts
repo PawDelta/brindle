@@ -2,9 +2,51 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import type { ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
-import { READY_TITLE, watchInbox } from "./notify";
+import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
+
+it.each(["account switches during permission", "membership changes before toast fallback"])("drops a chat notification when %s", async (scenario) => {
+  const store = createAppStore();
+  const state = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" as const }, conversations: [{ conv: "c_general" }] };
+  store.dispatch({ type: "chat_state", state });
+  const fallback = scenario === "membership changes before toast fallback";
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const sent: string[] = [];
+  let toasts = 0;
+  const sink = tauriSink({
+    isPermissionGranted: async () => fallback,
+    requestPermission: async () => { await pending; return "granted"; },
+    sendNotification: ({ body }) => sent.push(body),
+    registerActionTypes: async () => {},
+    onAction: async () => {},
+  }, undefined, fallback ? async () => {
+    if (++toasts > 1) return; // The restored row can raise its own native toast after rejoining.
+    await pending;
+    throw new Error("toast failed");
+  } : null);
+  const stop = watchInbox(store, { notify: sink.notify, count: () => {} });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const mention: InboxItemDTO = { kind: "chat_mention", reason: "private", item_key: "chat:c_general:4",
+    chat: { key: "chat:c_general:4", org: state.org, conv: "c_general", seq: 4 } };
+  vi.useFakeTimers();
+  try {
+    snapshot();
+    snapshot(mention);
+    await vi.advanceTimersByTimeAsync(0);
+    if (fallback) expect(toasts).toBe(1);
+    store.dispatch({ type: "chat_state", state: fallback ? { ...state, conversations: [] } : { ...state, me: { ...state.me, sub: "u_other" } } });
+    store.dispatch({ type: "chat_state", state });
+    snapshot({ ...mention });
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
 
 it.each<InboxItemDTO>([
   { kind: "visual", visual_kind: "plan", visual_id: "v_plan", reason: "plan is ready" },
