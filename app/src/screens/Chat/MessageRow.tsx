@@ -51,7 +51,7 @@ export const when = (at?: number) => (at ? ageOf(Date.now() - at * 1000) : "");
 /* Under the sender's own message (c2, UC-22): someone it mentioned is not in the conversation, so the
    server notified nobody; Add puts them in (or, for a supervisor whose owner is not in it, the owner) and
    notifies them of this message. In a private channel the line says they will see its history. */
-function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd(): unknown }) {
+function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknown }) {
   const [state, setState] = useState<"offered" | "adding" | "added" | "failed">("offered");
   const [error, setError] = useState<string | null>(null);
   const who = n.type === "owner_not_member" ? `@${n.owner?.handle ?? "the session's owner"}` : `@${n.handle ?? n.session ?? "someone"}`;
@@ -68,12 +68,12 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd(): unknown
       {state === "added" ? <span>{who} was added and told about this message.</span> : (
         <>
           <span>{n.type === "owner_not_member" ? `That session's owner, ${who}, isn't in this conversation, so it wasn't told.` : `${who} isn't in this conversation and wasn't notified.`}</span>
-          {n.offer && (
+          {n.offer && onAdd && (
             <button type="button" data-testid="notice-add" className={`${button} px-2 py-0.5 text-xs`} disabled={state === "adding"} onClick={add}>
               {n.type === "owner_not_member" ? `Add ${who}` : "Add them"}
             </button>
           )}
-          {n.offer && n.sees_history && <span className="text-ink-3" data-field="history">They will see this channel's history.</span>}
+          {n.offer && onAdd && n.sees_history && <span className="text-ink-3" data-field="history">They will see this channel's history.</span>}
         </>
       )}
       {error && <span role="alert" className="text-sap">{error}</span>}
@@ -197,9 +197,9 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     ) : null;
   });
 
-  const notices = (message.notices ?? []).length > 0 && onNotice && (
+  const notices = (message.notices ?? []).length > 0 && (
     <ul className="mt-1 grid gap-1">
-      {message.notices!.map((n, i) => <NoticeLine key={i} notice={n} onAdd={() => onNotice(n)} />)}
+      {message.notices!.map((n, i) => <NoticeLine key={i} notice={n} onAdd={onNotice && !message.root ? () => onNotice(n) : undefined} />)}
     </ul>
   );
 
