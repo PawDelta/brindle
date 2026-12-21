@@ -14,6 +14,7 @@ import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { PassOn } from "../Inbox/PassOn";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
@@ -201,6 +202,26 @@ describe("Chat draft_isolation", () => {
     store.dispatch({ type: "chat_state", state: chat.state });
     return { store, chat, daemon, client: daemon.client() };
   }
+
+  it("page_actor a same-org daemon switch cannot show another person's pages or instruction previews", async () => {
+    const { store, chat, client } = sender();
+    chat.state = as("usr_b");
+    chat.messages.c_general.push(message(1, "private post"));
+    Object.assign(chat.threads, { [threadKey("c_general", 1)]: [message(2, "private reply", { root: 1 })] });
+    const { result } = renderHook(() => [useChatWindow(client, "c_general"), useChatWindow(client, "c_general", 1)],
+      { wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider> });
+    render(<StoreContext.Provider value={store}>
+      {[1, 2].map((seq) => <PassOn key={seq} client={client} item={{ kind: "chat_told", reason: "", read: false,
+        chat: { key: `chat:c_general:${seq}`, org: "org_a", conv: "c_general", seq, root: seq === 2 ? 1 : undefined } }} />)}
+    </StoreContext.Provider>);
+    await act(async () => {
+      for (const select of screen.getAllByRole("combobox")) fireEvent.change(select, { target: { value: "instruction" } });
+    });
+    expect.soft(result.current.map((hold) => hold.window?.messages)).toEqual([[], []]);
+    expect.soft(screen.queryAllByText(/private post|private reply/)).toHaveLength(0);
+    expect(result.current.every((hold) => hold.failed)).toBe(true);
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+  });
 
   it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {
     const { store, chat, daemon, client } = sender();
