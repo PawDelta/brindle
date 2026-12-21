@@ -233,6 +233,41 @@ def test_queued_tag_follows_rename_but_private_finish_keeps_published_tag(tmp_pa
     assert session_log.row(db, "root_1")["tag"] == "personal"
 
 
+@pytest.mark.parametrize("private", [
+    pytest.param(True, marks=pytest.mark.variant("Withdrawal repeats the confirmed rename before another status")),
+    pytest.param(False, marks=pytest.mark.variant("Closing clears the offer before a queued renewal is sent")),
+])
+def test_queued_tag_confirmed_rename_survives_closing_the_offer(tmp_path, monkeypatch, private):
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_chat
+
+    class Renaming(Server):
+        def rename_tag(self, session, tag):
+            return {"tag": tag}
+
+        def log_delete(self, session):
+            return {}
+
+    db = _offered_session(tmp_path, monkeypatch)
+    server = Renaming()
+    link = SimpleNamespace(org="org_1", api=server)
+    monkeypatch.setattr(routes_chat, "_account", lambda db: (link.org, "usr_me", link))
+    session_log.set_tag(db, "root_1", "old")
+    assert session_log.queue_status(db, "root_1", "start")
+    deliver(db, server)
+    assert session_log.queue_status(db, "root_1", "renew")
+    routes_chat.chat_session_tag(db, {"root": "root_1"}, {"tag": "new"})
+    if private:
+        session_log.set_private(db, "root_1", True)
+        session_log.set_tag(db, "root_1", "personal")
+    else:
+        assert session_log.queue_status(db, "root_1", "finish")
+    deliver(db, server)
+    expected = [] if private else [("renew", "new")]
+    assert [(body["event"], body["tag"]) for _, body in server.got[1:]] == [*expected, ("finish", "new")]
+
+
 def _waiting_status_events(db: DB) -> list[str]:
     rows = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND state='waiting' "
                            "AND tail='/status' ORDER BY seq").fetchall()
