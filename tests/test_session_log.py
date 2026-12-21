@@ -30,6 +30,10 @@ class Server:
     def __init__(self) -> None:
         self.got: list[tuple[str, dict]] = []
         self.head = 0
+        self.events: list[dict] = []
+
+    def device_id(self) -> str:
+        return "d" * 32
 
     def session_status(self, session: str, body: dict) -> dict:
         self.got.append(("status", body))
@@ -38,13 +42,14 @@ class Server:
     def log_append(self, session: str, body: dict) -> dict:
         self.got.append(("log", body))
         if body["first"] == self.head + 1:
+            self.events.extend(body["events"])
             self.head += len(body["events"])
         return {"head": self.head}
 
 
-def deliver(db: DB, server: Server) -> None:
+def deliver(db: DB, server: Server, owner: str = "usr_me") -> None:
     """What the chat link does with the session's waiting rows (ChatLink.deliver_session)."""
-    plan_outbox.deliver_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+    plan_outbox.deliver_chat(db, owner, session_log.doc("org_1", "root_1"),
                              lambda tail, body: session_log.send_row(db, server, "root_1", tail, body), kind="session")
 
 
@@ -474,6 +479,7 @@ class Deleting(Server):
             raise ChatError(503, "offline", "offline")
         self.deleted.append(session)
         self.head = 0
+        self.events.clear()
         self.got.append(("delete", {}))
         return {"deleted": True}
 
@@ -872,6 +878,48 @@ def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path
                        transcript_path=str(transcript)))
     monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
     return transcript
+
+
+def test_return_cursor_same_owner_reshares_after_signout(tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    server = Deleting()
+    uploader = session_log.Uploader()
+
+    def share(target, text, owner="usr_me"):
+        chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": owner}, "conversations": [
+            {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+        session_log.set_private(db, "root_1", False, org="org_1")
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+        assert session_log.queue_status(db, "root_1", "start")
+        log_file.record("assistant", text=text)
+        assert uploader.upload_log(db, "root_1") == 1
+        deliver(db, target, owner)
+
+    share(server, "before")
+    log_file.record("assistant", text="waiting")
+    uploader.upload_log(db, "root_1")
+    chat_cache.forget_org(db, "org_1")
+    log_file.record("assistant", text="signed out")
+    colleague = Server()
+    share(colleague, "theirs", "usr_b")
+    assert [e["text"] for e in colleague.events] == ["theirs"]
+    chat_cache.forget_org(db, "org_1")
+    other_device = Server()
+    monkeypatch.setattr(other_device, "device_id", lambda: "e" * 32)
+    share(other_device, "elsewhere")
+    assert [e["text"] for e in other_device.events] == ["elsewhere"]
+    chat_cache.forget_org(db, "org_1")
+    share(server, "after")
+    assert [e["text"] for e in server.events] == ["before", "after"]
+
+    server.up = True
+    session_log.set_private(db, "root_1", True)
+    log_file.record("assistant", text="private")
+    share(server, "reopened")
+    assert [e["text"] for e in server.events] == ["reopened"]
 
 
 def logged_texts(db: DB) -> list[str]:

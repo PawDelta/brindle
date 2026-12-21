@@ -971,8 +971,9 @@ def chat_session_log_delete(db: DB, params: Params, body: Body) -> dict:
     with session_log._lock(root_id):
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+        device = link.api.device_id()
         _server(link.api.log_delete, root_id)
-        session_log.confirm_log_delete(db, root_id, org, sub)
+        session_log.confirm_log_delete(db, root_id, org, sub, device)
     return {"deleted": True}
 
 
