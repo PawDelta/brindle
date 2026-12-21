@@ -404,6 +404,8 @@ def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch)
     assert pending() == [{**row, "state": "refused", "code": "forbidden"}]
     assert client.get(f"{channel}/threads/1").json()["pending"] == []
     outbox = f"/v1/chat/outbox/{K1}"
+    assert client.post(f"/v1/chat/outbox/{K2}/send", params={"conv": "c_general"}, json={}).status_code == 409
+    assert client.delete(f"/v1/chat/outbox/{K2}", params={"conv": "c_general"}).status_code == 409
     assert client.post(f"{outbox}/send", json={}).status_code == 202
     assert pending() == [row]
     plan_outbox.refuse_chat(db.conn, doc)
@@ -442,6 +444,33 @@ def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monk
     assert resent.status_code == 202 and resent.json() == edit.json()
     assert client.delete(f"/v1/chat/outbox/{delete.json()['client_id']}").is_success
     assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+
+
+def test_refused_same_key_actions_target_only_the_named_conversation(monkeypatch):
+    api = FakeApi(convs={"c_general": [], "c_general2": []})
+    link = signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    outbox = f"/v1/chat/outbox/{K1}"
+    target = {"conv": "c_general"}
+    for conv in api.log:
+        path = f"/v1/chat/conversations/{conv}/messages"
+        assert client.post(path, json={"client_id": K1, "text": conv}).status_code == 202
+        plan_outbox.refuse_chat(db.conn, f"{ORG}/{conv}")
+
+    resent = client.post(f"{outbox}/send", params=target, json={})
+    assert resent.status_code == 202 and resent.json()["conv"] == "c_general"
+    assert client.post(f"{outbox}/send", params=target, json={}).status_code == 409
+    plan_outbox.refuse_chat(db.conn, f"{ORG}/c_general")
+    assert client.post(f"{outbox}/send", json={}).status_code == 409
+    assert client.delete(outbox).status_code == 409
+    link._moved_on("c_general")  # Membership ended before the cache purge.
+    assert client.post(f"{outbox}/send", params=target, json={}).status_code == 403
+    assert client.delete(outbox, params=target).is_success
+    assert client.delete(outbox, params=target).status_code == 404
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
+    other, = client.get("/v1/chat/conversations/c_general2/messages").json()["pending"]
+    assert (other["text"], other["state"]) == ("c_general2", "refused")
 
 
 def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatch):

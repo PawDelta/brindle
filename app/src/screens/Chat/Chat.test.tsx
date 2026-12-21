@@ -773,8 +773,8 @@ describe("Chat screens", () => {
       const resent = deferred<void>();
       const again = deferred<void>();
       const resend = client.chatSendAgain.bind(client);
-      vi.spyOn(client, "chatSendAgain").mockImplementationOnce(async (id) => {
-        const response = await resend(id);
+      vi.spyOn(client, "chatSendAgain").mockImplementationOnce(async (...args) => {
+        const response = await resend(...args);
         resent.done();
         await again.promise;
         return response;
@@ -801,6 +801,8 @@ describe("Chat screens", () => {
     const chat = daemon.data.chat!;
     chat.messages[conv].push(message(41, "original"), message(42, "obsolete note"));
     chat.pending.push(
+      { conv: "c_other", client_id: "change41", text: "another edit", state: "refused" },
+      { conv: "c_other", client_id: "remove42", text: "another deletion", state: "refused" },
       { conv, client_id: "change41", operation: "edit", seq: 41, text: "corrected note", state: "refused" },
       { conv, client_id: "remove42", operation: "delete", seq: 42, text: "", state: "refused" },
     );
@@ -815,7 +817,11 @@ describe("Chat screens", () => {
     await waitFor(() => expect(edit.dataset.state).toBe("waiting"));
     fireEvent.click(within(deletion).getByRole("button", { name: "Discard" }));
     await waitFor(() => expect(screen.getAllByTestId("pending-row")).toHaveLength(1));
-    expect(chat.pending).toMatchObject([{ client_id: "change41", state: "waiting" }]);
+    expect(chat.pending).toMatchObject([
+      { conv: "c_other", client_id: "change41", state: "refused" },
+      { conv: "c_other", client_id: "remove42", state: "refused" },
+      { conv, client_id: "change41", state: "waiting" },
+    ]);
     expect(screen.getByText("obsolete note")).toBeTruthy();
   });
 

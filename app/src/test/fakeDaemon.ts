@@ -3638,14 +3638,17 @@ export class FakeDaemon {
     }
     const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);
     if (outbox) {
-      const row = chat.pending.find((p) => p.client_id === outbox[1]);
+      const matches = chat.pending.filter((p) => p.client_id === outbox[1] && (query.conv === undefined || p.conv === query.conv));
+      if (matches.length > 1) return error("conflict", "name the conversation for this key", 409);
+      const [row] = matches;
       if (!row) return error("not_found", "no such message waiting to be sent", 404);
+      if (row.state !== "refused") return error("conflict", "only a refused message can be changed", 409);
       if (method === "DELETE" && !outbox[2]) {
-        if (row.state !== "refused") return error("conflict", "only a message the server refused can be discarded", 409);
         chat.pending = chat.pending.filter((p) => p !== row);
         return json({ removed: true });
       }
       if (method === "POST" && outbox[2]) {
+        if (!convs.some((c) => c.conv === row.conv && !c.ended_at)) return error("not_a_member", "membership changed", 403);
         Object.assign(row, { state: "waiting", code: null });
         return acknowledgement(row);
       }
