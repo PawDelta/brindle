@@ -17,7 +17,7 @@ export interface MessageListProps {
   onNewer?(after: number): void;
   renderRow(message: ChatPostDTO): ReactNode;
   readSeq: number;
-  onEnd(seq: number): void;
+  onEnd(seq: number | null): void; // null withdraws a deferred read when the end is no longer visible
   /* The newest event (an edit or a delete as well as a message) read from the server's cache: the foot is read
      through it, though the rows end at an earlier message. */
   watermark?: number;
@@ -65,7 +65,8 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     // Scroll events can arrive while older pages are still loading for a search hit.
     if (!el || (at && shownAt.current !== at)) return;
     atFoot.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR;
-    if (atFoot.current && foot > readSeq) onEnd(foot);
+    if (!atFoot.current) onEnd(null);
+    else if (foot > readSeq) onEnd(foot);
   };
 
   useLayoutEffect(() => {
@@ -73,7 +74,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     if (!el) return;
     if (at && shownAt.current !== at) {
       const row = el.querySelector(`[data-seq="${at.seq}"]`);
-      if (!row) return;
+      if (!row) return onEnd(null);
       shownAt.current = at;
       row.scrollIntoView?.({ block: "center" });
       // The message may be at the end, with nothing to scroll: that is read too (c2).

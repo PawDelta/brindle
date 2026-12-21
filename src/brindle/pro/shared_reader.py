@@ -446,14 +446,18 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     return design
 
 
-def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant", client=None, store=None) -> dict:
+def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant",
+                   client=None, store=None, expect=None) -> dict:
     """Ask as the signed-in reader, or grant a request as its author; the Library checks both."""
     if role not in ("comment", "edit"):
         raise ServiceError("invalid", "request comment or edit access", 400)
     if action not in ("grant", "decline"):
         raise ServiceError("invalid", "grant or decline the access request", 400)
     tail = "/access-requests" + (f"/{quote(sub, safe='')}/{action}" if sub is not None else "")
-    return _ask(doc_id, "POST", tail, {"role": role}, client, store)
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("POST", sd._path(doc_id, tail), {"role": role}, client=client, store=store, expect=expect)
+    return _write_view(doc_id, view, me, client, store)
 
 
 def _str(raw: Any) -> str:
