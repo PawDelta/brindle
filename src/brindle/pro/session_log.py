@@ -782,18 +782,19 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                 if (state is None and owed) or (state is not None and state[0]):
                     continue    # delivered meanwhile by another attempt, or not owed to a later one
                 message = _cached_message(db, org, conv, seq, thread=thread) or {}
-                if state is not None and not message and chat_cache.reply_gone(db, org, conv, thread, seq):
-                    chat_cache.owed_settled(db, org, conv, e["seq"])
+                if state is not None and not message:
+                    if chat_cache.reply_gone(db, org, conv, thread, seq):
+                        chat_cache.owed_settled(db, org, conv, e["seq"])
+                    # Owed until the reply is read (a failed, discarded or held read), its answer notice
+                    # too: a direct mention gives the asker the reply itself instead of that notice.
                     continue
                 asked = _question_before(db, org, conv, thread, seq)
                 ref = f"chat:{conv}:{thread}:{seq}"
                 done = state[1] if state is not None else set()
                 pointer = e["seq"] if state is not None else None
-                # Without the reply only an answer's notice can go (the pointer names its author); its
-                # mentions stay owed until the reply is read (a failed, discarded or held read).
                 got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
                                             done, pointer=pointer)
-                if not stopped and pointer is not None and message:
+                if not stopped and pointer is not None:
                     chat_cache.owed_settled(db, org, conv, pointer)
         else:
             continue
