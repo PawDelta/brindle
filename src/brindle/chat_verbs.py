@@ -836,7 +836,7 @@ def _snapshot(path: Any, name: Any) -> bytes:
     covers these bytes, whatever the path is made to name while the card is open."""
     import stat
 
-    from brindle import attachments, safe_dir
+    from brindle import attachments, chat_storage, safe_dir
     from brindle.daemon.routes_chat import FILE_MAX
 
     refused = VerbError(f"{name} is not attached: it is not a file in this session's worktree")
@@ -845,7 +845,8 @@ def _snapshot(path: Any, name: Any) -> bytes:
     except (safe_dir.LinkError, OSError):
         raise refused from None
     with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or chat_storage.protected_link(info):
             raise refused
         data = handle.read(FILE_MAX + 1)
     if len(data) > FILE_MAX:

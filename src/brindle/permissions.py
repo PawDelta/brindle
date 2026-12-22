@@ -3352,9 +3352,9 @@ _GITHUB_HELPER_ROUTE = "/v1/github/credential"         # github_connect.CREDENTI
 
 def _brindle_secret_paths() -> list[str]:
     """brindle's own secrets on disk: the daemon's token, its key store, Pro's
-    credentials, and the Codex sign-in it keeps (the Codex sandbox's denies,
+    credentials, Team chat storage and the Codex sign-in it keeps (the Codex sandbox's denies,
     providers._codex_denied_reads)."""
-    from brindle import github_connect, keystore, provider_homes
+    from brindle import chat_storage, github_connect, keystore, provider_homes
     from brindle.daemon import lifecycle
     from brindle.pro import credentials
 
@@ -3362,7 +3362,7 @@ def _brindle_secret_paths() -> list[str]:
              *github_connect.store_paths(), provider_homes.source("codex") / "auth.json"]
     if (own := provider_homes.home("codex")) is not None:
         paths.append(own / "auth.json")
-    return [os.path.normpath(str(p)) for p in paths]
+    return [os.path.normpath(str(p)) for p in paths] + list(chat_storage.denied_paths())
 
 
 def credential_paths() -> list[str]:
@@ -3620,6 +3620,14 @@ def _credential_file(req: Request, part: ShellPart, name: str) -> bool:
         return True    # cd ~; cat .aws/credentials: wherever it may run
     if pathkeys.windows() and re.search(r"[|<>]", name.replace('"', "").replace("'", "")):
         return False   # no Windows file has | < or > in its name: prose (grep "~/.ssh\|~/.aws")
+    # The shell reader already decoded literal words. Quotes left in a filename
+    # belong to it, so check that file before the credential spelling heuristics.
+    operand = os.path.join(part.cwd or "", name)
+    if os.path.isabs(operand) and os.path.lexists(operand):
+        from brindle import chat_storage
+
+        if chat_storage.protected(operand):
+            return True
     return any(_credential_file_under(req, part, name, home) for home in _homes(every=True))
 
 
@@ -4445,6 +4453,11 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     answers the whole decision."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
+    if req.path and (req.kind in PATH_KINDS or _team_chat_ask(req)) and pathkeys.placeable(req.path):
+        from brindle import chat_storage
+
+        if chat_storage.protected(_abs_path(req.path, req.cwd or req.worktree)):
+            return Decision("deny", "Team chat storage is protected")
     if preset_required:
         found = session_preset(session)
         if found is None:
@@ -7036,7 +7049,10 @@ class _PartReader:
             name = target.raw
             part.unresolved.append(name)
         elif self.cwd is not None or os.path.isabs(name):
-            name = os.path.normpath(os.path.join(self.cwd or "", name))
+            name = os.path.join(self.cwd or "", name)
+            # The storage check must follow links before interpreting "..".
+            if not self.credential_scan:
+                name = os.path.normpath(name)
         elif self.code_input:
             # A literal relative target is still unknown when a cd may have failed.
             name = target.raw
