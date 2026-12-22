@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { version } from "../../package.json";
-import { sendActivePingOnUse, type ActivePingStatus } from "../api/activePing";
+import { reportFunnelStep, sendActivePingOnUse, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
@@ -36,6 +36,11 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refus
   const noticeSeenAtSend: boolean[] = [];
   const recorded: string[] = [];
   let displayedOnRecord = false;
+  let declineFailed = false;
+  let readFailed = false;
+  let beforeCountUpdate: ((enabled: boolean) => Promise<void>) | undefined;
+  let openedWithCountOn: boolean | undefined;
+  let declines = 0;
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
     token: "test",
@@ -47,12 +52,18 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refus
         noticeSeenAtSend.push(status.notice_seen);
         return new Response(null, { status: 204 });
       }
+      if (pathname === "/v1/active-ping/funnel" && init?.method === "POST") {
+        openedWithCountOn = status.enabled;
+        return Response.json({ recorded: status.enabled });
+      }
       if (pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
+      if (init?.method !== "POST" && readFailed) return new Response(null, { status: 500 });
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
         if (refusal && (update.notice_seen === true || update.enabled === true)) {
           return Response.json({ error: refusal }, { status: 403 });
         }
+        if (update.enabled === true) await beforeCountUpdate?.(true);
         if (update.notice_seen === true) {
           if (update.policy_version !== status.policy_version) {
             return Response.json({ ...status, error: "The privacy policy changed" }, { status: 409 });
@@ -62,15 +73,28 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refus
           status.notice_seen = true;
         }
         if (typeof update.enabled === "boolean") {
+          if (!update.enabled) {
+            declines += 1;
+            if (declineFailed) return new Response(null, { status: 500 });
+            await beforeCountUpdate?.(false);
+          }
           status.active_ping = update.enabled;
           status.enabled = update.enabled && !status.off_reason;
-          if (status.consent_required) status.consent = update.enabled ? "granted" : null;
+          status.consent = update.enabled ? "granted" : null;
+          status.notice_due = !status.notice_seen && status.enabled;
         }
       }
       return Response.json(status);
     },
   });
-  return { client, status, noticeSeenAtSend, recorded, displayedOnRecord: () => displayedOnRecord };
+  return {
+    client, status, noticeSeenAtSend, recorded, displayedOnRecord: () => displayedOnRecord,
+    failDecline: (fail = true) => { declineFailed = fail; },
+    failRead: () => { readFailed = true; },
+    pauseCountUpdate: (pause: (enabled: boolean) => Promise<void>) => { beforeCountUpdate = pause; },
+    openedWithCountOn: () => openedWithCountOn,
+    declines: () => declines,
+  };
 }
 
 it("resumes the daily ping after a notice held it and hides the notice on dismissal", async () => {
@@ -119,10 +143,11 @@ it("records the notice and consent on a fresh regional install without pinging b
   const turnOn = await screen.findByRole("button", { name: "Turn on" });
   await advanceFrames();
   expect(status.consent).toBeNull();
-  expect([recorded, noticeSeenAtSend]).toEqual([[privacyPolicy.version], []]);
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 
   await act(async () => { fireEvent.click(turnOn); });
   expect(status.consent).toBe("granted");
+  expect(status.notice_seen).toBe(true);
   await advanceFrames();
   expect(noticeSeenAtSend).toEqual([]);
 });
@@ -179,23 +204,128 @@ it("holds the notice while the sign-in keeps changing, and shows it once the app
   expect(await screen.findByRole("status")).toBeTruthy();
 });
 
-it("remembers a declined opt_in across launches until the daemon policy changes", async () => {
-  const status = { ...activePingStatus, enabled: false, consent_required: true, consent: null };
-  const fake = new FakeDaemon({ activePing: status });
-  const notice = () => <PrivacyNotice client={fake.client()} onOpenPolicy={() => {}} />;
+it("saves a decline locally and in the engine without acknowledging the policy", async () => {
+  const { client, status, recorded, declines } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, notice_due: true,
+  });
+  const notice = () => <PrivacyNotice client={client} onOpenPolicy={() => {}} />;
   const first = render(notice());
-  fireEvent.click(await screen.findByRole("button", { name: "No thanks" }));
+  const decline = await screen.findByRole("button", { name: "No thanks" });
+  await advanceFrames();
+  await act(async () => { fireEvent.click(decline); });
+  expect(declines()).toBe(1);
+  expect(recorded).toEqual([]);
+  expect(screen.queryByRole("status")).toBeNull();
   first.unmount();
 
   const second = render(notice());
   await act(async () => {});
   expect(screen.queryByRole("status")).toBeNull();
   expect(status.consent).toBeNull();
+  expect(declines()).toBe(1);
   second.unmount();
 
   status.policy_version = "2027-01-15";
-  render(notice());
-  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
+  await act(async () => { render(notice()); });
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("keeps the notice hidden if the CLI switched the count off on this install", async () => {
+  const { client, recorded } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, notice_due: false,
+  });
+  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(recorded).toEqual([]);
+});
+
+it("keeps the opt-in choice visible when a decline fails to save", async () => {
+  const { client, failDecline } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true,
+  });
+  failDecline();
+  const first = render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "No thanks" }));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "No thanks" })).toHaveProperty("disabled", false);
+  first.unmount();
+
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  expect(await screen.findByRole("button", { name: "No thanks" })).toBeTruthy();
+});
+
+it("allows a later Settings opt-in after a saved decline", async () => {
+  const { client, status, noticeSeenAtSend } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true,
+  });
+  render(<><PrivacyNotice client={client} onOpenPolicy={() => {}} /><Privacy client={client} /></>);
+  const decline = await screen.findByRole("button", { name: "No thanks" });
+  await act(async () => { fireEvent.click(decline); });
+  await sendActivePingOnUse(client);
+  fireEvent.click(screen.getByRole("switch", { name: "Active-install count", checked: false }));
+  await screen.findByRole("switch", { name: "Active-install count", checked: true });
+  expect(status.consent).toBe("granted");
+  expect(noticeSeenAtSend).toEqual([false, true]);
+  expect(screen.queryByRole("button", { name: "No thanks" })).toBeNull();
+});
+
+it("keeps a Settings turn-on in effect when activity arrives after a failed legacy decline", async () => {
+  localStorage.setItem("brindle.privacy.declinedPolicy", privacyPolicy.version);
+  const { client, status, failDecline, pauseCountUpdate, openedWithCountOn } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true,
+  });
+  failDecline();
+  let turnOnStarted!: () => void;
+  let allowTurnOn!: () => void;
+  let allowDecline!: () => void;
+  const started = new Promise<void>((resolve) => { turnOnStarted = resolve; });
+  const turnOn = new Promise<void>((resolve) => { allowTurnOn = resolve; });
+  const decline = new Promise<void>((resolve) => { allowDecline = resolve; });
+  pauseCountUpdate((enabled) => {
+    if (!enabled) return decline;
+    turnOnStarted();
+    return turnOn;
+  });
+
+  render(<Privacy client={client} />);
+  fireEvent.click(await screen.findByRole("switch", { name: "Active-install count", checked: false }));
+  await started;
+  failDecline(false);
+  let opened!: Promise<void>;
+  await act(async () => { opened = reportFunnelStep(client, "opened"); });
+  await act(async () => { allowTurnOn(); });
+  await act(async () => { allowDecline(); await opened; });
+
+  expect(status.consent).toBe("granted");
+  expect(openedWithCountOn()).toBe(true);
+});
+
+it("distinguishes a failed migration read from a failed decline write", async () => {
+  localStorage.setItem("brindle.privacy.declinedPolicy", privacyPolicy.version);
+  const { client, failRead, declines } = daemon(false);
+  failRead();
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  expect((await screen.findByRole("alert")).dataset.state).toBe("load-failed");
+  expect(declines()).toBe(0);
+});
+
+it.each([
+  { consent: null, enabled: false },
+  { consent: "granted", enabled: true },
+] as const)("migrates an earlier decline before reporting launch, preserving consent $consent", async ({ consent, enabled }) => {
+  localStorage.setItem("brindle.privacy.declinedPolicy", privacyPolicy.version);
+  const first = daemon(true, { consent });
+  // A legacy decline can already be marked seen and the region can now default to on.
+  await reportFunnelStep(first.client, "opened");
+  expect(first.openedWithCountOn()).toBe(enabled);
+  expect(first.status.enabled).toBe(enabled);
+  expect(first.recorded).toEqual([]);
+  expect(localStorage.getItem("brindle.privacy.declinedPolicy")).toBeNull();
+
+  // Once handled, a later launch must not apply the old decline again.
+  const second = daemon(false);
+  await reportFunnelStep(second.client, "opened");
+  expect(second.openedWithCountOn()).toBe(true);
 });
 
 it("records the notice once nothing covers it without pinging before use", async () => {
