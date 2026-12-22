@@ -12,7 +12,7 @@ CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
 DISK_EXCEPTIONS = "agent_disk_access_exceptions"
 DISK_POLICY = "agent_disk_policy"
 DISK_MODES = ("blocked", "selected", "everyone")
-CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES, DISK_EXCEPTIONS, DISK_POLICY)
+CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES)
 
 
 def _require_identity(ent, org, sub):
@@ -47,8 +47,7 @@ def _chat_settings(ent, *, required=False):
         return None
 
 
-def read_disk(repo=None):
-    """Members can see the live chat policy without access to the Library."""
+def _disk_entitlement(repo):
     from brindle import airgap, config
     from brindle.pro import license
 
@@ -57,17 +56,26 @@ def read_disk(repo=None):
     if airgap.enabled():
         raise ServiceError("chat_off", "Team chat is unavailable in air-gap mode.", 403)
     try:
-        ent = license.current(refresh=False)
-        chat = _chat_settings(ent, required=True)
-        _require_identity(license.current(refresh=False), ent.org_id, ent.sub)
+        return license.current(refresh=False)
     except license.LicenseError as e:
         raise ServiceError("chat_off", "Sign in to see the organization policy.", 403) from e
+
+
+def read_disk(repo=None, *, expected=None):
+    """Members can see the live chat policy without access to the Library."""
+    ent = _disk_entitlement(repo)
+    if expected is not None:
+        _require_identity(ent, *expected)
+    chat = _chat_settings(ent, required=True)
+    _require_identity(_disk_entitlement(repo), ent.org_id, ent.sub)
     decision = chat.get("agent_disk_access")
     policy = chat.get(DISK_POLICY)
-    if not isinstance(decision, dict) or not isinstance(policy, dict):
+    version = chat.get("version")
+    if (not isinstance(decision, dict) or not isinstance(policy, dict)
+            or type(version) is not int or version < 0):
         raise ServiceError("upstream", "The disk policy is unavailable.", 502)
     _require_identity(ent, decision.get("org_id"), decision.get("sub"))
-    return {"org_id": ent.org_id, "actor_sub": ent.sub, DISK_POLICY: policy}
+    return {"org_id": ent.org_id, "actor_sub": ent.sub, "version": version, DISK_POLICY: policy}
 
 
 def read(repo=None, *, expected=None):
@@ -133,6 +141,8 @@ def _save_chat(repo, ent, name, value, previous):
     except ChatError as e:
         raise ServiceError("policy_changed" if e.code == "conflict" else e.code, str(e),
                            409 if e.code == "conflict" else e.status) from None
+    if mode is not None and (ent.role not in ("owner", "admin") or "analysis_docs" not in ent.features):
+        return read_disk(repo, expected=(ent.org_id, ent.sub))
     return read(repo, expected=(ent.org_id, ent.sub))
 
 
@@ -142,17 +152,23 @@ def save(body):
     org = _get(body, "org_id", required=True)
     actor = _get(body, "actor_sub", required=True)
     repo = _get(body, "repo")
+    name = _get(body, "name", required=True)
+    if name in (DISK_EXCEPTIONS, DISK_POLICY):
+        ent = _disk_entitlement(repo)
+        _require_identity(ent, org, actor)
+        if ent.role not in ("owner", "admin"):
+            policy = read_disk(repo, expected=(org, actor))[DISK_POLICY]
+            if policy.get("authority") != "control" or policy.get("can_edit") is not True:
+                raise ServiceError("forbidden", "Disk policy requires organization control access.", 403)
+        if (body.get("group") is not None or "value" not in body
+                or type(body.get("previous")) is not int or body["previous"] < 0):
+            raise ServiceError("invalid", "Disk policy requires an organization-wide edit and version.", 422)
+        return _save_chat(repo, ent, name, body["value"], body["previous"])
     ent = _docs_entitlement(repo)
     if ent.role not in ("owner", "admin"):
         raise ServiceError("forbidden", "only an organization owner or admin can do this", 403)
     _require_identity(ent, org, actor)
-    name = _get(body, "name", required=True)
     if name in CHAT_SETTINGS:
-        if name in (DISK_EXCEPTIONS, DISK_POLICY):
-            if (body.get("group") is not None or "value" not in body
-                    or type(body.get("previous")) is not int or body["previous"] < 0):
-                raise ServiceError("invalid", "Disk policy requires an organization-wide edit and version.", 422)
-            return _save_chat(repo, ent, name, body["value"], body["previous"])
         return _save_chat(repo, ent, name, _get(body, "value", str, required=True), _get(body, "previous", (str, int), required=True))
     value = _get(body, "value", dict if name == provider_updates.SETTING else str, required=True)
     group = _get(body, "group")

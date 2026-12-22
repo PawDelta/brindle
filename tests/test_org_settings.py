@@ -93,7 +93,7 @@ def test_disk_modes_member_reads_only_live_policy(library, monkeypatch):
     license.clear_cache()
     policy = {"mode": "selected", "principals": [{"kind": "team", "id": "ops", "label": "Ops"}],
               "can_edit": False, "authority": "control"}
-    chat = {"agent_disk_policy": policy, "agent_disk_conversation_ids": ["dm"],
+    chat = {"version": 5, "agent_disk_policy": policy, "agent_disk_conversation_ids": ["dm"],
             "agent_disk_access": {"org_id": ORG, "sub": "member", "allowed": True}}
 
     class Chat:
@@ -103,10 +103,27 @@ def test_disk_modes_member_reads_only_live_policy(library, monkeypatch):
                 license.clear_cache()
             return chat
 
+        def put_settings(self, body):
+            chat["version"] += 1
+            policy.update(mode=body["agent_disk_access_mode"], principals=body["agent_disk_access_exceptions"])
+            return {"version": chat["version"], "settings": {}}
+
     monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
     switch = False
     code, result = _send("GET", "/v1/org-settings?disk=1")
-    assert code == 200 and result == {"org_id": ORG, "actor_sub": "member", "agent_disk_policy": policy}
+    assert code == 200 and result == {"org_id": ORG, "actor_sub": "member", "version": 5, "agent_disk_policy": policy}
+    edit = {"org_id": ORG, "actor_sub": "member", "name": "agent_disk_policy",
+            "previous": result["version"], "value": {"mode": "blocked", "principals": []}}
+    assert _send("PUT", "/v1/org-settings", edit)[0] == 403
+    assert chat["version"] == 5
+    # Custom control permissions are live and need not change the base membership role.
+    policy["can_edit"] = True
+    code, saved = _send("PUT", "/v1/org-settings", edit)
+    assert code == 200 and saved["version"] == 6 and saved["agent_disk_policy"]["mode"] == "blocked"
+    assert "agent_disk_conversation_ids" not in saved
+    login(library, team_claims(sub="member", features=["analysis_docs", "analysis_docs_team"]))
+    license.clear_cache()
+    assert _send("PUT", "/v1/org-settings", {**edit, "name": "team_chat", "value": "off"})[0] == 403
     switch = True
     assert _send("GET", "/v1/org-settings?disk=1")[0] == 409
 
