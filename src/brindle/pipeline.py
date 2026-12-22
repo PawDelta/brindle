@@ -2290,11 +2290,15 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     A branch whose task serves a goal milestone also passes that milestone's
     check on the merged code (``brindle.milestone_gate``); a slow one runs
     once before the base lock too, so the lock is held only for a re-run.
+    Every check run of the merge, the repo's and the milestone's, waits in
+    the check queue as of the merge's arrival (``gates.queue_place``): one
+    that queued afresh under the base lock would wait behind every run that
+    arrived meanwhile, and hold up every other merge into the base for it.
     A drain supplies ``audits`` to start those audits after it releases its lock."""
     from brindle import tasks
 
     pending: list[tuple[str, Workspace]] = [] if audits is None else audits
-    with merge_lock(ws.id):
+    with gates.queue_place(time.time()), merge_lock(ws.id):
         gate = None if _settled(db, ws) else milestone_gate.for_branch(db, ws)
         early = milestone_gate.early(db, ws, gate) if gate else None
         with base_lock(ws.repo_root, ws.base_branch):
