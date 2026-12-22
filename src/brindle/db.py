@@ -2563,6 +2563,9 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 # {token, ref, until}. Until ``until`` it holds the supervisor's queue (DB.pop_pending):
 # mail waits for the fresh session instead of waking the one about to stop.
 RESTART_HOLD = "supervisor-restart"
+CLAUDE_LAUNCH = "claude-launch"
+ARGV_PENDING = "pending:"
+ARGV_HOOK_SEEN = ARGV_PENDING + "hook:"
 NATIVE_RECOVERY = "native-credential-recovery"
 NATIVE_STOP_EVENT = "native-stop-event"
 RESULT_EVENT_CHARS = 2000   # of a result carried in its "agent.result" event
@@ -5046,8 +5049,14 @@ class DB:
         return _restart_holds(self.conn, agent_id)
 
     def queue_held(self, agent_id: str, now: float | None = None) -> bool:
-        """Whether queued mail must wait for a supervisor restart."""
-        return _restart_holds(self.conn, agent_id, now)
+        """Whether mail must wait for a restart or Claude's startup prompt."""
+        launch = self.conn.execute(
+            "SELECT 1 FROM agent_marks m JOIN agents a ON a.id=m.agent_id "
+            "WHERE m.agent_id=? AND m.kind=? AND m.value LIKE ? "
+            "AND a.provider='claude' AND COALESCE(a.headless,0)=0",
+            (agent_id, CLAUDE_LAUNCH, ARGV_PENDING + "%"),
+        ).fetchone()
+        return launch is not None or _restart_holds(self.conn, agent_id, now)
 
     def deliveries_in_flight(self, agent_id: str) -> bool:
         """Whether mail to ``agent_id`` is part way to it: a pane delivery
