@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered_at REAL,
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
-    supervisor_context INTEGER    -- authenticated before a handover changed the recipient's ancestry
+    supervisor_context INTEGER     -- authenticated before a handover changed the recipient's ancestry
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
 -- as it was then, kept because merging removes its worktree, and the worker's row with it,
@@ -2175,6 +2175,7 @@ class Autopilot:
 WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
 RELAUNCH_WAIT_NOTICE = "relaunch-wait-notice"
+PERSON_SENDER = "person"
 ENDED_WAIT_MARK = "ended-background-wait"   # a background wait its agent's next step ended (end_background_wait)
 OWNED_JOB_KEY_VERSION = "v1"
 OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
@@ -3357,6 +3358,7 @@ class DB:
                           ("supervisor_context", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
+        self._migrate_inbox_startup()
         tables = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "sidebars" not in tables:
             self.conn.execute(
@@ -3441,6 +3443,34 @@ class DB:
                       " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
                       " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
                       " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
+
+    def _migrate_inbox_startup(self) -> None:
+        if self._has_schema_object("inbox_startup"):
+            if "relaunch_notice" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(inbox_startup)")}:
+                with self.tx() as c:
+                    if "relaunch_notice" not in {r["name"] for r in c.execute("PRAGMA table_info(inbox_startup)")}:
+                        c.execute("ALTER TABLE inbox_startup ADD COLUMN relaunch_notice TEXT")
+            return
+        from brindle.agents import CONFLICT_ROUND_NOTE, FIX_ROUND_NOTE, HEADLESS_CONTINUE, LAST_REVIEW_NOTE
+        from brindle.antigravity import WARMUP_END
+
+        with self.tx() as c:
+            if self._has_schema_object("inbox_startup"):
+                return
+            # The table and backfill commit together. Later opens leave new mail alone.
+            c.execute("CREATE TABLE inbox_startup ("
+                      "message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE, relaunch_notice TEXT)")
+            # Require the worker's own footer as well as its complete task. A follow-up can quote the task.
+            fix = HEADLESS_CONTINUE + FIX_ROUND_NOTE
+            c.execute("INSERT INTO inbox_startup (message_id) SELECT m.id FROM inbox m JOIN agents a ON a.id=m.agent_id "
+                      "WHERE m.sender_id IS NULL AND a.parent_id IS NOT NULL AND ("
+                      "(m.delivered_at IS NOT NULL AND (m.body IN (?, ?, ?) OR instr(m.body, ?)=1)) "
+                      "OR substr(rtrim(m.body), -length(?))=? OR (length(trim(a.task))>0 "
+                      "AND instr(m.body, trim(a.task))>0 "
+                      "AND instr(m.body, char(10, 10) || '---' || char(10) || "
+                      "'You are running as a brindle worker (agent id ' || a.id || ') on branch ')>0))",
+                      (HEADLESS_CONTINUE, HEADLESS_CONTINUE + CONFLICT_ROUND_NOTE, fix,
+                       fix + LAST_REVIEW_NOTE, WARMUP_END, WARMUP_END))
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT
@@ -4636,13 +4666,15 @@ class DB:
 
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
-                fold_visuals: bool = True, relaunch_notice: str | None = None) -> int:
+                fold_visuals: bool = True, relaunch_notice: str | None = None,
+                generated_startup: bool = False) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
         then (see _record_worker). ``fold_visuals=False``: the person's message
         that must not close their open visual prompts (inbox_unfolded).
-        ``relaunch_notice`` consumes the matching saved notice in the same write."""
+        ``relaunch_notice`` consumes the matching saved notice in the same write.
+        ``generated_startup`` marks launch input that should never be replayed as a later instruction."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
@@ -4654,9 +4686,14 @@ class DB:
                 self._record_worker(c, message_id, sender_id, reported_at)
             if not fold_visuals:
                 c.execute("INSERT INTO inbox_unfolded (message_id) VALUES (?)", (message_id,))
+            consumed = None
             if relaunch_notice is not None:
-                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
-                          (agent_id, RELAUNCH_WAIT_NOTICE, relaunch_notice))
+                if c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
+                             (agent_id, RELAUNCH_WAIT_NOTICE, relaunch_notice)).rowcount:
+                    consumed = relaunch_notice
+            if generated_startup:
+                c.execute("INSERT INTO inbox_startup (message_id, relaunch_notice) VALUES (?, ?)",
+                          (message_id, consumed))
         if not notice:
             bus.publish_agent(self, "message.queued", agent_id, message_id=message_id,
                               sender_id=sender_id)
@@ -4903,9 +4940,21 @@ class DB:
                     c.execute("DELETE FROM permission_requests WHERE agent_id=? AND tool_use_id=?",
                               (agent_id, row["tool_use_id"]))
 
+    def discard_pending_startup(self, agent_id: str) -> None:
+        """Discard a retired launch's input in the same transaction as its switch."""
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            rows = c.execute("SELECT m.id, s.relaunch_notice FROM inbox m JOIN inbox_startup s ON s.message_id=m.id "
+                             "WHERE m.agent_id=? AND m.delivered_at IS NULL ORDER BY m.id", (agent_id,)).fetchall()
+            notices = "\n\n".join(r["relaunch_notice"] for r in rows if r["relaunch_notice"])
+            if notices:
+                c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?) "
+                          "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value || char(10, 10) || value",
+                          (agent_id, RELAUNCH_WAIT_NOTICE, notices))
+            c.executemany("DELETE FROM inbox WHERE id=?", ((r["id"],) for r in rows))
+
     def pop_pending(self, agent_id: str, pane_mark: Callable[[Message], str] | None = None,
                     waiter_pid: int | None = None, *, message_id: int | None = None) -> Message | None:
-        """Atomically claim the oldest undelivered message, if any. None while
+        """Atomically claim launch input ahead of ordinary mail, oldest first within each. None while
         a pane delivery holds the queue (agents._resume_pane_delivery goes first).
         ``pane_mark``: the claim is a pane delivery's, whose mark (what this
         returns for the message) owns the undelivered row from here on, so a
@@ -4918,7 +4967,8 @@ class DB:
                 return None
             row = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND delivered_at IS NULL "
-                "AND COALESCE(held,0)=0" + (" AND id=?" if message_id is not None else "") + " ORDER BY id LIMIT 1",
+                "AND COALESCE(held,0)=0" + (" AND id=?" if message_id is not None else "") +
+                " ORDER BY EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) DESC, id LIMIT 1",
                 (agent_id, message_id) if message_id is not None else (agent_id,),
             ).fetchone()
             if not row:
