@@ -976,11 +976,14 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
     the session leaves the record only once tmux confirms it. Whether it was
     brought back. Raises agents.Cancelled once the daemon is stopping. Under
     the session's resume lock, against a sign-in sweep's or the person's resume."""
-    from brindle import agents, signin_pause
+    from brindle import agents, sessions, signin_pause
 
     with agents.resume_lock(entry["id"]):
         root = db.get_agent(entry["id"])
         if root is None or root.status == "done":       # closed meanwhile (failed isn't: its pane may well be alive)
+            recovery.settled(entry)
+            return False
+        if db.mark(root.id, sessions.TRANSFERRED_TO):
             recovery.settled(entry)
             return False
         if entry.get("server") != server or not agents.same_server(root):
@@ -1172,13 +1175,14 @@ def _returning(db, entries: list[dict], server: str | None) -> set[str]:
     """Those of the record's ``entries`` a start brings back: tried fewer than
     RESUME_TRIES times, recorded on and still on this daemon's tmux ``server``,
     not closed, and not held by the sign-in sweep (its own to bring back)."""
-    from brindle import agents, signin_pause
+    from brindle import agents, sessions, signin_pause
 
     held = set(signin_pause.paused_for_signin())
     return {entry["id"] for entry in entries
             if entry.get("tries", 0) < RESUME_TRIES and entry.get("server") == server
             and (root := db.get_agent(entry["id"])) is not None
-            and root.status != "done" and agents.same_server(root) and root.id not in held}
+            and root.status != "done" and not db.mark(root.id, sessions.TRANSFERRED_TO)
+            and agents.same_server(root) and root.id not in held}
 
 
 def expect_on_start(recovery: Recovery) -> None:

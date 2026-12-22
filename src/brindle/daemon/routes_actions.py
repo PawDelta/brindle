@@ -400,7 +400,8 @@ _DEMO_LOCK = threading.Lock()
 
 
 def continue_session(db: DB, params: dict, body: Body) -> Any:
-    _, ws = _root(db, params["root"])
+    root, ws = _root(db, params["root"])
+    session_switch.check_ready_to_resume(db, root.id)
     blocked = _blocked([(a, db.get_workspace(a.workspace_id) or ws)
                         for a in agents.tree(db, params["root"]) if a.status != "done"])
     if blocked:
