@@ -20,6 +20,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -268,14 +269,16 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     return model
 
 
-def claude_launch_model(model: str | None, cwd: str | None, *, repo_root: str | None = None) -> str | None:
+def claude_launch_model(model: str | None, cwd: str | None, *, repo_root: str | None = None,
+                        upgrade: Callable[[str], str] | None = None) -> str | None:
     from brindle import company_login
 
     model = company_login.claude_model(model, cwd)
     if model in ("opus", "opus[1m]"):
         from brindle.pro.team_policy import claude_opus_model
 
-        return claude_opus_model(repo_root or cwd or os.getcwd(), model)
+        resolved = claude_opus_model(repo_root or cwd or os.getcwd(), model)
+        return upgrade(resolved) if upgrade and resolved and resolved != model else resolved
     return model
 
 

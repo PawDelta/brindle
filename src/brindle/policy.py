@@ -134,14 +134,10 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
         p = load_profile(profile, None if user_library else repo_root)
         model = p.model
-        if model and resolve_version:
+        if (model and resolve_version) or p.provider == "claude":
             from brindle.agents import routing_model
 
             model = routing_model(p, repo_root, cwd=cwd, env=env)
-        if p.provider == "claude":
-            from brindle.providers import claude_launch_model
-
-            model = claude_launch_model(model, repo_root)
         if not model and default_model(p.provider):
             from brindle.providers import default_launch_model
 
@@ -152,7 +148,9 @@ def _profile_fields(profile: str | None, repo_root: str, *,
                 # Legacy managed routes can also supply the unpinned model.
                 model = effective_profile_model(p, repo_root, model) or None
                 if model in ("opus", "opus[1m]"):
-                    model = claude_launch_model(model, cwd or repo_root, repo_root=repo_root)
+                    from dataclasses import replace
+
+                    model = routing_model(replace(p, model=model), repo_root, cwd=cwd, env=env)
             return p.provider, model
         if not model:
             try:
@@ -231,7 +229,7 @@ def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, st
 
 def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | None = None,
                      user_library: bool = False):
-    """Resolve unpinned launch defaults once for a decision about an existing checkout."""
+    """Resolve launch defaults and the Opus alias in an existing checkout."""
     from functools import cache
 
     from brindle import agents, model_catalog, profiles
@@ -242,7 +240,8 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
             profile = profiles.load_profile(name, None if user_library else ws.repo_root)
         except (KeyError, profiles.ProfileError):
             return None
-        if profile.model or not model_catalog.default_model(profile.provider):
+        opus_alias = profile.provider == "claude" and profile.model in ("opus", "opus[1m]")
+        if not opus_alias and (profile.model or not model_catalog.default_model(profile.provider)):
             return None
         if user_library:
             _, model = _profile_fields(name, ws.repo_root, user_library=True, cwd=ws.path)

@@ -1584,7 +1584,7 @@ def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 
 def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                       effective: dict[str, str] | None = None):
+                       effective: dict[str, str] | None = None, claude_opus: bool = False):
     """Resolve a pin using the same CLI account and credentials as provisioning."""
     from dataclasses import replace
 
@@ -1593,7 +1593,8 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     from brindle.pro import team_policy
 
     provider = agent.provider if agent else profile.provider
-    if provider != profile.provider or provider not in VERSION_DISCOVERY_PROVIDERS or not profile.model:
+    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_opus and provider == "claude")
+    if provider != profile.provider or not discover or not profile.model:
         return profile
     candidates = model_catalog.newer_versions(profile.model)
     if not candidates or preflight.turned_off(provider):
@@ -1629,7 +1630,22 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
     """The model a routing preview sees before the target workspace exists."""
     ws = Workspace("preflight", repo_root, "preflight", "root", "", None,
                    cwd or repo_root, None, "", 0.0)
+    if profile.provider == "claude":
+        return _claude_launch_model(profile, ws, effective=env)
     return _with_newest_model(profile, ws, effective=env).model
+
+
+def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                         effective: dict[str, str] | None = None) -> str | None:
+    from dataclasses import replace
+
+    def upgrade(model: str) -> str:
+        base = model.removesuffix("[1m]")
+        selected = _with_newest_model(replace(profile, model=base), ws, agent=agent, m=m,
+                                      effective=effective, claude_opus=True)
+        return selected.model + model[len(base):]
+
+    return providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root, upgrade=upgrade)
 
 
 def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
@@ -1654,16 +1670,16 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     m = managed(ws.repo_root)
     if m is not None:
         profile = managed_models.apply_profile(m, profile)
-        if profile.model:
+        if profile.model and not (profile.provider == "claude" and profile.model in ("opus", "opus[1m]")):
             return profile.model
     home = provider_homes.decide(profile.provider)
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
     with provider_homes.using(profile.provider, home), reading_launch_environment():
-        model = _with_default_model(profile, ws, candidate, m).model
-        if profile.provider == "claude" and model in ("opus", "opus[1m]"):
-            return providers.claude_launch_model(model, ws.path, repo_root=ws.repo_root)
-        return model
+        resolved = _with_default_model(profile, ws, candidate, m)
+        if profile.provider == "claude" and resolved.model in ("opus", "opus[1m]"):
+            return _claude_launch_model(resolved, ws, agent=candidate, m=m)
+        return resolved.model
 
 
 def resolve_review_launch(profile, ws: Workspace, parent_id: str | None) -> ReviewLaunch | None:
@@ -1702,7 +1718,11 @@ def _check_launch_model(repo_root: str, provider: str, model: str | None) -> Non
             raise AgentError(org.reason)
     else:
         route = team_policy.claude_route(org.org_id, org.agent_setup, provider)
-        if not team_policy.model_allowed(org.allowed_models, model, team_policy.pinned_model(route, model)):
+        pin = team_policy.pinned_model(route, model)
+        if not team_policy.model_allowed(org.allowed_models, model, pin):
+            if pin:
+                raise AgentError(team_policy.model_refusal(org.org_id, org.allowed_models, f"model {pin!r}",
+                                                           who="this worker", fix="add the pin to the allowed models"))
             raise AgentError(f"model {model!r} refused by org {org.org_id}'s model policy")
 
 
@@ -2319,7 +2339,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
         _airgap_check(profile, ws.repo_root)
-        model = (providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root)
+        model = (_claude_launch_model(profile, ws, agent=agent, m=m)
                  if agent.provider == "claude" else profile.model)
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
             with _launch_step("profile_check_launch_model_s"):
@@ -2679,7 +2699,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         profile = _profile_for(db, agent, ws)
         model = None
         if agent.provider == "claude" and profile.model in ("opus", "opus[1m]"):
-            model = providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root)
+            model = _claude_launch_model(profile, ws, agent=agent)
             if agent.mode in REPORTING_MODES:
                 _check_launch_model(ws.repo_root, agent.provider, model)
         ctx = LaunchContext(agent_id, profile, msg.body, resume=session,

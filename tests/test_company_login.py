@@ -137,15 +137,16 @@ def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pi
     unused = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
     assert unused.allowed == without_route
     org.update(setup=setup, grant="claude-opus-5-6")
-    assert not policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign").allowed
+    denied = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
+    assert not denied.allowed and pin in denied.reason
 
 
 @pytest.mark.variant("an application profile can point at a different version than its identifier suggests")
 def test_application_profile_pin_needs_an_exact_grant():
     from brindle.pro.team_policy import model_allowed
 
-    pin = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.anthropic.claude-opus-5-5-v1:0"
-    assert not model_allowed(("claude-opus-5-5",), "opus", pin)
+    pin = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456"
+    assert not model_allowed(("opus", "claude-opus-5-5"), "opus", pin)
     assert model_allowed((pin,), "opus", pin)
 
 
