@@ -822,6 +822,7 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
         if root.provider == "codex":
             startup_prompts.append(handoff_preview(archived).strip())
     first_user = True
+    skipped_context = False
     truncated = False
     try:
         if root.provider == "codex":
@@ -878,6 +879,11 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                     if message:
                         text = message["text"]
                         if first_user and message["role"] == "user":
+                            if (root.provider == "codex" and not skipped_context
+                                    and text.startswith("<environment_context>\n")
+                                    and text.endswith("\n</environment_context>")):
+                                skipped_context = True
+                                continue
                             first_user = False
                             # Codex puts the profile before the startup prompt and the sandbox note after it.
                             submitted = text

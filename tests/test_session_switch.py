@@ -303,6 +303,52 @@ def test_continue_interrupted_handover_requires_recovery_from_either_id(db, repo
     assert launched == [successor]
 
 
+def test_continue_only_resumes_the_session_that_owns_the_work(db, repo, world, monkeypatch):
+    from urllib.parse import urlencode
+
+    from brindle import sessions, tmux
+    from brindle.daemon import lifecycle
+
+    ws = _session(db, repo)
+    db.set_status("root", "paused")
+    db.update_autopilot("root", state="done")
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    monkeypatch.setattr(cli, "_local_models_detached", lambda *_: None)
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    runner = CliRunner()
+
+    result = runner.invoke(cli.app, ["continue", "root", "--no-attach"])
+    assert result.exit_code == 0, result.output
+    successor = session_switch.switch(db, "root", "codex", NOW)["root_id"]
+    monkeypatch.setattr(agents, "is_alive", lambda agent, *args: agent.id == successor and agent.status != "paused")
+
+    result = runner.invoke(cli.app, ["continue", "--no-attach"])
+    assert result.exit_code == 0 and successor in result.output
+    assert db.get_agent("root").status == "paused"
+    result = runner.invoke(cli.app, ["continue", "roo", "--no-attach"])
+    assert result.exit_code != 0 and successor in result.output
+    with pytest.raises(agents.AgentError, match=successor):
+        agents.resume(db, "root")
+    entry = {"id": "root", "server": tmux.current_server()}
+    recovery = lifecycle.Recovery()
+    assert lifecycle._record_resume([entry])
+    lifecycle.expect_on_start(recovery)
+    assert not recovery.resuming()
+    recovery.record = [entry]
+    assert not lifecycle._resume_session(db, entry, entry["server"], recovery, {})
+    assert not lifecycle._read_resume()
+    db.set_status(successor, "paused")
+    assert [s.root.id for s in sessions.paused(db, ws.repo_root)] == [successor]
+    status, error = _send("POST", "/v1/sessions/root/continue")
+    assert status >= 400 and successor in json.dumps(error)
+    status, listed = _send("GET", "/v1/sessions?" + urlencode({"repo": ws.repo_root}))
+    assert status == 200 and [s["id"] for s in listed] == [successor]
+    result = runner.invoke(cli.app, ["continue", "--no-attach"])
+    assert result.exit_code == 0 and successor in result.output
+
+
 def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world, monkeypatch):
     _session(db, repo)
     monkeypatch.setattr(agents, "_launch", launch)
@@ -311,6 +357,20 @@ def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world,
     with pytest.raises(agents.AgentError):
         session_switch.switch(db, "root", "claude", NOW)
     assert session_switch.switch(db, "root", "codex", NOW) == moved
+
+
+def test_switch_refuses_stale_finished_receipts_and_names_the_current_session(db, repo, world, monkeypatch):
+    _session(db, repo)
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    first = session_switch.switch(db, "root", "codex", NOW)["root_id"]
+    second = session_switch.switch(db, first, "claude", NOW)["root_id"]
+    newest = session_switch.switch(db, second, "codex", NOW)
+
+    assert session_switch.switch(db, second, "codex", NOW) == newest
+    for provider in ("codex", "claude"):
+        with pytest.raises(agents.AgentError, match=newest["root_id"]):
+            session_switch.switch(db, "root", provider, NOW)
 
 
 def test_repeated_switches_keep_full_handoff_notes(db, repo, world, monkeypatch, tmp_path):

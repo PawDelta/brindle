@@ -125,7 +125,7 @@ class Session:
 
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
            owners: dict[str, str] | None = None) -> list[Session]:
-    """Paused sessions whose chat ran in ``repo_root``, newest first. A
+    """Paused sessions that still own their work in ``repo_root``, newest first. A
     "failed" chat whose pane is still running isn't one: that status also
     marks a live chat (a brief whose delivery wasn't confirmed, an auth error
     on one turn), and dropping it (see enforce) would close it mid-session.
@@ -136,7 +136,10 @@ def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
         panes = owners = None
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if a.mode == "interactive" and a.status == "failed":
+            if (a.mode != "interactive" or a.status not in ("paused", "failed")
+                    or db.mark(a.id, TRANSFERRED_TO)):
+                continue
+            if a.status == "failed":
                 if panes is None:
                     panes = tmux.list_panes()
                     owners = agents.pane_owners(db, panes)
@@ -144,14 +147,13 @@ def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
                 mine = owners if agents.same_server(a, panes) else None
                 if agents.is_alive(a, panes) and agents.owns_pane(db, a, mine):
                     continue
-            if a.mode == "interactive" and a.status in ("paused", "failed"):
-                members = agents.tree(db, a.id)
-                branches = []
-                for m in members[1:]:
-                    mws = db.get_workspace(m.workspace_id)
-                    if mws and mws.kind == "worktree" and mws.branch not in branches:
-                        branches.append(mws.branch)
-                out.append(Session(a, ws, members, branches))
+            members = agents.tree(db, a.id)
+            branches = []
+            for m in members[1:]:
+                mws = db.get_workspace(m.workspace_id)
+                if mws and mws.kind == "worktree" and mws.branch not in branches:
+                    branches.append(mws.branch)
+            out.append(Session(a, ws, members, branches))
     return sorted(out, key=lambda s: s.paused_at, reverse=True)
 
 
@@ -343,6 +345,21 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
 HANDED_AWAY = "Handed over to session "
 TRANSFERRED_TO = "session-transferred-to"
 OWNERSHIP_REVISION = "session-ownership-revision"
+
+
+def transfer_destination(db: DB, root_id: str) -> str | None:
+    """Where the session's work went, following successive handovers."""
+    destination = db.mark(root_id, TRANSFERRED_TO)
+    seen = {root_id}
+    while destination:
+        if destination in seen:
+            raise agents.AgentError(f"Session {root_id}'s handovers need reconciliation.")
+        seen.add(destination)
+        successor = db.mark(destination, TRANSFERRED_TO)
+        if not successor:
+            break
+        destination = successor
+    return destination
 
 
 def reclaim_work(c, root_id: str) -> None:

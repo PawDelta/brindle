@@ -301,7 +301,8 @@ def list_sessions(db: DB, request: Request) -> Any:
     for root_id in recovery.resuming() if recovery else ():
         root = db.get_agent(root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
-        if not root or not ws or ws.repo_root != repo or root.dismissed_at is not None or root.status == "done":
+        if (not root or not ws or ws.repo_root != repo or root.dismissed_at is not None or root.status == "done"
+                or db.mark(root.id, sessions.TRANSFERRED_TO)):
             continue
         # A launch's starting root may not have a live pane yet, so neither list includes it.
         row = listed.setdefault(root_id, SessionDTO.from_agent(root, sessions.goal_line(db, root)).to_json())

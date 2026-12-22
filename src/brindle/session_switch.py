@@ -243,6 +243,7 @@ def targets(db: DB, root_id: str, now: float) -> list[Target]:
 
     if claim := _resume_claim(db, root_id):
         return [_recovery_choice(db, claim, now)[0]]
+    check_ready_to_resume(db, root_id)
     root, ws = provider_switch.switch_source(db, root_id, allow_paused=True)
     return [target for target, _, _ in _targets(db, root, ws, now)]
 
@@ -417,10 +418,10 @@ def _complete(db: DB, root_id: str, new: Agent) -> SwitchResult:
     from brindle import agents
 
     with agents.resume_lock(new.id):
-        claim = db.conn.execute("SELECT state, workers_moved FROM session_switches WHERE root_id=?",
+        claim = db.conn.execute("SELECT * FROM session_switches WHERE root_id=?",
                                 (root_id,)).fetchone()
         if claim["state"] == "done":
-            return SwitchResult(root_id=new.id, workers_moved=claim["workers_moved"])
+            return _finished_switch(db, claim, new.provider)
         members = [a for a in agents.tree(db, new.id) if a.dismissed_at is None and a.status != "done"]
         for member in members:
             if member.provider != new.provider:
@@ -545,7 +546,7 @@ def check_launch_owner(db: DB, owner: str, agent: Agent) -> None:
 
 
 def check_ready_to_resume(db: DB, root_id: str) -> None:
-    from brindle import agents
+    from brindle import agents, sessions
 
     claim = _resume_claim(db, root_id)
     if claim and (root_id == claim["root_id"] or claim["state"] == "handed_over" or claim["pending_pause"]):
@@ -555,6 +556,8 @@ def check_ready_to_resume(db: DB, root_id: str) -> None:
             "SELECT 1 FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed')",
             (root_id,)).fetchone():
         raise agents.AgentError(f"Session {root_id} is still switching providers.")
+    if destination := sessions.transfer_destination(db, root_id):
+        raise agents.AgentError(f"Session {root_id} moved its work to session {destination}.")
 
 
 def check_transfer_source(db: DB, old_id: str, *, staging: bool = False, successor: str | None = None):
@@ -657,9 +660,27 @@ def transfer_pin(db: DB, old_id: str, new: Agent) -> None:
     db.conn.execute("INSERT OR REPLACE INTO session_provider_pins VALUES (?, ?)", (new.id, new.provider))
 
 
+def _finished_switch(db: DB, row, to_provider: str) -> SwitchResult:
+    from brindle import agents, sessions
+
+    source = row["root_id"]
+    destination = sessions.transfer_destination(db, source)
+    if destination and destination != row["new_root_id"]:
+        raise agents.AgentError(f"Session {source} moved its work to session {destination}.")
+    if destination and row["to_provider"] != to_provider:
+        raise agents.AgentError(f"Session {source} already switched to {row['to_provider']}. "
+                                f"Use `brindle switch {to_provider} --session {destination}`.")
+    new = db.get_agent(destination) if destination else None
+    if not new or new.dismissed_at is not None:
+        raise agents.AgentError("the session's earlier provider switch needs reconciliation")
+    if row["pending_pause"]:  # Receipt from before pause-first switching.
+        _finish_pause(db, source)
+    return SwitchResult(root_id=new.id, workers_moved=row["workers_moved"])
+
+
 def switch(db: DB, root_id: str, to_provider: str, now: float, *,
            expected_per_token: bool | None = None, billing_revision: str | None = None) -> SwitchResult:
-    """Claim once per source root. Requests for the same provider share the result.
+    """Claim once per source root. Repeated requests share a result while it is current.
 
     Hand over in the same checkout. The explicit choice consents to per-token
     billing and creates no automatic return offer.
@@ -674,25 +695,20 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
     with provider_switch.switch_lock(db, root_id), agents.resume_lock(root_id):
         row = db.conn.execute("SELECT * FROM session_switches WHERE root_id=?", (root_id,)).fetchone()
         if row is not None:
-            if row["state"] in ("handed_over", "resuming", "done") and row["to_provider"] != to_provider:
-                if row["state"] == "done":
-                    raise agents.AgentError(f"Session {root_id} already switched to {row['to_provider']}. "
-                                            f"Use `brindle switch {to_provider} --session {row['new_root_id']}`.")
+            if row["state"] == "done":
+                return _finished_switch(db, row, to_provider)
+            if row["state"] in ("handed_over", "resuming") and row["to_provider"] != to_provider:
                 raise agents.AgentError(f"Finish the provider switch with `brindle switch {row['to_provider']} "
                                         f"--session {root_id}`.")
             new = db.get_agent(row["new_root_id"]) if row["new_root_id"] else None
             if new is not None:
-                if row["state"] == "done":
-                    if row["pending_pause"]:  # Receipt from before pause-first switching.
-                        _finish_pause(db, root_id)
-                    return SwitchResult(root_id=new.id, workers_moved=row["workers_moved"])
                 if row["state"] in ("handed_over", "resuming"):
                     with agents.resume_lock(new.id):
                         row = db.conn.execute("SELECT * FROM session_switches WHERE root_id=?", (root_id,)).fetchone()
                         if row is None or row["new_root_id"] != new.id:
                             raise agents.AgentError("the session's provider switch changed during replay")
                         if row["state"] == "done":
-                            return SwitchResult(root_id=new.id, workers_moved=row["workers_moved"])
+                            return _finished_switch(db, row, to_provider)
                         old, new = db.get_agent(root_id), db.get_agent(new.id)
                         if (row["state"] not in ("handed_over", "resuming") or not old or not new
                                 or new.parent_id is not None or new.provider != row["to_provider"]
