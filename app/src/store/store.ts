@@ -14,7 +14,7 @@ import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
 import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
-import { verifiedChatAccount } from "./chatAccount";
+import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
@@ -107,7 +107,7 @@ export type Action =
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
-      chatOwner?: { gen: number; org: string; sub: string } | null }
+      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -163,6 +163,18 @@ export function snapshotTicket(): number {
   return ++tickets;
 }
 
+// service.inbox scopes notices, reviews, plan approvals and the team feed to
+// the account. Group alone can't distinguish these from local permission blocks.
+const accountKinds = new Set([
+  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved",
+  "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
+  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released",
+]);
+
+function localInboxItem(item: InboxItemDTO): boolean {
+  return !item.chat && !accountKinds.has(item.kind);
+}
+
 // Work requests and permission prompts have their own access rules. Message excerpts
 // stay hidden after access is lost even when the daemon serves its last good feed.
 function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet<string>): boolean {
@@ -178,9 +190,17 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
 export function reduce(state: AppState, action: Action): AppState {
   const next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Connecting chat has no subject to compare, so verification can reveal a
+  // different owner without bumping gen. Only keep a known matching feed.
+  const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
+  const changedOwner = verified && (verified.sub !== state.chatAccount.sub || verified.org !== state.chatAccount.org);
   // Either reducer can change the account. Compare once against the state before dispatch.
-  if (chat.gen !== state.chat.gen) return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(),
-    inbox: next.inbox.filter((item) => !item.chat) };
+  // The daemon also reports signed_out while the chat link is absent,
+  // even when the app has confirmed a signed-in Library account.
+  if (chat.gen !== state.chat.gen || changedOwner
+    || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
+    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
+  }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
     if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
@@ -244,10 +264,18 @@ function reduceApp(state: AppState, action: Action): AppState {
         // snapshots omit the owner. An unowned read still updates the rest of the Inbox.
         const owner = action.chatOwner;
         const { chat } = state;
-        const currentChat = owner && chat.on && owner.gen === chat.gen && owner.org === chat.org && owner.sub === chat.me?.sub;
-        if (owner === undefined || currentChat) chatInboxSynced = true;
-        inbox = inbox.filter((i) => (!i.chat || ((owner === undefined || currentChat) && visibleInChat(i, chat, state.deletedMessages)))
-          && (!i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since)));
+        const currentChat = owner === undefined || (owner !== null && chatAccountFresh(chat, owner));
+        if (currentChat) chatInboxSynced = true;
+        // Library and org activity also work with chat disabled. An unowned
+        // read must still be in the same generation and still unowned.
+        const currentAccount = currentChat || (owner === null
+          && action.inboxGen === chat.gen && !verifiedChatAccount(chat)
+          && (state.account?.signed_in || chat.whyOff !== "signed_out"));
+        inbox = inbox.filter((i) => {
+          if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
+          if (i.chat) return currentChat && visibleInChat(i, chat, state.deletedMessages);
+          return currentAccount || localInboxItem(i);
+        });
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
