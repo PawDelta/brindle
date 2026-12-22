@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from brindle import agents, autopilot, config, preflight, provider_switch, quota, tmux, workspaces
+from brindle import agents, autopilot, config, preflight, provider_switch, quota, session_switch, tmux, workspaces
 from brindle.db import Agent, Task
 
 NOW = 1_800_000_000.0
@@ -381,6 +381,25 @@ def test_offer_never_targets_a_policy_denied_provider(db, repo, world, spawned, 
     # A policy change must also hide an offer created under the old policy.
     _offer_row(db, "old", "root", "switch", "claude", "codex", "open", limited_until=NOW + HOUR)
     assert provider_switch.inbox_items(db, str(repo), now=NOW) == []
+
+
+@pytest.mark.variant("a switch target using the Opus alias remains eligible under a 5.5-only grant")
+def test_switch_offers_opus_when_the_org_allows_its_launch_version(db, repo, world, monkeypatch):
+    from brindle import policy, profiles
+    from brindle.pro import team_policy
+
+    ws = _session(db, repo, provider="codex")
+    world["installed"] = {"claude", "codex"}
+    world["quotas"] = {"codex": _limited("codex", NOW + HOUR)}
+    org = team_policy.OrgPolicy(org_id="org", version=1, allowed_models=("claude-opus-5-5",))
+    monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: org)
+    monkeypatch.setattr(policy, "plugin", lambda *a: team_policy.ProPolicy(ws.repo_root))
+    monkeypatch.setattr(agents, "supervisor_launch_profile", lambda *a, **kw: profiles.load_profile("dev.claude-opus"))
+
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    assert offer is not None and offer.to_provider == "claude"
+    # The person's own switch of the whole session judges the same launch version.
+    assert "claude" in {target["provider"] for target in session_switch.targets(db, "root", NOW)}
 
 
 @pytest.mark.variant("a rate-limited target provider is skipped by the switch, via provider_health")

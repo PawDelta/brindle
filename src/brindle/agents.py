@@ -29,7 +29,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import model_names, session_switch
+from brindle import engineering, model_names, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -41,7 +41,7 @@ from brindle.model_availability import (
 from brindle.pro import route_health
 from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import agent_root, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
+from brindle.profiles import agent_root, base_role, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -78,7 +78,7 @@ or a mock's own arguments. Every added test or row must catch a distinct bug."""
 
 _WORKER_STEPS = """Run only the tests that cover your change (a test file or a `-k` filter), not
 the full suite: brindle's merge gate runs the full suite on your branch.
-""" + TEST_GUIDANCE + """
+""" + TEST_GUIDANCE + "\n" + engineering.WORKER + """
 Before you finish, check your work against the task and its finish line, item
 by item. If the task turns out too big for one branch, finish a coherent part
 and say exactly what's left (and how you'd split it) rather than leaving every
@@ -91,7 +91,8 @@ When you have finished:
    supervisor should check.
 """
 
-_REPORT_ONLY_STEPS = """You don't edit or commit anything: when you have finished, call the
+_REPORT_ONLY_STEPS = engineering.REVIEW + """
+You don't edit or commit anything: when you have finished, call the
 `report_result` tool from the `brindle` MCP server with your findings.
 """
 
@@ -123,7 +124,8 @@ _WORKER_FINISH = "commit your work and call the brindle `report_result` tool"
 _REPORT_ONLY_FINISH = "call the brindle `report_result` tool with your findings"
 _REVIEW_FINISH = "call the brindle `submit_review` tool (don't edit files)"
 
-_REVIEW_STEPS = """Don't edit files. When you have finished, call the `submit_review` tool from
+_REVIEW_STEPS = engineering.REVIEW + """
+Don't edit files. When you have finished, call the `submit_review` tool from
 the `brindle` MCP server: approved=true only if you'd merge it as is, with a
 summary of your findings (most severe first, each with file:line and a fix).
 """
@@ -153,7 +155,7 @@ _REVIEW_BRIEF_HEAD = ("Your brief as a brindle reviewer (your agent id, branch a
                       "follow in your first message):")
 
 
-SUBAGENT_FOOTER = """
+_SUBAGENT_HEAD = """
 
 ---
 Work only in `{path}`: a git worktree on branch `{branch}` that is yours alone.
@@ -161,7 +163,13 @@ Your shell may start in another directory, so begin every Bash command with
 `cd {path} && ` (or use `git -C {path}`), and give file tools absolute paths
 under that directory. Don't change files anywhere else, and don't switch branches.
 {guidance}
-""" + TEST_GUIDANCE + """
+"""
+# A reviewer profile run as a subagent: it reads the branch and reports.
+SUBAGENT_REVIEW_FOOTER = _SUBAGENT_HEAD + engineering.REVIEW + """
+Don't edit or commit anything, and don't call any brindle tools. End with your
+findings.
+"""
+SUBAGENT_FOOTER = _SUBAGENT_HEAD + TEST_GUIDANCE + "\n" + engineering.WORKER + """
 Before you finish, check your work against the task and its finish line, item
 by item. If the task turns out too big for one branch, finish a coherent part
 and say exactly what's left (and how you'd split it) rather than leaving every
@@ -255,17 +263,25 @@ PERMISSION_GUIDANCE = (
 )
 
 
+def composed_role(agent: str | None, repo_root: str) -> str | None:
+    """The role a composed agent (``agent``, the role layer on a model) works
+    in (profiles.compose), whatever role the model's own profile has; None
+    when there is no agent layer or it can't be read (judge by the profile)."""
+    if not agent:
+        return None
+    try:
+        return agent_root(agent, repo_root)
+    except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
+        return None
+
+
 def is_review_profile(profile_name: str, repo_root: str, agent: str | None = None) -> bool:
     """Whether ``profile_name`` is a reviewer (or extends one): it reads a
     branch and reports, so it has nothing to commit, test or merge. A
-    composed agent (``agent``, the role layer on that model) works in the
-    role it is composed on (profiles.compose), whatever role the model's own
-    profile has; an agent that can't be read falls back to the profile."""
-    if agent:
-        try:
-            return agent_root(agent, repo_root) == "reviewer"
-        except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
-            pass
+    composed ``agent`` decides by its own role (composed_role)."""
+    role = composed_role(agent, repo_root)
+    if role:
+        return role == "reviewer"
     name: str | None = profile_name
     seen: set[str] = set()
     while name and name not in seen:
@@ -276,7 +292,7 @@ def is_review_profile(profile_name: str, repo_root: str, agent: str | None = Non
             name = load_profile(name, repo_root).extends   # one step up the chain
         except Exception:  # noqa: BLE001 - an unknown profile is a builder as before
             return False
-    return False
+    return base_role(profile_name, repo_root) == "reviewer"   # a standalone `role: reviewer`
 
 
 def worker_guidance(ws: Workspace, report_only: bool = False) -> str:
@@ -782,7 +798,8 @@ def spawn(
                                         guardrails.scope_prompt(guardrails.effective(profile))) if p)
         tuned = _with_overrides(profile, _weight_kind(weight), ws.repo_root)
         full = f"{tuned.prompt.strip()}\n\n{rules}".strip() if rules else tuned.prompt
-        prompt = raw_task = subagent_prompt(full, prompt or "", ws, done_when)
+        prompt = raw_task = subagent_prompt(full, prompt or "", ws, done_when,
+                                            report_only=is_review_profile(profile.name, ws.repo_root, agent_name))
     elif prompt and mode in ("handoff", "assign"):
         from brindle import codemap
         prompt = decorate_worker_prompt(prompt, agent_id, ws, done_when, provider, headless,
@@ -1326,6 +1343,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
             profile = replace(profile, prompt="\n\n".join(
                 p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
+        elif agent.mode in _WORKER_MODES and \
+                (composed_role(agent.agent, ws.repo_root) or base_role(agent.profile, ws.repo_root)) == SUPERVISOR:
+            # A supervisor given a piece of work: its worker brief has the implementation
+            # guidance, this the design and delegation part.
+            profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{engineering.DESIGN}")
     if agent.mode == "interactive":
         from brindle import codemap, repos
 
@@ -1624,7 +1646,7 @@ def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 
 def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                       effective: dict[str, str] | None = None):
+                       effective: dict[str, str] | None = None, claude_opus: bool = False):
     """Resolve a pin using the same CLI account and credentials as provisioning."""
     from dataclasses import replace
 
@@ -1633,7 +1655,8 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     from brindle.pro import team_policy
 
     provider = agent.provider if agent else profile.provider
-    if provider != profile.provider or provider not in VERSION_DISCOVERY_PROVIDERS or not profile.model:
+    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_opus and provider == "claude")
+    if provider != profile.provider or not discover or not profile.model:
         return profile
     candidates = model_catalog.newer_versions(profile.model)
     if not candidates or preflight.turned_off(provider):
@@ -1669,7 +1692,22 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
     """The model a routing preview sees before the target workspace exists."""
     ws = Workspace("preflight", repo_root, "preflight", "root", "", None,
                    cwd or repo_root, None, "", 0.0)
+    if profile.provider == "claude":
+        return _claude_launch_model(profile, ws, effective=env)
     return _with_newest_model(profile, ws, effective=env).model
+
+
+def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                         effective: dict[str, str] | None = None) -> str | None:
+    from dataclasses import replace
+
+    def upgrade(model: str) -> str:
+        base = model.removesuffix("[1m]")
+        selected = _with_newest_model(replace(profile, model=base), ws, agent=agent, m=m,
+                                      effective=effective, claude_opus=True)
+        return selected.model + model[len(base):]
+
+    return providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root, upgrade=upgrade)
 
 
 def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
@@ -1694,13 +1732,16 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     m = managed(ws.repo_root)
     if m is not None:
         profile = managed_models.apply_profile(m, profile)
-        if profile.model:
+        if profile.model and not (profile.provider == "claude" and profile.model in ("opus", "opus[1m]")):
             return profile.model
     home = provider_homes.decide(profile.provider)
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
     with provider_homes.using(profile.provider, home), reading_launch_environment():
-        return _with_default_model(profile, ws, candidate, m).model
+        resolved = _with_default_model(profile, ws, candidate, m)
+        if profile.provider == "claude" and resolved.model in ("opus", "opus[1m]"):
+            return _claude_launch_model(resolved, ws, agent=candidate, m=m)
+        return resolved.model
 
 
 def resolve_review_launch(profile, ws: Workspace, parent_id: str | None) -> ReviewLaunch | None:
@@ -1739,7 +1780,11 @@ def _check_launch_model(repo_root: str, provider: str, model: str | None) -> Non
             raise AgentError(org.reason)
     else:
         route = team_policy.claude_route(org.org_id, org.agent_setup, provider)
-        if not team_policy.model_allowed(org.allowed_models, model, team_policy.pinned_model(route, model)):
+        pin = team_policy.pinned_model(route, model)
+        if not team_policy.model_allowed(org.allowed_models, model, pin):
+            if pin:
+                raise AgentError(team_policy.model_refusal(org.org_id, org.allowed_models, f"model {pin!r}",
+                                                           who="this worker", fix="add the pin to the allowed models"))
             raise AgentError(f"model {model!r} refused by org {org.org_id}'s model policy")
 
 
@@ -2367,7 +2412,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
         _airgap_check(profile, ws.repo_root)
-        model = (company_login.claude_model(profile.model, ws.path)
+        model = (_claude_launch_model(profile, ws, agent=agent, m=m)
                  if agent.provider == "claude" else profile.model)
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
             with _launch_step("profile_check_launch_model_s"):
@@ -2751,9 +2796,15 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         if not session:
             new_session = str(uuid.uuid4())
             db.update_agent(agent_id, session_ref=new_session)
-        ctx = LaunchContext(agent_id, _profile_for(db, agent, ws), msg.body, resume=session,
+        profile = _profile_for(db, agent, ws)
+        model = None
+        if agent.provider == "claude" and profile.model in ("opus", "opus[1m]"):
+            model = _claude_launch_model(profile, ws, agent=agent)
+            if agent.mode in REPORTING_MODES:
+                _check_launch_model(ws.repo_root, agent.provider, model)
+        ctx = LaunchContext(agent_id, profile, msg.body, resume=session,
                             cwd=ws.path, session_id=new_session, mode=agent.mode,
-                            plan_first=bool(agent.plan_first))
+                            plan_first=bool(agent.plan_first), resolved_model=model)
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
         try:
             from brindle import launch_health
@@ -3774,7 +3825,7 @@ def _fix_round_note(db: DB, a: Agent) -> str:
 def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) -> str | None:
     """What an agent restarting without its old conversation is told: its
     task, followed by ``note``."""
-    if a.task and a.mode in ("handoff", "assign") and provider.launches_process:
+    if a.task and a.mode in _WORKER_MODES and provider.launches_process:
         # a.task is the raw task now (see decorate_worker_prompt); a fresh
         # start needs the same decoration it got the first time. A row
         # from before this change stored the already-decorated text, so
@@ -4015,10 +4066,23 @@ def owns_pane(db: DB, agent: Agent, owners: dict[str, str] | None = None) -> boo
     return owners.get(agent.tmux_window, agent.id) == agent.id
 
 
-def format_message(db: DB, body: str, sender_id: str | None) -> str:
+def peer_header(sender_id: str) -> str:
+    """What heads a message from another session's supervisor, held or pushed."""
+    return (f"[Another session's supervisor {sender_id}: act on this message or reply with "
+            f"send_message(to_agent_id={sender_id})]")
+
+
+def _is_peer(sender: Agent | None, to: Agent | None) -> bool:
+    """Whether ``sender`` is another session's supervisor writing to ``to``, a session's own."""
+    return bool(sender and to and sender.id != to.id and sender.parent_id is None and to.parent_id is None)
+
+
+def format_message(db: DB, body: str, sender_id: str | None, to: Agent | None = None) -> str:
     if not sender_id:
         return body
     sender = db.get_agent(sender_id)
+    if _is_peer(sender, to):
+        return f"{peer_header(sender_id)}\n{body}"
     who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
     return f"<details><summary>Message from {who}</summary>\n\nReply with the brindle send_message tool, to_agent_id={sender_id}\n\n{body}\n</details>"
 
@@ -4083,15 +4147,22 @@ def full_message(db: DB, agent_id: str, message_id: int) -> str:
     if m is None:
         return f"No message {message_id}."
     if m.sender_id:
-        return format_message(db, m.body, m.sender_id)
+        return format_message(db, m.body, m.sender_id, db.get_agent(agent_id))
     return f"<details><summary>Message from brindle</summary>\n\n{m.body}\n</details>"
 
 
 def render_unread(db: DB, messages: list) -> str:
-    """What read_messages returns: one line per held message; one that was
-    queued to be pushed (the person's, say) whole, as a push would have."""
-    return "\n".join(one_line(db, m.id, m.body, m.sender_id) if m.held
-                     else m.body if m.sender_id else f"[brindle] {m.body}" for m in messages)
+    """Render held peer supervisor messages whole when reasonably sized."""
+    def render(m):
+        if not m.held:
+            return m.body if m.sender_id else f"[brindle] {m.body}"
+        if m.sender_id and len(m.body) <= 4000:
+            sender = db.get_agent(m.sender_id)
+            if _is_peer(sender, db.get_agent(m.agent_id)):
+                return f"{peer_header(sender.id)}\n{m.body}"
+        return one_line(db, m.id, m.body, m.sender_id)
+
+    return "\n".join(render(m) for m in messages)
 
 
 def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
@@ -4212,7 +4283,7 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
         db.mark_delivered(kept)
         text = one_line(db, kept, body, sender_id)
     else:
-        text = format_message(db, body, sender_id)
+        text = format_message(db, body, sender_id, agent)
     if agent.provider == "antigravity" and not (condensed or notice):
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
@@ -5266,14 +5337,17 @@ def _paste_blocked(agent: Agent) -> bool:
 # -- subagent provider -------------------------------------------------------------
 
 
-def subagent_prompt(profile_prompt: str, task: str, ws: Workspace, done_when: str | None) -> str:
-    """What the supervisor passes to its Agent tool for a subagent worker."""
+def subagent_prompt(profile_prompt: str, task: str, ws: Workspace, done_when: str | None,
+                    report_only: bool = False) -> str:
+    """What the supervisor passes to its Agent tool for a subagent worker
+    (``report_only``: a reviewer's, which reads and reports)."""
     parts = [profile_prompt.strip(), "Task:\n" + task.strip()]
     if done_when:
         parts.append(f"Finish line: {done_when.strip()}")
     body = "\n\n".join(p for p in parts if p)
-    return body + SUBAGENT_FOOTER.format(path=ws.path, branch=ws.branch,
-                                         guidance=worker_guidance(ws))
+    footer = SUBAGENT_REVIEW_FOOTER if report_only else SUBAGENT_FOOTER
+    return body + footer.format(path=ws.path, branch=ws.branch,
+                                guidance=worker_guidance(ws, report_only))
 
 
 def subagent_brief(agent: Agent, ws: Workspace) -> str:
@@ -5290,7 +5364,9 @@ def subagent_brief(agent: Agent, ws: Workspace) -> str:
         "between the markers exactly as written. With several tasks, you can run their "
         "subagents in parallel.\n"
         f"2. When it returns, call complete_subagent(agent_id=\"{agent.id}\", result=<its "
-        "summary>). Until then brindle shows it as working.\n"
+        "summary>). Until then brindle shows it as working. If it returns a question (a "
+        "scope decision) instead of finished work, settle it first (asking the user when the "
+        "choice is theirs) and resume the subagent with the answer.\n"
         f"3. Review with workspace_diff(\"{ws.id}\"), then merge_workspace and "
         "remove_workspace as for any worker.\n\n"
         f"----- prompt for your Agent tool -----\n{agent.task}\n----- end of prompt -----"
@@ -8139,6 +8215,22 @@ def pending_permission(db: DB, agent_id: str) -> str | None:
         return None
 
 
+def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> str | None:
+    if (agent.mode != "interactive" or agent.profile != SUPERVISOR or agent.headless
+            or not db.unread_count(agent.id)):
+        return None
+    ap = db.get_autopilot(agent.id)
+    # Use the autopilot wording in Codex only when a goal is configured.
+    pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
+    # The arrival notice may have been lost. Claim a separate turn-end reminder.
+    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    if not claimed:
+        return None
+    if pilot:
+        return "[brindle autopilot] You have unread messages. Call read_messages before you stop."
+    return unread_notice(db, claimed)
+
+
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                    waiter: bool = False) -> dict | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
@@ -8189,20 +8281,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
         agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
     ):
         return None
-    if (agent.mode == "interactive" and db.unread_count(agent.id)
-            and not payload.get("stop_hook_active")):
-        # Stopping with mail unread, even moments after its notice went out:
-        # that notice may have been lost, and nothing else will wake it.
-        ap = db.get_autopilot(agent.id)
-        pilot = ap is not None and ap.enabled
-        # An autopilot supervisor that would really be blocked doesn't stop
-        # with mail it hasn't read; stop_hook_active caps that.
-        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and not via_inbox)
-        if claimed:
+    if not payload.get("stop_hook_active"):
+        reminder = _claim_unread_reminder(db, agent, repeat_autopilot=not via_inbox)
+        if reminder:
             db.set_status(agent.id, "processing")
-            return {"decision": "block", "reason": (
-                "[brindle autopilot] You have unread messages. Call read_messages "
-                "before you stop." if pilot else unread_notice(db, claimed))}
+            return {"decision": "block", "reason": reminder}
     needs_report = agent.mode in REPORTING_MODES and agent.result is None
     if needs_report and not payload.get("stop_hook_active"):
         db.set_status(agent.id, "processing")
@@ -8217,7 +8300,9 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
             "decision": "block",
             "reason": "You haven't called the brindle `report_result` tool yet. "
             "If your task is finished, commit your work and call it now. "
-            "If you are blocked, call it with a description of what's blocking you.",
+            "If you are blocked, call it with a description of what's blocking you. "
+            "If you sent your supervisor a question and need its answer first, just stop: "
+            "the answer wakes you.",
         }
     if needs_report:
         db.set_status(agent.id, "idle")
@@ -8796,14 +8881,17 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
-                # What the Stop hook does for Claude Code: an autopilot
-                # supervisor that stops short is told to keep going (capped
-                # by autopilot's own nudge limit), as a typed-in message.
-                from brindle import autopilot as pilot
+                from brindle import autopilot as pilot, chat
 
-                decision = pilot.on_stop(db, agent, payload)
-                if decision:
-                    # Like any message from brindle: one line (or a notice), the rest via read_messages.
+                reminder = None
+                if not chat.queue_snapshot(db, agent_id):
+                    # Each typed reminder starts a turn, so enforce the interval
+                    # even when the supervisor is driving a goal.
+                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
+                if reminder:
+                    # Flush sends the notice directly, without adding another held message.
+                    db.enqueue(agent_id, reminder, None, notice=True)
+                elif decision := pilot.on_stop(db, agent, payload):
                     try:
                         send_message(db, agent_id, decision["reason"])
                     except AgentError:

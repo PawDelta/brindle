@@ -52,7 +52,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
+from brindle import bus, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -84,8 +84,10 @@ to be asked each step.
   stated is a milestone, worded as the requirement itself ("view-only
   recipients can sign off"), not as the task ("update the sign-off code").
   Parts that depend on each other (server and app, a trigger and its
-  handler, several repos) get a stubs-first design task, then parallel
-  parts, plus one integration milestone whose check exercises them together.
+  handler, several repos) and are big enough for separate workers get a
+  stubs-first design task, then parallel parts, plus one integration
+  milestone whose check exercises them together; a small cohesive change
+  across them stays one task.
   Include a `summary` of a few words for the sidebar's single-line session label. Ask
   the user what we're building only when there is no request at all. Each
   milestone has a `check` command brindle can run from the root of this
@@ -221,7 +223,7 @@ Acting on what you find:
 def supervisor_rules(cfg: RepoConfig) -> str:
     """The built-in rules for acting on findings, plus the person's standing
     ``rules`` from their brindle config (user, repo, local)."""
-    text = SUPERVISOR_RULES
+    text = f"{SUPERVISOR_RULES}\n\n{engineering.SUPERVISOR}"
     if cfg.rules:
         text += ("\n\nStanding rules from the user (brindle config `rules`); follow them every time:\n"
                  + "\n".join(f"- {r}" for r in cfg.rules))
@@ -1880,6 +1882,19 @@ CANCEL_POLL = 1.0  # seconds between looks at ``cancel`` while a check runs
 TIMED_OUT = "(timed out after"   # what run_check's output carries when it killed a run on its timeout
 
 
+def _check_output(stdout: str, stderr: str) -> str:
+    streams = [
+        [line for line in text.splitlines() if "MallocStackLogging" not in line]
+        for text in (stdout, stderr)
+    ]
+    half = OUTPUT_TAIL_LINES // 2
+    stdout_budget = min(len(streams[0]), max(half, OUTPUT_TAIL_LINES - len(streams[1])))
+    stderr_budget = OUTPUT_TAIL_LINES - stdout_budget
+    stdout_tail = streams[0][-stdout_budget:] if stdout_budget else []
+    stderr_tail = streams[1][-stderr_budget:] if stderr_budget else []
+    return "\n".join(stdout_tail + stderr_tail)
+
+
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
               cancel=None) -> tuple[bool, str]:
     """Run one check command, at normal priority (a throttled check only makes
@@ -1894,7 +1909,8 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
-        cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
+        cwd=cwd, env={k: v for k, v in {**os.environ, **env}.items()
+                      if not k.startswith("MallocStackLogging")}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     if cancel is None:
@@ -1927,7 +1943,7 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                     return False, f"$ {cmd}\n(timed out after {timeout}s)"
                 raise CheckCancelled(cmd)
         returncode = proc.returncode
-    output = tail((stdout or "") + (stderr or ""))
+    output = _check_output(stdout or "", stderr or "")
     status = "" if returncode == 0 else f"(exit {returncode})"
     return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p)
 
@@ -2291,7 +2307,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             completed = True
             try:
                 ok, out = gates.run_checked(db, checkout, m.check_cmd, workspaces.workspace_env(checkout, repo_cfg),
-                                            repo_cfg.check_timeout, **opts)
+                                            repo_cfg.check_timeout, kind="milestone", session_id=root_id, **opts)
                 state, why = check_state(ok, out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
             except Exception as e:
                 completed = False

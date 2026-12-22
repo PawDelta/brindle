@@ -165,7 +165,8 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
         agent = root if current else replace(root, id="", profile=profile.name, agent=None,
                                              provider=provider, config_home=home)
         with provider_homes.using(provider, home), agents.reading_launch_environment():
-            model = autopilot.effective_profile_model(profile, ws.repo_root) or None
+            model = gate.access.launch_model(
+                provider, autopilot.effective_profile_model(profile, ws.repo_root) or None)
             if not provider_switch.target_model_allowed(profile, model, ws.repo_root, cfg, gate):
                 continue
             env, org_key, denied = agents.launch_identity(agent, ws, profile, gate.managed)
