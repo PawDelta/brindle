@@ -49,6 +49,7 @@ def test_closing_a_session_ends_the_idle_terminal_of_its_kept_workspace(db, kept
                 f"{head}\t%4\t\t1\t{OLD:.0f}\tclaude\t\tclaude\n")
         monkeypatch.setattr(tmux, "_tmux", lambda *args, **k: SimpleNamespace(
             returncode=0, stdout=rows if args[0] == "list-panes" else f"BRINDLE_HOME={brindle_home()}\n"))
+        monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())    # the rows are tmux's, not psmux's
         monkeypatch.setattr(tmux, "_SESSION_HOMES", {})
         monkeypatch.setattr(tmux, "session_infos", SESSION_INFOS)
 
