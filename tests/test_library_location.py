@@ -110,7 +110,14 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     assert sent(remote) == []       # nothing uploaded
 
 
-def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, session, remote):
+@pytest.mark.parametrize("refused, status", [
+    ((429, {"error": "rate_limited"}), 429),
+    pytest.param((403, {"error": "key_unavailable"}), 503, id="key-unavailable",
+                 marks=pytest.mark.variant("an unavailable org key comes back as 403 but is temporary")),
+    pytest.param((403, {}), 502, id="firewall",
+                 marks=pytest.mark.variant("a firewall 403 with no Library error code is temporary")),
+])
+def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, session, remote, refused, status):
     """F-library-rules-6: the person's Library reads, refused for a while (429), turned their shared plans into
     Drafts from this Mac. And every listing read the scopes again, which spent those reads."""
     remote.switches = {"store": "on"}       # the Library on the servers
@@ -119,7 +126,6 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     remote.routes[MINE] = [(200, {"docs": []})]
     org = "GET /analysis-docs?scope_kind=org&scope_id=org_1"
     shared_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
-    refused = (429, {"error": "rate_limited"})
     remote.routes[org] = [refused, (200, {"docs": [shared_doc]}), refused]
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
@@ -130,7 +136,7 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     path = "/v1/analysis-docs"
 
     # Refused with no list kept: an error, not the shared plan as this Mac's Draft.
-    assert _get(path, AUTH, "drafts=true")[0] == 429
+    assert _get(path, AUTH, "drafts=true")[0] == status
     code, body = _get(path, AUTH, "drafts=true")
     assert code == 200 and [d["doc_id"] for d in body["docs"]] == ["shared"]
     # Refused again: the last list.
@@ -179,6 +185,29 @@ def test_busy_warm_library_pin_is_temporary(remote, monkeypatch):
     monkeypatch.setattr(holder, "_held", sign_in_busy)
     with credentials.reading(), pytest.raises(ad.SignInBusy):
         ad.require_entitlement()
+
+
+@pytest.mark.variant("switching before the warm pin returns must not pair its new credentials with the old marker")
+def test_org_switch_during_warm_pin(remote, monkeypatch):
+    holder = warm_token.WarmToken(credentials.default_store(), remote)
+    monkeypatch.setattr(auth, "_warm", holder)
+    pin = auth.warm_pin
+
+    def switch():
+        with auth.refresh_lock():
+            auth._invalidate_signin()
+            sign_in(remote, org="org_B", plan="team")
+
+    def pin_after_switch(store):
+        other = threading.Thread(target=switch)
+        other.start()
+        other.join()
+        return pin(store)
+
+    monkeypatch.setattr(auth, "warm_pin", pin_after_switch)
+    with credentials.reading(), pytest.raises(auth.AuthError) as e:
+        credentials.request_store(pin=True)
+    assert e.value.code == "record_changed"
 
 
 @pytest.mark.parametrize("mode", [

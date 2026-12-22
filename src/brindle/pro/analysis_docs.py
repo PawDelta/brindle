@@ -406,6 +406,8 @@ def require_entitlement(store=None):
     except keystore.KeychainReadBlocked as e:
         raise SignInBusy(str(e)) from e
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, auth.AuthError) and e.code == "record_changed":
+            raise
         if isinstance(e, license.LicenseError) and isinstance(e.__cause__, keystore.KeychainReadBlocked):
             raise SignInBusy(str(e.__cause__)) from e
         raise NotEntitled("You're not logged in to brindle. Sign in to use the Library.") from e
@@ -431,7 +433,11 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
     subject = getattr(ent, "sub", None)
     observe = method == "GET" and subject is not None and bool(_read_status_hooks)
-    signin = credentials.request_signin_generation() if observe else None
+    signin = None
+    if observe:
+        signin = getattr(store, "signin", None)
+        if signin is None:
+            signin = credentials.request_signin_generation()
     reported_status = None
 
     def report_status(status: int) -> None:
@@ -443,9 +449,11 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
 
     with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
         status, resp = auth.authed(client, store, method, path, sent)
-    if observe and (status == 200 or status in ACCESS_REFUSALS):
+    resp = resp if isinstance(resp, dict) else {}
+    if observe and (status == 200 or (status in ACCESS_REFUSALS
+                                     and temporary_refusal_status(status, resp.get("error")) is None)):
         report_status(status)
-    return status, resp if isinstance(resp, dict) else {}
+    return status, resp
 
 
 def _request_bytes(body: dict | None) -> int | None:
@@ -455,6 +463,15 @@ def _request_bytes(body: dict | None) -> int | None:
 
 # A change the firewall refused, as the plan outboxes name it (plan_outbox, shared_docs.author_delivery).
 FIREWALL = "firewall"
+
+
+def temporary_refusal_status(status: int, code: object) -> int | None:
+    """The daemon status for a Library refusal that needs a temporary error mapping."""
+    if status != 401 and code == "key_unavailable":
+        return 503
+    if status == 403 and not (isinstance(code, str) and code.isidentifier()):
+        return 502
+    return None
 
 
 def firewall_refused(status: int, resp: dict) -> bool:

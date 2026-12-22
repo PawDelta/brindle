@@ -95,8 +95,12 @@ def request_store(*, pin: bool = False):
         if request.pinned is None:
             from brindle.pro import auth
 
-            request.signin = auth.signin_generation_or_none()
+            signin = auth.signin_generation_or_none()
             pinned = auth.warm_pin(request.default)
+            if pinned is not None and signin != auth.signin_generation_or_none():
+                raise auth.AuthError("the brindle Pro sign-in changed during this request; try again",
+                                     code="record_changed")
+            request.signin = signin
             request.pinned = pinned[0] if pinned is not None else request.default
         return request.pinned
 
