@@ -6,6 +6,7 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactElement } from "react";
 import type { DaemonClient, TeamRuleDTO, TeamRulesDTO, TeamRuleScope } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import { plain } from "../../api/wording";
 import { alert, button, card, field, h2, main, notice, quiet } from "../../components/ui";
 import { chatConvs } from "../../store/chat";
@@ -36,7 +37,7 @@ export function useTeamRulesScope(): { repos: string[]; canEdit: boolean } {
 }
 
 type Load = { state: "loading" } | { state: "loaded"; got: TeamRulesDTO } | { state: "failed"; error: string };
-type Inverse = { label: string; name: string; expected?: TeamRuleDTO; run(): Promise<TeamRulesDTO> };
+type Inverse = { label: string; name: string; expected?: TeamRuleDTO; run(version: number): Promise<TeamRulesDTO> };
 type Undo = Inverse & { version: number };
 
 function matchesChange(got: TeamRulesDTO, { name, expected }: Pick<Inverse, "name" | "expected">): boolean {
@@ -140,7 +141,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     setUndo(null);
     setError("The team library changed. Review the latest rules before making another change.");
   };
-  const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null,
+  const change = async (run: Inverse["run"], then: Inverse | null,
     { undoing, previousAdd }: { undoing?: Undo; previousAdd?: TeamRuleDTO } = {}) => {
     if (!fresh() || busy || load.state !== "loaded") return;
     const before = rules.find(rule => rule.name === then?.name);
@@ -166,7 +167,8 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
           return conflict();
         }
       }
-      const got = recovered ?? await run();
+      // The preflight can race another write. Commit only against the reviewed version.
+      const got = recovered ?? await run(undoing?.version ?? load.got.version);
       if (n !== asked.current || !fresh()) return;
       setLoad({ state: "loaded", got });
       setEditing(null);
@@ -174,25 +176,31 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       if (then && !matchesChange(got, then)) return conflict();
       setUndo(then && { ...then, version: got.version });
     } catch (e) {
-      if (n === asked.current && fresh()) setError(plain(e instanceof Error ? e.message : String(e)));
+      if (n !== asked.current || !fresh()) return;
+      if (e instanceof DaemonError && e.code === "version_conflict") {
+        if (then && !before) pendingAdd.current = undefined;
+        return conflict();
+      }
+      setError(plain(e instanceof Error ? e.message : String(e)));
     } finally {
       if (n === asked.current && fresh()) setBusy(false);
     }
   };
-  const restore = (before: TeamRuleDTO): Undo["run"] => () => client.chatPutRule(before.name, { text: before.text, scope: before.scope }, account);
+  const restore = (before: TeamRuleDTO): Undo["run"] => version => client.chatPutRule(before.name, { text: before.text, scope: before.scope }, account, version);
   const save = (before: TeamRuleDTO | undefined, text: string, scope: TeamRuleScope) => {
     const previousAdd = before ? undefined : pendingAdd.current;
     const name = before?.name ?? previousAdd?.name ?? ruleName(text);
     const expected = { name, text, scope };
-    void change(() => {
+    void change(version => {
       if (!before) pendingAdd.current = expected;
-      return client.chatPutRule(name, { text, scope }, account);
+      return client.chatPutRule(name, { text, scope }, account, version);
     }, {
       name, expected, label: `${before ? "Edited" : "Added"} ${name}`,
-      run: before ? restore(before) : () => client.chatDeleteRule(name, account),
+      run: before ? restore(before) : version => client.chatDeleteRule(name, account, version),
     }, { previousAdd });
   };
-  const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name, account), { name: rule.name, label: `Removed ${rule.name}`, run: restore(rule) });
+  const remove = (rule: TeamRuleDTO) => void change(version => client.chatDeleteRule(rule.name, account, version),
+    { name: rule.name, label: `Removed ${rule.name}`, run: restore(rule) });
 
   return (
     <section className="flex flex-col gap-s1" aria-label="Team rules" data-testid="team-rules" data-state={load.state}>

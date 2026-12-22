@@ -484,6 +484,45 @@ def test_team_rules_cache_is_for_viewing_only(monkeypatch):
     assert raised.value.http_status == 502
 
 
+def test_rule_version_conflict_after_preflight(monkeypatch):
+    from brindle.pro import auth, org_profiles
+
+    link = signed_in(monkeypatch, FakeApi(convs={"c_old": []}))
+    monkeypatch.setattr(link.api, "library_pin", lambda: {"client": None, "store": None, "expect": None})
+    rules = {}
+    version = 0
+    scope = {"kind": "org"}
+
+    def push(client, store, method, path, form, **kwargs):
+        nonlocal version
+        if form.get("if_version", version) != version:
+            return 409, {"error": "version_conflict"}
+        for item in form["publish"]:
+            rules[item["name"]] = org_profiles.TeamRule(item["name"], item["text"], scope)
+        for item in form["delete"]:
+            del rules[item["name"]]
+        version += 1
+        return 200, {"version": version}
+
+    monkeypatch.setattr(auth, "authed", push)
+    monkeypatch.setattr(org_profiles, "fetch_library",
+                        lambda *args, **kwargs: org_profiles.Library(ORG, version, team_rules=rules.copy()))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/rules/tests"
+    for method in ("PUT", "DELETE"):
+        reviewed = client.get("/v1/chat/rules?fresh=1").json()["version"]
+        rules["tests"] = org_profiles.TeamRule("tests", "Teammate", scope)
+        version += 1
+        response = client.request(method, path, params={"if_version": reviewed},
+                                  json={"text": "Mine", "scope": scope} if method == "PUT" else None)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "version_conflict"
+        assert rules["tests"].text == "Teammate"
+    reviewed = client.get("/v1/chat/rules?fresh=1").json()["version"]
+    assert client.delete(path, params={"if_version": reviewed}).status_code == 200
+    assert not rules
+
+
 @pytest.mark.parametrize(("verb", "switch_after", "sent_for_old"), [
     ("get", None, 0),
     pytest.param("put", None, 0, marks=pytest.mark.variant("PUT pins the push")),

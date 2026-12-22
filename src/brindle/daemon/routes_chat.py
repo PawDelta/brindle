@@ -1698,12 +1698,15 @@ def _rule_pin(link: Any) -> dict:
         raise ServiceError(e.code or "library_refused", str(e), 502) from None
 
 
-def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) -> dict:
+def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict], params: Params) -> dict:
     """Send a team rule change, and fetch the library again, for the person whose ``link`` started it:
     both calls take the link's own credentials and go only with a record that is that subject's, or
     not at all (the sign-in may have changed to another member's since the route began)."""
     from brindle.pro import auth, credentials, org_profiles
 
+    version = _int(params, "if_version")
+    if "if_version" in params and (version is None or version < 0):
+        raise ServiceError("invalid", "if_version must be a non-negative integer")
     connecting = ServiceError("chat_connecting", "Team chat is still connecting", 503)
     pin = _rule_pin(link)
     if pin:
@@ -1713,7 +1716,8 @@ def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) ->
         client = org_profiles.client_for((store.load() or {}).get("base_url"))
         expect = None
     try:
-        org_profiles.push(client, store, org, publish=publish, delete=delete, expect=expect)
+        org_profiles.push(client, store, org, publish=publish, delete=delete, expect=expect,
+                          **({} if version is None else {"if_version": version}))
         return _rules_reply(org_profiles.fetch_library(org, client, store, expect))
     except auth.AuthError as e:
         if e.code == "record_changed":
@@ -1734,12 +1738,12 @@ def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
         item = org_profiles.team_rule_item(want.name, want.text, want.scope)
     except auth.AuthError as e:
         raise ServiceError("invalid", str(e)) from None
-    return _push_rules(org, link, [item], [])
+    return _push_rules(org, link, [item], [], params)
 
 
 def chat_delete_rule(db: DB, params: Params, body: Body) -> dict:
     org, _sub, link = _expected_account(db, params)
-    return _push_rules(org, link, [], [{"kind": "team_rule", "name": params.get("name", "")}])
+    return _push_rules(org, link, [], [{"kind": "team_rule", "name": params.get("name", "")}], params)
 
 
 # -- a3: work requests and outside agents --------------------------------------------------------------
