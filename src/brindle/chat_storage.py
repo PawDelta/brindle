@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from brindle import config, paths
-from brindle.service.errors import ServiceError
 
 if TYPE_CHECKING:
     from brindle.db import DB
@@ -34,6 +33,37 @@ def denied_paths() -> tuple[str, ...]:
     return tuple(dict.fromkeys(form(p) for p in roots for form in (os.path.abspath, os.path.realpath)))
 
 
+def _linked_in_cache(info: os.stat_result, directory: str) -> bool:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                if _linked_in_cache(info, entry.path):
+                    return True
+            # DirEntry.stat can omit the file identity on Windows.
+            elif os.path.samestat(info, os.stat(entry.path, follow_symlinks=False)):
+                return True
+    return False
+
+
+def protected_link(info: os.stat_result) -> bool:
+    """Only inspect the cache for multiply linked files, including opened attachments."""
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink == 1:
+        return False
+    try:
+        for root in denied_paths():
+            try:
+                target = os.stat(root)
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(info, target):
+                return True
+            if stat.S_ISDIR(target.st_mode) and _linked_in_cache(info, root):
+                return True
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
 def protected(path: str | os.PathLike[str]) -> bool:
     """Check a file tool's absolute target, including symlinks and hard links."""
     name = os.fspath(path)
@@ -47,14 +77,13 @@ def protected(path: str | os.PathLike[str]) -> bool:
                 key = paths.match_key(candidate).casefold()
                 if any(key == base or key.startswith(base + "/") for base in bases):
                     return True
-        # A second name for a DB, journal or cached file can be anywhere.
-        # A link count cannot tell us where the other names are. Directories
-        # naturally have multiple links, so only apply this to regular files.
         try:
             info = os.stat(name)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
+            # A missing component or a non-directory parent leaves no file
+            # to compare. Protected names were already denied above.
             return False
-        return stat.S_ISREG(info.st_mode) and info.st_nlink != 1
+        return protected_link(info)
     except (OSError, ValueError):
         return True
 
@@ -70,6 +99,7 @@ def agent_cache_read(db: DB, sub: str, link: ChatLink, *,
     from brindle import chat_cache
     from brindle.daemon.routes_chat import _account
     from brindle.pro import auth, chat_link
+    from brindle.service.errors import ServiceError
 
     org, signin = link.org, getattr(link.api, "pinned_signin", None)
 

@@ -94,7 +94,7 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
     brindle.guardrails) narrow the file tools further: Write and Edit refuse
     a path outside the write scope, Read refuses one outside the read scope,
     and Glob and Grep leave such files out. Bash is not confined by either."""
-    from brindle import guardrails
+    from brindle import chat_storage, guardrails
 
     root = Path(cwd).resolve()
     # Files the model has looked at (Read, or Edit, which reads to match).
@@ -116,6 +116,8 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
         # Judged by where the file really is: Glob and Grep walk the tree
         # without resolving, and a symlink in scope must not let Grep read
         # the file outside it that the link points at.
+        if chat_storage.protected(p):
+            return False
         if not read_scope:
             return True
         real = p.resolve()
@@ -125,6 +127,8 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
 
     def writable(raw: str) -> Path:
         path = resolve(raw)
+        if chat_storage.protected(path):
+            raise PermissionError("Team chat storage is protected")
         if write_scope and not guardrails.in_scope(rel(path), write_scope):
             raise PermissionError(f"{raw} is outside your write scope ({', '.join(write_scope)})")
         return path
