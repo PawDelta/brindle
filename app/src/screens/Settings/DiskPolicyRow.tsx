@@ -75,6 +75,11 @@ interface MemberProps {
   chatAvailable: boolean;
 }
 
+export function validDiskResponse(response: MemberProps["response"], org: string, subject: string) {
+  return response.org_id === org && response.actor_sub === subject
+    && Number.isInteger(response.version) && response.version >= 0;
+}
+
 // A custom role can control this one setting without access to organization settings.
 export function MemberDiskPolicyEditor(props: MemberProps) {
   const { org_id, actor_sub, version, agent_disk_policy } = props.response;
@@ -125,7 +130,7 @@ function MemberEditor({ client, response, chatAvailable }: MemberProps) {
       const fresh = await client.diskPolicy();
       if (request !== generation.current) return;
       setEditing(false);
-      if (fresh.org_id !== org_id || fresh.actor_sub !== actor_sub || !Number.isInteger(fresh.version)) {
+      if (!validDiskResponse(fresh, org_id, actor_sub)) {
         setCurrent({ ...current, agent_disk_policy: null });
         setError("Reload settings to check your current account.");
         return;

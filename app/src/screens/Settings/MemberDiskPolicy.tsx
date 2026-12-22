@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { useAppState } from "../../store/useStore";
-import { MemberDiskPolicyEditor } from "./DiskPolicyRow";
+import { MemberDiskPolicyEditor, validDiskResponse } from "./DiskPolicyRow";
 import { SavedMessagesPolicy } from "./SavedMessagesPolicy";
 
 export function MemberDiskPolicy({ client, org, subject }: {
@@ -17,8 +17,7 @@ export function MemberDiskPolicy({ client, org, subject }: {
     setResponse(null);
     if (!subject) return;
     client.diskPolicy().then(result => {
-      if (!live || result.org_id !== org || result.actor_sub !== subject) return;
-      if (Number.isInteger(result.version) && result.version >= 0) setResponse(result);
+      if (live && validDiskResponse(result, org, subject)) setResponse(result);
     }).catch(() => { if (live) setResponse(null); });
     return () => { live = false; };
   }, [client, org, subject]);
