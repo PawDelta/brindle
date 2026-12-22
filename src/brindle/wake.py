@@ -11,8 +11,9 @@ chat, or a worker: see applies) brindle uses a hook instead:
   ``brindle _hook await-mail`` as an ``asyncRewake`` hook: in the background,
   with no wait on it. That waiter watches the agent's queue in brindle's DB.
 - A launch with a command-line prompt holds the queue through SessionStart
-  until a tool runs or the first turn ends. Clearing the conversation or
-  relaunching without a prompt releases mail if that prompt never runs.
+  until a tool runs or the first turn ends, including a return to idle without
+  Stop after the prompt was accepted. Clearing the conversation or relaunching
+  without a prompt releases mail if that prompt never runs.
 - When a message is queued for the agent, the waiter takes everything queued,
   writes it to stderr and exits with code 2. Claude Code then wakes the
   model with that text (a turn starts if it was idle; a running turn gets it
@@ -48,7 +49,9 @@ from pathlib import Path
 
 from brindle import pidctl
 from brindle.config import brindle_home
-from brindle.db import ARGV_HOOK_SEEN, ARGV_PENDING, CLAUDE_LAUNCH, DB, PERSON_SENDER, WAITER_CLAIM, Agent
+from brindle.db import (
+    ARGV_HOOK_SEEN, ARGV_PENDING, ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH, DB, PERSON_SENDER, WAITER_CLAIM, Agent,
+)
 
 EVENT = "await-mail"
 # Claude Code kills a hook at its timeout (seconds), asyncRewake ones
@@ -198,9 +201,9 @@ def note_hook(db: DB, agent_id: str, token: str) -> bool:
 
 def release_startup(db: DB, agent_id: str, token: str) -> None:
     """Release only this launch's hold, even if another launch has since begun."""
-    pending = (ARGV_PENDING + token, ARGV_HOOK_SEEN + token)
+    pending = (ARGV_PENDING + token, ARGV_HOOK_SEEN + token, ARGV_PROMPT_SUBMITTED + token)
     if db.mark(agent_id, CLAUDE_LAUNCH) in pending:
-        db.conn.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=? AND value IN (?, ?)",
+        db.conn.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=? AND value IN (?, ?, ?)",
                         (token, agent_id, CLAUDE_LAUNCH, *pending))
 
 
@@ -385,6 +388,7 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
         token = _register(agent_id)
     end = time.time() + limit
     checked = time.time()
+    startup_check = None
     while time.time() < end:
         if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
             return None  # a newer waiter took over
@@ -397,13 +401,17 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
                 return None
         reclaim(db, agent_id)
         # A read first: taking is a write transaction, too much to hold every poll.
-        if (db.pending_count(agent_id) and not db.queue_held(agent_id)
-                and not login_pause.holding(db, agent_id)):
-            with agents.delivery_lock(agent_id):
-                if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
-                    return None
-                if got := take(db, agent):
-                    return got
+        if db.pending_count(agent_id) and not login_pause.holding(db, agent_id):
+            if (launch_token is not None and (startup_check is None or time.time() - startup_check >= ALIVE_EVERY)
+                    and db.mark(agent_id, CLAUDE_LAUNCH) == ARGV_PROMPT_SUBMITTED + launch_token):
+                startup_check = time.time()
+                agents.screen_status(db, agent, samples=2, gap=0, deliver_mail=False)
+            if not db.queue_held(agent_id):
+                with agents.delivery_lock(agent_id):
+                    if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
+                        return None
+                    if got := take(db, agent):
+                        return got
         if not _heartbeat(agent_id):
             return None
         time.sleep(poll)
