@@ -501,7 +501,8 @@ def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int
     again = os.path.join(folder, "rerun.jsonl")
     rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
     quiet = _quiet(ws, cancel)   # before taking a slot, so the wait holds up no other check
-    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
+    with (_check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id),
+          build_caches.in_use({**os.environ, **rerun_env}, ws.path)):
         if _revision(ws) != revision:
             why, rerun_out, timings = "the commit changed before it ran", "", {}
         else:
