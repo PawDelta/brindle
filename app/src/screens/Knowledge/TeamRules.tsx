@@ -57,22 +57,38 @@ export const ruleName = (text: string): string => {
   return `${slug}-${id}`;
 };
 
-function RuleForm({ rule, repos, busy, onSave, onCancel }: { rule?: TeamRuleDTO; repos: string[]; busy: boolean; onSave(text: string, scope: TeamRuleScope): void; onCancel(): void }) {
+function RuleForm({ rule, repos, busy, onSave, onCancel, onKeep, deleted }: {
+  rule?: TeamRuleDTO; repos: string[]; busy: boolean;
+  onSave(text: string, scope: TeamRuleScope): void;
+  onCancel(): void;
+  onKeep?(): void;
+  deleted?: boolean;
+}) {
   const [text, setText] = useState(rule?.text ?? "");
   const [kind, setKind] = useState<TeamRuleScope["kind"]>(rule?.scope.kind ?? "org");
   const [picked, setPicked] = useState<string[]>(rule?.scope.kind === "repos" ? rule.scope.repos : []);
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (busy || onKeep || deleted) return;
     onSave(text.trim(), kind === "org" ? { kind: "org" } : { kind: "repos", repos: picked });
   };
   const toggle = (r: string) => setPicked((now) => (now.includes(r) ? now.filter((x) => x !== r) : [...now, r]));
   return (
     <form aria-label={rule ? `Edit ${rule.name}` : "Add a team rule"} onSubmit={submit} className={`${card} flex flex-col gap-s1 border-pass/55 px-s2 py-s2`} data-testid="team-rule-form">
+      {deleted && <p role="alert" className={alert}>This rule was deleted. Copy anything you want to keep before discarding your draft.</p>}
+      {rule && onKeep && (
+        <div role="alert" className={alert}>
+          <p>This rule changed. Review the latest version before replacing it with your draft.</p>
+          <p className="whitespace-pre-wrap">{rule.text}</p>
+          <p>Applies to {scopeWords(rule.scope).join(", ")}</p>
+          <button type="button" className={button} disabled={busy} onClick={onKeep}>Keep my draft</button>
+        </div>
+      )}
       <label className="flex flex-col gap-0.5 text-sm font-medium">
         The rule
-        <textarea className={`${field} min-h-16 resize-y font-normal`} aria-label="Rule" maxLength={2000} required value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea className={`${field} min-h-16 resize-y font-normal`} aria-label="Rule" maxLength={2000} required readOnly={deleted} value={text} onChange={(e) => setText(e.target.value)} />
       </label>
-      <fieldset className="flex flex-col gap-1 text-sm" disabled={busy}>
+      <fieldset className="flex flex-col gap-1 text-sm" disabled={busy || deleted}>
         <legend className="font-medium">Applies to</legend>
         <label className="flex items-center gap-2"><input type="radio" name="team-rule-scope" checked={kind === "org"} onChange={() => setKind("org")} />Every repository the team works in</label>
         <label className="flex items-center gap-2"><input type="radio" name="team-rule-scope" checked={kind === "repos"} disabled={repos.length === 0} onChange={() => setKind("repos")} />Some repositories</label>
@@ -81,8 +97,8 @@ function RuleForm({ rule, repos, busy, onSave, onCancel }: { rule?: TeamRuleDTO;
         ))}
       </fieldset>
       <div className="flex justify-end gap-s1">
-        <button type="button" className={quiet} disabled={busy} onClick={onCancel}>Cancel</button>
-        <button type="submit" className={main} disabled={busy || !text.trim() || (kind === "repos" && picked.length === 0)}>{busy ? "Saving…" : "Save rule"}</button>
+        <button type="button" className={quiet} disabled={busy} onClick={onCancel}>{onKeep || deleted ? "Discard my draft" : "Cancel"}</button>
+        {!deleted && <button type="submit" className={main} disabled={busy || !!onKeep || !text.trim() || (kind === "repos" && picked.length === 0)}>{busy ? "Saving…" : "Save rule"}</button>}
       </div>
     </form>
   );
@@ -101,21 +117,16 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   const store = useStore();
   const fresh = useCallback(() => chatAccountFresh(store.getState().chat, account), [store, account]);
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [editing, setEditing] = useState<string | null>(null);   // a rule's name, or "" for a new one
+  // Keep the last version the editor accepted, independent of refreshed library snapshots.
+  const [editing, setEditing] = useState<TeamRuleDTO | "" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
   const pendingAdd = useRef<TeamRuleDTO | undefined>(undefined);
   const asked = useRef(0);
   const refresh = useCallback((got: TeamRulesDTO) => {
-    // Keep unrelated drafts, but never reuse a form whose original rule changed or disappeared.
-    setEditing(name => {
-      if (!name || load.state !== "loaded") return name;
-      const expected = load.got.rules.find(rule => rule.name === name);
-      return expected && matchesChange(got, { name, expected }) ? name : null;
-    });
     setLoad({ state: "loaded", got });
-  }, [load]);
+  }, []);
   const read = useCallback(() => {
     if (!fresh()) return;
     setError(null);
@@ -123,10 +134,10 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     client.chatRules(account).then((got) => n === asked.current && fresh() && refresh(got),
       (e: unknown) => {
         if (n !== asked.current || !fresh()) return;
-        setEditing(null);
+        if (load.state === "loaded") return setError(plain(String(e)));
         setLoad({ state: "failed", error: plain(String(e)) });
       });
-  }, [client, account, fresh, refresh]);
+  }, [client, account, fresh, refresh, load]);
   // One read per open: Strict Mode (the development build) replays this effect, and two reads at once
   // were one more than the screen keeps.
   const readFor = useRef<TeamRulesProps["client"] | null>(null);
@@ -137,6 +148,10 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   }, [client, read]);
 
   const rules = load.state === "loaded" ? load.got.rules : [];
+  const changed = !!editing && load.state === "loaded" && !matchesChange(load.got, { name: editing.name, expected: editing });
+  // Keep the same keyed form mounted even if the server no longer lists its rule.
+  const deleted = editing && changed && !rules.some(rule => rule.name === editing.name) ? editing : null;
+  const rows = deleted ? [...rules, deleted] : rules;
   const conflict = () => {
     setUndo(null);
     setError("The team library changed. Review the latest rules before making another change.");
@@ -170,10 +185,11 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       // The preflight can race another write. Commit only against the reviewed version.
       const got = recovered ?? await run(undoing?.version ?? load.got.version);
       if (n !== asked.current || !fresh()) return;
-      setLoad({ state: "loaded", got });
-      setEditing(null);
       // The daemon reads again after writing. A teammate's change may already be in that response.
+      refresh(got);
       if (then && !matchesChange(got, then)) return conflict();
+      // Only a confirmed Add or Edit completes the draft. Remove and Undo also refresh the list.
+      if (then?.expected) setEditing(null);
       setUndo(then && { ...then, version: got.version });
     } catch (e) {
       if (n !== asked.current || !fresh()) return;
@@ -219,23 +235,25 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       {undo && (
         <p role="status" className={`${notice} flex items-center gap-s1`} data-testid="team-rules-undo">
           {undo.label}.
-          <button type="button" className={quiet} disabled={busy || load.state !== "loaded"} onClick={() => void change(undo.run, null, { undoing: undo })}>Undo</button>
+          <button type="button" className={quiet} disabled={busy || changed || load.state !== "loaded"} onClick={() => void change(undo.run, null, { undoing: undo })}>Undo</button>
         </p>
       )}
-      {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
+      {error && !changed && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
       {load.state === "failed" && <div role="alert" className={alert}>Team rules couldn't be loaded: {load.error} <button type="button" className={button} onClick={read}>Try again</button></div>}
       {load.state === "loaded" && rules.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here, or from a rule suggestion in a channel.</p>}
-      {rules.length > 0 && (
+      {rows.length > 0 && (
         <ul className="grid gap-s2 lg:grid-cols-2">
-          {rules.map((rule) => editing === rule.name
-            ? <li key={rule.name}><RuleForm rule={rule} repos={repos} busy={busy} onSave={(text, scope) => save(rule, text, scope)} onCancel={() => setEditing(null)} /></li>
+          {rows.map((rule) => editing && editing.name === rule.name
+            ? <li key={rule.name}><RuleForm rule={rule} repos={repos} busy={busy} deleted={!!deleted} onSave={(text, scope) => save(rule, text, scope)}
+                onKeep={changed && !deleted ? () => { setEditing(rule); setError(null); } : undefined}
+                onCancel={() => { setEditing(null); setError(null); }} /></li>
             : <DecisionCard key={rule.name}
                 d={{ id: rule.name, topic: rule.name, body: rule.text, status: "accepted", scope: [], created_at: 0 } as never}
                 appliesTo={scopeWords(rule.scope)}
                 actions={canEdit && (
                   <span className="flex gap-1">
-                    <button type="button" className={`${quiet} text-xs`} aria-label={`Edit ${rule.name}`} disabled={busy} onClick={() => setEditing(rule.name)}>Edit</button>
-                    <button type="button" className={`${quiet} text-xs`} aria-label={`Remove ${rule.name}`} disabled={busy} onClick={() => remove(rule)}>Remove</button>
+                    <button type="button" className={`${quiet} text-xs`} aria-label={`Edit ${rule.name}`} disabled={busy || changed} onClick={() => setEditing(rule)}>Edit</button>
+                    <button type="button" className={`${quiet} text-xs`} aria-label={`Remove ${rule.name}`} disabled={busy || changed} onClick={() => remove(rule)}>Remove</button>
                   </span>
                 )} />)}
         </ul>
