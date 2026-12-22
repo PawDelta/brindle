@@ -8,7 +8,7 @@ import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { button } from "../../components/ui";
 import type { Route } from "../../routes";
-import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, chatCreationFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 
 export interface PersonCardProps {
@@ -65,11 +65,17 @@ export function PersonCard({ client, navigate, sub, name, handle, role, anchor, 
   }, []);
 
   const message = () => {
-    if (!account || !chatAccountFresh(store.getState().chat, account)) return;
+    const before = store.getState().chat;
+    if (!account || !chatAccountFresh(before, account)) return;
     setBusy(true);
     setError(null);
     client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
-      if (!chatAccountFresh(store.getState().chat, account)) return;
+      const current = store.getState().chat;
+      if (!chatAccountFresh(current, account)) return;
+      if (!chatCreationFresh(current, before.rejoins, made.conv)) {
+        if (open.current) setBusy(false);
+        return;
+      }
       store.dispatch({ type: "chat_conv", conv: made.conv, row: made });
       if (!open.current) return;
       close.current();

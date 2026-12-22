@@ -27,3 +27,9 @@ export function chatAccountFresh(chat: AccountView, account: ChatAccount): boole
   const now = verifiedChatAccount(chat);
   return now !== null && now.org === account.org && now.sub === account.sub && now.gen === account.gen;
 }
+
+// The destination is unknown until create answers. Within the same account, a late
+// result must neither undo a removal nor replace the row from a later rejoin.
+export function chatCreationFresh(chat: ChatState, before: ChatState["rejoins"], conv: string): boolean {
+  return chat.org !== null && !chat.removed.get(chat.org)?.has(conv) && chat.rejoins.get(conv) === before.get(conv);
+}

@@ -12,7 +12,7 @@ import { PrincipalPicker, principalName } from "../../components/PrincipalPicker
 import { Sheet } from "../../components/Sheet";
 import { button, quiet } from "../../components/ui";
 import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
-import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 
@@ -97,10 +97,9 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
   // server answers the one that exists for that set of people).
   const group = () => {
     const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
-    const before = store.getState().chat.convs;
+    const { rejoins } = store.getState().chat;
     change((actor) => client.chatCreate({ type: "dm", members: people }, actor), (made) => {
-      // A previously known group may have disappeared while the server looked it up.
-      if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
+      if (!chatCreationFresh(store.getState().chat, rejoins, made.conv)) return;
       setAdding([]);
       onGroup?.(made);
     });
