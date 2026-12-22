@@ -149,6 +149,7 @@ def ping(tmp_path, monkeypatch):
     # A person at a terminal runs the commands (CliRunner captures both streams).
     monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
     monkeypatch.setattr(cli, "_stdout_is_terminal", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_in_foreground", lambda fd: True)
     # ... with no coding agent among the command's ancestors (pytest's may be one).
     monkeypatch.setattr(cli, "_coding_agent_ancestor", lambda: None, raising=False)
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)

@@ -1,5 +1,5 @@
 """The opt-in a command asks for with the privacy notice, where the region
-requires one: one key press, y or n, asked only of a person at a terminal."""
+requires one: a whole line, yes or no, asked only of a person at a terminal."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from brindle import active_ping, cli, config, keypress, login_shell_env, telemetry_region
+from brindle import active_ping, cli, config, filelock, login_shell_env, telemetry_region
 
 OLDER = "2026-01-01"
 NEWER = "2027-01-15"
@@ -28,9 +28,10 @@ def _persons_environment(monkeypatch):
 
 @pytest.fixture
 def person(monkeypatch, tmp_path):
-    """A person at a terminal in a region that requires the opt-in. ``answer``
-    is their key at the question (True y, False n, None the input ended; a
-    callable runs as they read); ``asked`` counts the questions."""
+    """A person at a terminal in a region that requires the opt-in.
+    ``answers`` are the lines they type at the question, the last one over and
+    over ("" ends the input; a callable runs as they read); ``asked`` counts
+    the reads."""
     monkeypatch.chdir(tmp_path)
     _persons_environment(monkeypatch)
     monkeypatch.setattr(login_shell_env, "_opt_outs_read", True)
@@ -38,17 +39,18 @@ def person(monkeypatch, tmp_path):
     for check in ("_stdin_is_terminal", "_stdout_is_terminal", "_stderr_is_terminal"):
         monkeypatch.setattr(cli, check, lambda: True)
     monkeypatch.setattr(cli, "_coding_agent_ancestor", lambda: None)
+    monkeypatch.setattr(cli, "_drop_typeahead", lambda: True)
     if os.name == "posix":
         monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp())
     monkeypatch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: None)
-    it = SimpleNamespace(answer=True, asked=0)
+    it = SimpleNamespace(answers=["y\n"], asked=0)
 
-    def yes_no(ask):
-        ask()
+    def read():
         it.asked += 1
-        return it.answer() if callable(it.answer) else it.answer
+        answer = it.answers.pop(0) if len(it.answers) > 1 else it.answers[0]
+        return answer() if callable(answer) else answer
 
-    monkeypatch.setattr(keypress, "yes_no", yes_no)
+    monkeypatch.setattr(cli, "_read_answer", read)
     return it
 
 
@@ -85,17 +87,55 @@ def test_yes_grants_what_privacy_on_grants_and_nothing_more(person, monkeypatch,
     assert given("switched", "privacy", "on") == asked
 
 
-@pytest.mark.variant("n gave the opt-in, was asked again by the next command, or silenced the next policy version")
-def test_no_is_asked_again_only_for_a_new_policy_version(person, monkeypatch):
-    person.answer = False
+@pytest.mark.parametrize("lines, asked, answer", [
+    pytest.param(["python main.py\n", "history\n", "\n", " YES \n"], 4, True, id="typing-then-yes",
+                 marks=pytest.mark.variant("a y in ordinary typing, or Enter alone, was an answer")),
+    pytest.param(["not now\n", "No\n"], 2, False, id="typing-then-no", marks=pytest.mark.variant(
+        "a line that only starts with n was a refusal")),
+    pytest.param(["ye\n", ""], 2, None, id="end-of-input", marks=pytest.mark.variant(
+        "the end of the input was asked again for ever, or was an answer")),
+    pytest.param(["y"], 1, None, id="unfinished", marks=pytest.mark.variant(
+        "a y the input ended on, with no Enter, gave consent")),
+])
+def test_only_a_whole_line_that_says_so_is_an_answer(person, lines, asked, answer):
+    person.answers = lines
+    _command()
+    assert (person.asked, _seen_and_granted()) == (asked, (answer is True, answer is True))
+    assert config.active_ping_setting() is (answer is not False)
+
+
+@pytest.mark.variant("a no was kept as a notice seen: the count went on by itself in another region or policy version")
+def test_a_refusal_holds_whatever_the_region_or_policy_until_turned_on(person, monkeypatch):
+    person.answers = ["n\n"]
     assert active_ping.NOTICE in _command()
-    assert _seen_and_granted() == (True, False)
     assert active_ping.POLICY_URL not in _command()
+    for required in (False, True):
+        monkeypatch.setattr(telemetry_region, "consent_required", lambda: required)
+        monkeypatch.setattr(active_ping, "POLICY_VERSION", NEWER)
+        assert active_ping.POLICY_URL not in _command()
+        assert active_ping.enabled() is False
     assert person.asked == 1
 
-    monkeypatch.setattr(active_ping, "POLICY_VERSION", NEWER)
-    assert active_ping.NOTICE_CHANGED in _command()
-    assert person.asked == 2
+    _command("privacy", "on")
+    assert active_ping.enabled() is True
+
+
+@pytest.mark.parametrize("required", [
+    pytest.param(True, marks=pytest.mark.variant("another install that must ask took this one's no as its notice seen")),
+    pytest.param(False, marks=pytest.mark.variant("another install counted, with no notice of its own, after a no here")),
+])
+def test_a_refusal_is_not_told_to_the_persons_other_installs(person, monkeypatch, tmp_path, required):
+    monkeypatch.setattr(active_ping, "_current_account", lambda state: "ann")
+    person.answers = ["n\n"]
+    _command()
+    _command()      # one that would share a notice seen here with the person's record
+    assert active_ping.ACCOUNT_SYNC not in _state()
+
+    (tmp_path / "other").mkdir()
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "other"))
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: required)
+    assert active_ping.NOTICE in _command()
+    assert person.asked == (2 if required else 1)
 
 
 @pytest.mark.parametrize("where", [
@@ -120,13 +160,13 @@ def test_after_the_opt_in_a_changed_policy_is_shown_without_the_question(person,
     assert _seen_and_granted() == (True, True)
 
 
-@pytest.mark.variant("bare brindle waited for Enter in an opt-in region instead of asking, or asked after its start")
+@pytest.mark.variant("bare brindle took Enter as its notice seen in an opt-in region, or asked after its start")
 def test_a_command_that_takes_the_screen_asks_before_it_starts(person, monkeypatch):
-    monkeypatch.setattr(cli, "_read_answer", lambda: pytest.fail("waited for Enter"))
+    person.answers = ["\n", "y\n"]
     started = []
     monkeypatch.setattr(cli, "start", lambda **kwargs: started.append(_seen_and_granted()))
     assert CliRunner().invoke(cli.app, []).exit_code == 0
-    assert (person.asked, started) == (1, [(True, True)])
+    assert (person.asked, started) == (2, [(True, True)])
 
 
 @pytest.mark.parametrize("setting", [
@@ -134,8 +174,8 @@ def test_a_command_that_takes_the_screen_asks_before_it_starts(person, monkeypat
     pytest.param("agent", marks=pytest.mark.variant("a coding agent's marker in the environment")),
     pytest.param("wrapper", marks=pytest.mark.variant("a terminal wrapper that says TERM=dumb")),
     pytest.param("ancestor", marks=pytest.mark.variant(
-        "an agent with no marker, which `brindle privacy on` refuses, could press y")),
-    pytest.param("stdin", marks=pytest.mark.variant("piped stdin has no key to press")),
+        "an agent with no marker, which `brindle privacy on` refuses, could answer y")),
+    pytest.param("stdin", marks=pytest.mark.variant("piped stdin has nobody to answer")),
     pytest.param("stdout", marks=pytest.mark.variant("a pager or a script reads the output")),
     pytest.param("stderr", marks=pytest.mark.variant("the question would go to a file")),
     pytest.param("background", marks=[
@@ -158,12 +198,26 @@ def test_with_nobody_to_ask_nothing_is_recorded_and_the_person_is_asked_later(pe
     assert (person.asked, _seen_and_granted()) == (1, (True, True))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminal job control")
+@pytest.mark.variant("a background job's line, in a region with no opt-in, was recorded as seen by the person")
+def test_a_background_job_records_no_notice_for_the_person(person, monkeypatch):
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: False)
+    with monkeypatch.context() as background:
+        background.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp() + 1)
+        assert active_ping.POLICY_URL not in _command()
+    assert _seen_and_granted() == (False, False)
+    with monkeypatch.context() as piped:        # a foreground job whose stdin is a pipe still shows it
+        piped.setattr(cli, "_stdin_is_terminal", lambda: False)
+        assert active_ping.NOTICE in _command()
+    assert _seen_and_granted() == (True, False)
+
+
 @pytest.mark.parametrize("change", [
     pytest.param("environment", marks=pytest.mark.variant("DO_NOT_TRACK seen while the question was up")),
-    pytest.param("switch", marks=pytest.mark.variant("`brindle privacy off` run while the question was up")),
+    pytest.param("switch", marks=pytest.mark.variant("a no in another terminal was overridden by a later y")),
     pytest.param("signin", marks=pytest.mark.variant("another account signed in while the question was up")),
     pytest.param("region", marks=pytest.mark.variant("the region needs no opt-in now: the question no longer applies")),
-    pytest.param("answered", marks=pytest.mark.variant("n pressed in another terminal was overridden by a later y")),
+    pytest.param("seen", marks=pytest.mark.variant("the app's notice was seen, and not accepted, meanwhile")),
 ])
 def test_a_yes_counts_only_while_what_was_shown_still_holds(person, monkeypatch, change):
     signin = SimpleNamespace(mark="signin-a")
@@ -180,12 +234,27 @@ def test_a_yes_counts_only_while_what_was_shown_still_holds(person, monkeypatch,
             monkeypatch.setattr(telemetry_region, "consent_required", lambda: False)
         else:
             active_ping.update(notice_seen=True)
-        return True
+        return "y\n"
 
-    person.answer = changed_then_yes
-    _command()
-    assert (person.asked, _seen_and_granted()) == (1, (change == "answered", False))
+    person.answers = [changed_then_yes]
+    assert "brindle privacy on" in _command()       # it says the yes wasn't kept
+    assert (person.asked, _seen_and_granted()) == (1, (change == "seen", False))
     assert config.user_settings().get("active_ping") is not True
+
+
+@pytest.mark.variant("with the question up in two terminals, a no after the other's yes left the consent given")
+def test_a_no_withdraws_a_yes_given_in_another_terminal_meanwhile(person):
+    def yes_elsewhere_then_no():
+        person.answers = ["y\n"]
+        _command()
+        assert active_ping.enabled() is True
+        return "n\n"
+
+    person.answers = [yes_elsewhere_then_no]
+    _command()
+    assert person.asked == 2
+    assert "consent" not in _state()
+    assert (active_ping.enabled(), config.active_ping_setting()) == (False, False)
 
 
 @pytest.mark.variant("y cleared an opt-out made after its last check, as an explicit `brindle privacy on` would")
@@ -200,6 +269,39 @@ def test_an_opt_out_made_as_the_yes_is_recorded_stands(person, monkeypatch):
     _command()
     assert person.asked == 1
     assert config.active_ping_setting() is False
+
+
+@pytest.mark.parametrize("answer, let_go", [
+    pytest.param("y\n", True, id="yes-lock-let-go", marks=pytest.mark.variant(
+        "a yes was dropped because another brindle held the state for a moment")),
+    pytest.param("y\n", False, id="yes-lock-kept", marks=pytest.mark.variant("a yes that couldn't be kept was dropped unsaid")),
+    pytest.param("n\n", False, id="no-lock-kept", marks=pytest.mark.variant("a no was dropped because the state was held")),
+])
+def test_an_answer_given_while_another_brindle_holds_the_state(person, monkeypatch, answer, let_go):
+    held = []
+    waiting = filelock.acquire_within
+
+    def answered_while_held():
+        path = active_ping._state_path().with_suffix(".lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        held.append(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        filelock.acquire(held[0])
+        return answer
+
+    def waited_for(fd, seconds):
+        # The deadline passes at once, or the holder lets go while this one waits.
+        if let_go and held:
+            os.close(held.pop())
+        return waiting(fd, seconds if let_go else 0)
+
+    monkeypatch.setattr(filelock, "acquire_within", waited_for)
+    person.answers = [answered_while_held]
+    said = _command()
+    for fd in held:
+        os.close(fd)
+    assert ("brindle privacy on" in said) is (answer == "y\n" and not let_go)
+    assert active_ping.enabled() is let_go
+    assert config.active_ping_setting() is (answer == "y\n")
 
 
 @pytest.mark.parametrize("failing", [
@@ -218,89 +320,21 @@ def test_an_answer_that_could_not_be_saved_is_asked_for_again(person, monkeypatc
 
     def yes_as_the_disk_fills():
         monkeypatch.setattr(config, "_replace_json", full_disk)
-        return True
+        return "y\n"
 
     if failing == "app":
         yes_as_the_disk_fills()
         with pytest.raises(OSError):
             active_ping.update(notice_seen=True, enabled=True, caller_checked=True)
     else:
-        person.answer = yes_as_the_disk_fills
-        _command()
+        person.answers = [yes_as_the_disk_fills]
+        assert "brindle privacy on" in _command()
     assert _seen_and_granted() == (False, False)
 
     monkeypatch.setattr(config, "_replace_json", replace)
-    person.answer, asked = True, person.asked
+    person.answers, asked = ["y\n"], person.asked
     _command()
     assert (person.asked, _seen_and_granted()) == (asked + 1, (True, True))
-
-
-@pytest.fixture
-def terminal():  # posix-only: only tests skipped on Windows use it
-    """This process's stdin is a real terminal; yields the end a person types into."""
-    import pty
-
-    master, slave = pty.openpty()
-    stdin = os.dup(0)
-    os.dup2(slave, 0)
-    os.close(slave)
-    yield master
-    os.dup2(stdin, 0)
-    os.close(stdin)
-    os.close(master)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
-@pytest.mark.parametrize("reads, answer", [
-    pytest.param([b"\x1bO", b"y", b"n"], False, id="keypad-y", marks=pytest.mark.variant(
-        "a keypad key whose last byte came in a read of its own gave consent")),
-    pytest.param([b"\x1b", b"[", b"1;2", b"n", b"y"], True, id="csi-n", marks=pytest.mark.variant(
-        "a sequence split at every byte counted as no")),
-    pytest.param([b"\x1b[200~yes y", b"\x1b[A y\x1b[20", b"1~", b"n"], False, id="paste", marks=pytest.mark.variant(
-        "a y in pasted text gave consent")),
-    pytest.param([b"\x1bP>|kitty", b"y\x1b", b"\\", b"n"], False, id="reply", marks=pytest.mark.variant(
-        "the terminal's own late reply, naming itself, gave consent")),
-    pytest.param([b"\x1b", b"y", b"y"], True, id="escape-then-y", marks=pytest.mark.variant(
-        "a y that may be a split Alt-y gave consent, or the y pressed after it didn't")),
-    pytest.param([b"\x1b", b"n"], False, id="split-alt-n", marks=pytest.mark.variant(
-        "an n after Escape, or a split Alt-n, was ignored as a y there is")),
-    pytest.param([b"\x1b", b"\x04"], None, id="escape-then-ctrl-d", marks=pytest.mark.variant(
-        "Escape swallowed the end of the input after it")),
-    pytest.param([b"\x1by", b"n"], False, id="alt-y", marks=pytest.mark.variant("Alt-y gave consent")),
-])
-def test_only_a_key_of_its_own_answers_however_the_input_is_split(monkeypatch, terminal, reads, answer):
-    read = os.read
-
-    def next_read(fd, size):
-        os.write(terminal, reads.pop(0))    # out of input: fails, never waits
-        return read(fd, size)
-
-    monkeypatch.setattr(os, "read", next_read)
-    assert keypress.yes_no(lambda: None) is answer
-    assert reads == []
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
-@pytest.mark.variant("Ctrl-C came as a signal, lost until the next key when it landed just before the read")
-def test_ctrl_c_is_read_as_a_key_even_inside_a_sequence(terminal):
-    with pytest.raises(KeyboardInterrupt):
-        keypress.yes_no(lambda: os.write(terminal, b"\x1b[\x03y"))
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
-@pytest.mark.variant("an error while the question was up left the terminal without echo")
-def test_an_error_at_the_question_restores_the_terminal(terminal):
-    import termios
-
-    before = termios.tcgetattr(0)
-
-    def broken_question():
-        assert termios.tcgetattr(0) != before     # one key at a time by now
-        raise RuntimeError("stderr is gone")
-
-    with pytest.raises(RuntimeError):
-        keypress.yes_no(broken_question)
-    assert termios.tcgetattr(0) == before
 
 
 # Runs one command as a terminal's foreground job, and reports the terminal's mode before and after it.
@@ -319,24 +353,22 @@ try:
     cli.app(["--version"])
 except SystemExit as e:
     code = e.code
-Path(sys.argv[2]).write_text(json.dumps({"code": code, "restored": termios.tcgetattr(0) == before}))
+Path(sys.argv[2]).write_text(json.dumps({"code": code, "same_mode": termios.tcgetattr(0) == before}))
 """
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
-@pytest.mark.parametrize("keys, code, recorded", [
-    pytest.param(b"y", 0, (True, True), id="y", marks=pytest.mark.variant(
-        "y waited for Enter, or an n typed before the question answered it")),
-    pytest.param(b"n", 0, (True, False), id="n", marks=pytest.mark.variant("n was taken as an answer to ask again")),
-    pytest.param(b"\rn", 0, (True, False), id="enter-n", marks=pytest.mark.variant("Enter counted as yes")),
-    pytest.param(b"\r\x1bOn\x1b[AqY", 0, (True, True), id="other-keys-Y", marks=pytest.mark.variant(
-        "Enter, or the keypad key that sends ESC O n, counted as no")),
-    pytest.param(b"\x04", 0, (False, False), id="ctrl-d", marks=pytest.mark.variant(
-        "Ctrl-D, a plain key in this mode, was ignored instead of ending the input")),
-    pytest.param(b"\x03", 130, (False, False), id="ctrl-c", marks=pytest.mark.variant(
-        "Ctrl-C left the terminal without echo, or recorded the notice")),
+@pytest.mark.parametrize("typed, code, granted, on", [
+    pytest.param([b"y\r"], 0, True, True, id="y"),
+    pytest.param([b"\r", b"python main.py\r", b"n\r"], 0, False, False, id="enter-typing-n", marks=pytest.mark.variant(
+        "Enter alone or a y inside a command line was an answer, or the question wasn't asked again")),
+    pytest.param([b"\x04"], 0, False, True, id="ctrl-d", marks=pytest.mark.variant(
+        "the end of the input stopped the command, or was an answer")),
+    # The Enter after it changes nothing: Python can notice a signal only when the read it came before returns.
+    pytest.param([b"\x03\r"], 130, False, True, id="ctrl-c", marks=pytest.mark.variant(
+        "Ctrl-C went on with the command, or recorded an answer")),
 ])
-def test_one_key_answers_in_a_real_terminal_and_its_mode_is_restored(monkeypatch, tmp_path, keys, code, recorded):
+def test_a_line_answers_in_a_real_terminal(monkeypatch, tmp_path, typed, code, granted, on):
     import pty
 
     _persons_environment(monkeypatch)
@@ -344,11 +376,12 @@ def test_one_key_answers_in_a_real_terminal_and_its_mode_is_restored(monkeypatch
     report = tmp_path / "report.json"
     master, slave = pty.openpty()
     # Typed before the question: the opposite of an answer that would hide it, dropped.
-    os.write(master, b"n" if recorded[1] else b"y")
+    os.write(master, b"n\r" if granted else b"y\r")
     child = subprocess.Popen([sys.executable, "-c", IN_A_TERMINAL, str(tmp_path / "user-home"), str(report)],
                              stdin=slave, stdout=slave, stderr=slave, cwd=tmp_path, start_new_session=True)
     os.close(slave)
-    screen = b""
+    question = active_ping.OPT_IN_QUESTION.encode()
+    screen, asked = b"", 0
     try:
         while select.select([master], [], [], 9)[0]:
             try:
@@ -357,33 +390,26 @@ def test_one_key_answers_in_a_real_terminal_and_its_mode_is_restored(monkeypatch
                 break
             if not read:
                 break
-            if b"(y/n)" not in screen and b"(y/n)" in screen + read:
-                os.write(master, keys)
             screen += read
+            while asked < min(screen.count(question), len(typed)):
+                os.write(master, typed[asked])
+                asked += 1
         assert report.exists(), screen
     finally:
         child.kill()
         child.wait()
         os.close(master)
-    assert json.loads(report.read_text()) == {"code": code, "restored": True}
-    assert _seen_and_granted() == recorded
+    assert json.loads(report.read_text()) == {"code": code, "same_mode": True}
+    assert screen.count(question) == len(typed)
+    assert _seen_and_granted() == (granted, granted)
+    assert config.active_ping_setting() is on
     assert (b"brindle 0" in screen) is (code == 0)      # the command went on, or was aborted
 
 
-@pytest.mark.parametrize("keys, answer", [
-    # Typed before the question; then an F-key whose code is "n", an arrow, Enter and Y.
-    ("n|\x00n\xe0H\rY", True),
-    pytest.param("|\x1a", None, id="ctrl-z", marks=pytest.mark.variant("Ctrl-Z ends a Windows console's input")),
-    pytest.param("|\x03", KeyboardInterrupt, id="ctrl-c", marks=pytest.mark.variant(
-        "Ctrl-C reaches getwch as a key, and was ignored")),
-])
-def test_one_key_answers_in_a_windows_console(monkeypatch, keys, answer):
-    before, after = keys.split("|")
-    typed = list(before)
+def test_typeahead_is_dropped_in_a_windows_console(monkeypatch):
+    typed = list("y\r")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(kbhit=lambda: bool(typed),
                                                                getwch=lambda: typed.pop(0)))
-    if answer is KeyboardInterrupt:
-        with pytest.raises(KeyboardInterrupt):
-            keypress._yes_no_windows(lambda: typed.extend(after))
-    else:
-        assert keypress._yes_no_windows(lambda: typed.extend(after)) is answer
+    assert cli._drop_typeahead() is True
+    assert typed == []
