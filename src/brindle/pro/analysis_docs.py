@@ -417,7 +417,7 @@ def require_entitlement(store=None):
 
 
 ACCESS_REFUSALS = (401, 403, 404)
-_read_status_hooks: list[Callable[[str, str | None, str, int], None]] = []
+_read_status_hooks: list[Callable[[str, str | None, str, int, str | None, dict | None], None]] = []
 
 
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
@@ -439,16 +439,16 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
         if signin is None:
             signin = credentials.request_signin_generation()
 
-    def report_status(status: int) -> None:
+    def report_status(status: int, response: dict | None = None) -> None:
         for hook in _read_status_hooks:
-            hook(subject, signin, path, status)
+            hook(subject, signin, path, status, getattr(ent, "org_id", None), response)
 
     with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
         status, resp = auth.authed(client, store, method, path, sent)
     resp = resp if isinstance(resp, dict) else {}
     if observe and (status == 200 or (status in ACCESS_REFUSALS
                                      and temporary_refusal_status(status, resp.get("error")) is None)):
-        report_status(status)
+        report_status(status, resp)
     return status, resp
 
 
