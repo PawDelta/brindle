@@ -147,9 +147,10 @@ CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents
                  "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
                  None, "", True, id="wrapped_footer-empty-bare-prompt",
                  marks=pytest.mark.variant("an empty composer with no placeholder was read as typed into")),
-    pytest.param("› \n\n  notes · /tmp/project\n  keep this draft\n  ← for agents\n",
+    pytest.param("› \n\n  \x1b[38;2;205;214;244mnotes\x1b[39m · \x1b[38;2;205;214;244m/tmp/project\x1b[39m\n"
+                 "  \x1b[38;2;205;214;244mkeep this draft\x1b[39m\n  ← for agents\n",
                  "typing", None, False, id="wrapped_footer-lookalike-bare-prompt",
-                 marks=pytest.mark.variant("with an empty first line, only colour keeps a paste off a lookalike draft")),
+                 marks=pytest.mark.variant("a themed draft has one colour; only a two-colour status line is a footer")),
     pytest.param("› draft\n  ← for agents\n\n  notes · /tmp/project\n",
                  "typing", "draft\n  ← for agents", False, id="wrapped_footer-lookalike-split-hint",
                  marks=pytest.mark.variant("a hint typed above a path-like paragraph is not that footer's hint row")),

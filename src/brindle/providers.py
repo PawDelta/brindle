@@ -3264,7 +3264,11 @@ class Codex(Provider):
     # A narrow pane wraps model · path · title, and the hint row under them
     # loses "? for shortcuts" or changes altogether.
     HINT_ROW = re.compile(r"^  (?:← for agents|tab to queue message)(?=\s*(?:⚠|$))")
-    # Codex draws its status line in 256 or true colour, a draft in neither.
+    # Codex draws the model and the path in two different 256 or true colours
+    # with a plain " · " between them, and colours every row the line wraps
+    # onto. A themed draft is coloured too, but in one colour.
+    STATUS_HEAD = re.compile(r"\x1b\[[0-9;]*38;([25];[0-9;]+)m[^\x1b]*\x1b\[(?:0|39)m · "
+                             r"(?!\x1b\[[0-9;]*38;\1m)\x1b\[[0-9;]*38;[25];")
     STATUS_COLOUR = re.compile(r"\x1b\[[0-9;]*38;[25];")
 
     def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
@@ -3293,12 +3297,12 @@ class Codex(Provider):
             rows = lines[footer_start + 1:block_end]
             warnings_only = all(self.WARNING_ROW.fullmatch(line) for line in rows)
             # A wrapped status line reads like draft text, so only Codex's
-            # colour on every row of it proves what it is. The hint row under
-            # it can be plain.
+            # colours prove what it is. The hint row under it can be plain.
             hint = bool(rows) and bool(self.HINT_ROW.match(rows[-1]))
             status = (styled or [])[footer_start:block_end - hint]
-            coloured = bool(status) and all(self.STATUS_COLOUR.search(line) for line in status)
-            if footer_start > start + 1 and (coloured or warnings_only and (end < len(lines) or has_input)):
+            proven = (bool(status) and bool(self.STATUS_HEAD.search(status[0]))
+                      and all(self.STATUS_COLOUR.search(line) for line in status[1:]))
+            if footer_start > start + 1 and (proven or warnings_only and (end < len(lines) or has_input)):
                 end = footer_start
         return start, end
 
