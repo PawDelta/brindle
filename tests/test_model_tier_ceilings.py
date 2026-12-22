@@ -59,9 +59,11 @@ def test_docs_only_files_demotes_tier(db, repo, monkeypatch):
 
 
 def test_pending_milestone_heavy_profile_capped_under_light_ceiling(db, repo, monkeypatch):
+    from test_merge_order import fake_spawn
+
     ws = Workspace("ws-mile", str(repo), "feat/mile", "main", "main", "main", str(repo), 20000, "tmux-m", 0)
     db.add_workspace(ws)
-    sup = agents.spawn(db, ws, "developer", mode="interactive")
+    sup = fake_spawn(db, ws, "developer", mode="interactive")
     db.add_autopilot(sup.id)
     autopilot.set_goal(db, sup.id, "Goal", [("Step 1", "true", "", "developer-heavy")])
 
@@ -115,14 +117,15 @@ def test_no_permissible_candidates_under_ceiling_raises(db, repo, monkeypatch):
 def test_queued_task_rerouted_when_ceiling_lowered_before_launch(db, repo, monkeypatch):
     import json
     from brindle import tasks, workspaces, agents
-    ws = workspaces.create(db, str(repo), "feat/base", reuse_registered=True).workspace
-    supervisor = agents.spawn(db, ws, "developer", mode="interactive")
+    from test_merge_order import fake_spawn
+    ws = workspaces.adopt_root(db, str(repo))
+    supervisor = fake_spawn(db, ws, "developer", mode="interactive")
 
     # 1. Queue a heavy task when max_weight was unlimited or heavy
     task = tasks.enqueue(
         db, supervisor, ws, profile="developer-heavy", task_text="Heavy refactoring",
         mode="assign", isolate=True, branch="feat/heavy-work", done_when=None,
-        files=None, depends_on=["dep-branch"], weight="heavy"
+        files=None, depends_on=[], weight="heavy"
     )
     assert task.profile == "developer-heavy"
     assert task.weight == "heavy"
@@ -134,25 +137,16 @@ def test_queued_task_rerouted_when_ceiling_lowered_before_launch(db, repo, monke
     cfg_data["max_weight"] = "medium"
     cfg_path.write_text(json.dumps(cfg_data))
 
-    delegated = []
     def fake_delegate(db_arg, caller_arg, ws_arg, profile_arg, *args, **kwargs):
-        delegated.append(profile_arg)
-        from unittest.mock import MagicMock
-        m = MagicMock()
-        m.id = "agent-delegated-1"
-        return m, ws_arg
+        return fake_spawn(db_arg, ws_arg, profile_arg, parent_id=caller_arg.id), ws_arg
 
     monkeypatch.setattr(agents, "delegate", fake_delegate)
 
-    # 3. Now start_queued launches the task
-    tasks.start_queued(db, task)
-    assert len(delegated) == 1
-    # Profile must be rerouted to a medium profile, NOT developer-heavy!
-    assert delegated[0] != "dev.claude-opus"
-    assert delegated[0] in ["dev.claude-sonnet", "developer", "dev.gpt"]
-    # Task metadata in DB should be updated
+    # 3. Admission and launch both use the replacement selected under the ceiling.
+    assert tasks.start_with_room_now(db, task)
     updated_t = db.get_task(task.id)
-    assert updated_t.profile == delegated[0]
+    assert updated_t.profile == db.get_agent(updated_t.agent_id).profile
+    assert updated_t.profile in ["dev.claude-sonnet", "developer", "dev.gpt"]
     assert updated_t.weight == "medium"
 
 

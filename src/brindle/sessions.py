@@ -18,6 +18,7 @@ import re
 import shutil
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -329,11 +330,26 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
 # The note on a goal handed to another session: it is no longer this one's.
 # set_goal clears it, so a goal set afterwards is the session's own again.
 HANDED_AWAY = "Handed over to session "
+TRANSFERRED_TO = "session-transferred-to"
+OWNERSHIP_REVISION = "session-ownership-revision"
+
+
+def reclaim_work(c, root_id: str) -> None:
+    """Retire the previous transfer and its cleanup when this root takes on new work."""
+    if c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, TRANSFERRED_TO)).rowcount:
+        c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                  (root_id, OWNERSHIP_REVISION, uuid.uuid4().hex))
+        c.execute("DELETE FROM session_switches WHERE root_id=? AND state='done'", (root_id,))
+        c.execute("UPDATE session_switches SET pending_pause=NULL WHERE root_id=?", (root_id,))
 
 
 def handed_away(ap) -> bool:
     """Whether autopilot row ``ap``'s goal was handed to another session."""
     return ap.state == "blocked" and (ap.note or "").startswith(HANDED_AWAY)
+
+
+def _owns_unfinished_goal(ap) -> bool:
+    return bool(ap and ap.goal and ap.state != "done" and not handed_away(ap))
 
 
 @dataclass
@@ -349,7 +365,9 @@ def handover(db: DB, old_root_id: str, dest: Workspace, note: str | None = None,
 
 
 def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = None, *,
-                pause_old: bool = True, provider: str | None = None) -> Handover:
+                pause_old: bool = True, provider: str | None = None, fresh: bool = False,
+                before_release: Callable[[Agent], None] | None = None,
+                worker_routes=None) -> Handover:
     """Hand a supervisor session to a supervisor running in ``dest``: the
     live one there on ``provider`` (the old session's by default), else a new one.
 
@@ -359,22 +377,30 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     goal driver is blocked and, with ``pause_old``, the old session paused
     (not when the old supervisor itself is calling: it ends its own turn).
     A live supervisor with an unfinished goal of its own keeps it: a new
-    supervisor is started beside it, and ``why`` says so."""
+    supervisor is started beside it, and ``why`` says so. With ``fresh`` the
+    handover always starts a new supervisor. Recovering an unstaged switch
+    with a retained company owner also requires a new supervisor so the
+    prompt clears its launch check before the transfer. ``before_release`` receives the
+    recorded successor before the launch and transfer can release work."""
     from brindle import autopilot as pilot
+    from brindle import identity_lock, session_switch
 
+    revision = db.mark(old_root_id, OWNERSHIP_REVISION)
+    claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
+    owner = claim["source_owner"] if claim and claim["state"] == "failed" else None
     old = db.get_agent(old_root_id)
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
     provider = old.provider if provider is None else provider
-    ap = db.get_autopilot(old_root_id)
     prompt = handover_prompt(db, old, note)
     # A live supervisor already in ``dest`` takes the session over: a second
     # one there would split the work. Only with none (or a dead or paused
     # one) is a new supervisor started -- or when that live one is busy with
     # an unfinished goal of its own, which taking over would overwrite.
-    new, why = _live_supervisor(db, dest, old_root_id, provider), None
+    # A retained owner's prompt must pass the guarded launch before work moves.
+    new, why = (None if fresh or owner else _live_supervisor(db, dest, old_root_id, provider)), None
     own = db.get_autopilot(new.id) if new else None
-    if own and own.goal and own.state != "done" and not handed_away(own):
+    if _owns_unfinished_goal(own):
         why = (f"{new.id} is live in {dest.id} with an unfinished goal of its own "
                f"(\"{goal_line(db, new)}\"), so a new supervisor was started instead")
         new = None
@@ -388,41 +414,35 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
+        launch_hook = {"before_launch": before_release} if before_release is not None else {}
+        if owner:
+            def keep_owner(agent: Agent) -> None:
+                identity_lock.ensure_owner(owner)
+                db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                (agent.id, session_switch.HANDOVER_OWNER, owner))
+
+            launch_hook["on_insert"] = keep_owner
+        if worker_routes is not None:
+            launch_hook["start_paused"] = True
+            launch_hook["on_insert"] = launch_hook.pop("before_launch")
         new = agents.spawn(db, dest, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                            watch_pane=True, background_setup=True, autopilot=True,
-                           claim_goals=False)
-    elif db.get_autopilot(new.id) is None:
-        db.add_autopilot(new.id)
-    if ap and ap.goal:
-        old_ms = db.milestones(old_root_id)
-        pilot.set_goal(db, new.id, ap.goal,
-                       [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
-                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True)
-        for prev, m in zip(old_ms, db.milestones(new.id)):
-            if prev.status != "pending":
-                db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
-                                passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
-                                ever_passed=prev.ever_passed)
-            if ap.state == "done":
-                # Copying a historical result is not a fresh check.
-                with db.tx() as c:
-                    c.execute("UPDATE milestones SET checked_at=? WHERE id=?", (prev.checked_at, m.id))
-        db.update_autopilot(new.id, goal_sha=ap.goal_sha, audit_history=ap.audit_history)   # the audit reviews the whole goal's work
-        if ap.state == "done":
-            # Handover changes the supervisor, not the completed goal's verdict.
-            db.update_autopilot(new.id, state="done", audit_sha=ap.audit_sha, audit_ok=ap.audit_ok)
-        if ap.state != "done":
-            pilot.remove_goals_file(db, old_root_id)  # active work lives in the new session's file
-        pilot.sync_goals_file(db, new.id)
-    if ap and ap.state != "done":
-        db.update_autopilot(old_root_id, state="blocked", note=f"{HANDED_AWAY}{new.id}", question=None)
+                           claim_goals=False, **launch_hook)
+    else:
+        if before_release is not None:
+            before_release(new)
+        if db.get_autopilot(new.id) is None:
+            db.add_autopilot(new.id)
+    if took_over and own and own.goals_file:
+        pilot._adopt_legacy(db, new.id)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages)
+        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
         raise
+    _finish_goal_transfer(db, old_root_id, new.id)
     if not moved and plans_clash(db, old_root_id, new.id):
         # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
         stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
@@ -450,15 +470,81 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     return Handover(new, why)
 
 
+def _finish_goal_transfer(db: DB, old_id: str, new_id: str, *, replay: bool = False) -> None:
+    from brindle import autopilot as pilot
+
+    old = db.get_autopilot(old_id)
+    if not old or not old.goal:
+        return
+    carried = db.get_autopilot(new_id)
+    if carried and carried.goal == old.goal:
+        if replay:
+            path = pilot.session_goals_path(db, new_id)
+            if path and not path.exists():
+                pilot.write_goals_file(db, new_id)
+        else:
+            pilot.publish_goal(db, new_id, carried.goal, [m.title for m in db.milestones(new_id)])
+        pilot.sync_goals_file(db, new_id)
+    if old.state == "blocked" and old.note == f"{HANDED_AWAY}{new_id}":
+        pilot.remove_goals_file(db, old_id)
+
+
+def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
+    """Copy the goal and its results in the transaction that moves its workers."""
+    ap = db.get_autopilot(old_id)
+    if ap is None:
+        return
+    if ap.goal:
+        done = ap.state == "done"
+        db.update_autopilot(new_id, goal=ap.goal, detail=ap.detail, summary=ap.summary,
+                            state="done" if done else "running", note=None, goal_sha=ap.goal_sha,
+                            auditor_id=None, audit_history=ap.audit_history,
+                            audit_sha=ap.audit_sha if done else None, audit_ok=ap.audit_ok if done else None)
+        milestones = db.milestones(old_id)
+        db.set_milestones(new_id, [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
+                                   for m in milestones])
+        for prev, m in zip(milestones, db.milestones(new_id)):
+            if prev.kind != m.kind:
+                if prev.kind is None:
+                    db.conn.execute("DELETE FROM milestone_kinds WHERE milestone_id=?", (m.id,))
+                else:
+                    db.conn.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) VALUES (?, ?)",
+                                    (m.id, prev.kind))
+            if prev.status != "pending":
+                db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
+                                passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
+                                ever_passed=prev.ever_passed)
+            if done:
+                db.conn.execute("UPDATE milestones SET checked_at=? WHERE id=?", (prev.checked_at, m.id))
+        db.bump_progress(new_id)
+    if ap.state != "done":
+        db.update_autopilot(old_id, state="blocked", note=f"{HANDED_AWAY}{new_id}", question=None)
+
+
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
-                    pages: list[tuple[Path, Path]]) -> list[tuple[str, str]]:
+                    pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None) -> list[tuple[str, str]]:
     """:func:`handover_to`'s one transaction: the workers, their open items
     and messages, the tasks, the attached repos, an outside wait and the live
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
+    from brindle import session_switch
+    from brindle.tasks import session_queue_lock
 
-    with db.tx() as c:
+    with session_queue_lock(db, old_root_id, transfer=True), db.tx() as c:
+        if db.mark(old_root_id, OWNERSHIP_REVISION) != revision:
+            raise agents.AgentError("the source took on new work during handover")
+        session_switch.check_transfer_target(db, old_root_id, new)
+        if _owns_unfinished_goal(db.get_autopilot(new.id)):
+            raise agents.AgentError(f"{new.id} acquired an unfinished goal during handover")
+        if worker_routes is not None:
+            session_switch.move_paused_workers(db, old_root_id, new.provider, worker_routes)
+        _hand_over_goal(db, old_root_id, new.id)
+        # Completed goals and sessions without autopilot have no blocked-goal note.
+        c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                  (old_root_id, TRANSFERRED_TO, new.id))
+        reclaim_work(c, new.id)
+        session_switch.transfer_pin(db, old_root_id, new)
         # Preserve only messages this supervisor sent while it still owned
         # these descendants. A sender-wide alias would also trust unrelated
         # messages it sends after handover, or messages to workers it never
@@ -472,6 +558,8 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             (old_root_id, old_root_id),
         )
         c.execute("UPDATE agents SET parent_id=? WHERE parent_id=?", (new.id, old_root_id))
+        c.execute("UPDATE session_switches SET state='handed_over' "
+                  "WHERE root_id=? AND new_root_id=? AND state='switching'", (old_root_id, new.id))
         # Its workers' worktrees belong to the session now led by ``new``.
         c.execute("UPDATE workspaces SET session_root=? WHERE session_root=?", (new.id, old_root_id))
         # What its workers wait on is the new supervisor's to settle: left
@@ -480,7 +568,14 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         # A queued task for the session's own repo is cut from the new
         # supervisor's checkout; one for an attached repo keeps its own.
         # An interrupted launch moves too: only its caller may cancel it.
-        moves = "(state IN ('pending', 'started') OR id IN (SELECT task_id FROM task_interruptions))"
+        # A claim that hasn't launched loses its admission under the old
+        # provider. Preserve interrupted or registered starts for recovery.
+        c.execute("UPDATE tasks SET state='pending', started_at=NULL, forced=NULL "
+                  "WHERE caller_id=? AND state='starting' AND agent_id IS NULL "
+                  "AND id NOT IN (SELECT task_id FROM task_interruptions) "
+                  "AND id NOT IN (SELECT task_id FROM task_launches) "
+                  "AND id NOT IN (SELECT task_id FROM task_launch_ends)", (old_root_id,))
+        moves = "state IN ('pending', 'starting', 'started')"
         c.execute("UPDATE tasks SET caller_id=?, caller_ws_id=? WHERE caller_id=? "
                   f"AND {moves} AND {paths.sql_same('repo_root')}",
                   (new.id, dest.id, old_root_id, paths.sql_arg(dest.repo_root)))
@@ -503,8 +598,20 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             c.execute("UPDATE OR IGNORE agent_waits SET agent_id=? WHERE agent_id=? AND kind='declared'",
                       (new.id, old_root_id))
             c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
-        c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
-                  "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
+        if worker_routes is not None:
+            unread = c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                               "RETURNING body, sender_id", (new.id, old_root_id)).fetchall()
+            # agents._message_text stores the full report as already delivered.
+            # Move only the held copy referenced by each transferred one-liner.
+            for row in unread:
+                pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
+                if pointer:
+                    c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
+                              "AND held=1 AND delivered_at IS NOT NULL",
+                              (new.id, pointer[1], old_root_id, row["sender_id"]))
+        else:
+            c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                      "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
         # The session's plan: the new supervisor revises and withdraws it, and
         # the tasks moved above wait on it there. Its pages move last, so a
         # failure before the commit has nothing on disk to put back.
