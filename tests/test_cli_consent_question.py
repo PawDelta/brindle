@@ -260,6 +260,11 @@ def terminal():  # posix-only: only tests skipped on Windows use it
         "a y in pasted text gave consent")),
     pytest.param([b"\x1bP>|kitty", b"y\x1b", b"\\", b"n"], False, id="reply", marks=pytest.mark.variant(
         "the terminal's own late reply, naming itself, gave consent")),
+    pytest.param([b"\x1b", b"y"], True, id="escape-then-y", marks=pytest.mark.variant(
+        "Escape swallowed the answer pressed after it")),
+    pytest.param([b"\x1b", b"\x04"], None, id="escape-then-ctrl-d", marks=pytest.mark.variant(
+        "Escape swallowed the end of the input after it")),
+    pytest.param([b"\x1by", b"n"], False, id="alt-y", marks=pytest.mark.variant("Alt-y gave consent")),
 ])
 def test_only_a_key_of_its_own_answers_however_the_input_is_split(monkeypatch, terminal, reads, answer):
     read = os.read

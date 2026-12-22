@@ -12,19 +12,28 @@ from typing import Callable
 
 _CTRL_C, _CTRL_D, _CTRL_Z, _ESC = "\x03", "\x04", "\x1a", "\x1b"
 _PASTE, _PASTE_END = "\x1b[200~", "\x1b[201~"
+_LONGER = "[O]PX^_"     # after Escape: more than this one character follows
 
 
 class _PlainKeys:
     """Tells the keys pressed on their own from the bytes of a longer input:
     an arrow, Alt-n, a keypad key (ESC O n), a bracketed paste, the terminal's
     own reply. Their letters are no answer. An input can be split anywhere
-    between two reads, so what has begun is kept until it ends: after Escape
-    alone, the next key counts as part of it."""
+    between two reads, so what has begun is kept until it ends."""
 
     def __init__(self) -> None:
         self._begun = ""
 
-    def plain(self, char: str) -> bool:
+    def of(self, read: str) -> list[str]:
+        """The plain keys in the next read, and Ctrl-C wherever it is."""
+        if self._begun == _ESC and read[0] not in _LONGER:
+            # The last read ended with Escape and nothing longer follows: it
+            # was pressed on its own. Alt-y sends the same two bytes, but at
+            # once: only one split just there is taken for Escape, then y.
+            self._begun = ""
+        return [char for char in read if char == _CTRL_C or self._plain(char)]
+
+    def _plain(self, char: str) -> bool:
         if not self._begun:
             self._begun = _ESC if char == _ESC else ""
             return not self._begun
@@ -41,7 +50,7 @@ class _PlainKeys:
             return self._begun.endswith(_PASTE_END)
         kind = self._begun[1]
         if len(self._begun) == 2:
-            return kind not in "[O]PX^_"
+            return kind not in _LONGER
         if char < " ":      # Enter and the like: in none of these
             return True
         return kind in "[O" and "@" <= char <= "~"      # a reply (]PX^_) ends at a control character
@@ -71,11 +80,9 @@ def yes_no(ask: Callable[[], object]) -> bool | None:
         ask()
         keys = _PlainKeys()
         while typed := os.read(fd, 1024):
-            for key in typed.decode("latin-1"):
-                if key == _CTRL_C:      # whatever it follows
+            for key in keys.of(typed.decode("latin-1")):
+                if key == _CTRL_C:
                     raise KeyboardInterrupt
-                if not keys.plain(key):
-                    continue
                 if key in "yYnN":
                     return key in "yY"
                 if key == _CTRL_D:
