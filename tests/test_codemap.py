@@ -201,11 +201,19 @@ def test_first_graph_is_built_at_repo_root(repo, monkeypatch):
         return SimpleNamespace(stdin=None)
 
     monkeypatch.setattr(codemap.spawn, "start", start)
+    # A graph built by hand at the root is kept out of git, and not rebuilt.
+    (repo / codemap.GRAPH.parent).mkdir()
+    (repo / codemap.GRAPH).write_text('{"nodes": []}')
+    assert not codemap.seed_session(repo, str(repo)) and not runners
+    assert not [f for f in git.dirty_files(str(repo)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+    (repo / codemap.GRAPH).unlink()
     # A merge's refresh can be what starts the first build.
     codemap.refresh_later(str(repo), str(repo))
     assert len(runners) == 1
-    # While it holds the lock, a session seeding neither builds nor queues a redo.
-    assert not codemap.seed_session(repo, str(repo)) and len(runners) == 1
+    # While it holds the lock, a session seeding neither builds nor queues a redo
+    # (where the runner inherits the lock: on Windows it takes it once started).
+    if codemap._HANDS_LOCK_OVER:
+        assert not codemap.seed_session(repo, str(repo)) and len(runners) == 1
     codemap._run_refresh(*runners.pop())
     assert len(builds) == 1
     assert builds[0][-4:] == ["graphify", "extract", ".", "--code-only"]

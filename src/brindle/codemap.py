@@ -231,6 +231,10 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
         return False
     path = Path(checkout_str) / GRAPH
     if path.is_file():
+        if repo_root is not None and paths.same(os.path.realpath(checkout_str), os.path.realpath(repo_root)):
+            # The root's own folder, built by hand (doctor's advice) too. A session
+            # checkout's is a link that seeding already excluded.
+            _keep_out_of_git(checkout_str)
         return False
 
     if repo_root is None:
@@ -280,10 +284,26 @@ def _failed_marker(repo_root: str | Path) -> Path:
     return _refresh_files(str(Path(repo_root).resolve()))[0].with_suffix(".failed")
 
 
+def _keep_out_of_git(checkout: str) -> bool:
+    """Exclude ``checkout``'s graphify-out/: untracked, it would go into the next
+    `git add -A` (a scratch session's transfer does one), and once committed it
+    stops every automatic refresh."""
+    from brindle import git
+
+    try:
+        git.exclude_name(checkout, GRAPH.parent.as_posix())
+    except git.GitError:
+        return False
+    return True
+
+
 def _first_build(repo_root: str) -> bool:
     """Request the repo's first graph, built at its root, unless one is building
     (a follow-up would only redo it). ``_first_build_ready`` decides the rest."""
-    if (Path(repo_root) / GRAPH).is_file() or not _automatic_rebuild_allowed(repo_root):
+    if not _automatic_rebuild_allowed(repo_root):
+        return False
+    if (Path(repo_root) / GRAPH).is_file():
+        _keep_out_of_git(repo_root)
         return False
     lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
     with lock_path.open("a") as lock:
@@ -292,6 +312,8 @@ def _first_build(repo_root: str) -> bool:
         except BlockingIOError:
             return False
         filelock.release(lock)
+    # Seen only where the runner inherits the lock (not Windows, where it takes it
+    # after starting): there a seed in between may queue one extra code-only update.
     if not _first_build_ready(repo_root):
         return False
     refresh_later(repo_root, repo_root)
@@ -312,13 +334,7 @@ def _first_build_ready(repo_root: str) -> bool:
     marker = _failed_marker(repo_root)
     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == head:
         return False
-    try:
-        # Untracked, graphify-out/ would go into the next `git add -A` (a scratch session's
-        # transfer does one), and once committed it stops every automatic refresh.
-        git.exclude_name(repo_root, GRAPH.parent.as_posix())
-    except git.GitError:
-        return False
-    return True
+    return _keep_out_of_git(repo_root)
 
 
 def shared_out(repo_root: str | Path) -> Path:
