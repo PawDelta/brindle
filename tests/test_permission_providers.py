@@ -1776,7 +1776,7 @@ def test_supervisor_is_told_once_when_brindle_cant_trust_its_hook(db, ws, monkey
     from brindle.profiles import load_profile
     from brindle.providers import Codex, LaunchContext
 
-    # Default-on policy falls back to Codex's approvals; an explicit choice still refuses.
+    # A conflicting sandbox prevents both default-on and explicit policy launches.
     set_user(POLICY_DEFAULT_KEY, "on")
     monkeypatch.setattr(providers, "_codex_layers",
                         lambda cwd: [("/codex/config.toml", {"sandbox_mode": "workspace-write"})])
@@ -1784,14 +1784,9 @@ def test_supervisor_is_told_once_when_brindle_cant_trust_its_hook(db, ws, monkey
     agent = Agent("s1", ws.id, "developer", "codex", None, "interactive", "processing", "@0", None, time.time())
     db.add_agent(agent)
 
-    def launch():
-        argv = Codex().command(LaunchContext(agent.id, load_profile("developer"), None, cwd=ws.path))
-        assert not [a for a in argv if a.startswith(("default_permissions=", "permissions.", "hooks."))]
-        return codex_hook.tell_skipped(db, agent, ws.path)
-
-    assert launch() and not launch()
-    assert db.conn.execute("SELECT count(*) FROM inbox WHERE agent_id='s1'").fetchone()[0] == 1
-    assert codex_hook.launch_warning("codex", ws.path) is None
+    with pytest.raises(providers.CodexSandboxRefused):
+        Codex().command(LaunchContext(agent.id, load_profile("developer"), None, cwd=ws.path))
+    assert not codex_hook.tell_skipped(db, agent, ws.path)
 
     monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])
     monkeypatch.setattr(codex_hook, "ensure", lambda **_: codex_hook.NEW)

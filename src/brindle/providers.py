@@ -415,9 +415,8 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     are reachable, and what they run is outside the sandbox. So, as for a
     Claude supervisor, the gate is brindle's permission rules (the hook;
     permissions.control_socket). Where Codex would ignore
-    that profile (codex_sandbox_base) the launch is refused if someone set the
-    policy on; if it's only on by default, this agent runs as with the policy
-    off instead and whoever watches it is told once (codex_hook.skip_policy).
+    that profile (codex_sandbox_base) refuse the launch even for default-on
+    policy: falling back to writable roots would drop the chat storage denies.
     Otherwise the writable roots the older way. Nothing in the person's
     config files changes."""
     from brindle import codex_hook
@@ -428,13 +427,7 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     codex_hook.skip_policy(ctx.cwd, None)   # decided afresh each launch: the config may have changed
     if not document and not (ctx.cwd and codex_hook.policy_on(ctx.cwd)):
         return plain
-    try:
-        base = codex_sandbox_base(ctx.cwd)
-    except CodexSandboxRefused as e:
-        if document or codex_hook.policy_chosen(ctx.cwd):
-            raise
-        codex_hook.skip_policy(ctx.cwd, e)
-        return plain
+    base = codex_sandbox_base(ctx.cwd)
     if document:
         base = ":read-only"
     supervisor = ctx.mode == "interactive"

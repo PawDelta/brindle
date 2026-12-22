@@ -3642,7 +3642,15 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
         return _slashed(pathkeys.match_key(path))
 
     name = pathkeys.unprefixed(name)
-    full = os.path.normpath(os.path.join(part.cwd or "", name))
+    operand = os.path.join(part.cwd or "", name)
+    # Shell arguments also include flags, patterns and inline programs. Check
+    # concrete files before grants, preserving symlink/.. for the actual lookup.
+    if os.path.isabs(operand) and os.path.lexists(operand):
+        from brindle import chat_storage
+
+        if chat_storage.protected(operand):
+            return True
+    full = os.path.normpath(operand)
     home = key(home)
     spellings = {key(full)}
     # \\localhost\c$\Users\me\.ssh is C:\Users\me\.ssh (paths.drive_form).

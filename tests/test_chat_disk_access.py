@@ -11,7 +11,7 @@ from brindle.service.errors import ServiceError
 
 def test_provider_launch_denies_chat_storage(brindle_home, tmp_path, monkeypatch):
     monkeypatch.setattr(codex_hook, "policy_on", lambda cwd: True)
-    monkeypatch.setattr(providers, "codex_sandbox_base", lambda cwd: ":workspace")
+    monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])
     job = providers.job_provider_sandbox_policy("claude", str(tmp_path))
     for mode in ("assign", "interactive"):
         ctx = providers.LaunchContext("abc", load_profile("developer"), "go", cwd=str(tmp_path), mode=mode)
@@ -28,6 +28,11 @@ def test_provider_launch_denies_chat_storage(brindle_home, tmp_path, monkeypatch
             for tool in ("Read", "Edit"):
                 for suffix in ("", "/**"):
                     assert f"{tool}({providers._rule_path(path)}{suffix})" in settings["permissions"]["deny"]
+
+    monkeypatch.setattr(codex_hook, "policy_chosen", lambda cwd: False)
+    monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [("config.toml", {"sandbox_mode": "read-only"})])
+    with pytest.raises(providers.CodexSandboxRefused):
+        providers._codex_sandbox(ctx)
 
 
 def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):
@@ -53,6 +58,15 @@ def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):
     assert decision("read", alias) == "deny"
     assert decision("edit", config.db_path()) == "deny"
     assert decision("write", str(config.db_path()) + "-wal") == "deny"
+
+    def shell(path):
+        command = f"cat {path.name}"
+        req = permissions.Request("native", "bash", "Bash", cwd=str(tmp_path), command=command)
+        grant = permissions.SavedAction("grant", "bash", command, "allow")
+        return permissions.decide(req, rules=[], unmatched="ask", saved=[grant]).decision
+
+    assert shell(linked) == "allow"
+    assert shell(alias) == "deny"
 
 
 def test_chat_cache_cannot_be_attached(brindle_home, repo):
