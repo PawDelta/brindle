@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DaemonError, DISK_EXCEPTIONS, isChatSetting, type ChatSettingName, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
-import { PrincipalPicker } from "../../components/PrincipalPicker";
-import type { Who } from "../../store/chat";
+import { DaemonError, DISK_POLICY, isChatSetting, type ChatSettingName, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
 import { plainError } from "../../api/wording";
 import { alert, field, h2, label, main, quiet } from "../../components/ui";
 import { OutsideAgents } from "./OutsideAgents";
 import { PROVIDER_UPDATE_CHOICES } from "./ProviderUpdatesSetting";
+import { DiskPolicyRow, type DiskUpdate } from "./DiskPolicyRow";
 
 const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   { id: "share", name: "Sharing", help: "Whether plans can be shared with people, teams and everyone here. People choose who, plan by plan." },
@@ -82,8 +81,7 @@ function display(state: OrgSettings, id: OrgSettingName) {
 
 export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> & Partial<Pick<DaemonClient, "chatPeople">>; adminOrgId?: string }) {
   const [state, setState] = useState<OrgSettings | null>(null);
-  const [editing, setEditing] = useState<OrgSettingName | typeof DISK_EXCEPTIONS | null>(null);
-  const [exceptions, setExceptions] = useState<Who[]>([]);
+  const [editing, setEditing] = useState<OrgSettingName | typeof DISK_POLICY | null>(null);
   const [selected, setSelected] = useState("off");
   const [membersChoose, setMembersChoose] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -116,7 +114,6 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
   // SettingsScreen admits owners and admins on both Team and Enterprise. Chat settings
   // remain readable when chat is off, but the daemon's agent routes require live chat.
   const chatAvailable = state?.chat?.available === true && state.chat.settings.team_chat === true;
-  const disk = state?.chat?.[DISK_EXCEPTIONS];
   const loadPeople = useCallback(async (q: string) => {
     if (!state || !client.chatPeople || !chatAvailable) return [];
     return (await client.chatPeople(q, undefined, { org: state.org_id, sub: state.actor_sub })).people;
@@ -131,7 +128,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     setEditing(id);
     setError(null);
   };
-  const save = async () => {
+  const save = async (update?: DiskUpdate) => {
     if (!state || !editing || saving.current) return;
     const current = generation.current;
     const id = editing;
@@ -148,7 +145,8 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       setState(next);
       if (scope && !next.policy.groups[scope]) setScope("");
     };
-    const value = id === DISK_EXCEPTIONS ? exceptions
+    if (id === DISK_POLICY && (!state.chat?.agent_disk_policy?.can_edit || scope || !update)) return;
+    const value = id === DISK_POLICY ? update!
       : id === "provider_cli_updates" ? { mode: selected as ProviderUpdateMode, locked: !membersChoose }
       : id === "share_links" || isChatSetting(id) ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
     saving.current = true;
@@ -158,7 +156,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       let got = await client.setOrgSetting(state, id, value, scope || undefined);
       if (generation.current !== current) return;
       // Policy saves omit chat. Read its current availability before replacing the panel.
-      if (sameAccount(got) && id !== DISK_EXCEPTIONS && !isChatSetting(id) && !got.chat) {
+      if (sameAccount(got) && id !== DISK_POLICY && !isChatSetting(id) && !got.chat) {
         try {
           got = await client.orgSettings();
         } catch (readError) {
@@ -177,7 +175,11 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
               applySettings(fresh);
             }
           } catch (readError) {
-            if (generation.current === current) setError(plainError(readError));
+            if (generation.current !== current) return;
+            if (id === DISK_POLICY && state.chat) {
+              setState({ ...state, chat: { ...state.chat, agent_disk_policy: undefined } });
+            }
+            setError(plainError(readError));
           }
         } else setError(plainError(e));
       }
@@ -203,25 +205,9 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
           <div className="flex justify-end gap-s1"><button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button type="button" className={main} disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : scope ? "Save for group" : "Save for everyone"}</button></div>
         </div> : <div className="grid grid-cols-[minmax(0,1fr)_minmax(120px,280px)_64px] items-center gap-x-s3"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p></div><span className="text-sm">{display(view, row.id)}</span>{canEdit(row.id) ? <button type="button" className={`${quiet} justify-self-end text-xs`} aria-label={`Change ${row.name}`} disabled={busy} onClick={() => open(row.id)}>Change</button> : <span className="text-xs text-ink-3">{scope ? "Org policy" : "Enterprise"}</span>}</div>}
       </div>)}
-      {isFixed && !scope && Array.isArray(disk) && <div data-testid={`org-setting-${DISK_EXCEPTIONS}`} data-state={editing === DISK_EXCEPTIONS ? "editing" : "reading"} className="flex flex-col gap-s1 border-t border-line px-s2 py-s1">
-        <div className="flex items-center justify-between gap-s2">
-          <div><h4 className="text-sm font-medium">Agent disk access exceptions</h4>
-            <p className="text-xs text-ink-3">Agents can use <code>team_list</code> to read saved history for the linked channel only. This grants no other file access. Choose up to 50 people or teams. Only direct team members are included.</p></div>
-          {editing !== DISK_EXCEPTIONS && <button type="button" className={quiet} disabled={busy} aria-label="Change agent disk access exceptions"
-            onClick={() => { setExceptions(disk); setEditing(DISK_EXCEPTIONS); setError(null); }}>Change ({disk.length})</button>}
-        </div>
-        {editing === DISK_EXCEPTIONS && <fieldset disabled={busy} className="flex flex-col gap-s1">
-          {chatAvailable
-            ? <PrincipalPicker label="Disk access exceptions" value={exceptions} onChange={setExceptions} load={loadPeople} kinds={["person", "team"]} />
-            : <p className="text-xs text-ink-3">While Team chat is off, you can clear all exceptions.</p>}
-          <div className="flex items-center justify-end gap-s1">
-            <span className="mr-auto text-xs">{exceptions.length} / 50</span>
-            {exceptions.length > 0 && <button type="button" className={quiet} onClick={() => setExceptions([])}>Clear all</button>}
-            <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
-            <button type="button" className={main} disabled={exceptions.length > 50 || (!chatAvailable && exceptions.length > 0)} onClick={() => void save()}>{busy ? "Saving…" : "Save for everyone"}</button>
-          </div>
-        </fieldset>}
-      </div>}
+      {isFixed && !scope && view.chat && <DiskPolicyRow policy={view.chat.agent_disk_policy}
+        editing={editing === DISK_POLICY} busy={busy} chatAvailable={chatAvailable} loadPeople={loadPeople}
+        onEdit={() => { setEditing(DISK_POLICY); setError(null); }} onCancel={() => setEditing(null)} onSave={save} />}
     </div>)}
     {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={() => setReload(n => n + 1)}>Reload</button></div>}
     <p className="px-s2 text-xs text-ink-3">Every change is recorded with who made it and when.</p>
