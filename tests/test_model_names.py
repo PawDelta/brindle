@@ -44,9 +44,10 @@ def test_catalog_models_reach_pricing_display_and_worker_tiers():
             assert (pick.label, pick.tiers) == (found.name.display, found.tiers)
 
 
-@pytest.mark.variant("a GPT version bump must preserve tier priority and saved worker picks")
-def test_gpt_worker_routes_upgrade_in_place():
-    from brindle.config import DEFAULT_ROUTING
+@pytest.mark.variant("a version bump must preserve tier priority and saved worker picks")
+def test_worker_routes_upgrade_in_place(monkeypatch):
+    from brindle import doctor, worker_models
+    from brindle.config import DEFAULT_ROUTING, RepoConfig, user_profiles_dir
     from brindle.worker_models import find, runs
 
     assert DEFAULT_ROUTING["medium"] == [
@@ -55,15 +56,27 @@ def test_gpt_worker_routes_upgrade_in_place():
     assert DEFAULT_ROUTING["heavy"] == [
         "dev.claude-opus", "dev.gemini", "developer", "dev.gpt", "dev.gpt-sol", "dev.gpt-astra",
     ]
-    for profile, old_id, model in (
-        ("dev.gpt-sol", "gpt-6.1-sol", "gpt-6.2-sol"),
-        ("dev.gpt-astra", "gpt-6-astra", "gpt-6.2-astra"),
+    monkeypatch.setattr(worker_models, "_signed_in", None)
+    monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["codex"])
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    old = user_profiles_dir() / "developer-or-glm-4.6.md"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    original = "---\nextends: developer-local\nmodel: z-ai/glm-4.6\n---\nPersonal instructions"
+    old.write_text(original)
+    for profile, old_id, new_id, provider, model in (
+        ("dev.gpt-sol", "gpt-6.1-sol", "gpt-6.2-sol", "codex", "gpt-6.2-sol"),
+        ("dev.gpt-astra", "gpt-6-astra", "gpt-6.2-astra", "codex", "gpt-6.2-astra"),
+        ("developer-or-glm-5.3", "or-glm-4.6", "or-glm-5.3", "native", "z-ai/glm-5.3"),
     ):
+        cfg = RepoConfig()
+        worker_models.apply(cfg, {"routing_heavy": old_id})
+        assert cfg.routing["heavy"] == [profile]
         assert profiles.load_profile(profile).model == model
-        pick = find(model)
+        pick = find(new_id)
         assert pick is not None and pick.profile == profile
         assert find(old_id) == pick
-        assert runs(pick) == ("codex", model)
+        assert runs(pick) == (provider, model)
+    assert old.read_text() == original
 
 
 @pytest.mark.parametrize("model, provider, family, display", [
