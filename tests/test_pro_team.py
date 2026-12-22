@@ -123,7 +123,9 @@ def test_undeclared_model_is_denied_when_a_list_is_set(team):
 
 
 @pytest.mark.parametrize("allowed, listed, launched_model", [
-    (("claude-opus-5-5",), {"claude-opus-5-5", "claude-opus-5-6"}, "claude-opus-5-5"),
+    pytest.param(("claude-opus-5-5",), {"claude-opus-5-5", "claude-opus-5-6"}, "claude-opus-5-5",
+                 marks=pytest.mark.variant(
+        "an org that allows only the older version must not be moved to a newer one its account lists")),
     pytest.param(("opus",), set(), "opus", marks=pytest.mark.variant(
         "an alias grant leaves Claude Code free to select an Opus available to the account")),
     pytest.param(("claude-opus-5-6",), set(), "claude-opus-5-6", marks=pytest.mark.variant(
