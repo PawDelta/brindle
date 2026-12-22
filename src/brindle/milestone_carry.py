@@ -10,8 +10,8 @@ if TYPE_CHECKING:
 
 
 AFTER_PUSH_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows",
-                    # the person's answers about a fix changed after it merged (autopilot.PUSH_CONFIRM_KINDS)
-                    "push_confirmed", "push_lost")
+                    # a fix changed after it merged, and the person's answers (autopilot.PUSH_CONFIRM_KINDS)
+                    "push_changed", "push_confirmed", "push_lost")
 _KINDS = AFTER_PUSH_KINDS
 
 

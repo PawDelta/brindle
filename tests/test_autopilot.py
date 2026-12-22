@@ -797,10 +797,10 @@ def test_after_push_empty_range(repo, monkeypatch):
 ])
 def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     """Lines a fix changed were edited again before the push: the milestone names
-    the files and waits for the person to choose "still there" in the Inbox for
-    that head. The supervisor, a typed answer or "lost" confirm nothing; a new
-    push asks again, a new session after handover asks again, and restoring the
-    fix closes the question."""
+    the files and its own Inbox card asks the person, for that head. Only "Still
+    there" on the card confirms; typed words don't, "It's lost" keeps it out of
+    publishing, a new push asks again, the card follows a handover, and
+    restoring the fix closes it."""
     from brindle import sessions
     from brindle.service import inbox
 
@@ -827,7 +827,6 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: told.append((to, body)))
-    monkeypatch.setattr(agents, "send_answer", lambda *args, **kw: "delivered")
     monkeypatch.setattr(autopilot, "check_in_background", lambda *args, **kw: None)
 
     session = "boss"
@@ -836,10 +835,14 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
         autopilot._verify_push(db, db.milestones(session)[0], ws, RepoConfig(), "678")
         return db.milestones(session)[0]
 
+    def cards():
+        return [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
+
     def choose(**answer):
         # The card the app shows: its choices post back with the card's request_id as the token.
-        card, = [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
-        assert card.agent_id == session and [c.id for c in card.choices] == ["kept", "lost"]
+        card, = cards()
+        assert card.agent_id == session and [c.label for c in card.choices] == ["Still there", "It's lost"]
+        assert f"Pushed as {pushed[:7]}" in card.detail
         return inbox.choose_answer(db, session, card.request_id, **answer)
 
     for _ in range(2):   # told once per pushed head, not every sweep
@@ -847,31 +850,28 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
         assert m.status == "pending" and m.state_why.startswith(autopilot.CHANGED_AFTER_FIX)
         assert all(name in m.state_why for name in later)
     assert [to for to, _ in told] == ["boss"]
-    autopilot.answered(db, "boss")   # the supervisor can't confirm for the person
-    assert verify().status == "pending"
-    choose(text="looks fine to me")   # words, not the choice
-    assert verify().status == "pending"
+    choose(text="looks fine to me")   # words go to the supervisor, not the choice
+    assert verify().status == "pending" and cards() and "looks fine to me" in told[-1][1]
     choose(choice=autopilot.PUSH_KEPT)
-    assert verify().status == "passed"
+    assert verify().status == "passed" and not cards()
     pushed = commit({"a.py": "fix, again\n"}, "another edit")
-    asking = verify().state_why
+    verify()
     choose(choice="lost")
     m = verify()
-    assert m.status == "pending" and m.state_why != asking and autopilot.inbox_question(db, "boss") is None
+    assert m.status == "pending" and not autopilot.ready_to_publish(db, m) and not cards()
     pushed = commit({"a.py": "fix, once more\n"}, "edit after the loss")
-    assert verify().status == "pending" and autopilot.push_question(db, "boss")
-    # Handed over while asked: the new session asks again, and its answer counts.
+    assert verify().status == "pending" and cards()
+    # Handed over while asked: the card is the new session's, and its answer counts.
     add_agent(db, ws, "new", status="idle")
     db.add_autopilot("new")
     monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: db.get_agent("new"))
     session = sessions.handover(db, "boss", ws, pause_old=False).id
-    assert verify().status == "pending"
     choose(choice="kept")
     assert verify().status == "passed"
     pushed = commit({"a.py": "fix, and more\n"}, "edit after the handover")
-    assert verify().status == "pending" and autopilot.push_question(db, session)
+    assert verify().status == "pending" and cards()
     pushed = commit({"a.py": "fix\n", "b.py": "fix\n"}, "restore the fix")
-    assert verify().status == "passed" and autopilot.inbox_question(db, session) is None
+    assert verify().status == "passed" and not cards()
 
 
 @pytest.fixture
@@ -915,14 +915,19 @@ def changed_push(db, root, monkeypatch):
             autopilot._verify_push(db, m, ws, RepoConfig(), "678")
         return db.milestones("boss")
 
+    def cards():
+        return [i for i in inbox.items(db, ws.repo_root, panes={"@0": True})
+                if i.kind == "question" and (i.request_id or "").startswith(autopilot.PUSH_TOKEN)]
+
     def card():
-        found, = [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
+        found, = cards()
         return found
 
     def choose(token, choice):
         return inbox.choose_answer(db, "boss", token, choice=choice)
 
-    return SimpleNamespace(setup=setup, commit=commit, verify=verify, card=card, choose=choose, state=state)
+    return SimpleNamespace(setup=setup, commit=commit, verify=verify, cards=cards, card=card, choose=choose,
+                           state=state)
 
 
 @pytest.mark.variant("A card left open across a new push must not confirm the newer, unseen head")
@@ -939,49 +944,44 @@ def test_after_push_stale_card_after_a_new_push(db, changed_push):
     assert changed_push.verify()[0].status == "pending" and changed_push.card().request_id != old
 
 
-@pytest.mark.variant("Another open question must not leave a changed fix waiting on an Inbox question nobody asked")
-def test_after_push_changed_fix_behind_another_question(db, changed_push):
+@pytest.mark.variant("The session's own question slot must never close or hide a changed fix's card")
+def test_after_push_changed_fix_beside_the_session_question(db, changed_push):
     changed_push.setup("CI")
     autopilot.need_user(db, "boss", "Which DB should I use?", ask=True)   # the supervisor's own question
     changed_push.verify()
-    changed_push.verify()
-    m, = db.milestones("boss")
-    assert autopilot.push_question(db, "boss") is None and len(changed_push.state["told"]) == 1
+    token = changed_push.card().request_id
+    autopilot.answered(db, "boss")   # need_user(answered=true), as the hourly reminder tells the supervisor
+    autopilot.need_user(db, "boss", "And which cache?", ask=True)
+    autopilot.user_spoke(db, db.get_agent("boss"))
     autopilot.answered(db, "boss")
-    assert changed_push.verify()[0].state_why != m.state_why and autopilot.push_question(db, "boss")
+    m, = changed_push.verify()
+    assert m.status == "pending" and changed_push.card().request_id == token
+    assert len(changed_push.state["told"]) == 1   # told once for this head
+    changed_push.choose(token, "kept")
+    assert changed_push.verify()[0].status == "passed"
 
 
-@pytest.mark.variant("Several milestones waiting on one changed push are asked one at a time, each answer rechecking them")
-def test_after_push_changed_fix_one_question_at_a_time(db, changed_push):
+@pytest.mark.variant("Several milestones waiting on one changed push each get their own card at once")
+def test_after_push_changed_fix_card_per_milestone(db, changed_push):
     changed_push.setup(*(f"CI check number {n} " + "with a long title " * 4 for n in range(3)))
-    asked = [changed_push.verify() and changed_push.card().request_id for _ in range(2)]
-    assert asked[0] == asked[1]
-    changed_push.choose(asked[0], "kept")
-    assert changed_push.state["checks"] == [1, 2, 3]   # the answered one, then the two still waiting
-    first, second, _ = changed_push.verify()
-    assert first.status == "passed" and autopilot.push_question(db, "boss")[:2] == [second.position, second.title]
+    changed_push.verify()
+    cards = changed_push.cards()
+    assert len({c.request_id for c in cards}) == 3 and all("…\": its fix was changed" in c.detail for c in cards)
+    changed_push.choose(cards[0].request_id, "kept")
+    assert changed_push.state["checks"] == [1]
+    first, second, third = changed_push.verify()
+    assert first.status == "passed" and (second.status, third.status) == ("pending", "pending")
+    assert [c.request_id for c in changed_push.cards()] == [c.request_id for c in cards[1:]]
 
 
-@pytest.mark.variant("A goal edit that clears the open question must leave the changed fix asked again")
+@pytest.mark.variant("A goal edit that keeps the milestone must keep its card, answerable for the new row")
 def test_after_push_changed_fix_after_goal_edit(db, changed_push):
     changed_push.setup("CI")
     changed_push.verify()
-    autopilot.set_goal(db, "boss", "Publish", [("Local", "true", None)])   # keeps CI, clears the question
-    changed_push.verify(next(m for m in db.milestones("boss") if m.title == "CI"))
-    assert autopilot.push_question(db, "boss")
-
-
-@pytest.mark.variant("Two milestones with one title must confirm only the row the person was asked about")
-def test_after_push_changed_fix_duplicate_titles(db, changed_push):
-    changed_push.setup("CI", "CI")
-    first, second = db.milestones("boss")
-    changed_push.verify(first)
-    asked_head = changed_push.state["pushed"]
-    changed_push.commit({"z.py": "z\n"}, "another head")
-    changed_push.verify(second)
+    autopilot.set_goal(db, "boss", "Publish", [("Local", "true", None)])   # keeps CI on a new row
+    ci = next(m for m in db.milestones("boss") if m.title == "CI")
     changed_push.choose(changed_push.card().request_id, "kept")
-    assert db.mark("boss", f"{autopilot.PUSH_CONFIRMED}{first.id}") == asked_head
-    assert db.mark("boss", f"{autopilot.PUSH_CONFIRMED}{second.id}") is None
+    assert db.mark("boss", f"{autopilot.PUSH_CONFIRMED}{ci.id}") == changed_push.state["pushed"]
 
 
 @pytest.fixture
