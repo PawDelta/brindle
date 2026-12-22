@@ -95,7 +95,8 @@ def test_closed_session_slots_rechecks_queue_ownership_before_cancelling(rows, m
 
     monkeypatch.setattr(tasks, "settle_orphaned_queue", transfer_then_settle)
     fair_share.order(rows)
-    assert rows.get_task(orphan.id).state == "pending"
+    transferred = rows.get_task(orphan.id)
+    assert transferred.caller_id == "b" and transferred.state == "pending"
     assert fair_share.order(rows) == [orphan.id]
 
 
@@ -137,6 +138,7 @@ def test_closed_session_slots_settles_unstarted_queue(rows, end):
     if end == "pause":
         assert fair_share.order(rows) == []
         assert rows.get_task(first.id).state == "pending"
+        assert rows.get_task(second.id).state == "interrupted"
         rows.set_status("a", "processing")
         assert fair_share.order(rows) == [first.id]
     else:
