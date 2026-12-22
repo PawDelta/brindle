@@ -824,7 +824,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     Conflict listing them). A live session there with failed agents (or the
     one ``session_id`` names) gets those restarted instead. Other sessions
     live in the checkout keep running either way."""
-    from brindle import keystore, secrets
+    from brindle import keystore, secrets, session_switch
 
     chats = (a for a in reversed(db.list_agents(ws.id))
              if a.mode == "interactive" and (not session_id or a.id.startswith(session_id))
@@ -842,6 +842,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
+        session_switch.check_ready_to_resume(db, live.id)
         if home := db.get_workspace(live.workspace_id):
             pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
@@ -863,6 +864,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         return Conflict("paused", "Paused sessions:", PAUSED_CHOICES, available)
     else:
         chosen = available[0]
+    session_switch.check_ready_to_resume(db, chosen.root.id)
     others = [s for s in available if s.root.id != chosen.root.id]
     notes = pause_transferred(db, ws)
     notes += pull_main(db, chosen.workspace)

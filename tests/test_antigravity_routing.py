@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, antigravity, inbox, mcp_server, redact, workspaces
-from brindle.db import Agent
+from brindle import agents, antigravity, inbox, mcp_server, redact, session_switch, workspaces
+from brindle.db import DB, Agent
 from brindle.providers import Antigravity
 
 IDLE_SCREEN = "Accept-edits mode\n> \n? for shortcuts\n"
@@ -193,6 +193,40 @@ def test_provider_latency_agy_warmup_queued_before_task(db, boss, launcher_inbox
     assert not agents.flush(db, worker.id)
     assert len(fake_tmux) == 2
     assert launcher_inbox == []
+
+
+@pytest.mark.variant("SQL backfill must distinguish generated startup and continuation rows from genuine follow-ups")
+def test_moved_agy_worker_omits_generated_startup_and_legacy_continuations(db, boss, fake_tmux, helpers, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *args: None)
+    worker = agents.spawn(db, boss, "developer-antigravity", mode="assign", parent_id="boss",
+                          prompt="write the readme")
+    assert antigravity.WARMUP_END in db.pop_pending(worker.id).body
+    assert "write the readme" in db.pop_pending(worker.id).body
+    db.set_mark(worker.id, session_switch.MOVED_WORKER, "boss")
+    instruction = "When you write the readme, include an example for an empty file."
+    old_mail = db.enqueue(worker.id, instruction, None)
+    db.mark_delivered(old_mail)
+    ws = db.get_workspace(worker.workspace_id)
+    fresh = agents._fresh_start_prompt(db, worker, ws, Antigravity(), agents.RESUME_NOTE)
+    assert fresh.count("write the readme") == 2 and antigravity.WARMUP_END not in fresh
+    fix_note = agents._fix_round_note(db, replace(worker, pipeline="resolving", result="Needs a merge"))
+    for body in (agents.HEADLESS_CONTINUE, agents.HEADLESS_CONTINUE + fix_note):
+        db.mark_delivered(db.enqueue(worker.id, body, None))
+    # Simulate reopening a database written before launch provenance was recorded.
+    db.conn.execute("DROP TABLE inbox_startup")
+    DB(db.path).conn.close()
+    db.set_status(worker.id, "paused")
+    worker = db.get_agent(worker.id)
+    fresh = agents._fresh_start_prompt(db, worker, ws, Antigravity(), agents.RESUME_NOTE)
+    agents._launch(db, worker, ws, prompt=fresh, resume=None, watch_pane=False)
+    assert antigravity.WARMUP_END in db.pop_pending(worker.id).body
+    restarted_task = db.pop_pending(worker.id).body
+    assert restarted_task.count("write the readme") == 2
+    assert restarted_task.count(instruction) == 1
+    assert agents.HEADLESS_CONTINUE not in restarted_task
+    assert antigravity.WARMUP_END not in restarted_task and "read_messages(history_through=" not in restarted_task
 
 
 @pytest.mark.parametrize("tool", ["assign", pytest.param("handoff", marks=pytest.mark.variant(

@@ -993,7 +993,8 @@ def transfer(
 
 
 @app.command()
-def switch(provider: str) -> None:
+def switch(provider: str,
+           session: Optional[str] = typer.Option(None, "--session", help="Session ID or unambiguous prefix.")) -> None:
     """Move this session and its workers to PROVIDER."""
     from brindle import session_switch
     from brindle.service import sessions as svc
@@ -1005,12 +1006,14 @@ def switch(provider: str) -> None:
     if caller_id := os.environ.get("BRINDLE_AGENT_ID"):
         from brindle import spawn
 
+        if session and _run(agents.get, db, session).id != caller_id:
+            _fail("Only the session supervisor can switch providers.")
         command = _run(session_switch.self_switch_command, db, caller_id, provider, time.time())
         typer.echo(f"Session {caller_id} will pause and switch to {provider}.")
         if _run(spawn.orphan, command):
             _fail("could not start the provider switch")
         return
-    root_id = _run(svc.session_root, db, os.getcwd())
+    root_id = _run(agents.get, db, session).id if session else _run(svc.session_root, db, os.getcwd())
     now = time.time()
     revision = _run(session_switch.recovery_billing_revision, db, root_id, provider, now)
     consent = {"billing_revision": revision} if revision is not None else {}

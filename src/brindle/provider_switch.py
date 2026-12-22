@@ -38,7 +38,9 @@ import uuid
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from functools import cache
+from itertools import islice
 from pathlib import Path
 
 from brindle import identity_lock, quota, session_switch
@@ -56,6 +58,10 @@ KIND_BACK = "provider_switch_back"
 # What the handoff note quotes from brindle's records.
 RECENT_MESSAGES = 10         # inbox rows to or from the old supervisor
 TRANSCRIPT_TAIL_ENTRIES = 40  # text turns from the old supervisor's transcript (agents.transcript_file)
+HANDOFF_PROMPT_BYTES = 64 * 1024
+ORIGINAL_REQUEST = "provider-switch-original-request"
+HANDOFF_ARCHIVE = "provider-switch-handoff:"
+HANDOFF_STARTUP = "provider-switch-handoff-startup"
 
 
 @dataclass
@@ -652,6 +658,106 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
 # -- handoff ---------------------------------------------------------------------
 
 
+def _prompt_budget() -> int:
+    from brindle import pidctl
+
+    # Windows quotes the entire command again in its pane launcher. Leave
+    # space for quoting and provider flags, then check the actual argv there.
+    return 12 * 1024 if pidctl.WINDOWS else HANDOFF_PROMPT_BYTES
+
+
+def handoff_preview(text: str) -> str:
+    intro = ("[brindle provider handoff] Continue the transferred work. Call get_progress and list_agents.\n"
+             "Read the full current and earlier handoffs with read_messages(handoff_offset=0).")
+    if not text:
+        return intro
+    data = text.encode("utf-8")
+    remaining = _prompt_budget() - len(intro.encode("utf-8")) - 2
+    if len(data) > remaining:
+        marker = "[Earlier handoff text omitted]\n"
+        text = marker + data[-(remaining - len(marker)):].decode("utf-8", errors="ignore")
+    return f"{intro}\n\n{text}"
+
+
+def preview_digest(prompt: str) -> str:
+    from brindle.redact import mask
+
+    return hashlib.sha256(mask(prompt.removeprefix("brindle delivered this message: ")).strip().encode("utf-8")).hexdigest()
+
+
+def handoff_entry(prompt: str) -> str:
+    return f"{HANDOFF_ARCHIVE}{uuid.uuid4().hex}:{preview_digest(prompt)}"
+
+
+def save_handoff(c, root_id: str, entry: str, text: str, request: str) -> None:
+    c.execute("INSERT OR IGNORE INTO agent_marks VALUES (?, ?, ?)", (root_id, entry, text))
+    c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (root_id, ORIGINAL_REQUEST, request))
+
+
+def copy_handoffs(c, source_id: str, successor_id: str) -> None:
+    c.execute("INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) "
+              "SELECT ?, kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid",
+              (successor_id, source_id, HANDOFF_ARCHIVE + "*"))
+
+
+def read_handoff(db: DB, root_id: str, offset: int) -> str:
+    notes = db.conn.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid DESC",
+                            (root_id, HANDOFF_ARCHIVE + "*")).fetchall()
+    return session_switch.instruction_text_page("\n\n".join(row[0] for row in notes), offset, "", "handoff_offset")
+
+
+def _switch_predecessor(db: DB, root: Agent) -> Agent | None:
+    """Find the startup handover's source when its transfer changed providers."""
+    from brindle import sessions
+
+    source = sessions.handover_source(root.task or "")
+    if not source or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
+        return None
+    previous = db.get_agent(source)
+    return previous if previous and previous.provider != root.provider else None
+
+
+def original_request(db: DB, root: Agent) -> str:
+    seen = set()
+    while True:
+        seen.add(root.id)
+        saved = db.mark(root.id, ORIGINAL_REQUEST)
+        if saved is not None:
+            return saved
+        # Preserve the explicit note in an ordinary handover, or the full
+        # text of a pasted or legacy prompt when there is no verified switch.
+        previous = _switch_predecessor(db, root)
+        if previous is None or previous.id in seen:
+            return root.task or ""
+        root = previous
+
+
+def _archive_legacy_handoff(db: DB, root: Agent, note: str = "") -> str | None:
+    entry = db.mark(root.id, HANDOFF_STARTUP)
+    if entry:
+        return db.mark(root.id, entry)
+    if not root.task or not _switch_predecessor(db, root):
+        return None
+    with db.tx() as c:
+        if entry := db.mark(root.id, HANDOFF_STARTUP):
+            return db.mark(root.id, entry)
+        # This startup may be the only surviving copy of the old source's context.
+        entry = handoff_entry(handoff_preview(root.task) + note)
+        save_handoff(c, root.id, entry, root.task, original_request(db, root))
+        c.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", (root.id, HANDOFF_STARTUP, entry))
+    return root.task
+
+
+def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:
+    if not root.task:
+        return None
+    if len(root.task.encode("utf-8")) > _prompt_budget():
+        full = _archive_legacy_handoff(db, root, note)
+        if full is not None:
+            return handoff_preview(full) + note
+    return root.task + note
+
+
 def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False) -> str:
     """What the new supervisor is told, from brindle's records only: the
     goal and each milestone with its last result, the workers it inherits
@@ -659,47 +765,66 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     inbox messages to or from ``root_id``, and the text of the last
     TRANSCRIPT_TAIL_ENTRIES turns of its transcript when brindle knows the
     file (Claude's JSONL: user/assistant text blocks). Passed to
-    ``sessions.handover_to`` as its ``note``."""
-    from brindle import agents
+    ``sessions.handover_to`` as its ``note``, before the startup preview is shortened."""
+    from brindle import agents, sessions
 
     root = db.get_agent(root_id)
     if root is None:
         raise agents.AgentError(f"no session {root_id}")
     ap = db.get_autopilot(root_id)
-    lines = [f"Session {root_id}, recorded at {now:g}", "", "Goal:",
-             ap.goal if ap and ap.goal else root.task or "No goal recorded."]
+    request = original_request(db, root)
+    recorded = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    lines = [f"Session {root_id}, recorded at {recorded}"]
+    if request:
+        lines.extend(("\nOriginal request:", request))
+    if ap and ap.goal and ap.goal.strip() != request.strip():
+        lines.extend(("\nGoal:", ap.goal))
     if ap and ap.detail:
-        lines.append(ap.detail)
-    lines.append("\nMilestones and last results:")
-    for m in db.milestones(root_id):
-        lines.append(f"- {m.title} [{m.status}]\n{m.output or 'No result recorded.'}")
-    lines.append("\nWorkers:")
+        lines.extend(("\nGoal details:", ap.detail))
+    if plans := sessions.live_plans(db, root_id):
+        lines.append(f"\nPlans you inherit: {', '.join(plans)}. Read them with read_plan_state and read_plan.")
+    milestones = [f"- {m.title} [{m.status}]\n{m.output or 'No result recorded.'}" for m in db.milestones(root_id)]
+    lines.extend(("\nMilestones and last results:", *milestones))
+    workers = []
     for worker in agents.tree(db, root_id)[1:]:
         ws = db.get_workspace(worker.workspace_id)
-        lines.append(f"- {worker.id}: {worker.profile}, {worker.status}, branch {ws.branch if ws else '?'}")
-    lines.append("\nQueued tasks:")
-    for task in db.list_tasks(state="pending"):
-        if task.caller_id == root_id:
-            lines.append(f"- {task.id} ({task.profile}): {task.task_text}")
-    lines.append("\nRecent inbox messages:")
+        workers.append(f"- {worker.id}: {worker.profile}, {worker.status}, branch {ws.branch if ws else '?'}")
+    lines.extend(("\nWorkers:", *workers))
+    tasks = [f"- {t.id} ({t.profile}): {t.task_text}" for t in db.list_tasks(state="pending") if t.caller_id == root_id]
+    lines.extend(("\nQueued tasks:", *tasks))
+    generated = {row[0].rsplit(":", 1)[1] for row in db.conn.execute(
+        "SELECT kind FROM agent_marks WHERE agent_id=? AND kind GLOB ?", (root_id, HANDOFF_ARCHIVE + "*"))}
+    if root.task and (db.mark(root_id, HANDOFF_STARTUP) or _switch_predecessor(db, root)):
+        generated.update(preview_digest(prompt) for prompt in (root.task, root.task + agents.RESUME_NOTE))
     messages = db.conn.execute("SELECT sender_id, agent_id, body FROM inbox "
                                "WHERE (agent_id=? OR sender_id=?) AND (NOT ? OR agent_id!=? OR delivered_at IS NOT NULL) "
-                               "ORDER BY created_at DESC, id DESC LIMIT ?",
-                               (root_id, root_id, moving_inbox, root_id, RECENT_MESSAGES)).fetchall()
-    for msg in reversed(messages):
-        lines.append(f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}")
-    lines.append("\nRecent conversation:")
-    lines.extend(_transcript_tail(db, root))
+                               "ORDER BY created_at DESC, id DESC",
+                               (root_id, root_id, moving_inbox, root_id))
+    inbox = list(islice((f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}"
+                        for msg in messages if not generated or preview_digest(msg['body']) not in generated),
+                       RECENT_MESSAGES + 1))
+    lines.append("\nRecent inbox messages:")
+    if len(inbox) > RECENT_MESSAGES:
+        lines.append("[Older inbox messages omitted]")
+    lines.extend(reversed(inbox[:RECENT_MESSAGES]))
+    lines.extend(("\nRecent conversation:", *_transcript_tail(db, root, generated)))
     return "\n".join(lines)
 
 
-def _transcript_tail(db: DB, root: Agent) -> list[str]:
+def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
-    from brindle import provider_homes, usage
+    from brindle import agents, provider_homes, usage
+    from brindle.providers import NO_BROWSER_NOTE
     from brindle.web.chat import _claude_message
 
     tail: deque[str] = deque(maxlen=TRANSCRIPT_TAIL_ENTRIES)
     omitted = ["Transcript tail omitted: no readable conversation transcript verified for this session."]
+    startup_prompts = [(root.task or "").strip()]
+    if root.provider == "codex" and (entry := db.mark(root.id, HANDOFF_STARTUP)):
+        if archived := db.mark(root.id, entry):
+            startup_prompts.append(handoff_preview(archived).strip())
+    first_user = True
+    truncated = False
     try:
         if root.provider == "codex":
             # Usage tracking may infer a rollout from cwd/time. A handoff must
@@ -753,9 +878,26 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                         if role and isinstance(entry.get("text"), str) and entry["text"].strip():
                             message = {"role": role, "text": entry["text"].strip()}
                     if message:
-                        tail.append(f"{message['role']}: {message['text']}")
+                        text = message["text"]
+                        if first_user and message["role"] == "user":
+                            first_user = False
+                            # Codex puts the profile before the startup prompt and the sandbox note after it.
+                            submitted = text
+                            if root.provider == "codex":
+                                submitted = submitted.removesuffix(f"\n\n{NO_BROWSER_NOTE}")
+                            task = submitted.removesuffix(agents.RESUME_NOTE)
+                            wrapped = root.provider == "codex" and task != text
+                            if any(startup and (task == startup or (wrapped and task.endswith(f"\n\n{startup}")))
+                                   for startup in startup_prompts) or (generated and preview_digest(submitted) in generated):
+                                continue
+                        if generated and preview_digest(text) in generated:
+                            continue
+                        truncated |= len(tail) == TRANSCRIPT_TAIL_ENTRIES
+                        tail.append(f"{message['role']}: {text}")
     except OSError:
         return ["Transcript tail omitted: the recorded transcript could not be read."]
+    if truncated:
+        return ["[Older conversation turns omitted]", *tail]
     return list(tail) or omitted
 
 
@@ -793,6 +935,7 @@ def handover_supervisor(db: DB, root: Agent, ws, provider: str, now: float, *,
         release = {"fresh": fresh, "before_release": before_release} if fresh or before_release is not None else {}
         if worker_routes is not None:
             release["worker_routes"] = worker_routes
+        _archive_legacy_handoff(db, root)
         note = handoff_note(db, root.id, now, moving_inbox=worker_routes is not None)
         return sessions.handover_to(db, root.id, ws, note,
                                     provider=provider, pause_old=pause_old, **release).agent

@@ -205,11 +205,22 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     return sorted(out, key=lambda s: s.root.created_at, reverse=True)
 
 
-HANDOVER = (
-    "[brindle handover] You are taking over supervising this work from {old}, which ran on branch "
+HANDOVER_PREFIX = "[brindle handover] You are taking over supervising this work from "
+HANDOVER = HANDOVER_PREFIX + (
+    "{old}, which ran on branch "
     "{branch}. The goal and milestones, the workers below and any queued tasks are now yours; "
     "call get_progress and list_agents first.{note}{workers}{plans}"
 )
+
+
+def handover_source(prompt: str) -> str | None:
+    if prompt.startswith(HANDOVER_PREFIX):
+        source, separator, _ = prompt[len(HANDOVER_PREFIX):].partition(", which ran on branch ")
+        if separator:
+            return source
+    return None
+
+
 # A session's plans (brindle.plans) that still matter: being written, open to the
 # person, sent back, or approved (its versions build, and a new draft can start on
 # it). Superseded, cancelled and closed plans are history and stay where they were.
@@ -383,7 +394,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     prompt clears its launch check before the transfer. ``before_release`` receives the
     recorded successor before the launch and transfer can release work."""
     from brindle import autopilot as pilot
-    from brindle import identity_lock, session_switch
+    from brindle import identity_lock, provider_switch, session_switch
 
     revision = db.mark(old_root_id, OWNERSHIP_REVISION)
     claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
@@ -392,7 +403,13 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
     provider = old.provider if provider is None else provider
-    prompt = handover_prompt(db, old, note)
+    snapshot = None
+    if provider != old.provider:
+        full = note or ""
+        prompt = provider_switch.handoff_preview(full)
+        snapshot = (provider_switch.handoff_entry(prompt), full, provider_switch.original_request(db, old))
+    else:
+        prompt = handover_prompt(db, old, note)
     # A live supervisor already in ``dest`` takes the session over: a second
     # one there would split the work. Only with none (or a dead or paused
     # one) is a new supervisor started -- or when that live one is busy with
@@ -414,17 +431,24 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
-        launch_hook = {"before_launch": before_release} if before_release is not None else {}
-        if owner:
-            def keep_owner(agent: Agent) -> None:
-                identity_lock.ensure_owner(owner)
-                db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
-                                (agent.id, session_switch.HANDOVER_OWNER, owner))
+        launch_hook = {"start_paused": True} if worker_routes is not None else {"before_launch": before_release}
+        if owner or snapshot or worker_routes is not None:
+            def record_launch(agent: Agent) -> None:
+                if worker_routes is not None and before_release is not None:
+                    before_release(agent)
+                elif owner:
+                    identity_lock.ensure_owner(owner)
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                    (agent.id, session_switch.HANDOVER_OWNER, owner))
+                if snapshot:
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                    (agent.id, provider_switch.HANDOFF_STARTUP, snapshot[0]))
+                    # Quota switches can start their successor before the transfer commits.
+                    if worker_routes is None:
+                        provider_switch.copy_handoffs(db.conn, old_root_id, agent.id)
+                        provider_switch.save_handoff(db.conn, agent.id, *snapshot)
 
-            launch_hook["on_insert"] = keep_owner
-        if worker_routes is not None:
-            launch_hook["start_paused"] = True
-            launch_hook["on_insert"] = launch_hook.pop("before_launch")
+            launch_hook["on_insert"] = record_launch
         new = agents.spawn(db, dest, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                            watch_pane=True, background_setup=True, autopilot=True,
                            claim_goals=False, **launch_hook)
@@ -437,7 +461,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         pilot._adopt_legacy(db, new.id)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes)
+        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
@@ -522,13 +546,14 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
 
 
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
-                    pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None) -> list[tuple[str, str]]:
+                    pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None,
+                    snapshot: tuple[str, str, str] | None = None) -> list[tuple[str, str]]:
     """:func:`handover_to`'s one transaction: the workers, their open items
     and messages, the tasks, the attached repos, an outside wait and the live
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
-    from brindle import session_switch
+    from brindle import provider_switch, session_switch
     from brindle.tasks import session_queue_lock
 
     with session_queue_lock(db, old_root_id, transfer=True), db.tx() as c:
@@ -543,6 +568,11 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         # Completed goals and sessions without autopilot have no blocked-goal note.
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (old_root_id, TRANSFERRED_TO, new.id))
+        provider_switch.copy_handoffs(c, old_root_id, new.id)
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind GLOB ?",
+                  (old_root_id, provider_switch.HANDOFF_ARCHIVE + "*"))
+        if snapshot:
+            provider_switch.save_handoff(c, new.id, *snapshot)
         reclaim_work(c, new.id)
         session_switch.transfer_pin(db, old_root_id, new)
         # Preserve only messages this supervisor sent while it still owned

@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered_at REAL,
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
-    supervisor_context INTEGER    -- authenticated before a handover changed the recipient's ancestry
+    supervisor_context INTEGER     -- authenticated before a handover changed the recipient's ancestry
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
 -- as it was then, kept because merging removes its worktree, and the worker's row with it,
@@ -3357,6 +3357,7 @@ class DB:
                           ("supervisor_context", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
+        self._migrate_inbox_startup()
         tables = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "sidebars" not in tables:
             self.conn.execute(
@@ -3441,6 +3442,30 @@ class DB:
                       " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
                       " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
                       " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
+
+    def _migrate_inbox_startup(self) -> None:
+        if self._has_schema_object("inbox_startup"):
+            return
+        from brindle.agents import CONFLICT_ROUND_NOTE, FIX_ROUND_NOTE, HEADLESS_CONTINUE, LAST_REVIEW_NOTE
+        from brindle.antigravity import WARMUP_END
+
+        with self.tx() as c:
+            if self._has_schema_object("inbox_startup"):
+                return
+            # The table and backfill commit together. Later opens leave new mail alone.
+            c.execute("CREATE TABLE inbox_startup ("
+                      "message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE)")
+            # Require the worker's own footer as well as its complete task. A follow-up can quote the task.
+            fix = HEADLESS_CONTINUE + FIX_ROUND_NOTE
+            c.execute("INSERT INTO inbox_startup SELECT m.id FROM inbox m JOIN agents a ON a.id=m.agent_id "
+                      "WHERE m.sender_id IS NULL AND a.parent_id IS NOT NULL AND ("
+                      "(m.delivered_at IS NOT NULL AND (m.body IN (?, ?, ?) OR instr(m.body, ?)=1)) "
+                      "OR substr(rtrim(m.body), -length(?))=? OR (length(trim(a.task))>0 "
+                      "AND instr(m.body, trim(a.task))>0 "
+                      "AND instr(m.body, char(10, 10) || '---' || char(10) || "
+                      "'You are running as a brindle worker (agent id ' || a.id || ') on branch ')>0))",
+                      (HEADLESS_CONTINUE, HEADLESS_CONTINUE + CONFLICT_ROUND_NOTE, fix,
+                       fix + LAST_REVIEW_NOTE, WARMUP_END, WARMUP_END))
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT
@@ -4636,13 +4661,15 @@ class DB:
 
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
-                fold_visuals: bool = True, relaunch_notice: str | None = None) -> int:
+                fold_visuals: bool = True, relaunch_notice: str | None = None,
+                generated_startup: bool = False) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
         then (see _record_worker). ``fold_visuals=False``: the person's message
         that must not close their open visual prompts (inbox_unfolded).
-        ``relaunch_notice`` consumes the matching saved notice in the same write."""
+        ``relaunch_notice`` consumes the matching saved notice in the same write.
+        ``generated_startup`` marks launch input that should never be replayed as a later instruction."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
@@ -4654,6 +4681,8 @@ class DB:
                 self._record_worker(c, message_id, sender_id, reported_at)
             if not fold_visuals:
                 c.execute("INSERT INTO inbox_unfolded (message_id) VALUES (?)", (message_id,))
+            if generated_startup:
+                c.execute("INSERT INTO inbox_startup (message_id) VALUES (?)", (message_id,))
             if relaunch_notice is not None:
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
                           (agent_id, RELAUNCH_WAIT_NOTICE, relaunch_notice))
