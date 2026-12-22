@@ -66,8 +66,9 @@ def _collected(env: dict) -> str:
 
 
 @pytest.mark.slow("two pytest collections in child processes")
-def test_d2c_every_one_test_is_collected_under_team_chat_check_and_only_then():
-    from scripts import team_chat_e2e
+def test_d2c_every_one_test_is_collected_under_team_chat_check_and_only_then(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import team_chat_e2e
 
     # d2c runs this entire file, so the gate checks its source for markers too.
     assert check.marker_problems(ROOT, check.CARDS["d2c"]["test"]) == []
