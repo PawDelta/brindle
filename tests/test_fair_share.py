@@ -84,6 +84,7 @@ def test_closed_session_slots_live_launch_keeps_slot(rows):
     assert fair_share.running(rows) == {}
 
 
+@pytest.mark.variant("a worker registered before its pane exists counts once against the repo's limit")
 def test_closed_session_slots_registered_launch_keeps_repo_slot(rows, monkeypatch):
     session(rows, "a")
     task = queued(rows, "a", at=1.0)
