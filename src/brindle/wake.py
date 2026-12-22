@@ -183,6 +183,10 @@ def _sender(db: DB, sender_id: str | None) -> str:
     """Who a message is from, decided by its recorded sender, never its text."""
     if sender_id in (None, "brindle"):
         return "brindle"
+    from brindle.native.supervisor import PERSON_SENDER
+
+    if sender_id == PERSON_SENDER:
+        return "the person running brindle"
     sender = db.get_agent(sender_id)
     who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
     return re.sub(r'["<>\n]', "", who)

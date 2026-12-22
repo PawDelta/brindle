@@ -813,13 +813,16 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
 
 def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
-    from brindle import provider_homes, usage
+    from brindle import agents, provider_homes, usage
     from brindle.providers import NO_BROWSER_NOTE
     from brindle.web.chat import _claude_message
 
     tail: deque[str] = deque(maxlen=TRANSCRIPT_TAIL_ENTRIES)
     omitted = ["Transcript tail omitted: no readable conversation transcript verified for this session."]
-    starting_prompt = (root.task or "").strip()
+    startup_prompts = [(root.task or "").strip()]
+    if root.provider == "codex" and (entry := db.mark(root.id, HANDOFF_STARTUP)):
+        if archived := db.mark(root.id, entry):
+            startup_prompts.append(handoff_preview(archived).strip())
     first_user = True
     truncated = False
     try:
@@ -879,10 +882,13 @@ def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
                         if first_user and message["role"] == "user":
                             first_user = False
                             # Codex puts the profile before the startup prompt and the sandbox note after it.
-                            submitted = text.removesuffix(f"\n\n{NO_BROWSER_NOTE}") if root.provider == "codex" else text
-                            if (starting_prompt and (submitted == starting_prompt or (
-                                    submitted != text and submitted.endswith(f"\n\n{starting_prompt}")))) or (
-                                    generated and preview_digest(submitted) in generated):
+                            submitted = text
+                            if root.provider == "codex":
+                                submitted = submitted.removesuffix(f"\n\n{NO_BROWSER_NOTE}")
+                            task = submitted.removesuffix(agents.RESUME_NOTE)
+                            wrapped = root.provider == "codex" and task != text
+                            if any(startup and (task == startup or (wrapped and task.endswith(f"\n\n{startup}")))
+                                   for startup in startup_prompts) or (generated and preview_digest(submitted) in generated):
                                 continue
                         if generated and preview_digest(text) in generated:
                             continue

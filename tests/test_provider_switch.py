@@ -816,7 +816,10 @@ def test_handoff_failed_start_is_consumed_and_route_scopes_the_offer(db, repo, w
     assert len(attempts) == 1
 
 
-def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, repo, world, tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, pytest.param(True, marks=pytest.mark.variant(
+    "An oversized legacy handoff resumes from its archive preview instead of its saved task"))])
+def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, repo, world, tmp_path, monkeypatch,
+                                                                       legacy):
     from datetime import datetime, timezone
     from pathlib import Path
 
@@ -825,7 +828,16 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     _session(db, repo, provider="codex")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     source_home = tmp_path / "source-codex"
-    db.update_agent("root", session_ref="known-session", config_home=str(source_home), task="Start the review")
+    task = "Start the review"
+    startup = task
+    if legacy:
+        task = f"{sessions.HANDOVER_PREFIX}old\n" + "🧰" * (provider_switch._prompt_budget() // 4 + 1000)
+        startup = provider_switch.handoff_preview(task)
+        entry = provider_switch.handoff_entry(startup + agents.RESUME_NOTE)
+        with db.tx() as c:
+            provider_switch.save_handoff(c, "root", entry, task, "Start the review")
+        db.set_mark("root", provider_switch.HANDOFF_STARTUP, entry)
+    db.update_agent("root", session_ref="known-session", config_home=str(source_home), task=task)
     monkeypatch.setattr(quota, "codex_home", lambda: source_home)
     monkeypatch.setattr(usage.time, "time", lambda: NOW)
     day = usage.time.strftime("%Y/%m/%d", usage.time.localtime(NOW))
@@ -837,10 +849,11 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     inbox_correction = f"Build from main instead.\nQuoted context: {quoted}"
     transcript_correction = f"[brindle resumed provider handoff]\n{quoted}\nUse the new port for the preview."
     db.enqueue("root", inbox_correction, None)
+    submitted = f"Supervisor brief\n\n{startup}{agents.RESUME_NOTE}\n\n{providers.NO_BROWSER_NOTE}"
     recorded = "\n".join(json.dumps(entry) for entry in [
         {"type": "session_meta", "payload": meta},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
-         "content": [{"type": "input_text", "text": f"Supervisor brief\n\nStart the review\n\n{providers.NO_BROWSER_NOTE}"}]}},
+         "content": [{"type": "input_text", "text": submitted}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
          "content": [{"type": "input_text", "text": 'user handoff context about "Start the review"'}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "assistant",
