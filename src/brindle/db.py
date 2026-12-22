@@ -1389,6 +1389,19 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS person_model_grants (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
+    words TEXT NOT NULL,
+    said_at REAL NOT NULL,
+    PRIMARY KEY (root_id, profile)
+);
+CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    PRIMARY KEY (root_id, title, profile)
+);
 -- What the person typed lately, for publish_visual's `asked` to be checked
 -- against. A row is spent by the one publication it allows; the rest go after
 -- visual_offers.FOLD. source: 'grant' when this same message raised the
@@ -4645,7 +4658,15 @@ class DB:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
             self._close_root_plans(c, agent_id)
-            self.cancel_unstarted_tasks(agent_id)
+            parent = c.execute("SELECT parent_id FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if parent and parent[0] and self.task_owner_open(parent[0]):
+                # A nested supervisor's session goes on, and so does the work queued for it.
+                # A launch under way registers no worker for another caller, so it starts over.
+                c.execute(f"{self._UNSTARTED_OWNERS} UPDATE tasks SET caller_id=?, "
+                          "state=CASE state WHEN 'starting' THEN 'pending' ELSE state END, started_at=NULL, forced=NULL "
+                          f"WHERE {self._UNSTARTED}", (agent_id, parent[0]))
+            else:
+                self.cancel_unstarted_tasks(agent_id)
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))
@@ -7476,16 +7497,19 @@ class DB:
             (caller_id, include_dismissed),
         ).fetchone() is not None
 
+    # Tasks with no registered worker that an agent, or one below it, queued.
+    _UNSTARTED_OWNERS = ("WITH RECURSIVE owners(id) AS (SELECT id FROM agents WHERE id=? UNION "
+                         "SELECT a.id FROM agents a JOIN owners o ON a.parent_id=o.id)")
+    _UNSTARTED = ("caller_id IN (SELECT id FROM owners) "
+                  "AND state IN ('pending','held','unanswered','starting') AND agent_id IS NULL "
+                  "AND id NOT IN (SELECT task_id FROM task_launches) "
+                  "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
+                  "AND id NOT IN (SELECT task_id FROM task_interruptions)")
+
     def cancel_unstarted_tasks(self, agent_id: str, *, keep_plan_holds: bool = False) -> None:
         """In the close/delete transaction, settle work that has no registered worker."""
         cancelled = self.conn.execute(
-            "WITH RECURSIVE owners(id) AS (SELECT id FROM agents WHERE id=? UNION "
-            "SELECT a.id FROM agents a JOIN owners o ON a.parent_id=o.id) "
-            "UPDATE tasks SET state='cancelled' WHERE caller_id IN (SELECT id FROM owners) "
-            "AND state IN ('pending','held','unanswered','starting') AND agent_id IS NULL "
-            "AND id NOT IN (SELECT task_id FROM task_launches) "
-            "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
-            "AND id NOT IN (SELECT task_id FROM task_interruptions) "
+            f"{self._UNSTARTED_OWNERS} UPDATE tasks SET state='cancelled' WHERE {self._UNSTARTED} "
             "AND (NOT ? OR id NOT IN (SELECT task_id FROM plan_cancel_holds)) RETURNING id, repo_root",
             (agent_id, keep_plan_holds),
         ).fetchall()
