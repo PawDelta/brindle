@@ -201,8 +201,13 @@ def test_first_graph_is_built_at_repo_root(repo, monkeypatch):
         return SimpleNamespace(stdin=None)
 
     monkeypatch.setattr(codemap.spawn, "start", start)
-    assert codemap.seed_session(repo, str(repo))
+    # A merge's refresh can be what starts the first build.
+    codemap.refresh_later(str(repo), str(repo))
+    assert len(runners) == 1
+    # While it holds the lock, a session seeding neither builds nor queues a redo.
+    assert not codemap.seed_session(repo, str(repo)) and len(runners) == 1
     codemap._run_refresh(*runners.pop())
+    assert len(builds) == 1
     assert builds[0][-4:] == ["graphify", "extract", ".", "--code-only"]
     assert codemap.store_path(repo).is_file()
     # Its output stays out of the next `git add -A`.

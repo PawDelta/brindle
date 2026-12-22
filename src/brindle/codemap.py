@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Iterator
 
-from brindle import filelock, pidctl, spawn
+from brindle import filelock, paths, pidctl, spawn
 
 if TYPE_CHECKING:
     from brindle.db import Workspace
@@ -281,13 +281,30 @@ def _failed_marker(repo_root: str | Path) -> Path:
 
 
 def _first_build(repo_root: str) -> bool:
-    """Request the repo's first graph, built at its root. Not again for a commit that
-    already produced none (a repo with no code graphify reads, a graphify without
-    ``extract``), nor while one is building, nor if its output can't be kept out of git."""
-    from brindle import git
-
+    """Request the repo's first graph, built at its root, unless one is building
+    (a follow-up would only redo it). ``_first_build_ready`` decides the rest."""
     if (Path(repo_root) / GRAPH).is_file() or not _automatic_rebuild_allowed(repo_root):
         return False
+    lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
+    with lock_path.open("a") as lock:
+        try:
+            filelock.acquire(lock, blocking=False)
+        except BlockingIOError:
+            return False
+        filelock.release(lock)
+    if not _first_build_ready(repo_root):
+        return False
+    refresh_later(repo_root, repo_root)
+    return True
+
+
+def _first_build_ready(repo_root: str) -> bool:
+    """Whether a first build may start at ``repo_root``: not for a commit that already
+    produced no graph (a repo with no code graphify reads, a graphify without ``extract``),
+    and only once its output is kept out of git. Every path that admits a first build
+    (a session seeding, a merge's refresh, a queued follow-up) goes through here."""
+    from brindle import git
+
     try:
         head = git.head(repo_root)
     except git.GitError:
@@ -295,20 +312,12 @@ def _first_build(repo_root: str) -> bool:
     marker = _failed_marker(repo_root)
     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == head:
         return False
-    lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
-    with lock_path.open("a") as lock:
-        try:
-            filelock.acquire(lock, blocking=False)
-        except BlockingIOError:
-            return False   # the first build is running: a follow-up would only redo it
-        filelock.release(lock)
     try:
         # Untracked, graphify-out/ would go into the next `git add -A` (a scratch session's
         # transfer does one), and once committed it stops every automatic refresh.
         git.exclude_name(repo_root, GRAPH.parent.as_posix())
     except git.GitError:
         return False
-    refresh_later(repo_root, repo_root)
     return True
 
 
@@ -456,9 +465,9 @@ _HANDS_LOCK_OVER = sys.platform != "win32"
 def _refreshable(checkout: str, repo_root: str | None) -> bool:
     if graph_path(checkout) is not None:
         return True
-    return bool(repo_root and os.path.realpath(checkout) == os.path.realpath(repo_root)
+    return bool(repo_root and paths.same(os.path.realpath(checkout), os.path.realpath(repo_root))
                 and not (Path(checkout) / GRAPH).is_file() and not store_path(repo_root).is_file()
-                and shutil.which("graphify"))
+                and shutil.which("graphify") and _first_build_ready(checkout))
 
 
 def _request_refresh(checkout: str, repo_root: str | None, *, background: bool) -> None:
