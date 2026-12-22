@@ -9,10 +9,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import team_chat_e2e  # noqa: E402
-import team_chat_browser_journey as browser  # noqa: E402
 
 
 def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeypatch, tmp_path):
+    # The journey tests load another copy during collection. Patch the one the gate imports at run time.
+    import team_chat_browser_journey as browser
+
     e2e = team_chat_e2e
     monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-06", "UC-13", "UC-14", "UC-50", "UC-83"))
     monkeypatch.setattr(e2e, "ELSEWHERE", {"UC-06": ["cache"], "UC-50": ["take"], "UC-83": ["filter"]})
