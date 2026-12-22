@@ -2574,10 +2574,21 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                          if provider.name == "claude" else None)
     try:
         with _launch_step("command_s"):
-            argv = provider.command(LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
-                                                  mode=agent.mode, plan_first=bool(agent.plan_first),
-                                                  mcp_recovery=mcp_recovery, chrome_chosen=chrome_chosen,
-                                                  resolved_model=model))
+            from brindle import pidctl, provider_switch
+
+            context = LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
+                                    mode=agent.mode, plan_first=bool(agent.plan_first), mcp_recovery=mcp_recovery,
+                                    chrome_chosen=chrome_chosen, resolved_model=model)
+            argv = provider.command(context)
+            if (pidctl.WINDOWS and prompt and (entry := db.mark(agent.id, provider_switch.HANDOFF_STARTUP))
+                    and not providers._fits_windows(agent.id, argv)):
+                archived = db.mark(agent.id, entry)
+                if archived is not None and prompt.removesuffix(RESUME_NOTE) in (
+                        agent.task, provider_switch.handoff_preview(archived)):
+                    context.initial_prompt = prompt = provider_switch.handoff_preview("")
+                    argv = provider.command(context)
+                    if not providers._fits_windows(agent.id, argv):
+                        raise AgentError("The provider's launch options exceed the Windows command-line budget.")
     except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake

@@ -402,12 +402,14 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     old = db.get_agent(old_root_id)
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
-    prompt = handover_prompt(db, old, note)
     provider = old.provider if provider is None else provider
-    provider_changed = provider != old.provider
-    save_request_at_launch = provider_changed and worker_routes is None
-    if provider_changed:
-        prompt = provider_switch.bounded_text(prompt, provider_switch.HANDOFF_PROMPT_BYTES)
+    snapshot = None
+    if provider != old.provider:
+        full = note or ""
+        prompt = provider_switch.handoff_preview(full)
+        snapshot = (provider_switch.handoff_entry(prompt), full, provider_switch.original_request(db, old))
+    else:
+        prompt = handover_prompt(db, old, note)
     # A live supervisor already in ``dest`` takes the session over: a second
     # one there would split the work. Only with none (or a dead or paused
     # one) is a new supervisor started -- or when that live one is busy with
@@ -429,22 +431,23 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
-        launch_hook = {"before_launch": before_release} if before_release is not None else {}
-        if owner or save_request_at_launch:
+        launch_hook = {"start_paused": True} if worker_routes is not None else {"before_launch": before_release}
+        if owner or snapshot or worker_routes is not None:
             def record_launch(agent: Agent) -> None:
-                if owner:
+                if worker_routes is not None and before_release is not None:
+                    before_release(agent)
+                elif owner:
                     identity_lock.ensure_owner(owner)
                     db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
                                     (agent.id, session_switch.HANDOVER_OWNER, owner))
-                if save_request_at_launch:
-                    # A quota switch can start its successor before transferring ownership.
+                if snapshot:
                     db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
-                                    (agent.id, provider_switch.ORIGINAL_REQUEST, provider_switch.original_request(db, old)))
+                                    (agent.id, provider_switch.HANDOFF_STARTUP, snapshot[0]))
+                    # Quota switches can start their successor before the transfer commits.
+                    if worker_routes is None:
+                        provider_switch.save_handoff(db.conn, agent.id, *snapshot)
 
             launch_hook["on_insert"] = record_launch
-        if worker_routes is not None:
-            launch_hook["start_paused"] = True
-            launch_hook["on_insert"] = launch_hook.pop("before_launch")
         new = agents.spawn(db, dest, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                            watch_pane=True, background_setup=True, autopilot=True,
                            claim_goals=False, **launch_hook)
@@ -457,7 +460,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         pilot._adopt_legacy(db, new.id)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes)
+        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
@@ -542,7 +545,8 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
 
 
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
-                    pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None) -> list[tuple[str, str]]:
+                    pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None,
+                    snapshot: tuple[str, str, str] | None = None) -> list[tuple[str, str]]:
     """:func:`handover_to`'s one transaction: the workers, their open items
     and messages, the tasks, the attached repos, an outside wait and the live
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
@@ -563,11 +567,10 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         # Completed goals and sessions without autopilot have no blocked-goal note.
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (old_root_id, TRANSFERRED_TO, new.id))
-        old = db.get_agent(old_root_id)
-        if old and old.provider != new.provider:
-            original = provider_switch.original_request(db, old)
-            c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)",
-                      (new.id, provider_switch.ORIGINAL_REQUEST, original))
+        c.execute("UPDATE agent_marks SET agent_id=? WHERE agent_id=? AND kind GLOB ?",
+                  (new.id, old_root_id, provider_switch.HANDOFF_ARCHIVE + "*"))
+        if snapshot:
+            provider_switch.save_handoff(c, new.id, *snapshot)
         reclaim_work(c, new.id)
         session_switch.transfer_pin(db, old_root_id, new)
         # Preserve only messages this supervisor sent while it still owned

@@ -835,7 +835,7 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     rollout.parent.mkdir(parents=True)
     quoted = f"{sessions.HANDOVER_PREFIX}old, which ran on branch archive."
     inbox_correction = f"Build from main instead.\nQuoted context: {quoted}"
-    transcript_correction = f"{provider_switch.RECOVERED_HANDOFF}\n{quoted}\nUse the new port for the preview."
+    transcript_correction = f"[brindle resumed provider handoff]\n{quoted}\nUse the new port for the preview."
     db.enqueue("root", inbox_correction, None)
     recorded = "\n".join(json.dumps(entry) for entry in [
         {"type": "session_meta", "payload": meta},
@@ -895,8 +895,13 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     assert usage.agent_transcripts(db, db.get_agent("root")) == [log]
     without_text = provider_switch.handoff_note(db, "root", NOW)
     assert "user handoff context" not in without_text
-    log.write_text(json.dumps({"type": "PLANNER_RESPONSE", "text": "recorded response"}) + "\n")
-    assert "recorded response" in provider_switch.handoff_note(db, "root", NOW)
+    db.set_mark("root", provider_switch.handoff_entry(transcript_correction), transcript_correction)
+    log.write_text("\n".join(json.dumps(entry) for entry in (
+        {"type": "USER_MESSAGE", "text": f"brindle delivered this message: {transcript_correction}"},
+        {"type": "PLANNER_RESPONSE", "text": "recorded response"},
+    )) + "\n")
+    tail = provider_switch.handoff_note(db, "root", NOW)
+    assert "recorded response" in tail and transcript_correction not in tail
     log.unlink()
     assert provider_switch.handoff_note(db, "root", NOW) == without_text
 

@@ -40,6 +40,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import cache
+from itertools import islice
 from pathlib import Path
 
 from brindle import identity_lock, quota, session_switch
@@ -57,10 +58,10 @@ KIND_BACK = "provider_switch_back"
 # What the handoff note quotes from brindle's records.
 RECENT_MESSAGES = 10         # inbox rows to or from the old supervisor
 TRANSCRIPT_TAIL_ENTRIES = 40  # text turns from the old supervisor's transcript (agents.transcript_file)
-HANDOFF_NOTE_BYTES = 16 * 1024
-HANDOFF_PROMPT_BYTES = 20 * 1024
+HANDOFF_PROMPT_BYTES = 64 * 1024
 ORIGINAL_REQUEST = "provider-switch-original-request"
-RECOVERED_HANDOFF = "[brindle resumed provider handoff]"
+HANDOFF_ARCHIVE = "provider-switch-handoff:"
+HANDOFF_STARTUP = "provider-switch-handoff-startup"
 
 
 @dataclass
@@ -657,24 +658,46 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
 # -- handoff ---------------------------------------------------------------------
 
 
-def bounded_text(value: str, limit: int) -> str:
-    data = value.encode("utf-8")
-    if len(data) <= limit:
-        return value
-    marker = "\n[Truncated]"
-    return data[:limit - len(marker)].decode("utf-8", errors="ignore") + marker
+def _prompt_budget() -> int:
+    from brindle import pidctl
+
+    # Windows quotes the entire command again in its pane launcher. Leave
+    # space for quoting and provider flags, then check the actual argv there.
+    return 12 * 1024 if pidctl.WINDOWS else HANDOFF_PROMPT_BYTES
 
 
-def _recent_text(lines: list[str], limit: int) -> str:
-    kept = []
-    remaining = limit - len("[Truncated]\n")
-    for line in reversed(lines):
-        remaining -= len(line.encode("utf-8")) + 1
-        if remaining < 0:
-            kept.append("[Truncated]")
-            break
-        kept.append(line)
-    return "\n".join(reversed(kept))
+def handoff_preview(text: str) -> str:
+    intro = ("[brindle provider handoff] Continue the transferred work. Call get_progress and list_agents.\n"
+             "Read the full current and earlier handoffs with read_messages(handoff_offset=0).")
+    if not text:
+        return intro
+    data = text.encode("utf-8")
+    remaining = _prompt_budget() - len(intro.encode("utf-8")) - 2
+    if len(data) > remaining:
+        marker = "[Earlier handoff text omitted]\n"
+        text = marker + data[-(remaining - len(marker)):].decode("utf-8", errors="ignore")
+    return f"{intro}\n\n{text}"
+
+
+def preview_digest(prompt: str) -> str:
+    from brindle.redact import mask
+
+    return hashlib.sha256(mask(prompt.removeprefix("brindle delivered this message: ")).strip().encode("utf-8")).hexdigest()
+
+
+def handoff_entry(prompt: str) -> str:
+    return f"{HANDOFF_ARCHIVE}{uuid.uuid4().hex}:{preview_digest(prompt)}"
+
+
+def save_handoff(c, root_id: str, entry: str, text: str, request: str) -> None:
+    c.execute("INSERT OR IGNORE INTO agent_marks VALUES (?, ?, ?)", (root_id, entry, text))
+    c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (root_id, ORIGINAL_REQUEST, request))
+
+
+def read_handoff(db: DB, root_id: str, offset: int) -> str:
+    notes = db.conn.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid DESC",
+                            (root_id, HANDOFF_ARCHIVE + "*")).fetchall()
+    return session_switch.instruction_text_page("\n\n".join(row[0] for row in notes), offset, "", "handoff_offset")
 
 
 def _switch_predecessor(db: DB, root: Agent) -> Agent | None:
@@ -707,11 +730,18 @@ def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:
     if not root.task:
         return None
     prompt = root.task + note
-    if len(prompt.encode("utf-8")) <= HANDOFF_PROMPT_BYTES or not _switch_predecessor(db, root):
+    entry = db.mark(root.id, HANDOFF_STARTUP)
+    if len(root.task.encode("utf-8")) <= _prompt_budget() or not (entry or _switch_predecessor(db, root)):
         return prompt
-    prompt = (f"{RECOVERED_HANDOFF}\n" + handoff_note(db, root.id, time.time(), moving_inbox=True)
-              + "\n[Earlier handoff truncated]")
-    return bounded_text(prompt, HANDOFF_PROMPT_BYTES) + note
+    full = db.mark(root.id, entry) if entry else None
+    if full is None:
+        # Recover a pre-archive launch without putting its old startup text in the new note.
+        full = handoff_note(db, root.id, time.time(), moving_inbox=True)
+        entry = handoff_entry(handoff_preview(full) + note)
+        with db.tx() as c:
+            save_handoff(c, root.id, entry, full, original_request(db, root))
+            c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (root.id, HANDOFF_STARTUP, entry))
+    return handoff_preview(full) + note
 
 
 def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False) -> str:
@@ -721,8 +751,8 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     inbox messages to or from ``root_id``, and the text of the last
     TRANSCRIPT_TAIL_ENTRIES turns of its transcript when brindle knows the
     file (Claude's JSONL: user/assistant text blocks). Passed to
-    ``sessions.handover_to`` as its ``note``."""
-    from brindle import agents
+    ``sessions.handover_to`` as its ``note``, before the startup preview is shortened."""
+    from brindle import agents, sessions
 
     root = db.get_agent(root_id)
     if root is None:
@@ -732,41 +762,42 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     recorded = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     lines = [f"Session {root_id}, recorded at {recorded}"]
     if request:
-        excerpt = bounded_text(request, 4096)
-        lines.extend(("\nOriginal request:", excerpt))
-        if excerpt != request:
-            lines.append("Read the full original request with read_messages(original_request=true).")
-    if ap:
-        goal = ap.goal if ap.goal and ap.goal.strip() != request.strip() else None
-        if goal or ap.detail:
-            goal_text = "\n".join(filter(None, (goal, ap.detail)))
-            excerpt = bounded_text(goal_text, 2560)
-            lines.extend(("\nGoal:" if goal else "\nGoal details:", excerpt))
-            if excerpt != goal_text:
-                lines.append("Call get_progress for the full goal and its details.")
+        lines.extend(("\nOriginal request:", request))
+    if ap and ap.goal and ap.goal.strip() != request.strip():
+        lines.extend(("\nGoal:", ap.goal))
+    if ap and ap.detail:
+        lines.extend(("\nGoal details:", ap.detail))
+    if plans := sessions.live_plans(db, root_id):
+        lines.append(f"\nPlans you inherit: {', '.join(plans)}. Read them with read_plan_state and read_plan.")
     milestones = [f"- {m.title} [{m.status}]\n{m.output or 'No result recorded.'}" for m in db.milestones(root_id)]
-    lines.extend(("\nMilestones and last results:", bounded_text("\n".join(milestones), 1536)))
+    lines.extend(("\nMilestones and last results:", *milestones))
     workers = []
     for worker in agents.tree(db, root_id)[1:]:
         ws = db.get_workspace(worker.workspace_id)
         workers.append(f"- {worker.id}: {worker.profile}, {worker.status}, branch {ws.branch if ws else '?'}")
-    lines.extend(("\nWorkers:", bounded_text("\n".join(workers), 1536)))
+    lines.extend(("\nWorkers:", *workers))
     tasks = [f"- {t.id} ({t.profile}): {t.task_text}" for t in db.list_tasks(state="pending") if t.caller_id == root_id]
-    lines.extend(("\nQueued tasks:", bounded_text("\n".join(tasks), 1024)))
+    lines.extend(("\nQueued tasks:", *tasks))
+    generated = {row[0].rsplit(":", 1)[1] for row in db.conn.execute(
+        "SELECT kind FROM agent_marks WHERE agent_id=? AND kind GLOB ?", (root_id, HANDOFF_ARCHIVE + "*"))}
+    if root.task and (db.mark(root_id, HANDOFF_STARTUP) or _switch_predecessor(db, root)):
+        generated.update(preview_digest(prompt) for prompt in (root.task, root.task + agents.RESUME_NOTE))
     messages = db.conn.execute("SELECT sender_id, agent_id, body FROM inbox "
                                "WHERE (agent_id=? OR sender_id=?) AND (NOT ? OR agent_id!=? OR delivered_at IS NOT NULL) "
-                               "ORDER BY created_at DESC, id DESC LIMIT ?",
-                               (root_id, root_id, moving_inbox, root_id, RECENT_MESSAGES + 1)).fetchall()
-    inbox = [bounded_text(f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}", 512)
-             for msg in reversed(messages[:RECENT_MESSAGES])]
-    if len(messages) > RECENT_MESSAGES:
-        inbox.insert(0, "[Older inbox messages omitted]")
-    lines.extend(("\nRecent inbox messages:", _recent_text(inbox, 2048)))
-    lines.extend(("\nRecent conversation:", _recent_text(_transcript_tail(db, root), 3072)))
-    return bounded_text("\n".join(lines), HANDOFF_NOTE_BYTES)
+                               "ORDER BY created_at DESC, id DESC",
+                               (root_id, root_id, moving_inbox, root_id))
+    inbox = list(islice((f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}"
+                        for msg in messages if not generated or preview_digest(msg['body']) not in generated),
+                       RECENT_MESSAGES + 1))
+    lines.append("\nRecent inbox messages:")
+    if len(inbox) > RECENT_MESSAGES:
+        lines.append("[Older inbox messages omitted]")
+    lines.extend(reversed(inbox[:RECENT_MESSAGES]))
+    lines.extend(("\nRecent conversation:", *_transcript_tail(db, root, generated)))
+    return "\n".join(lines)
 
 
-def _transcript_tail(db: DB, root: Agent) -> list[str]:
+def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
     from brindle import provider_homes, usage
     from brindle.providers import NO_BROWSER_NOTE
@@ -835,11 +866,14 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                             first_user = False
                             # Codex puts the profile before the startup prompt and the sandbox note after it.
                             submitted = text.removesuffix(f"\n\n{NO_BROWSER_NOTE}") if root.provider == "codex" else text
-                            if starting_prompt and (submitted == starting_prompt or (
-                                    submitted != text and submitted.endswith(f"\n\n{starting_prompt}"))):
+                            if (starting_prompt and (submitted == starting_prompt or (
+                                    submitted != text and submitted.endswith(f"\n\n{starting_prompt}")))) or (
+                                    generated and preview_digest(submitted) in generated):
                                 continue
+                        if generated and preview_digest(text) in generated:
+                            continue
                         truncated |= len(tail) == TRANSCRIPT_TAIL_ENTRIES
-                        tail.append(bounded_text(f"{message['role']}: {text}", 1024))
+                        tail.append(f"{message['role']}: {text}")
     except OSError:
         return ["Transcript tail omitted: the recorded transcript could not be read."]
     if truncated:

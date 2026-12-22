@@ -342,14 +342,14 @@ def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
     return "\n\n".join(lines)
 
 
-def instruction_text_page(body: str, offset: int, read_args: str) -> str:
+def instruction_text_page(body: str, offset: int, read_args: str, offset_arg: str = "history_offset") -> str:
     if offset < 0 or offset >= len(body):
         return "No matching instruction text."
     end = offset + INSTRUCTION_TEXT_PAGE
     text = body[offset:end]
     if end < len(body):
-        text += (f"\n\nContinue this instruction with read_messages({read_args}, "
-                 f"history_offset={end})")
+        args = f"{read_args}, " if read_args else ""
+        text += f"\n\nContinue reading with read_messages({args}{offset_arg}={end})"
     return text
 
 
