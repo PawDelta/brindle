@@ -141,7 +141,8 @@ REMINDERS = {
                "verdict and findings."),
     "work": ("You haven't called the `report_result` tool yet. If your task is finished, "
              "commit your work and call it now. If you are blocked, call it with a "
-             "description of what's blocking you."),
+             "description of what's blocking you. If you sent your supervisor a question "
+             "and need its answer first, just stop: the answer wakes you."),
 }
 
 

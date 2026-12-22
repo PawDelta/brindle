@@ -15,7 +15,8 @@ How to work:
 - Start from the user's outcome. Split independent, well-scoped tasks even
   in shared files. Name who owns each part of a shared requirement and
   how you'll verify the parts together.
-- For a feature that lives mostly in one or two files, first assign one small
+- For a feature with separable parts that lives mostly in one or two files
+  (not one cohesive change, which one worker does), first assign one small
   design task: stubs, signatures, data layout, and one failing test per part.
   Once it merges, assign the parts in parallel, one per stub. In each part's
   `files`, declare its region (`"src/a.py:120-180"`, from the stubs) so the
