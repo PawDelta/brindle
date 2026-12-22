@@ -43,6 +43,7 @@ from dataclasses import dataclass, field, replace
 from brindle import agents, bus, filelock, git, paths, pidctl, spawn
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent, Task, Workspace
+from brindle.redact import mask
 
 log = logging.getLogger(__name__)
 
@@ -907,7 +908,7 @@ def _detach(args: list[str]) -> None:
 
 
 def _pending_check(db: DB, ws: Workspace):
-    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, claim, released FROM session_sync_checks"
+    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, claim, released, attempts FROM session_sync_checks"
                            " WHERE workspace_id=? AND branch=?",
                            (ws.id, ws.branch)).fetchone()
 
@@ -917,7 +918,13 @@ def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool, release
     if not out.old_sha or not out.new_sha:
         return
     job = _pending_check(db, ws)
-    extends = job is not None and _check_range_contains(ws, job["new_sha"], out.new_sha)
+    extends = False
+    if job is not None:
+        try:
+            extends = _check_range_contains(ws, job["new_sha"], out.new_sha)
+        except git.GitError:
+            # The merge already happened. Keep both ranges when Git cannot compare them.
+            extends = True
     if out.same_tree:
         # The new tree needs no repo checks. An earlier milestone range can still be owed.
         if extends and job["milestone_base"] is not None:
@@ -933,8 +940,10 @@ def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool, release
             " VALUES (?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, claim=NULL,"
             " old_sha=excluded.old_sha, milestone_base=excluded.milestone_base,"
-            " released=MAX(CASE WHEN ? THEN session_sync_checks.released ELSE 0 END, excluded.released)",
-            (ws.id, ws.branch, old_sha or out.old_sha, out.new_sha, milestone_base or out.old_sha, release, extends))
+            " released=MAX(CASE WHEN ? THEN session_sync_checks.released ELSE 0 END, excluded.released),"
+            " attempts=CASE WHEN ? THEN session_sync_checks.attempts ELSE 0 END",
+            (ws.id, ws.branch, old_sha or out.old_sha, out.new_sha, milestone_base or out.old_sha,
+             release, extends, extends))
     elif job:
         db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
 
@@ -1010,6 +1019,7 @@ def recover_dispatched_checks(db: DB) -> None:
 
 def dispatch_released_checks(db: DB) -> None:
     """The daemon starts work the session has released, even after a restart."""
+    _dispatch_check_notices(db)
     rows = db.conn.execute("SELECT workspace_id, branch, new_sha FROM session_sync_checks"
                            " WHERE claim IS NULL AND released BETWEEN 1 AND ?", (int(_check_clock()),)).fetchall()
     if not rows or spawn.room() < 1:
@@ -1033,24 +1043,24 @@ def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> N
             sha = job["new_sha"]
             released = job["released"]
             now = int(_check_clock())
-            if not 0 < released <= now or (released_sha is not None and sha != released_sha):
+            if not released or (released_sha is not None and (released > now or sha != released_sha)):
                 return
-            # One prompt recovery, then leave a gap between dispatches even if a helper dies.
-            due = now if released == 1 else now + CHECK_REDISPATCH_SECONDS
+            attempts = job["attempts"] + 1
             claim = secrets.token_hex(16)
             # Cover the claim before it is visible to another sweep and until the child inherits coverage.
             with ExitStack() as held:
                 try:
                     held.enter_context(gates.marker("sync-check-job", claim))
                 except Exception:
-                    db.conn.execute("UPDATE session_sync_checks SET released=?"
-                                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND released=?",
-                                    (due, ws.id, ws.branch, sha, released))
+                    db.conn.execute("UPDATE session_sync_checks SET released=?, attempts=?"
+                                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL"
+                                    " AND released=? AND attempts=?",
+                                    (_check_due(attempts), attempts, ws.id, ws.branch, sha, released, attempts - 1))
                     raise
                 changed = db.conn.execute(
-                    "UPDATE session_sync_checks SET released=?, claim=?"
-                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND released=?",
-                    (due, claim, ws.id, ws.branch, sha, released)).rowcount
+                    "UPDATE session_sync_checks SET attempts=?, claim=?"
+                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND released=? AND attempts=?",
+                    (attempts, claim, ws.id, ws.branch, sha, released, attempts - 1)).rowcount
                 if changed:
                     try:
                         _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
@@ -1061,9 +1071,18 @@ def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> N
         log.exception("couldn't start sync checks for %s", ws.branch)
 
 
-def _clear_check_claim(db: DB, ws_id: str, claim: str, *, due: int = 1) -> None:
-    db.conn.execute("UPDATE session_sync_checks SET claim=NULL, released=MAX(released, ?)"
-                    " WHERE workspace_id=? AND claim=?", (due, ws_id, claim))
+def _check_due(attempts: int, *, defer: bool = False) -> int:
+    # One prompt recovery, then double the delay from completion up to 32 minutes.
+    delay = CHECK_REDISPATCH_SECONDS * 2 ** min(max(attempts - 2, 0), 5) if defer or attempts > 1 else 0
+    return int(_check_clock()) + delay
+
+
+def _clear_check_claim(db: DB, ws_id: str, claim: str, *, defer: bool = False) -> None:
+    args = (ws_id, claim)
+    row = db.conn.execute("SELECT attempts FROM session_sync_checks WHERE workspace_id=? AND claim=?", args).fetchone()
+    if row is not None:
+        db.conn.execute("UPDATE session_sync_checks SET claim=NULL, released=? WHERE workspace_id=? AND claim=?",
+                        (_check_due(row["attempts"], defer=defer), *args))
 
 
 def run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
@@ -1071,15 +1090,56 @@ def run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
     from brindle import gates
 
     with ExitStack() as held:
-        due = 1
+        finished = False
         try:
             held.enter_context(gates.marker("sync-check-job", claim))
             result = _run_checks(db, ws_id, new_sha, claim)
-            # A live but unavailable checkout or an unfinished milestone handoff can wait.
-            due = int(_check_clock()) + CHECK_REDISPATCH_SECONDS
+            finished = True
             return result
         finally:
-            _clear_check_claim(db, ws_id, claim, due=due)
+            _clear_check_claim(db, ws_id, claim, defer=finished)
+
+
+def _prepare_check_notice(db: DB, recipient: Agent) -> tuple[Agent, bool] | None:
+    from brindle import identity_lock
+
+    try:
+        identity_lock.ensure(recipient)
+        return recipient, agents.pulls_messages(db, recipient)
+    except agents.AgentError:
+        return None
+    except Exception as exc:
+        log.warning("couldn't prepare sync check notice for %s (%s)", recipient.id, type(exc).__name__)
+        return None
+
+
+def _dispatch_check_notices(db: DB) -> None:
+    """Move completed failures to their supervisor's inbox when it is available."""
+    now = int(_check_clock())
+    rows = db.conn.execute("SELECT * FROM session_sync_check_notices WHERE due_at<=? ORDER BY id", (now,)).fetchall()
+    for row in rows:
+        ws = db.get_workspace(row["workspace_id"])
+        if ws is None or ws.branch != row["branch"]:
+            continue
+        if not db.conn.execute("UPDATE session_sync_check_notices SET due_at=? WHERE id=? AND due_at<=?",
+                               (now + CHECK_REDISPATCH_SECONDS, row["id"], now)).rowcount:
+            continue
+        roots = supervisors(db, ws)
+        if row["recipient_id"] is not None:
+            roots = [root for root in roots if root.id == row["recipient_id"]]
+        if not roots or (notice := _prepare_check_notice(db, roots[-1])) is None:
+            continue
+        recipient, pull = notice
+        with db.tx() as c:
+            roots = supervisors(db, ws)
+            if db.get_workspace(ws.id) != ws or not any(root.id == recipient.id for root in roots):
+                continue
+            if row["recipient_id"] is None and roots[-1].id != recipient.id:
+                continue
+            if not c.execute("DELETE FROM session_sync_check_notices WHERE id=?", (row["id"],)).rowcount:
+                continue
+            queued = agents.queue_system_message(db, recipient, row["body"], pull=pull)
+        agents.hand_over_system_message(db, recipient, queued)
 
 
 def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
@@ -1089,7 +1149,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
     commits that retain the sync target can coexist with the run and are outside
     its saved scope. A rewrite that removes the target invalidates the result.
     """
-    from brindle import autopilot, check_share, gates, identity_lock, pipeline, workspaces
+    from brindle import autopilot, check_share, gates, pipeline, workspaces
 
     ws = db.get_workspace(ws_id)
     if ws is None or (job := _pending_check(db, ws)) is None or (job["new_sha"], job["claim"]) != (new_sha, claim):
@@ -1149,28 +1209,33 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
             handed_off = obsolete or _schedule_milestone_rechecks(db, ws, new_sha)
             if obsolete:
                 text = None
+            intended = owner
             if text is not None:
                 roots = supervisors(db, ws)
-                if failed and not roots:
-                    return None   # Keep the failure range until it has a destination.
                 if roots and (failed or roots[-1].status in autopilot.BUSY):
-                    recipient = roots[-1]
-                    identity_lock.ensure(recipient)
-                    notice = (recipient, agents.pulls_messages(db, recipient))
+                    intended = roots[-1].id
+                    notice = _prepare_check_notice(db, roots[-1])
             with db.tx() as c:
                 if superseded():
                     return None
-                if text is not None and notice is not None:
-                    recipient, pull = notice
-                    roots = supervisors(db, ws)
-                    if not roots or roots[-1].id != recipient.id:
-                        return None
-                    queued = agents.queue_system_message(db, recipient, text, pull=pull)
-                elif text is not None:
-                    # A quiet pass is recorded without waking the supervisor.
-                    if bus.publish_ws(db, "session.sync.checked", ws, branch=ws.branch, ok=True,
-                                      old_sha=old_sha, new_sha=new_sha) is None:
-                        return None
+                if text is not None:
+                    if notice is not None:
+                        recipient, pull = notice
+                        roots = supervisors(db, ws)
+                        if roots and roots[-1].id == recipient.id:
+                            queued = agents.queue_system_message(db, recipient, text, pull=pull)
+                        else:
+                            notice = None
+                            if roots:
+                                intended = roots[-1].id
+                    if notice is None:
+                        if failed:
+                            c.execute("INSERT INTO session_sync_check_notices"
+                                      " (workspace_id, branch, recipient_id, body, due_at) VALUES (?, ?, ?, ?, ?)",
+                                      (ws_id, ws.branch, intended, mask(text), int(_check_clock())))
+                        elif bus.publish_ws(db, "session.sync.checked", ws, branch=ws.branch, ok=True,
+                                            old_sha=old_sha, new_sha=new_sha) is None:
+                            return None
                 if handed_off:
                     c.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND claim=?",
                               (ws_id, ws.branch, claim))

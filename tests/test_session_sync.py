@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import rewrite_git_paths, sh
-from brindle import (agents, autopilot, bus, config, gates, git, paths, pipeline, session_sync, status_cache, tasks,
-                     workspaces)
+from brindle import (agents, autopilot, bus, config, gates, git, identity_lock, paths, pipeline, session_sync,
+                     status_cache, tasks, workspaces)
 from brindle.daemon import session_review
 from brindle.db import DB, Agent, Workspace
 from brindle.service import inbox
@@ -198,7 +198,11 @@ def test_idle_sync_checks_wait_for_use(db, sess, other, told, monkeypatch, use):
     assert len(told) == 1
 
 
-def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, told, monkeypatch):
+@pytest.mark.parametrize("probe_fails", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("a Git error after the next merge must preserve both ranges")),
+])
+def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, told, monkeypatch, probe_fails):
     before = commit(Path(sess.path), "own.py", "own\n")
     commit(other, "first.py", "first\n", push=True)
     config.set_local(sess.repo_root, "checks", ["git status"])
@@ -216,7 +220,17 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
             session_sync.dispatch_released_checks(db)
             assert len(told) == 1
             commit(other, "second.py", "second\n", push=True)
-            session_sync.refresh_idle_sessions(db, {})
+            with monkeypatch.context() as patch:
+                run = git.run
+
+                def run_git(args, *a, **kw):
+                    if args[:3] == ["merge-base", "--is-ancestor", argv[-2]]:
+                        raise git.GitError("ancestry probe failed")
+                    return run(args, *a, **kw)
+
+                if probe_fails:
+                    patch.setattr(git, "run", run_git)
+                session_sync.refresh_idle_sessions(db, {})
             assert cancel()
             raise gates.Abandoned(cmd)
         return True, ""
@@ -275,10 +289,59 @@ def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other,
         reopened.conn.close()
 
 
+@pytest.mark.parametrize("unavailable", [
+    "finished",
+    pytest.param("locked", marks=pytest.mark.variant("a locked supervisor cannot receive the failure yet")),
+    pytest.param("replaced", marks=pytest.mark.variant("the recipient changes while preparing the notice")),
+])
+def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess, other, told, monkeypatch, unavailable):
+    clock = [1000]
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0])
+    commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    can_deliver = False
+
+    def fail_check(*args, **kwargs):
+        if unavailable == "finished":
+            db.set_status("lead", "done")
+        return False, "failure from check"
+
+    def check_identity(agent):
+        if unavailable == "locked" and not can_deliver:
+            raise agents.AgentError("locked session")
+        if unavailable == "replaced" and db.get_agent("replacement") is None:
+            db.add_agent(Agent("replacement", sess.id, "supervisor", "claude", None,
+                               "interactive", "idle", "%10", None, time.time()))
+
+    monkeypatch.setattr(gates, "run_checked", fail_check)
+    monkeypatch.setattr(identity_lock, "ensure", check_identity)
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [(_, argv)] = told
+    session_sync.run_checks(db, *argv[-3:])
+    clock[0] += 120
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 1
+    assert session_sync._pending_check(db, sess) is None
+
+    if unavailable == "finished":
+        db.set_status("lead", "idle")
+    can_deliver = True
+    clock[0] += 120
+    session_sync.dispatch_released_checks(db)
+    target = "replacement" if unavailable == "replaced" else "lead"
+    queued = db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (target,)).fetchall()
+    assert sum("failure from check" in row["body"] for row in queued) == 1
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 1
+
+
 @pytest.mark.variant("a temporary branch switch keeps the saved check for later instead of dropping it")
 def test_idle_sync_checks_resume_after_a_temporary_branch_switch(db, sess, other, told, monkeypatch):
     clock = [1000]
-    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0], raising=False)
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0])
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
     session_sync.refresh_idle_sessions(db, {})
@@ -326,7 +389,7 @@ def test_idle_sync_checks_drop_a_reset_range(db, sess, other, told, monkeypatch)
 
 def test_idle_sync_checks_keep_a_failed_milestone_handoff(db, sess, other, told, monkeypatch):
     clock = [1000]
-    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0], raising=False)
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0])
     before = commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
     config.set_local(sess.repo_root, "checks", ["git status"])
@@ -425,9 +488,13 @@ def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypat
         claim, "old", "new", "old")
 
 
-def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("an explicit use can dispatch during the sweep's backoff")),
+])
+def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatch, explicit):
     clock = [1000]
-    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0], raising=False)
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0])
     ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
@@ -438,6 +505,7 @@ def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatc
     monkeypatch.setattr(session_sync, "_detach", launched.append)
 
     def git_error(path):
+        clock[0] += 120
         raise OSError("temporary git failure")
 
     monkeypatch.setattr(git, "current_branch", git_error)
@@ -457,12 +525,17 @@ def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatc
         session_sync.run_checks(db, *recovered[-3:])
     watch.sweep_safely()
     assert len(launched) == 2
-    clock[0] += 120
-    watch.sweep_safely()
+    if explicit:
+        session_sync.start_checks(db, ws)
+    else:
+        clock[0] += 120
+        watch.sweep_safely()
     assert len(launched) == 3
 
 
 def test_idle_sync_checks_sweep_recovers_a_dead_helper(db, tmp_path, monkeypatch):
+    clock = [1000]
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0])
     ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
@@ -499,6 +572,15 @@ def test_idle_sync_checks_sweep_recovers_a_dead_helper(db, tmp_path, monkeypatch
         pending = session_sync._pending_check(db, ws)
         assert (pending["claim"], pending["old_sha"], pending["new_sha"], pending["milestone_base"]) == (
             new_claim, "old", "new", "old")
+        if launched[-1][1] is not None:
+            os.close(launched[-1][1])
+            launched[-1] = (new_claim, None)
+        clock[0] += 120
+        watch.sweep_safely()
+        assert len(launched) == 2
+        clock[0] += 120
+        watch.sweep_safely()
+        assert len(launched) == 3
     finally:
         for _, fd in launched:
             if fd is not None:
