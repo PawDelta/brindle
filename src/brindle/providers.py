@@ -1126,11 +1126,16 @@ class Provider:
         from brindle import prompt_answer
 
         lines = prompt_answer.plain(screen).splitlines()
-        start, end = self._composer_bounds(lines)
+        start, end = self._draft_bounds(screen, lines)
         if start < 0 or end == len(lines):
             return None
         match = self.INPUT_LINE.match(lines[start])
         return "\n".join([match.group(1).lstrip(), *lines[start + 1:end]]).rstrip()
+
+    def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
+        """``_composer_bounds`` for ``composer_text``, for a provider that also
+        needs the captured ``screen``'s styling."""
+        return self._composer_bounds(lines)
 
     def clear_input(self, target: str, *, server) -> None:
         """Discard a multiline draft before retrying a worker's first brief."""
@@ -3256,9 +3261,14 @@ class Codex(Provider):
     # A narrow pane wraps model · path · title onto two-space rows, and the
     # hint row under them loses "? for shortcuts" or changes altogether.
     STATUS_WRAP = re.compile(r"^  \S")
-    AGENTS_HINT = re.compile(r"^  ← for agents(?=\s*(?:⚠|$))")
+    HINT_ROW = re.compile(r"^  (?:← for agents|tab to queue message)(?=\s*(?:⚠|$))")
+    # Codex draws its status line in 256 or true colour, a draft in neither.
+    STATUS_COLOUR = re.compile(r"\x1b\[[0-9;]*38;[25];")
 
-    def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
+    def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
+        return self._composer_bounds(lines, screen.splitlines())
+
+    def _composer_bounds(self, lines: list[str], styled: list[str] | None = None) -> tuple[int, int]:
         prompts = [i for i, line in enumerate(lines) if self.INPUT_LINE.match(line)]
         start = prompts[-1] if prompts else -1
         end = next((i for i in range(len(lines) - 1, start, -1)
@@ -3280,12 +3290,18 @@ class Codex(Provider):
             has_input = start >= 0 and lines[start].strip() != "›"
             rows = lines[footer_start + 1:block_end]
             warnings_only = all(self.WARNING_ROW.fullmatch(line) for line in rows)
-            # Wrapped rows look like draft text, so they always need a
-            # nonempty prompt: an empty box shows its placeholder there, and
-            # typed text there blocks a paste whatever follows it.
-            if (footer_start > start + 1 and (has_input or (warnings_only and end < len(lines)))
-                    and (warnings_only or all(self.WARNING_ROW.fullmatch(line) or self.STATUS_WRAP.match(line)
-                                              for line in rows))):
+            # Wrapped rows look like draft text. They need a nonempty prompt
+            # (an empty box shows its placeholder there, and typed text there
+            # blocks a paste whatever follows it) and proof they are Codex's:
+            # a shortcuts, hint or warning row below them, or else (a draft
+            # with no warning has none) colour on every one of them.
+            status = (styled or [])[footer_start:block_end]
+            wrapped = (not warnings_only and has_input
+                       and all(self.WARNING_ROW.fullmatch(line) or self.STATUS_WRAP.match(line) for line in rows)
+                       and bool(end < len(lines)
+                                or self.WARNING_ROW.fullmatch(rows[-1]) or self.HINT_ROW.match(rows[-1])
+                                or (status and all(self.STATUS_COLOUR.search(line) for line in status))))
+            if footer_start > start + 1 and (wrapped or (warnings_only and (end < len(lines) or has_input))):
                 end = footer_start
         return start, end
 
@@ -3295,7 +3311,7 @@ class Codex(Provider):
         plain = self.ANSI_SGR.sub("", screen)
         lines = screen.splitlines()
         plain_lines = plain.splitlines()
-        start, end = self._composer_bounds(plain_lines)
+        start, end = self._composer_bounds(plain_lines, lines)
         # A returned chat composer and its footer supersede old approval
         # dialogs in the transcript. A selected numbered menu choice is
         # still an approval, even if a shortcuts footer is visible below it.
@@ -3421,7 +3437,7 @@ class Codex(Provider):
         footer = "\n".join(lines[start:])
         return bool(re.search(r"\d+% context left|esc to interrupt", footer, re.I)
                     or (any(self.MODEL_PATH.match(line) for line in lines[start + 1:])
-                        and any(self.FOOTER.match(line) or self.AGENTS_HINT.match(line)
+                        and any(self.FOOTER.match(line) or self.HINT_ROW.match(line)
                                 for line in lines[start + 1:])))
 
     def after_launch(self, target: str) -> bool:

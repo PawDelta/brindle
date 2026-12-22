@@ -149,6 +149,17 @@ FOOTER_34 = (
     pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "                        ⚠ 1 warning · f2 to view\n",
                  "typing", "half a request", id="wrapped_footer-draft",
                  marks=pytest.mark.variant("delivery reads its own typed text back with the shortcuts row hidden")),
+    # No warning, so no row under a draft: only the status line's colour tells it apart.
+    pytest.param("\x1b[1m›\x1b[0m half a request\n\n"
+                 "  \x1b[38;2;246;226;183mGPT-6.3-Astra default\x1b[39m · \x1b[38;2;171;223;167m~/Projects/\n"
+                 "\x1b[39m  \x1b[38;2;171;223;167mbrindle/.brindle/worktrees/fix/codex-wrapped-\n"
+                 "\x1b[39m  \x1b[38;2;171;223;167mfooter\x1b[39m · \x1b[38;2;245;224;220mCheck long footer title wrapping\n"
+                 "\x1b[39m\n",
+                 "typing", "half a request", id="wrapped_footer-draft-no-hint",
+                 marks=pytest.mark.variant("with no warning or hint row, delivery still reads its own text back")),
+    pytest.param("› half a request\n\n  notes · /tmp/project\n  keep this draft\n",
+                 "typing", None, id="wrapped_footer-lookalike-paragraph",
+                 marks=pytest.mark.variant("a later draft paragraph is never clipped as a footer, stalling delivery")),
     pytest.param("›\n\n  notes · /tmp/project\n  keep this draft\n  ? for shortcuts\n",
                  "typing", "\n\n  notes · /tmp/project\n  keep this draft", id="wrapped_footer-lookalike-draft",
                  marks=pytest.mark.variant("draft rows under an empty prompt are never taken for wrapped status rows")),
