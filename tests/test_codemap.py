@@ -185,7 +185,7 @@ def test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over(mapped
     assert len(builds) == 2 and not runners       # the loser's request became a follow-up
 
 
-def test_first_graph_is_built_at_repo_root(db, repo, monkeypatch):
+def test_first_graph_is_built_at_repo_root(db, repo, monkeypatch, first_code_graph):
     monkeypatch.setattr("brindle.git.paths", lambda *a, **kw: [])
     monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")
     runners, builds = [], []
