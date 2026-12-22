@@ -1912,6 +1912,10 @@ class ChatLink:
         conversation can recover on the same socket after a delay interrupted by disconnect."""
         try:
             await self.settings_changed()
+        except Exception:  # noqa: BLE001 - a failed refresh must not strand the channel on a live socket
+            if not recover:
+                raise
+            log.debug("brindle: chat refresh after subscription refusal failed", exc_info=True)
         finally:
             # Close only the socket that lost the person subscription, even if the refresh failed.
             if not conv and conn is not None:
