@@ -1806,9 +1806,23 @@ class ConversationRefusingConnection(FakeConnection):
         return self.frames.pop(0)
 
 
-@pytest.mark.variant("A single refusal must not silence a channel for the lifetime of a healthy socket")
-def test_transient_conversation_subscription_refusal_recovers_on_the_live_socket():
-    api = FakeApi(convs={"c_general": []})
+@pytest.mark.parametrize("fail_refresh", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "A single refusal must not silence a channel for the lifetime of a healthy socket")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "A failed membership refresh after refusal must not skip the delayed subscription")),
+])
+def test_transient_conversation_subscription_refusal_recovers_on_the_live_socket(fail_refresh):
+    class RefusedRefreshApi(FakeApi):
+        failed = False
+
+        def bootstrap(self):
+            if fail_refresh and "c_general" in link._refused and not self.failed:
+                self.failed = True
+                raise ChatError(503, "unavailable")
+            return super().bootstrap()
+
+    api = RefusedRefreshApi(convs={"c_general": []})
     db = DB()
     conn = ConversationRefusingConnection(times=1)
 
@@ -1819,6 +1833,7 @@ def test_transient_conversation_subscription_refusal_recovers_on_the_live_socket
     link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
 
     async def check_live():
+        assert api.failed == fail_refresh
         assert "c_general" in link.subscribed
         assert cached(db, "c_general") == [1]
 
