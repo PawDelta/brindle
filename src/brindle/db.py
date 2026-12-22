@@ -134,7 +134,8 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered_at REAL,
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
-    supervisor_context INTEGER    -- authenticated before a handover changed the recipient's ancestry
+    supervisor_context INTEGER,     -- authenticated before a handover changed the recipient's ancestry
+    generated_startup INTEGER       -- launch input, excluded from instruction replay
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
 -- as it was then, kept because merging removes its worktree, and the worker's row with it,
@@ -3354,7 +3355,7 @@ class DB:
             self.conn.execute("ALTER TABLE history_usage_mark ADD COLUMN transcript_path TEXT")
         inbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(inbox)")}
         for col, kind in (("held", "INTEGER"), ("noticed_at", "REAL"),
-                          ("supervisor_context", "INTEGER")):
+                          ("supervisor_context", "INTEGER"), ("generated_startup", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
         tables = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -4636,18 +4637,21 @@ class DB:
 
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
-                fold_visuals: bool = True, relaunch_notice: str | None = None) -> int:
+                fold_visuals: bool = True, relaunch_notice: str | None = None,
+                generated_startup: bool = False) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
         then (see _record_worker). ``fold_visuals=False``: the person's message
         that must not close their open visual prompts (inbox_unfolded).
-        ``relaunch_notice`` consumes the matching saved notice in the same write."""
+        ``relaunch_notice`` consumes the matching saved notice in the same write.
+        ``generated_startup`` marks launch input that should never be replayed as a later instruction."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
-                "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
-                (agent_id, sender_id, mask(body), now, now if notice else None),
+                "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at, generated_startup) "
+                "VALUES (?,?,?,?,?,?)",
+                (agent_id, sender_id, mask(body), now, now if notice else None, int(generated_startup) or None),
             )
             message_id = int(cur.lastrowid)
             if reported_at is not None:

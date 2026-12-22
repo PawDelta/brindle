@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, antigravity, inbox, mcp_server, redact, workspaces
+from brindle import agents, antigravity, inbox, mcp_server, redact, session_switch, workspaces
 from brindle.db import Agent
 from brindle.providers import Antigravity
 
@@ -193,6 +193,21 @@ def test_provider_latency_agy_warmup_queued_before_task(db, boss, launcher_inbox
     assert not agents.flush(db, worker.id)
     assert len(fake_tmux) == 2
     assert launcher_inbox == []
+
+    db.set_mark(worker.id, session_switch.MOVED_WORKER, "boss")
+    instruction = "Include the example for an empty file."
+    old_mail = db.enqueue(worker.id, instruction, None)
+    db.mark_delivered(old_mail)
+    db.set_status(worker.id, "paused")
+    worker = db.get_agent(worker.id)
+    ws = db.get_workspace(worker.workspace_id)
+    fresh = agents._fresh_start_prompt(db, worker, ws, Antigravity(), agents.RESUME_NOTE)
+    monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *args: None)
+    agents._launch(db, worker, ws, prompt=fresh, resume=None, watch_pane=False)
+    assert antigravity.WARMUP_END in db.pop_pending(worker.id).body
+    restarted_task = db.pop_pending(worker.id).body
+    assert restarted_task.count("write the readme") == restarted_task.count(instruction) == 1
+    assert antigravity.WARMUP_END not in restarted_task and "read_messages(history_through=" not in restarted_task
 
 
 @pytest.mark.parametrize("tool", ["assign", pytest.param("handoff", marks=pytest.mark.variant(

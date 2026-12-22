@@ -305,6 +305,8 @@ def _instruction_sender(sender: str | None) -> str:
 
 def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
     """Restore delivered instructions when a moved worker starts a fresh conversation."""
+    from brindle import provider_switch
+
     if not db.mark(worker.id, MOVED_WORKER):
         return ""
     messages = db.conn.execute(
@@ -312,14 +314,15 @@ def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
         "SELECT id, parent_id FROM agents WHERE id=? UNION "
         "SELECT a.id, a.parent_id FROM agents a JOIN supervisors s ON a.id=s.parent_id) "
         "SELECT id, sender_id, body FROM inbox WHERE agent_id=? AND delivered_at IS NOT NULL "
-        "AND (held=1 OR noticed_at IS NULL) "
+        "AND generated_startup IS NULL AND (held=1 OR noticed_at IS NULL) "
         "AND (supervisor_context=1 OR sender_id IS NULL OR sender_id='person' "
         "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY id DESC",
         (worker.parent_id, worker.id),
     )
     # Reserve space for the instructions on checking the branch and reading the
     # history. Leave room for the provider's own launch arguments as well.
-    remaining = min(WORKER_REPLAY_BYTES, WORKER_PROMPT_BYTES - len(prompt.encode("utf-8"))) - 512
+    budget = min(WORKER_PROMPT_BYTES, provider_switch._prompt_budget())
+    remaining = min(WORKER_REPLAY_BYTES, budget - len(prompt.encode("utf-8"))) - 512
     inline, older = [], []
     for message in messages:
         line = f"From {_instruction_sender(message['sender_id'])}:\n{message['body']}"

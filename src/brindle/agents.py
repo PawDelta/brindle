@@ -2536,9 +2536,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         # agy connects its MCP servers only once a conversation has started,
         # so the task must arrive as a second turn (see brindle.antigravity).
         if warmup := provider.warmup(profile):
-            db.enqueue(agent.id, warmup, None)
+            db.enqueue(agent.id, warmup, None, generated_startup=True)
         if prompt:
-            db.enqueue(agent.id, prompt, None, relaunch_notice=wait_notice)
+            db.enqueue(agent.id, prompt, None, relaunch_notice=wait_notice, generated_startup=True)
         wait_notice = None
         prompt = None
     # Recorded before launching: the agent's hooks may fire within milliseconds.
@@ -2745,13 +2745,13 @@ def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     from brindle.providers import brindle_invocation
 
     if prompt:
-        db.enqueue(agent.id, prompt, prompt_sender, relaunch_notice=wait_notice)
+        db.enqueue(agent.id, prompt, prompt_sender, relaunch_notice=wait_notice, generated_startup=True)
     elif (resume and agent.mode in REPORTING_MODES and agent.result is None
           and (agent.provider != "native"
                or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):
         # A headless worker needs a turn to pick its task back up.
         # A queued native turn already supplies its input.
-        db.enqueue(agent.id, HEADLESS_CONTINUE, None)
+        db.enqueue(agent.id, HEADLESS_CONTINUE, None, generated_startup=True)
     status = "processing" if db.pending_count(agent.id) else "idle"
     db.set_status(agent.id, status)
     agent.status = status
