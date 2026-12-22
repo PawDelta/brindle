@@ -207,6 +207,11 @@ def test_first_graph_is_built_at_repo_root(db, repo, monkeypatch):
     (repo / codemap.GRAPH).write_text('{"nodes": []}')
     assert not codemap.seed_session(repo, str(repo)) and not builds
     assert not [f for f in git.dirty_files(str(repo)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+    # Not while a build at the root holds its lock: its graph may be half-written.
+    with codemap._refresh_files(str(repo.resolve()))[0].open("a") as held:
+        codemap.filelock.acquire(held)
+        assert not codemap.seed_session(repo / "elsewhere", str(repo))
+        assert not codemap.store_path(repo).is_file()
     ws = workspaces.create(db, str(repo), "brindle/session-9").workspace
     codemap.seed_session(ws.path, ws.repo_root)
     assert (Path(ws.path) / codemap.GRAPH).is_file() and codemap.store_path(repo).is_file()

@@ -234,7 +234,7 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
         if repo_root is not None and paths.same(os.path.realpath(checkout_str), os.path.realpath(repo_root)):
             # The root's own folder, built by hand (doctor's advice) too. A session
             # checkout's is a link that seeding already excluded.
-            _keep_out_of_git(checkout_str)
+            keep_out_of_git(checkout_str)
         return False
 
     if repo_root is None:
@@ -250,9 +250,11 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
         root_graph = Path(repo_root) / GRAPH
         if not root_graph.is_file() or not _automatic_rebuild_allowed(repo_root):
             return _first_build(repo_root)
+        if _building(repo_root):
+            return False   # its graph may be half-written; the build stores it
         # The root has a graph brindle didn't store: built by hand (doctor's advice),
         # or its store was pruned. Store it, and seed from it as usual.
-        _keep_out_of_git(repo_root)
+        keep_out_of_git(repo_root)
         copy_to_store(root_graph, repo_root)
     with _refresh_lock:
         if path.is_file():
@@ -290,7 +292,7 @@ def _failed_marker(repo_root: str | Path) -> Path:
     return _refresh_files(str(Path(repo_root).resolve()))[0].with_suffix(".failed")
 
 
-def _keep_out_of_git(checkout: str) -> bool:
+def keep_out_of_git(checkout: str) -> bool:
     """Exclude ``checkout``'s graphify-out/: untracked, it would go into the next
     `git add -A` (a scratch session's transfer does one), and once committed it
     stops every automatic refresh."""
@@ -303,18 +305,26 @@ def _keep_out_of_git(checkout: str) -> bool:
     return True
 
 
-def _first_build(repo_root: str) -> bool:
-    """Request the repo's first graph, built at its root, unless one is building
-    (a follow-up would only redo it). ``_first_build_ready`` decides the rest."""
-    if not _automatic_rebuild_allowed(repo_root) or (Path(repo_root) / GRAPH).is_file():
-        return False
+def _building(repo_root: str) -> bool:
+    """Whether a build at ``repo_root`` holds its lock (seen where the runner inherits
+    the lock; on Windows it takes it once started)."""
     lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
     with lock_path.open("a") as lock:
         try:
             filelock.acquire(lock, blocking=False)
         except BlockingIOError:
-            return False
+            return True
         filelock.release(lock)
+    return False
+
+
+def _first_build(repo_root: str) -> bool:
+    """Request the repo's first graph, built at its root, unless one is building
+    (a follow-up would only redo it). ``_first_build_ready`` decides the rest."""
+    if not _automatic_rebuild_allowed(repo_root) or (Path(repo_root) / GRAPH).is_file():
+        return False
+    if _building(repo_root):
+        return False
     # Seen only where the runner inherits the lock (not Windows, where it takes it
     # after starting): there a seed in between may queue one extra code-only update.
     if not _first_build_ready(repo_root):
@@ -337,7 +347,7 @@ def _first_build_ready(repo_root: str) -> bool:
     marker = _failed_marker(repo_root)
     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == head:
         return False
-    return _keep_out_of_git(repo_root)
+    return keep_out_of_git(repo_root)
 
 
 def shared_out(repo_root: str | Path) -> Path:

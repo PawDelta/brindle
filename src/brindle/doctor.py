@@ -792,6 +792,11 @@ def _repo_checks(repo_root: str) -> list[Check]:
                 out.append(Check(OK, "code map", "graphify-out/graph.json"))
             else:
                 installed = shutil.which("graphify")
+                if installed:
+                    from brindle import codemap
+
+                    # The advice below builds it by hand: keep its output out of git first.
+                    codemap.keep_out_of_git(repo_root)
                 out.append(Check(OK if installed else WARN, "code map",
                                  "brindle builds a code map automatically when enabled; to build now, "
                                  "run `graphify extract . --code-only` from the repo root" if installed else

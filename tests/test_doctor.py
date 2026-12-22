@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from brindle import config, doctor, local_setup, pidctl
+from brindle import config, doctor, git, local_setup, pidctl
 from brindle.daemon import winproc
 
 
@@ -82,4 +82,8 @@ def test_code_map_missing_graph_depends_on_graphify(repo, monkeypatch):
         monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
         check = next(c for c in doctor._repo_checks(str(repo)) if c.name == "code map")
         assert check.level == expected
+    # Its advice builds graphify-out/ by hand: already kept out of the next `git add -A`.
+    (repo / "graphify-out").mkdir()
+    (repo / "graphify-out" / "graph.json").write_text("{}")
+    assert not [f for f in git.dirty_files(str(repo)) if f.startswith("graphify-out")]
 
