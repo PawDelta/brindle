@@ -12,8 +12,9 @@ a force):
 - the session starting or resuming (service.sessions).
 - the daemon's periodic sweep, while the session is quiet.
 
-A clean merge is reported to the supervisor, and the checks run on the files
-it brought in (a detached helper, ``brindle _session-sync-checks``). A
+An active sync reports a clean merge to a supervisor at work. When the
+combined tree differs from upstream, a detached helper checks the changes brought in.
+The idle sweep saves that range until the session is next used. A
 checkout with uncommitted changes is left alone and the supervisor told. A
 conflicting merge is aborted, leaving the checkout as it was: the files go to the
 supervisor and a queued resolver task. The person's inbox is involved only
@@ -115,9 +116,10 @@ class Outcome:
     text: str | None = None
     old_sha: str | None = None
     new_sha: str | None = None
-    # up_to_date: the (HEAD, origin/<default>) found synced; conflict: the ones the merge conflicted at
+    # (HEAD, upstream) verified by this sync or the refs a merge conflicted at.
     checked: tuple[str, str] | None = None
     files: list[str] = field(default_factory=list)
+    same_tree: bool = False
 
 
 def default_branch(repo_root: str) -> str:
@@ -339,8 +341,7 @@ def refresh_idle_sessions(db: DB, fetched_at: dict[str, float], seen: Seen | Non
                 continue    # no origin/<default> to sync from, or synced with it as it is
             seen.settled.pop(ws.id, None)
             # Only the refs the sync itself found synced, or found conflicting (a merge
-            # tried again at the same refs conflicts again), are remembered (a merge it
-            # made is found synced on the next sweep): never a later look, which another
+            # tried again at the same refs conflicts again), are remembered: never a later look, which another
             # fetch or commit may have moved past what was checked. Quietness is judged
             # from the cached status (no git while the checkout is unchanged); the sync
             # judges it again with git, under its locks, before it merges anything.
@@ -433,10 +434,12 @@ def supervisors(db: DB, ws: Workspace) -> list[Agent]:
                   key=lambda a: a.created_at)
 
 
-def _tell(db: DB, ws: Workspace, text: str) -> None:
+def _tell(db: DB, ws: Workspace, text: str, *, only_busy: bool = False) -> None:
     """Tell the session's newest supervisor, including an attached checkout's owner."""
+    from brindle import autopilot
+
     roots = supervisors(db, ws)
-    if roots:
+    if roots and (not only_busy or roots[-1].status in autopilot.BUSY):
         try:
             agents.send_message(db, roots[-1].id, text)
         except agents.AgentError:
@@ -444,14 +447,13 @@ def _tell(db: DB, ws: Workspace, text: str) -> None:
 
 
 def _record(db: DB, ws: Workspace, sha: str, state: str, files: list[str] | None = None,
-            tell: str | None = None, always: bool = False) -> None:
-    """Keep the branch's sync state; ``tell`` the supervisor once per origin
-    commit (every time with ``always``)."""
+            tell: str | None = None) -> None:
+    """Keep the branch's sync state and report conflicts or dirty checkouts once per origin commit."""
     same, root = f"{paths.sql_same('repo_root')} AND branch = ?", paths.sql_arg(ws.repo_root)
     row = db.conn.execute(f"SELECT told_sha FROM session_sync WHERE {same} ORDER BY updated_at DESC LIMIT 1",
                           (root, ws.branch)).fetchone()
     told = row["told_sha"] if row else None
-    if tell and (always or told != sha):
+    if tell and told != sha:
         _tell(db, ws, tell)
         told = sha
     # One row per branch: one kept in another spelling of the folder is replaced too.
@@ -513,7 +515,7 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False,
     """Fetch ``origin/<default>`` and merge it into the session checkout
     ``ws`` (see the module doc). None when ``ws`` keeps up with nothing or
     git failed; ``busy`` while another merge into the branch holds it. With
-    ``checks``, a clean merge starts the checks on the files it brought in.
+    ``checks``, an active sync releases any checks owed on the changes brought in.
     ``idle`` uses the sweep's fetched ref and rechecks quietness under the locks.
     ``require_landing`` lets a poll trigger a merge only when it resolves a landing."""
     default = upstream(ws)
@@ -537,20 +539,22 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False,
             if git.current_branch(ws.path) != ws.branch:
                 return None
             out = _sync_locked(db, ws, default, idle=True) if idle else _sync_locked(db, ws, default)
+            if out.state == "synced":
+                _record_checks(db, ws, out, checks=checks)
+            # Activity can arrive after the sweep's quietness check but before
+            # the range is saved, when the activity handler would find no work.
+            release = checks and (not idle or (out.state == "synced" and not out.same_tree
+                                               and not _quiet(db, ws)))
     except BlockingIOError:
         return Outcome("busy", f"a merge into {ws.branch} is under way; brindle syncs it with "
                                f"origin/{default} at the next merge")
     except git.GitError:
         log.exception("brindle: couldn't sync %s with origin/%s", ws.branch, default)
         return None
-    if out.state == "synced" and checks:
-        from brindle import autopilot
-
-        start_checks(ws, out.old_sha)
-        try:
-            autopilot.recheck_after_merge(db, ws, out.old_sha, out.new_sha)
-        except Exception:
-            log.exception("couldn't schedule milestone rechecks after syncing %s", ws.branch)
+    if release:
+        start_checks(db, ws)
+    if out.state == "synced" and out.text:
+        _tell(db, ws, out.text, only_busy=True)
     return out
 
 
@@ -570,9 +574,8 @@ def _sync_locked(db: DB, ws: Workspace, default: str, *, idle: bool = False) -> 
         _record(db, ws, d.sha, "behind", tell=text)
         return Outcome("behind", text)
     before = git.out(["rev-parse", "HEAD"], ws.path)
-    files = _replay_squashes(db, ws, d.ref)
-    if not files:
-        _new, files = git.merge_local_base(ws.path, d.ref, no_ff=True)
+    files = _replay_squashes(db, ws, d.sha)
+    new, files = (before, files) if files else git.merge_local_base(ws.path, d.sha, no_ff=True)
     if files:
         text = (f"origin/{default} has {d.behind} commit(s) {ws.branch} lacks, and merging it conflicts in: "
                 f"{', '.join(files)}. Brindle will try to queue a resolver for when the session is quiet. "
@@ -582,12 +585,15 @@ def _sync_locked(db: DB, ws: Workspace, default: str, *, idle: bool = False) -> 
         _queue_resolver(db, ws, d, files)
         bus.publish_ws(db, "conflict", ws, files=files, source="session_sync", branch=ws.branch)
         return Outcome("conflict", text, before, files=files, checked=(d.head, d.sha) if d.head else None)
-    new = git.out(["rev-parse", "HEAD"], ws.path)
+    try:
+        trees = git.out(["rev-parse", f"{new}^{{tree}}", f"{d.sha}^{{tree}}"], ws.path).splitlines()
+    except git.GitError:
+        trees = []   # A completed merge still needs a check if its tree couldn't be compared.
+    same_tree = len(trees) == 2 and trees[0] == trees[1]
     text = (f"brindle merged origin/{default} into {ws.branch} ({d.behind} new commit(s), "
-            f"now at {new[:8]}){_both(d)}. The checks run on the files it brought in; "
-            "their result arrives as a message.")
-    _record(db, ws, d.sha, "synced", tell=text, always=not idle)
-    return Outcome("synced", text, before, new)
+            f"now at {new[:8]}){_both(d)}.")
+    _record(db, ws, d.sha, "synced")
+    return Outcome("synced", None if idle else text, before, new, checked=(new, d.sha), same_tree=same_tree)
 
 
 # -- squashes -------------------------------------------------------------------
@@ -879,37 +885,119 @@ def _detach(args: list[str]) -> None:
     spawn.detach(args)
 
 
-def start_checks(ws: Workspace, old_sha: str | None) -> None:
-    from brindle.providers import brindle_invocation
-
-    if old_sha:
-        _detach([*brindle_invocation(), "_session-sync-checks", ws.id, old_sha])
+def _pending_check(db: DB, ws: Workspace):
+    return db.conn.execute("SELECT old_sha, new_sha, released FROM session_sync_checks WHERE workspace_id=? AND branch=?",
+                           (ws.id, ws.branch)).fetchone()
 
 
-def run_checks(db: DB, ws_id: str, old_sha: str) -> str | None:
-    """Run the session checkout's checks on the files a sync from
-    ``old_sha`` brought in (a pytest check narrowed to the tests they reach,
-    any other check in full), and tell the supervisor how they went."""
-    from brindle import autopilot, gates, workspaces
+def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool) -> None:
+    """Under the sync's branch lock, replace the target while preserving the unchecked base."""
+    if out.same_tree:
+        db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
+    elif out.old_sha and out.new_sha and (checks or _pending_check(db, ws)):
+        db.conn.execute(
+            "INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, released=0",
+            (ws.id, ws.branch, out.old_sha, out.new_sha))
+
+
+def on_session_use(db: DB, root_id: str) -> None:
+    """Make saved checks eligible without starting a process on the message path."""
+    rows = db.conn.execute(
+        "SELECT c.workspace_id, c.branch, c.new_sha FROM session_sync_checks c"
+        " JOIN workspaces w ON w.id=c.workspace_id AND w.branch=c.branch"
+        " JOIN agents a ON a.workspace_id=w.id WHERE a.id=? AND a.parent_id IS NULL"
+        " AND c.released=0"
+        " UNION SELECT c.workspace_id, c.branch, c.new_sha FROM session_sync_checks c"
+        " JOIN workspaces w ON w.id=c.workspace_id AND w.branch=c.branch"
+        " JOIN session_repos r ON path_key(r.repo_root)=path_key(w.repo_root)"
+        " JOIN session_repo_branches b ON b.root_id=r.root_id AND b.alias=r.alias AND b.branch=w.branch"
+        " WHERE r.root_id=? AND c.released=0", (root_id, root_id)).fetchall()
+    if rows:
+        db.conn.executemany(
+            "UPDATE session_sync_checks SET released=1 WHERE workspace_id=? AND branch=? AND new_sha=?", rows)
+
+
+def dispatch_released_checks(db: DB) -> None:
+    """The daemon starts work the session has released, even after a restart."""
+    rows = db.conn.execute("SELECT workspace_id, branch, new_sha FROM session_sync_checks WHERE released=1").fetchall()
+    if not rows or spawn.room() < 1:
+        return
+    for row in rows:
+        ws = db.get_workspace(row["workspace_id"])
+        if ws is not None and ws.branch == row["branch"]:
+            start_checks(db, ws, released_sha=row["new_sha"])
+
+
+def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> None:
+    from brindle import gates
+    from brindle.providers import own_invocation
+
+    try:
+        if (job := _pending_check(db, ws)) is not None:
+            sha = job["new_sha"]
+            if released_sha is not None and (sha != released_sha or not job["released"]):
+                return
+            if not gates.marked("sync-check-job", f"{ws.id}:{sha}"):
+                _detach([*own_invocation(), "_session-sync-checks", ws.id, sha])
+    except Exception:
+        log.exception("couldn't start sync checks for %s", ws.branch)
+
+
+def run_checks(db: DB, ws_id: str, new_sha: str) -> str | None:
+    """Check the current sync range. A superseded helper gives up its own check."""
+    from brindle import autopilot, check_share, gates, pipeline, workspaces
 
     ws = db.get_workspace(ws_id)
-    if ws is None:
+    if ws is None or (job := _pending_check(db, ws)) is None or job["new_sha"] != new_sha:
         return None
-    cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+    owner = check_share.owning_session(db, ws)
+
+    def superseded() -> bool:
+        # Re-read the checkout and its current job before gates stops this command.
+        current = db.get_workspace(ws_id)
+        pending = _pending_check(db, ws)
+        return current != ws or pending is None or pending["new_sha"] != new_sha
+
+    old_sha = job["old_sha"]
+    with ExitStack() as held:
+        held.enter_context(gates.marker("sync-check-job", f"{ws_id}:{new_sha}"))
+        held.enter_context(gates.marker("sync-check", ws_id, shared=False))
+        if owner:
+            held.enter_context(gates.marker("sync-check-session", owner, shared=False))
+        if (superseded() or check_share.owning_session(db, ws) != owner
+                or git.current_branch(ws.path) != ws.branch):
+            return None
+        cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+        failed: list[str] = []
+        if cfg.checks:
+            files = _changed(ws, old_sha, new_sha)
+            env = workspaces.workspace_env(ws)
+            try:
+                for cmd in cfg.checks:
+                    if superseded():
+                        return None
+                    ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=superseded,
+                                                   against=(old_sha, files), kind="warm")
+                    if not ok:
+                        failed.append(f"{cmd}\n{autopilot.tail(output)}")
+            except gates.Abandoned:
+                return None
+        with pipeline.base_lock(ws.repo_root, ws.branch):
+            if superseded() or git.current_branch(ws.path) != ws.branch:
+                return None
+            try:
+                autopilot.recheck_after_merge(db, ws, old_sha, new_sha)
+            except Exception:
+                log.exception("couldn't schedule milestone rechecks after syncing %s", ws.branch)
+            db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND new_sha=?",
+                            (ws_id, ws.branch, new_sha))
     if not cfg.checks:
         return None
-    files = git.paths(["diff", "--name-only", "--no-renames", old_sha, "HEAD"], ws.path)
-    env = workspaces.workspace_env(ws)
-    failed: list[str] = []
-    for cmd in cfg.checks:
-        # Scoped by what the sync brought in, with the repo's caps; a tree whose full run passed is reused.
-        ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, against=(old_sha, files), kind="warm")
-        if not ok:
-            failed.append(f"{cmd}\n{autopilot.tail(output)}")
     if failed:
         text = (f"The checks failed after brindle merged origin into {ws.branch}:\n\n" + "\n\n".join(failed)
                 + "\n\nFix them on the session branch (or have a worker do it).")
     else:
         text = f"The checks passed after brindle merged origin into {ws.branch} ({len(files)} file(s) brought in)."
-    _tell(db, ws, text)
+    _tell(db, ws, text, only_busy=not failed)
     return text

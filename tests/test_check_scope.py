@@ -154,7 +154,7 @@ def fake_coverage_run(commands):
     coverage, the data pytest-cov would leave at COVERAGE_FILE."""
     from coverage import CoverageData
 
-    def run(cmd, cwd, env, timeout):
+    def run(cmd, cwd, env, timeout, *, cancel=None):
         commands.append(cmd)
         if "--cov-context=test" in cmd:
             data = CoverageData(env["COVERAGE_FILE"])
@@ -279,8 +279,10 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
     else:   # main brought in a change to b(); the session checkout's check covers just that
         (repo / "src/pkg/hub.py").write_text(HUB.replace(old, new))
         sh('git commit -qam "merge origin/main"', repo)
-        monkeypatch.setattr(session_sync, "_tell", lambda *a: None)
-        session_sync.run_checks(db, root.id, before)
+        after = git.head(root.path)
+        session_sync._record_checks(db, root, session_sync.Outcome("synced", old_sha=before, new_sha=after),
+                                    checks=True)
+        session_sync.run_checks(db, root.id, after)
 
     if without_map:
         expected = check if ran is None else f"{base_check} {quoted(ran.split())}"

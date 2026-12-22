@@ -4236,8 +4236,11 @@ def render_unread(db: DB, messages: list) -> str:
 
 
 def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
+    from brindle import session_sync
     from brindle.native import supervisor as native_supervisor
 
+    if agent.parent_id is None:
+        session_sync.on_session_use(db, agent.id)
     if not native_supervisor.is_native_supervisor(agent):
         # A native supervisor's runner does this when it claims the message.
         from brindle import visual_offers
@@ -6116,12 +6119,13 @@ def delegate(
     at launch (``spawn``). Refuses beyond the repo's ``max_agents`` workers
     running at once."""
     from brindle import autopilot as pilot
-    from brindle import repos
+    from brindle import repos, session_sync
     from brindle.config import load_repo_config
 
     # The workers-at-once cap is the session's (its own repo's max_agents),
     # whichever repo of the session this worker goes to.
-    cap_root = (repos.own_root(db, pilot.root_of(db, caller.id)) if caller else None) or caller_ws.repo_root
+    root_id = pilot.root_of(db, caller.id) if caller else None
+    cap_root = (repos.own_root(db, root_id) if root_id else None) or caller_ws.repo_root
     try:
         pilot.check_capacity(db, caller.id if caller else None, load_repo_config(cap_root))
     except pilot.AutopilotError as e:
@@ -6185,7 +6189,7 @@ def delegate(
             created = workspaces.create(
                 db, caller_ws.path, branch, base, fetch=False, start=start,
                 apply_prefix=False, reuse_registered=True,
-                session_root=pilot.root_of(db, caller.id) if caller else None,
+                session_root=root_id,
                 # Admission (low disk included) was just looked at, or a supervisor forced the start.
                 setup_anyway=not admit,
             )
@@ -6200,6 +6204,8 @@ def delegate(
 
     events.emit(load_repo_config(caller_ws.repo_root),
                 "handoff" if mode.startswith("handoff") else "assign", ws, agent, actor=caller)
+    if root_id:
+        session_sync.on_session_use(db, root_id)
     return agent, ws
 
 
@@ -8941,7 +8947,13 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
-                _acknowledge_submitted(db, agent_id, "\n".join(str(m) for m in inputs))
+                prompt = "\n".join(str(m) for m in inputs)
+                if (agent.mode == "interactive" and agent.parent_id is None and agent.dismissed_at is None
+                        and prompt.strip() and not _brindle_input(db, agent_id, prompt)):
+                    from brindle import session_sync
+
+                    session_sync.on_session_use(db, agent.id)
+                _acknowledge_submitted(db, agent_id, prompt)
             if agent.dismissed_at is not None:
                 return None
             db.set_status(agent_id, "idle", only_if=agent.status)

@@ -1569,7 +1569,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             "SELECT 1 FROM phase_prs WHERE root_id = ? AND phase = ? AND sha = ? AND state = 'pending'",
             (root.id, phase, sha)).fetchone():
         return {"landed": False}     # the session moved on (another branch, or a new goal) meanwhile
-    with contextlib.ExitStack() as held:
+    with contextlib.ExitStack() as release, contextlib.ExitStack() as held:
         try:
             held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
             held.enter_context(git.checkout_lock(ws.path, timeout=gates.LOCK_WAIT_S))
@@ -1597,6 +1597,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
                 reason = f"{sha[:12]} has no commits ahead of {base}"
                 _settle_phase_pr(db, root.id, phase, "refused", reason)
                 return {"landed": False, "refused": [reason]}
+            release.callback(session_sync.start_checks, db, ws)
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}

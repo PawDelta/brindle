@@ -4235,13 +4235,13 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
 
 
 @app.command("_session-sync-checks", hidden=True)
-def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
+def session_sync_checks_cmd(workspace_id: str, new_sha: str) -> None:
     """Run a session checkout's checks on the files a sync with origin's
     default branch brought in, and tell its supervisor. Started detached by
     brindle.session_sync."""
     from brindle import session_sync
 
-    session_sync.run_checks(_helper_db(), workspace_id, old_sha)
+    session_sync.run_checks(_helper_db(), workspace_id, new_sha)
 
 
 @app.command("_check-milestones", hidden=True)

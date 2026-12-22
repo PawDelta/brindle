@@ -1047,6 +1047,16 @@ CREATE TABLE IF NOT EXISTS session_sync (
     updated_at REAL NOT NULL,
     PRIMARY KEY (repo_root, branch)
 );
+-- The unchecked range of successful upstream syncs in a session checkout.
+-- Each newer sync keeps the start of the range and replaces its target.
+CREATE TABLE IF NOT EXISTS session_sync_checks (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    old_sha TEXT NOT NULL,
+    new_sha TEXT NOT NULL,
+    released INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (workspace_id, branch)
+);
 -- One automatic resolution attempt per conflicting origin commit, retained
 -- after failure so repeated syncs do not start another worker.
 CREATE TABLE IF NOT EXISTS session_sync_resolvers (
