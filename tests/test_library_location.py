@@ -446,7 +446,13 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
 
 
 @pytest.mark.variant("a scopes refresh omitting a team evicts its fallbacks even while a combined read is running")
-def test_removed_member_noticed_by_scopes_only(remote):
+@pytest.mark.parametrize("read", [
+    "all-topics",
+    pytest.param("all-docs", marks=pytest.mark.variant("late combined listings preserve a retained copy of a duplicate")),
+    pytest.param("team-docs", marks=pytest.mark.variant("a late team listing must refuse the removed team")),
+    pytest.param("team-topics", marks=pytest.mark.variant("a late team topic response must refuse the removed team")),
+])
+def test_removed_member_noticed_by_scopes_only(remote, read):
     path = "/v1/analysis-docs"
     topics_path = f"{path}/topics"
     scopes = "GET /analysis-docs/scopes"
@@ -454,20 +460,24 @@ def test_removed_member_noticed_by_scopes_only(remote):
     removed_topics = "GET /analysis-docs/topics?scope_kind=group&scope_id=team_1"
     retained = "GET /analysis-docs?scope_kind=group&scope_id=team_2"
     remaining = [SHARED[0], {"kind": "group", "id": "team_2"}]
-    doc = {"doc_id": "team-secret", "topics": ["secret"]}
-    other_doc = {"doc_id": "still-shared"}
-    topics = {"topics": [{"topic": "secret", "count": 1}]}
+    doc = {"doc_id": "team-secret", "topics": ["secret", "shared"]}
+    other_doc = {"doc_id": "still-shared", "topics": ["shared"]}
+    duplicate = {"doc_id": other_doc["doc_id"], "topics": ["secret"]}
+    own_doc = {"doc_id": "mine", "topics": ["personal"]}
+    team_docs = {"docs": [doc, duplicate]}
+    team_topics = {"topics": [{"topic": "secret", "count": 2}, {"topic": "shared", "count": 1}]}
     remote.switches = {"store": "on"}
     remote.routes[scopes] = [(200, {"scopes": [*SHARED, remaining[1]]})]
-    remote.routes[MINE] = [(200, {"docs": []})]
-    remote.routes[removed] = [(200, {"docs": [doc]})]
-    remote.routes[removed_topics] = [(200, topics)]
+    remote.routes[MINE] = [(200, {"docs": [own_doc]})]
+    remote.routes[removed] = [(200, team_docs)]
+    remote.routes[removed_topics] = [(200, team_topics)]
     remote.routes[retained] = [(200, {"docs": [other_doc]})]
 
-    assert _get(path, AUTH) == (200, {"docs": [doc, other_doc]})
-    assert _get(topics_path, AUTH) == (200, topics)
-    assert _get(path, AUTH, "scope=team:team_1") == (200, {"docs": [doc]})
-    assert _get(topics_path, AUTH, "scope=team:team_1") == (200, topics)
+    assert _get(path, AUTH) == (200, {"docs": [own_doc, doc, duplicate]})
+    assert _get(topics_path, AUTH) == (200, {"topics": [team_topics["topics"][0],
+                                                       {"topic": "personal", "count": 1}, team_topics["topics"][1]]})
+    assert _get(path, AUTH, "scope=team:team_1") == (200, team_docs)
+    assert _get(topics_path, AUTH, "scope=team:team_1") == (200, team_topics)
     assert _get(path, AUTH, "scope=team:team_2") == (200, {"docs": [other_doc]})
 
     def read_before_removal(form, headers):
@@ -478,10 +488,18 @@ def test_removed_member_noticed_by_scopes_only(remote):
         other.start()
         other.join()
         assert observed == [(200, {"scopes": remaining})]
-        return 200, {"docs": [doc]}
+        return 200, team_topics if read == "team-topics" else team_docs
 
-    remote.routes[removed] = read_before_removal
-    assert _get(topics_path, AUTH) == (200, topics)
+    remote.routes[removed_topics if read == "team-topics" else removed] = read_before_removal
+    endpoint = topics_path if read.endswith("topics") else path
+    if read.startswith("team-"):
+        status, body = _get(endpoint, AUTH, "scope=team:team_1")
+        assert status == 403 and body["error"]["code"] == "forbidden"
+    elif read == "all-docs":
+        assert _get(endpoint, AUTH) == (200, {"docs": [own_doc, other_doc]})
+    else:
+        assert _get(endpoint, AUTH) == (200, {"topics": [{"topic": "personal", "count": 1},
+                                                          {"topic": "shared", "count": 1}]})
     busy = [(429, {"error": "rate_limited"})]
     for route in (MINE, removed, removed_topics, retained):
         remote.routes[route] = busy
