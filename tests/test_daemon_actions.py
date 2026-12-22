@@ -562,10 +562,15 @@ def test_creating_a_profile_writes_the_user_agent_file_and_refuses_what_is_wrong
     assert (code, path.read_text()) == (409, before)
 
 
-def test_creating_a_profile_refuses_a_model_the_org_does_not_allow(world, repo, monkeypatch):
+@pytest.mark.parametrize("allowed", [
+    "opus",
+    pytest.param("claude-opus-5-5", marks=pytest.mark.variant(
+        "profile creation must admit the Opus alias when launch will use an allowed version")),
+])
+def test_creating_a_profile_refuses_a_model_the_org_does_not_allow(world, repo, monkeypatch, allowed):
     from brindle.pro import team_policy
 
-    monkeypatch.setattr(team_policy, "access", lambda repo: Access(org_id="acme", allowed_models=("opus",)))
+    monkeypatch.setattr(team_policy, "access", lambda repo: Access(org_id="acme", allowed_models=(allowed,)))
     body = {"repo": str(repo), "name": "my-agent", "description": "", "provider": "claude",
             "effort": None, "instructions": "x", "rules": []}
     assert _send("POST", "/v1/profiles", {**body, "model": "haiku"})[0] == 403

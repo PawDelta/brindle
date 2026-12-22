@@ -24,12 +24,15 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 import shutil
 from dataclasses import dataclass, field
 
-from brindle import autopilot, check_scope, filelock, git, workspaces
+from brindle import (
+    autopilot, build_caches, check_scope, check_share, duration_rerun, filelock, git, private_file,
+    workspaces,
+)
 from brindle.config import RepoConfig
 from brindle.db import DB, Workspace
 
@@ -57,16 +60,18 @@ Abandoned = autopilot.CheckCancelled   # raised when a run's ``cancel`` turns tr
 
 
 def run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-                cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None) -> tuple[bool, str]:
+                cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None, *,
+                kind: check_share.CheckKind = "review", session_id: str | None = None) -> tuple[bool, str]:
     """Run or reuse a check and retain its conclusive outcome for the worker task."""
-    ok, out = _run_checked(db, ws, cmd, env, timeout, cancel, full, against)
+    ok, out = _run_checked(db, ws, cmd, env, timeout, cancel, full, against, kind=kind, session_id=session_id)
     if not timed_out(out):
         db.record_task_check(ws.id, cmd, ok)
     return ok, out
 
 
 def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-                 cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None) -> tuple[bool, str]:
+                 cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None, *,
+                 kind: check_share.CheckKind = "review", session_id: str | None = None) -> tuple[bool, str]:
     """Run ``cmd`` in ``ws``, or reuse the cached PASSING result for the same
     (repo, tree sha, command) if the tree was clean when that result was
     cached: an identical tree hits in any workspace, or the supervisor's
@@ -108,7 +113,9 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
     # is cached by its diff, so its pass never satisfies a full run.
     ident = run if diff is None else run + "\n" + "\n".join(diff[1])
     if dirty:
-        return _run_queued(db, ws, run, env, timeout, cancel)
+        if session_id is None:
+            session_id = check_share.owning_session(db, ws)
+        return _run_queued(db, ws, run, env, timeout, cancel, kind=kind, session_id=session_id)
     # One run at a time per (workspace, commit, command): a check warmed when
     # the worker reported, a reviewer's summary and the merge gate can all
     # want the same result at once; the later ones wait, then reuse it.
@@ -123,7 +130,9 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
             return True, cached["output"] or ""
         if (shared := _read_outcome(result_file, waiting_since)) is not None:
             return shared
-        ok, out = _run_recorded(db, ws, run, env, timeout, cancel, sha)
+        if session_id is None:
+            session_id = check_share.owning_session(db, ws)
+        ok, out = _run_recorded(db, ws, run, env, timeout, cancel, sha, kind=kind, session_id=session_id)
         if head(ws) == sha and not git.dirty_files(ws.path):
             if ok:
                 db.set_tree_check(ws.repo_root, tree, ident, ok, out)
@@ -153,17 +162,20 @@ def _scoped(ws: Workspace, cmd: str, diff, sha: str | None = None, *, worker: bo
 
 
 def _run_recorded(db: DB, ws: Workspace, run: str, env: dict[str, str], timeout: int, cancel,
-                  sha: str) -> tuple[bool, str]:
+                  sha: str, *, kind: check_share.CheckKind = "review",
+                  session_id: str | None = None) -> tuple[bool, str]:
     """``_run_queued``; a full run of a coverage-scoped check
     (``check_scope.recording``) also records per-test coverage and, when it
     passes on the clean commit ``sha``, leaves the check's coverage map."""
     cfg = _repo_config(ws)
     rec = None if cfg is None else check_scope.recording(ws, run, cfg)
     if rec is None:
-        return _run_queued(db, ws, run, env, timeout, cancel)
+        return _run_queued(db, ws, run, env, timeout, cancel, kind=kind, session_id=session_id)
     try:
-        ok, out = _run_queued(db, ws, rec.command, {**env, **rec.env}, timeout, cancel)
-        if ok and head(ws) == sha and not git.dirty_files(ws.path):
+        ok, out = _run_queued(db, ws, rec.command, {**env, **rec.env}, timeout, cancel,
+                              kind=kind, session_id=session_id)
+        # A duration rerun ran a few tests over the full run's coverage data: keep no map from it.
+        if ok and not duration_rerun.reran(out) and head(ws) == sha and not git.dirty_files(ws.path):
             rec.save(ws.path, sha)
         return ok, out
     finally:
@@ -233,51 +245,62 @@ def queue_place(since: float):
 
 
 @contextmanager
-def _check_slot(limit: int, cancel=None):
+def _check_slot(limit: int, cancel=None, *, width: int | None = None,
+                kind: check_share.CheckKind = "review", session_id: str | None = None):
     """Hold one of ``limit`` machine-wide slots for a check run, waiting for
     one to come free: several branches' full suites at once swap the machine,
     and every run then takes hours. The slots are lock files under the brindle
     home, so every brindle process (the merge gate, ``_review-after-checks``,
     ``_warm-checks``, milestone checks) shares them, and a process that dies
-    gives its slot back. Waiters go first come, first served (see
-    ``queue_place``): a free slot is left to an earlier waiter that can use
-    it, so a run can't be passed over by later arrivals for as long as they
-    keep coming (#186: a review waited 30 min on a 3-second check). ``limit``
-    0 or less means no cap."""
-    if limit <= 0:
-        yield
-        return
+    gives its slot back. Rank sessions and check kinds under a shared
+    admission lock so the next decision sees the new holder. A waiter
+    reserves only slots within its own limit. Zero or less means no cap."""
     from brindle.config import brindle_home
 
     lock_dir = brindle_home() / "locks"
+    if limit <= 0:
+        if width is None:
+            yield None
+        else:
+            lock_dir.mkdir(parents=True, exist_ok=True)
+            with check_share.running_ticket(lock_dir, width=width, kind=kind, session_id=session_id) as publish:
+                yield publish
+        return
     queue = lock_dir / "check-queue"
     queue.mkdir(parents=True, exist_ok=True)
-    files = [open(lock_dir / f"check-slot-{i}.lock", "w") for i in range(limit)]
-    since = getattr(_place, "since", None) or time.time()
-    ticket = _enqueue(queue, since, limit)
+    since = getattr(_place, "since", None)
+    admission = lock_dir / "check-admission.lock"
+    resources = ExitStack()
     try:
+        files = [resources.enter_context(open(lock_dir / f"check-slot-{i}.lock", "w")) for i in range(limit)]
+        with filelock.locked(admission):
+            ticket = _enqueue(queue, time.time() if since is None else since, limit,
+                              session_id=session_id, kind=kind)
+            resources.callback(_dequeue, ticket)
         held = False
         while not held:
-            ahead = _waiting_ahead(queue, ticket.name)
-            for i, f in enumerate(files):
-                if any(i < other for other in ahead):
-                    continue   # an earlier waiter can take this one
-                try:
-                    filelock.acquire(f, blocking=False)
-                except BlockingIOError:
-                    continue
-                held = True
-                break
-            else:
+            with filelock.locked(admission):
+                ahead = _waiting_ahead(queue, ticket.name)
+                for f in files[max(ahead, default=0):]:
+                    try:
+                        filelock.acquire(f, blocking=False)
+                    except BlockingIOError:
+                        continue
+                    recording = (nullcontext() if width is None else check_share.running_ticket(
+                        lock_dir, width=width, kind=kind, session_id=session_id))
+                    publish = resources.enter_context(recording)
+                    check_share.last_start_marker(lock_dir, session_id).touch()
+                    _dequeue(ticket)
+                    held = True
+                    break
+            if not held:
                 if cancel is not None and cancel():
                     raise Abandoned("slot")
                 time.sleep(SLOT_POLL)
-        _dequeue(ticket)
-        yield
+        yield publish
     finally:
-        _dequeue(ticket)
-        for f in files:
-            f.close()   # closing releases the slot
+        with filelock.locked(admission):
+            resources.close()
 
 
 class _Ticket:
@@ -289,12 +312,15 @@ class _Ticket:
         self.path, self.name, self.file = path, path.name, f
 
 
-def _enqueue(queue, since: float, limit: int) -> _Ticket:
+def _enqueue(queue, since: float, limit: int, *, session_id: str | None = None,
+             kind: check_share.CheckKind = "review") -> _Ticket:
     name = f"{int(since * 1_000_000):020d}-{limit}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     # Windows can't rename an open file, so the ticket is made under its own name
     # there: until it is locked, being open is what keeps it from being cleared.
     staged = queue / (name if sys.platform == "win32" else "." + name)
     f = open(staged, "w")
+    json.dump([session_id, kind, time.monotonic()], f)
+    f.flush()
     filelock.acquire(f)
     if staged.name != name:
         os.replace(staged, queue / name)   # in the queue only once locked, so never taken for dead
@@ -317,12 +343,12 @@ def _dequeue(ticket: _Ticket) -> None:
 
 
 def _waiting_ahead(queue, mine: str) -> list[int]:
-    """The slot limits of the live waiters queued before ``mine``; a dead
-    waiter's ticket is cleared on the way."""
-    ahead = []
+    """Rank live waiters, returning the slot limits reserved ahead of mine."""
+    waiters = []
+    first = {}
+    oldest = {}
+    legacy_queue = False
     for name in sorted(os.listdir(queue)):
-        if name >= mine:
-            break
         if name.startswith("."):
             continue
         try:
@@ -330,7 +356,18 @@ def _waiting_ahead(queue, mine: str) -> list[int]:
                 try:
                     filelock.acquire(f, blocking=False)
                 except BlockingIOError:
-                    ahead.append(int(name.split("-")[1]))
+                    limit = int(name.split("-")[1])
+                    metadata = f.read()
+                    if metadata:
+                        session, kind, queued = json.loads(metadata)
+                    else:
+                        # Older processes wait for FCFS predecessors. Use their
+                        # order while one is queued to avoid a circular wait.
+                        legacy_queue = True
+                        session, kind, queued = None, "review", 0.0
+                    first.setdefault(session, name)
+                    oldest[session] = min(oldest.get(session, queued), queued)
+                    waiters.append((name, limit, session, kind, queued))
                     continue
                 if sys.platform == "win32":
                     f.close()   # an open file can't be unlinked there
@@ -340,6 +377,42 @@ def _waiting_ahead(queue, mine: str) -> list[int]:
         except PermissionError:
             if sys.platform != "win32":
                 raise   # on Windows: its waiter (or another look) has it open
+    if len(waiters) < 2:
+        return []
+    if legacy_queue:
+        return [limit for name, limit, *_ in waiters if name < mine]
+
+    counts = {}
+    for ticket in check_share.running_tickets():
+        counts[ticket.session_id] = counts.get(ticket.session_id, 0) + 1
+    sessions = {}
+    now = time.monotonic()
+
+    def age(queued):
+        return int((now - queued) // check_share.QUEUE_AGE_INTERVAL)
+
+    for session, arrival in first.items():
+        try:
+            started = check_share.last_start_marker(queue.parent, session).stat().st_mtime_ns
+        except FileNotFoundError:
+            started = 0
+        # Under sustained arrivals even the least-loaded session rule can
+        # starve a waiter. Gradually discount its session's running count.
+        levels = age(oldest[session])
+        count = max(0, counts.get(session, 0) - levels)
+        sessions[session] = (count, not levels, oldest[session] if levels else started, arrival)
+
+    kinds = ("merge_gate", "milestone", "review", "warm")
+
+    def rank(waiter):
+        name, _, session, kind, queued = waiter
+        return sessions[session], max(0, kinds.index(kind) - age(queued)), name
+
+    ahead = []
+    for name, limit, *_ in sorted(waiters, key=rank):
+        if name == mine:
+            break
+        ahead.append(limit)
     return ahead
 
 
@@ -404,29 +477,136 @@ def marked(kind: str, ws_id: str) -> bool:
 
 
 def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-                cancel=None) -> tuple[bool, str]:
+                cancel=None, *, kind: check_share.CheckKind = "review",
+                session_id: str | None = None) -> tuple[bool, str]:
     """Run ``cmd`` once a slot is free (``timeout`` covers the run, not the
     wait). A run that goes far past the command's last passing duration in
     this repo is reported to the supervisor while it is still running."""
-    from brindle.config import check_xdist_workers
+    from brindle.config import host_check_concurrency
 
-    slots = _concurrency(ws)
-    env = {"PYTEST_XDIST_AUTO_NUM_WORKERS": str(check_xdist_workers(slots)), **env}
-    ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
-    if not ok and autopilot.TIMED_OUT in out:
-        # A timeout under load says nothing about the code: run once more when
-        # there is room, and if it times out again report it as a timeout.
-        ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
+    host_slots = host_check_concurrency()
+    repo_slots = _concurrency(ws)
+    slots = min(repo_slots, host_slots) if repo_slots > 0 else host_slots
+    # Only a pytest command reports its durations: a script that runs pytest
+    # inside it (check_new_tests) is not rerun over its inner tests.
+    reports = revision = None
+    if duration_rerun.runs_pytest(cmd) and (revision := _revision(ws)) is not None:
+        try:
+            reports = private_file.make_temp_dir(prefix="brindle-durations-")
+        except OSError:
+            reports = None   # no report: no duration rerun, the check runs as before
+    try:
+        report = None if reports is None else os.path.join(reports, "check.jsonl")
+        first_env = env if report is None else {**env, duration_rerun.REPORT_ENV: report}
+        ok, out = _run_once(db, ws, cmd, first_env, timeout, cancel, slots, kind=kind,
+                             session_id=session_id)
         if not ok and autopilot.TIMED_OUT in out:
-            out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
-    return ok, out
+            # A timeout under load says nothing about the code: run once more when
+            # there is room, and if it times out again report it as a timeout.
+            # That second run is this check's one extra run: no duration rerun follows it.
+            ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, kind=kind,
+                                session_id=session_id, timeout_rerun=True)
+            if not ok and autopilot.TIMED_OUT in out:
+                out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
+        elif not ok and report is not None:
+            ok, out = _rerun_over_limit(ws, cmd, env, timeout, cancel, slots, report, revision, out,
+                                        kind=kind, session_id=session_id)
+        return ok, out
+    finally:
+        if reports is not None:
+            shutil.rmtree(reports, ignore_errors=True)
+
+
+DURATION_RERUN_WAIT_MAX = 180.0   # seconds a duration rerun waits for a quiet machine before it runs anyway
+DURATION_RERUN_BUSY_SHARE = 0.75   # "quiet": at most this share of the cores busy
+
+
+def _revision(ws: Workspace) -> str | None:
+    """The commit ``ws`` has checked out, or None when its tree is dirty or
+    unreadable: a duration rerun needs a revision both runs can be said to share."""
+    try:
+        return None if git.dirty_files(ws.path) else head(ws)
+    except (git.GitError, OSError):
+        return None
+
+
+def _quiet(ws: Workspace, cancel) -> bool:
+    """Wait, at most ``DURATION_RERUN_WAIT_MAX``, until at most
+    ``DURATION_RERUN_BUSY_SHARE`` of the cores are busy; whether they got there.
+    Meanwhile the branch reads "checks waiting for room" (``checks_state``)."""
+    from brindle import spawn
+
+    pause = threading.Event()
+    give_up = time.monotonic() + DURATION_RERUN_WAIT_MAX
+    if spawn._load() <= DURATION_RERUN_BUSY_SHARE * spawn._cores():
+        return True
+    with marker("checks-room", ws.id):
+        while spawn._load() > DURATION_RERUN_BUSY_SHARE * spawn._cores():
+            if cancel is not None and cancel():
+                raise Abandoned("duration rerun")
+            if time.monotonic() >= give_up:
+                return False
+            pause.wait(SLOT_POLL)
+    return True
+
+
+def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int, cancel, slots: int,
+                      report: str, revision: str | None, out: str, *,
+                      kind: check_share.CheckKind = "review", session_id: str | None = None) -> tuple[bool, str]:
+    """A failed run whose report (``duration_rerun``) says only test durations
+    failed it: once the machine is quiet, run ``cmd`` once more over exactly
+    the over-limit tests, without xdist, under the same limit, environment,
+    timeout and ``cancel``. Its pass stands for the run's only on the same
+    clean commit and when every one of those tests ran, passed and finished
+    in time; otherwise the run's own failure stands, with why."""
+    # The duration guard exits 1; any other exit (a crash after pytest's last
+    # hook, a later step of the line) is not a duration failure.
+    if out.rsplit("\n", 1)[-1] != "(exit 1)":
+        return False, out
+    found = duration_rerun.over_limit_only(duration_rerun.read(report))
+    if found is None or revision is None or _revision(ws) != revision:
+        return False, out
+    limit, wanted = found
+    folder = os.path.dirname(report)
+    ids = os.path.join(folder, "rerun-ids.json")
+    try:
+        with open(ids, "w") as f:
+            json.dump(sorted(wanted), f)
+    except OSError:
+        return False, out
+    again = os.path.join(folder, "rerun.jsonl")
+    rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
+    quiet = _quiet(ws, cancel)   # before taking a slot, so the wait holds up no other check
+    # Without xdist the rerun is one worker: its ticket says so, so the CPU
+    # budget and the session order count it like any other check run.
+    with (_check_slot(slots, cancel, width=1, kind=kind, session_id=session_id), _room_for_check(ws, cancel),
+          marker("checks-running", ws.id), build_caches.in_use({**os.environ, **rerun_env}, ws.path)):
+        if _revision(ws) != revision:
+            why, rerun_out, timings = "the commit changed before it ran", "", {}
+        else:
+            extra = {} if cancel is None else {"cancel": cancel}
+            rerun_ok, rerun_out = autopilot.run_check(cmd, ws.path, rerun_env, timeout, **extra)
+            why, timings = duration_rerun.verdict(duration_rerun.read(again), wanted, limit)
+            if not rerun_ok and autopilot.TIMED_OUT in rerun_out:
+                why, rerun_out = "it timed out", ""   # the check's own failure stands, not a timeout
+            elif not rerun_ok:
+                why = why or "the command failed"
+            if why is None and _revision(ws) != revision:
+                why = "the commit changed while it ran"
+    head_line = (f"{duration_rerun.NOTE} of {len(wanted)} test(s) over {limit:g}s"
+                 + ("" if quiet else " (the machine stayed busy; ran anyway)"))
+    lines = [head_line, *duration_rerun.timing_lines(wanted, timings)]
+    if why is None:
+        return True, "\n".join([*lines, f"{duration_rerun.NOTE} passed: each ran within {limit:g}s alone",
+                                rerun_out, "(the first run's output follows)", out])
+    return False, "\n".join([out, *lines, f"{duration_rerun.NOTE} did not clear it: {why}", rerun_out])
 
 
 def did_no_work(out: str) -> bool:
     """Whether a passing run's output says it ran nothing, so its duration says
     nothing about how long the check takes: the ``check_scope.NOTHING_IN_SCOPE``
     line, or pytest summaries that all count no test run (a filter left none, and
-    ``|| [ $? -eq 5 ]`` passed it)."""
+    ``check_scope._or_none_collected`` passed its exit 5)."""
     if any(line.startswith(check_scope.NOTHING_IN_SCOPE) for line in out.splitlines()):
         return True
     summaries = _PYTEST_SUMMARY.findall(out)
@@ -446,20 +626,82 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
 
 
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-              cancel, slots: int) -> tuple[bool, str]:
-    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
-        last, factor = _baseline(db, ws, cmd)
-        watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
-        started = time.monotonic()
-        try:
-            extra = {} if cancel is None else {"cancel": cancel}
-            ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
-        finally:
-            if watch:
-                watch.cancel()
-        if ok and not did_no_work(out):
-            db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
-        return ok, out
+              cancel, slots: int, *, kind: check_share.CheckKind = "review",
+              session_id: str | None = None, timeout_rerun: bool = False) -> tuple[bool, str]:
+    from brindle import spawn
+    from brindle.config import brindle_home, check_utilization
+
+    waiting_since = time.monotonic()
+    queue_wait = None
+    idle_budget_wait = 0.0
+    try:
+        with ExitStack() as held, ExitStack() as budget_wait:
+            # The width-0 ticket is written under the admission lock as the slot
+            # is granted, so the next ranking and budget decision sees this holder.
+            publish_width = held.enter_context(_check_slot(slots, cancel, width=0, kind=kind,
+                                                           session_id=session_id))
+            acquired = time.monotonic()
+            lock_dir = brindle_home() / "locks"
+            held.enter_context(_room_for_check(ws, cancel))
+            cores = spawn._cores()
+            capacity = check_utilization() * cores
+            give_up = time.monotonic() + ROOM_WAIT_MAX
+            pause = threading.Event()
+            idle_since = None
+            marked_wait = False
+            while True:
+                measured = spawn._check_load()
+                if cancel is not None and cancel():
+                    raise Abandoned("room")
+                # Take the snapshot and reserve its width together so two slot
+                # holders cannot both claim the same free budget.
+                with filelock.locked(lock_dir / "check-budget.lock"):
+                    now = time.monotonic()
+                    if idle_since is not None:
+                        idle_budget_wait += now - idle_since
+                    tickets = check_share.running_tickets()
+                    running = sum(ticket.width > 0 for ticket in tickets)
+                    reserved = sum(ticket.width for ticket in tickets)
+                    awaiting_budget = max(1, len(tickets) - running)
+                    waiting = check_share.queued_count(lock_dir) + awaiting_budget
+                    loaded = check_share.loaded_width(tickets, time.time())
+                    free, width = check_share.worker_width(cores, capacity, measured, reserved, running, waiting,
+                                                           loaded)
+                    if width >= 1 or now >= give_up:
+                        width = max(1, width)
+                        publish_width(width)
+                        budget_wait.close()
+                        break
+                    idle_since = now if free > 0 else None
+                if not marked_wait:
+                    budget_wait.enter_context(marker("checks-room", ws.id))
+                    marked_wait = True
+                pause.wait(min(SLOT_POLL, max(0.0, give_up - time.monotonic())))
+            cpus = str(width)
+            env = {**env, "BRINDLE_CHECK_CPUS": cpus, "PYTEST_XDIST_AUTO_NUM_WORKERS": cpus,
+                   "VITEST_MAX_WORKERS": cpus}
+            held.enter_context(marker("checks-running", ws.id))
+            held.enter_context(build_caches.in_use({**os.environ, **env}, ws.path))
+            last, factor = _baseline(db, ws, cmd)
+            watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
+            started = time.monotonic()
+            queue_wait = acquired - waiting_since
+            try:
+                extra = {} if cancel is None else {"cancel": cancel}
+                ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
+            finally:
+                if watch:
+                    watch.cancel()
+            if ok and not did_no_work(out):
+                db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
+            return ok, out
+    finally:
+        if queue_wait is not None:
+            try:
+                db.increment_check_share(kind, timeout_rerun=timeout_rerun, queue_wait_seconds=queue_wait,
+                                         idle_budget_wait_seconds=idle_budget_wait)
+            except Exception:  # noqa: BLE001 - recording metrics must not break a check
+                pass
 
 
 @contextmanager
@@ -645,7 +887,8 @@ def rule_summary(db: DB, ws: Workspace) -> str:
     return result.summary() if result else ""
 
 
-def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
+def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None, *,
+                  kind: check_share.CheckKind = "review", session_id: str | None = None) -> str:
     """Run the worker's rule packs and each of ``cfg.checks`` (cached by sha)
     in configured order, stopping at the first failed command. Later commands
     are reported as skipped without running or caching them. Produce a short
@@ -659,15 +902,17 @@ def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
     lines = [rules] if rules else []
     budget = MAX_FAILURE_CHARS
     failed = False
+    opts = {} if cancel is None else {"cancel": cancel}
+    if kind != "review":
+        opts["kind"] = kind
+    if session_id is not None:
+        opts["session_id"] = session_id
     with queue_place(time.time()):   # one place in the check queue for all its commands
         for cmd in cfg.checks:
             if failed:
                 lines.append(f"SKIP `{cmd}` (skipped: earlier check failed)")
                 continue
-            if cancel is None:
-                ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout)
-            else:
-                ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=cancel)
+            ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, **opts)
             if ok:
                 lines.append(f"PASS `{cmd}` ({out})" if out.startswith(check_scope.SKIPPED) else f"PASS `{cmd}`")
                 continue
@@ -755,7 +1000,8 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
                 if cmd not in reuse:
                     if progress:
                         progress(f"check {n}/{len(cfg.checks)}: {cmd}")
-                    ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, full=diff is None, against=diff)
+                    ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, full=diff is None, against=diff,
+                                          kind="merge_gate", session_id=root_id)
                     if not ok and timed_out(out):
                         raise workspaces.WorkspaceError(
                             f"checks timed out, not a failure: {cmd}; nothing was pushed. "
@@ -770,7 +1016,8 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
         yield sha
 
 
-def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool) -> Report:
+def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool,
+        kind: check_share.CheckKind = "merge_gate", session_id: str | None = None) -> Report:
     r = Report()
     dirty = git.dirty_files(ws.path, tracked_only=True)   # untracked scratch files don't travel with the branch
     if dirty:
@@ -799,7 +1046,7 @@ def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool) -> Rep
     env = workspaces.workspace_env(ws, cfg)
     with queue_place(time.time()):
         for cmd in cfg.checks:
-            ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout)
+            ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, kind=kind, session_id=session_id)
             if not ok and timed_out(out):
                 return r.fail(f"{CHECKS_TIMED_OUT}, in {ws.branch}:\n{out}\n"
                               "Nothing is merged; merge again once the machine is quieter.")

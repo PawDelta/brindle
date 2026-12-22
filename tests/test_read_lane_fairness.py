@@ -120,7 +120,8 @@ def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, t
                 if freed is not None:
                     gates[freed].set()
                 await anyio.to_thread.run_sync(until_started, lane.workers.total_tokens + (freed is not None))
-                assert started[-1] == then
+                # Which reads got a slot, not their order: each runs on its own thread.
+                assert then in started
             finally:
                 for gate in gates.values():
                     gate.set()

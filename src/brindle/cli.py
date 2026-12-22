@@ -15,7 +15,7 @@ import typer
 
 from brindle import agents, git, identity_lock, tmux, workspaces
 from brindle import history as history_mod
-from brindle import keys_cmds, repo_cmds
+from brindle import db_compact, keys_cmds, repo_cmds
 from brindle.usage import format_tokens
 from brindle.config import write_template
 from brindle.db import DB, Workspace
@@ -92,6 +92,7 @@ agent_app = typer.Typer(no_args_is_help=True, help="Manage agents.")
 app.add_typer(agent_app, name="agent")
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
+app.add_typer(db_compact.app, name="db")
 trash_app = typer.Typer(no_args_is_help=True, help="Recover removed worktrees.")
 app.add_typer(trash_app, name="trash")
 
@@ -832,6 +833,12 @@ def clean(
     worktree: Optional[str] = typer.Option(None, "--worktree", help="Remove just this worktree, merged "
                                            "or abandoned, and its branch (asks first)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before removing."),
+    caches: bool = typer.Option(False, "--caches", help="Only prune the shared build caches "
+                                "(~/.brindle/cache): build copies no live checkout uses (found by a "
+                                "test build in each, which --dry-run runs too), caches of repos brindle "
+                                "no longer knows, then least recently used repos' cargo targets, down to --to."),
+    to: Optional[float] = typer.Option(None, "--to", min=0, max=1e9, help="GB to prune the shared caches "
+                                       "down to (default: retention.cache_gb)."),
 ) -> None:
     """Give disk space back: merged worktrees, old backups, aged archive, big logs.
 
@@ -845,11 +852,19 @@ def clean(
     the database itself never is."""
     from brindle import disk
 
+    if to is not None and not caches:
+        raise typer.BadParameter("--to only applies with --caches", param_hint="--to")
     db = DB()
     try:
         here = git.main_repo_root(os.getcwd())
     except git.GitError:
         here = None
+    if caches:
+        for r in disk.prune_caches(db, disk.cache_cap(to), here, dry_run=dry_run):
+            verb = (f"kept ({r['why']})" if r["why"] else "would remove" if dry_run else "removed")
+            typer.echo(f"{verb} {r['path']} ({disk.human(r['size'])})")
+        typer.echo(f"shared caches: {disk.human(disk.size_of(disk.cache_top()))}")
+        return
     if dry_run:
         for line in disk.report_lines(disk.storage_report(db, here)):
             typer.echo(line)
@@ -1109,7 +1124,7 @@ _TRIGGERS_ITSELF = frozenset({"account", "login"})
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
 # a person using brindle at a prompt. `ci run` never counts, wherever it runs.
-_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "db", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
 # or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
@@ -1154,7 +1169,7 @@ def default(
             and (not name.startswith("_") or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
-        note_environment_opt_out()
+        note_environment_opt_out(queue_only=name == "db")
     if person and (show_version or (
             name not in _TRIGGERS_ITSELF and not isinstance(ctx.command.get_command(ctx, name), _WorkCommand))):
         bare_start = not name and not show_version
@@ -4248,7 +4263,7 @@ def warm_checks_cmd(workspace_id: str) -> None:
         # A new commit makes this run's result useless (the review and the
         # gate want the new head), so give up and free the check slot.
         gates.check_summary(db, ws, workspaces.config_for(db, ws),
-                            cancel=lambda: gates.head(ws) != sha)
+                            cancel=lambda: gates.head(ws) != sha, kind="warm")
     except gates.Abandoned:
         pass
 
