@@ -2040,8 +2040,8 @@ USE_CASE_IDS = tuple(
     for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
     for number in range(first, last + 1)
 )
-# Section 1 assigns these to existing plan ownership tests and a device-only component test.
-SUPPLEMENTARY_ONLY = {"UC-50", "UC-83"}
+# These cases also require their mapped plan ownership and Inbox filter tests.
+REQUIRED_SUPPLEMENTARY = {"UC-50", "UC-83"}
 BROWSER = "app/e2e/chat.e2e.ts"
 B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
 B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
@@ -2154,12 +2154,11 @@ NOTES = [
     "**Screens the spec records as differing from the mock-up.** UC-45 and UC-88: Team rules is an entry in the "
     "Library's rail beside Decisions, where the mock-up draws tabs. UC-87: the Library opens from the button at "
     "the foot of the sidebar, where the app keeps it; the mock-up draws a row near the top. UC-48: Ask a teammate "
-    "sends the message only; the plan's owner does not change in this build. UC-50: taking a plan is the "
-    "plan-ownership work already in the app, so it is reported through that work's test. UC-89: the settings rail "
+    "sends the message only; the plan's owner does not change in this build. UC-89: the settings rail "
     "and an inline status line stand where the mock-up draws tabs and toasts. No other built screen was found to "
     "differ.",
-    "**Required results.** UC-50 uses the plan ownership test and UC-83 uses the Inbox filter component test. "
-    "Every other use case requires a passing real-server journey step.",
+    "**Required results.** Every use case requires a passing real-server journey step. UC-50 also requires "
+    "the plan ownership test and UC-83 also requires the Inbox filter component test.",
 ]
 
 # c1's screens (and the Inbox filter, UC-83), in the app's own tests beside section c1's steps.
@@ -2379,7 +2378,7 @@ def uncovered() -> list[str]:
             steps.difference_update(assigned)
             if spec.is_file():
                 steps.update(assigned.intersection(browser.covering([spec])))
-    return [uc for uc in USE_CASE_IDS if not (ELSEWHERE.get(uc) if uc in SUPPLEMENTARY_ONLY else uc in steps)]
+    return [uc for uc in USE_CASE_IDS if uc not in steps or (uc in REQUIRED_SUPPLEMENTARY and not ELSEWHERE.get(uc))]
 
 
 def run_real_browser(keep: bool) -> list[tuple[str, str, str]]:
@@ -2395,22 +2394,22 @@ def run_real_browser(keep: bool) -> list[tuple[str, str, str]]:
         passed = {name.removeprefix("chromium: ") for outcome, name, _ in rows if outcome == "PASS"}
         declared = browser.covering([spec])
         for uc in entry["ucs"]:
-            if uc not in SUPPLEMENTARY_ONLY and not any(title in passed for _, title in declared.get(uc, [])):
+            if not any(title in passed for _, title in declared.get(uc, [])):
                 results.append(("FAIL", f"{entry['spec']}: {uc}", "missing passing screen step"))
     return results
 
 
 def missing_passes(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
-    """Only the two standalone cases can qualify through supplementary results."""
+    """Require a real-server pass for every case and any mandatory supplementary passes."""
     passed = server_steps([(o, n) for o, n, _ in results if o == "PASS"])
     missing = []
     for uc in USE_CASE_IDS:
-        if uc in SUPPLEMENTARY_ONLY:
+        if uc not in passed:
+            missing.append(uc)
+        elif uc in REQUIRED_SUPPLEMENTARY:
             entries = ELSEWHERE.get(uc)
             if not entries or any(elsewhere.get(e, ("FAIL", ""))[0] != "PASS" for e in entries):
                 missing.append(uc)
-        elif uc not in passed:
-            missing.append(uc)
     return missing
 
 
@@ -2481,7 +2480,7 @@ def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
     if write:
         write_report(results, elsewhere)
-    gaps = [("FAIL", f"coverage: {uc}", "missing supplementary pass" if uc in SUPPLEMENTARY_ONLY
+    gaps = [("FAIL", f"coverage: {uc}", "missing real-server or supplementary pass" if uc in REQUIRED_SUPPLEMENTARY
              else "no passing real-server step") for uc in missing_passes(results, elsewhere)]
     return results + gaps + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
 
