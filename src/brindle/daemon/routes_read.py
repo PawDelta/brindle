@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import contextlib
 import contextvars
 import dataclasses
@@ -22,6 +23,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import anyio
 import anyio.lowlevel
@@ -54,11 +56,12 @@ from brindle import (
 )
 from brindle.daemon import session_review
 from brindle.daemon.routes_actions import (
-    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, library_on_this_mac, own_scope,
-    read_edit_target,
+    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes,
+    forget_docs_scopes, library_on_this_mac, own_scope, read_edit_target,
 )
 from brindle.db import DB, READERS
-from brindle.pro import license
+from brindle.pro import analysis_docs as library_api
+from brindle.pro import auth, license
 from brindle.service import inbox
 from brindle.service import sessions as svc_sessions
 from brindle.service.dto import (
@@ -857,7 +860,7 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     here = {p.name: p.provider not in doctor.CLI_INSTALL or p.provider in installed for p in every}
     # Each sign-in once per environment its profiles give it, all at once: a
     # probe runs the provider's CLI, and a signed-out answer isn't cached.
-    # (Without probes each answer is at hand, and a pool thread wouldn't see that mode.)
+    # Without probes each answer is already at hand.
     probes = list({(p.provider, tuple(sorted(p.env.items()))) for p in every if here[p.name]})
 
     def probe(k: tuple) -> bool:
@@ -1376,43 +1379,149 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
 # can't answer for now (rate limited, down) answers with it, rather than with fewer docs, so a shared
 # plan never looks unshared (a Draft from this Mac) for the minute a person's reads are refused.
 LISTINGS_KEPT = 64
-_listings: dict[tuple, Any] = {}
+LISTINGS_KEPT_SECONDS = 180
+READ_REFUSALS_KEPT = 256
+_listings: dict[tuple, tuple[str, float, Any]] = {}
+_read_refusals: dict[tuple[str, str, str, str, str], int] = {}
 _listings_lock = threading.Lock()
+_listings_revision = 0
+
+
+def _forget_listings(account: str | None = None) -> None:
+    """Invalidate cached and in-flight listings, with _listings_lock held."""
+    global _listings_revision
+    _listings_revision += 1
+    if account is None:
+        _listings.clear()
+    else:
+        for key in [k for k in _listings if k[0] == account]:
+            del _listings[key]
 
 
 def forget_listings() -> None:
     with _listings_lock:
-        _listings.clear()
+        _forget_listings()
+        _read_refusals.clear()
+
+
+def _forget_library_reads() -> None:
+    forget_listings()
+    forget_docs_scopes()
+
+
+@dataclasses.dataclass
+class _ListingRead:
+    account: str
+    revision: int
+    access_refused: bool = False
+
+
+_listing_read: contextvars.ContextVar[_ListingRead | None] = contextvars.ContextVar("listing_read", default=None)
+
+
+def _invalidate_library_listings(account: str) -> None:
+    """Invalidate after a newly refused read, with _listings_lock held."""
+    revision = _listings_revision
+    _forget_listings(account)
+    active = _listing_read.get()
+    if active is not None and active.account == account:
+        # A partial answer can still replace its own old entry. Any earlier
+        # invalidation by a different request still prevents that write.
+        if active.revision == revision:
+            active.revision = _listings_revision
+        active.access_refused = True
+
+
+def _library_read_status(account: str, signin: str | None, path: str | None, status: int) -> None:
+    with _listings_lock:
+        # A delayed response can still go to its caller, but the sign-in that
+        # replaced it may already have populated this account's cache.
+        if signin != auth.signin_generation_or_none():
+            return
+        if signin is not None and path is not None:
+            url = urlsplit(path)
+            query = parse_qs(url.query)
+            key = (account, signin, url.path, query.get("scope_kind", [""])[0], query.get("scope_id", [""])[0])
+            if status == 200:
+                _read_refusals.pop(key, None)
+                return
+            # Some scopes always refuse, for example teams without the feature.
+            # Their refusal can't invalidate a listing that was read without them.
+            if _read_refusals.get(key) == status:
+                return
+            _read_refusals[key] = status
+            if len(_read_refusals) > READ_REFUSALS_KEPT:
+                _read_refusals.pop(next(iter(_read_refusals)))
+        elif status == 200:
+            return
+        _invalidate_library_listings(account)
+
+
+auth._signin_hooks.append(_forget_library_reads)
+library_api._read_status_hooks.append(_library_read_status)
 
 
 def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
     """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
-    import copy
-
     from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
+    from brindle.pro import credentials
 
+    signin = auth.signin_generation_or_none()
+    with _listings_lock:
+        revision = _listings_revision
+    repo = _repo(request)
     try:
-        ent = _docs_entitlement(_repo(request))
+        ent = _docs_entitlement(repo)
     except ServiceError:
         # No Library account to keep a listing under (not entitled, signed out): the read answers as it
         # always did, so this Mac's plans still stand in for the Library's.
         return read()
-    key = (ent.sub, ent.org_id, *key)
+    account = (ent.sub, ent.org_id)
+    key = (*account, *key)
+    active = _ListingRead(ent.sub, revision)
+
+    def same_account() -> bool:
+        if signin is None or auth.signin_generation_or_none() != signin:
+            return False
+        # The original request still holds the credentials used to read the list.
+        with credentials.reading(), license.reading():
+            try:
+                live = _docs_entitlement(repo)
+            except ServiceError:
+                return False
+        return (live.sub, live.org_id) == account
+
+    token = _listing_read.set(active)
     try:
         got = read()
     except (ServiceError, _RefusedForNow) as e:
         error = e.error if isinstance(e, _RefusedForNow) else e
+        if (not active.access_refused and not isinstance(error.__cause__, library_api.Refused)
+                and (error.http_status in library_api.ACCESS_REFUSALS or error.code == "signed_out")):
+            _library_read_status(ent.sub, signin, None, error.http_status)
+        if active.access_refused or not refused_for_now(error) or not same_account():
+            raise error  # noqa: B904 - the refusal itself, as the server gave it
         with _listings_lock:
             kept = _listings.get(key)
-        if kept is None or not refused_for_now(error):
+            if active.revision != _listings_revision or auth.signin_generation_or_none() != signin:
+                kept = None
+            if kept is not None and (kept[0] != signin or time.monotonic() - kept[1] >= LISTINGS_KEPT_SECONDS):
+                _listings.pop(key)
+                kept = None
+        if kept is None:
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         log.info("library listing refused for now (%s): answered with the last one", error.code)
-        return copy.deepcopy(kept)
+        return copy.deepcopy(kept[2])
+    finally:
+        _listing_read.reset(token)
+    if not same_account():
+        return got
     with _listings_lock:
-        _listings.pop(key, None)
-        _listings[key] = copy.deepcopy(got)
-        while len(_listings) > LISTINGS_KEPT:
-            _listings.pop(next(iter(_listings)))
+        if active.revision == _listings_revision and auth.signin_generation_or_none() == signin:
+            _listings.pop(key, None)
+            _listings[key] = (signin, time.monotonic(), copy.deepcopy(got))
+            if len(_listings) > LISTINGS_KEPT:
+                _listings.pop(next(iter(_listings)))
     return got
 
 

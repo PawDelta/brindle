@@ -109,6 +109,7 @@ export function ProviderSurface(props: ProviderSurfaceProps) {
 }
 
 const STOPPED = new Set(["paused", "done", "failed", "exited"]);
+const SUPERVISOR_CLIS = new Set(["claude", "codex", "antigravity", "opencode"]);
 
 type Card =
   | { kind: "starting" }
@@ -280,7 +281,8 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   const left = agent && card && card.kind !== "starting" && card.kind !== "returning" && !(card.kind === "ended" && card.locked) && !!target && !!ready && (alive === false || STOPPED.has(agent.status));
   // Paused roots may be absent from the snapshot; their saved chat is still
   // available by root id. The endpoint checks the session's identity lock.
-  const historyId = !agent ? root : !agent.locked && agent.provider === "claude" && (!root || root === agent.id) ? agent.id : undefined;
+  const historyId = !agent ? root
+    : !agent.locked && SUPERVISOR_CLIS.has(agent.provider) && (!root || root === agent.id) ? agent.id : undefined;
   // The agent's own prompt rows, cropped while the message box stands in for them; read only while it does.
   const shownId = agent?.id;
   const readPrompt = useMemo(() => hidePrompt && shownId ? (rows: string[]) => {
@@ -295,7 +297,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md bg-shell-bg" data-testid="provider-surface" data-card={card?.kind ?? "live"} style={paneTheme && !card ? { background: paneTheme.background } : undefined}>
       {historyId && (
-        <RestartHistory key={historyId} id={historyId} revision={agent ?? sessionStatus} />
+        <RestartHistory key={historyId} id={historyId} revision={agent ?? sessionStatus} showHistory={!agent || agent.provider === "claude"} />
       )}
       {/* A real tmux client on a pty; nothing until the shell has said it can (its status). */}
       {/* Mounted under the "starting" card too: the card leaves once this view is live, and an agent

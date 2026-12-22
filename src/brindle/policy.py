@@ -208,6 +208,19 @@ def assign_decision(cfg: RepoConfig, repo_root: str, profile: str, task: str, mo
     return _decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))
 
 
+def worker_delegation(db: DB, worker_id: str, agent: Agent) -> tuple[str, list[str], Agent | None]:
+    """Read the task's current assignment context, including a transferred caller."""
+    from brindle import tasks
+
+    row = db.conn.execute(
+        "SELECT task_text, files, caller_id FROM tasks WHERE agent_id=? OR "
+        "id=(SELECT task_id FROM task_launches WHERE agent_id=?)", (worker_id, worker_id)
+    ).fetchone()
+    caller_id = row["caller_id"] if row else agent.parent_id
+    return (row["task_text"] if row else agent.task or "", tasks._loads(row["files"]) if row else [],
+            db.get_agent(caller_id) if caller_id else None)
+
+
 def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, str] | None = None, *,
                  resolved: tuple[str, str | None] | None = None) -> Decision:
     """Recheck delegation in the actual pane context before dispatch.
@@ -220,10 +233,16 @@ def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, st
     db = DB()
     try:
         running = sum(a.id != agent.id for a in worker_agents(db, ws.repo_root))
+        source = getattr(agent, "_policy_source_id", None)
+        task, mode, delegation = agent.task or "", agent.mode, {}
+        if source:
+            task, files, actor = worker_delegation(db, source, agent)
+            mode = "handoff" if mode == "handoff_detached" else mode
+            delegation = dict(files=files, actor=actor, weight=agent.weight)
     finally:
         db.conn.close()
-    return check_assign(cfg, ws.repo_root, agent.profile, agent.task or "", agent.mode,
-                        branch=ws.branch, running_workers=running, cwd=ws.path, env=env,
+    return check_assign(cfg, ws.repo_root, agent.profile, task, mode,
+                        branch=ws.branch, running_workers=running, cwd=ws.path, env=env, **delegation,
                         **({"resolved": resolved} if resolved is not None else {}))
 
 

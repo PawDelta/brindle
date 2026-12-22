@@ -20,12 +20,13 @@
    (a rewind dismisses the worker before its fresh one exists) and the
    view falls back to the supervisor. Its end is said there either way. */
 
-import { useContext, useEffect, useRef, useState } from "react";
-import type { DaemonClient, Rewound, Transferred } from "../../api/client";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { DaemonClient, Rewound, SwitchProviderTarget, Transferred } from "../../api/client";
+import { providerLabel } from "../../api/providers";
 import type { AgentDTO, ProfileDTO, WorkspaceDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { LoadingButton } from "../../components/LoadingButton";
-import { button, danger, field, panel, quiet } from "../../components/ui";
+import { button, chip, danger, field, main, panel, quiet } from "../../components/ui";
 import { SessionsContext } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
 import { failure, type Notice } from "./notice";
@@ -119,6 +120,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const feed = useContext(SessionsContext);
   const [menu, setMenu] = useState(false);
   const [open, setOpen] = useState<Open | null>(null);
+  const [switchRoot, setSwitchRoot] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Notice>(null);
   const [scratch, setScratch] = useState<string | null>(null);
@@ -128,9 +130,13 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const follow = useRef<string | null>(null);
   const supervisor = agent.id === root;
   const pending = busy || job.busy;
+  const switching = supervisor && switchRoot === root;
+  const closeMenu = () => (setMenu(false), setSwitchRoot(null));
 
   // Another agent picked: what was open for the last one goes, unless it is still running.
   useEffect(() => {
+    if (switchRoot !== null) setMenu(false);
+    setSwitchRoot(null);
     if (follow.current === agent.id) {
       follow.current = null;
       return;
@@ -139,17 +145,17 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
     setOpen(null);
     setNote(null);
     setMenu(false);
-  }, [agent.id]);
+  }, [agent.id, root]);
 
   // The menu closes on a click elsewhere.
   useEffect(() => {
     if (!menu) return;
     const away = (e: MouseEvent) => {
-      if (!host.current?.contains(e.target as Node)) setMenu(false);
+      if ((!switching || !busy) && !host.current?.contains(e.target as Node)) closeMenu();
     };
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
-  }, [menu]);
+  }, [menu, switching, busy]);
 
   // Whether this session is a scratch one: its repo under brindle's scratch folder.
   useEffect(() => {
@@ -186,7 +192,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
 
   const repos = feed?.repos ?? [];
   const item = "px-s2 py-1 text-left text-sm hover:bg-surface-2";
-  const start = (action: Action) => () => (setMenu(false), setNote(null), job.clear(), setOpen({ action, agent, workspace }));
+  const start = (action: Action) => () => (closeMenu(), setNote(null), job.clear(), setOpen({ action, agent, workspace }));
   const cancel = () => (job.clear(), setOpen(null));
   const done = (text: string) => (setOpen(null), setNote({ text, failed: false }));
   const target = open?.agent;
@@ -194,12 +200,13 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   return (
     <div ref={host} className="relative" data-testid="agent-menu">
       {!gone && (
-        <button type="button" className={quiet} aria-label="More actions" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+        <button type="button" className={quiet} aria-label="More actions" aria-haspopup="menu" aria-expanded={menu} disabled={switching && busy} onClick={() => menu ? closeMenu() : setMenu(true)}>
           ⋯
         </button>
       )}
-      {menu && !gone && (
-        <div role="menu" className={`${panel} absolute right-0 top-full z-10 mt-1 flex min-w-32 flex-col py-1 shadow-lg`}>
+      {/* The old root can leave the feed before the switch reply reaches the app. */}
+      {menu && (!gone || (switching && busy)) && (
+        <div role="menu" className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
           {raw && (
             <button
               type="button"
@@ -207,7 +214,8 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
               aria-checked={raw.shown}
               className={`${item} whitespace-nowrap border-b border-line`}
               data-testid="show-raw"
-              onClick={() => (setMenu(false), raw.toggle())}
+              disabled={switching && busy}
+              onClick={() => (closeMenu(), raw.toggle())}
             >
               Show raw
             </button>
@@ -217,6 +225,28 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
               <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("handover")}>
                 Hand over…
               </button>
+              <button type="button" role="menuitem" aria-expanded={switching} className={`${item} border-t border-line ${switching ? "bg-surface-2 text-ink" : "text-ink-2"}`} disabled={pending} onClick={() => {
+                setOpen(null);
+                setNote(null);
+                setSwitchRoot(switching ? null : root);
+              }}>
+                Switch provider…
+              </button>
+              {switching && (
+                <SwitchProviderForm
+                  key={switchRoot}
+                  client={client}
+                  root={switchRoot}
+                  busy={busy}
+                  setBusy={setBusy}
+                  onCancel={() => setSwitchRoot(null)}
+                  onDone={(id) => {
+                    closeMenu();
+                    void refresh();
+                    onSession?.(id, repo);
+                  }}
+                />
+              )}
               {isScratch(repo, scratch) && (
                 <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("transfer")}>
                   Move to a repo…
@@ -238,9 +268,11 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
             <button
               type="button"
               role="menuitem"
-              className={`${item} whitespace-nowrap border-t border-line`}
+              // Nowrap sizes the menu to the label; the switch form fixes its width, so the label wraps inside it.
+              className={`${item} ${switching ? "" : "whitespace-nowrap"} border-t border-line`}
               data-testid="close-session"
-              onClick={() => (setMenu(false), closeSession.close())}
+              disabled={switching && busy}
+              onClick={() => (closeMenu(), closeSession.close())}
             >
               {closeSession.label}
             </button>
@@ -444,6 +476,101 @@ function HandoverForm({ client, root, busy, setBusy, onCancel, onDone }: {
         </button>
       </div>
     </>
+  );
+}
+
+function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
+  client: DaemonClient;
+  root: string;
+  busy: boolean;
+  setBusy(busy: boolean): void;
+  onCancel(): void;
+  onDone(id: string): void;
+}) {
+  const group = useId();
+  const [choices, setChoices] = useState<{ targets: SwitchProviderTarget[]; workers: number } | null>(null);
+  const [selected, setSelected] = useState("");
+  const [error, setError] = useState<Notice>(null);
+  const request = useRef<{ live: boolean; submitting: boolean } | null>(null);
+
+  useLayoutEffect(() => {
+    const scope = { live: true, submitting: false };
+    request.current = scope;
+    setChoices(null);
+    setSelected("");
+    setError(null);
+    void client.switchProviderTargets(root).then((got) => {
+      if (!scope.live) return;
+      setChoices(got);
+      setSelected(got.targets.find((target) => target.available && !target.current && !target.per_token)?.provider ?? "");
+    }, (e) => { if (scope.live) setError(failure(e)); });
+    return () => {
+      scope.live = false;
+      if (scope.submitting) setBusy(false);
+    };
+  }, [client, root, setBusy]);
+
+  const target = choices?.targets.find((item) => item.provider === selected);
+  const submit = async () => {
+    const scope = request.current;
+    if (!scope?.live || scope.submitting || busy || !target) return;
+    scope.submitting = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const got = await client.switchProvider(root, target.provider, target.per_token, target.billing_revision);
+      if (scope.live) onDone(got.root_id);
+    } catch (e) {
+      if (!scope.live) return;
+      setError(failure(e));
+      setSelected("");
+      setChoices(null);
+      try {
+        const refreshed = await client.switchProviderTargets(root);
+        if (scope.live) setChoices(refreshed);
+      } catch {
+        // A paused source can reject the refresh. Keep the switch error naming the blocker.
+      }
+    } finally {
+      scope.submitting = false;
+      if (scope.live) setBusy(false);
+    }
+  };
+
+  const targets = choices && [...choices.targets].sort((a, b) => Number(a.current) - Number(b.current));
+  return (
+    <div className="flex flex-col gap-1.5 px-s2 pb-s2 pt-1">
+      {targets && (
+        <div role="radiogroup" aria-label="Provider" className="flex flex-col gap-1.5">
+          {targets.map((target) => {
+            const disabled = !target.available || target.current;
+            const checked = selected === target.provider;
+            const name = target.provider === "antigravity" ? "Gemini" : providerLabel(target.provider);
+            const detail = target.current ? "current" : !target.installed ? "not installed" : !target.signed_in ? "signed out"
+              : target.percent_left !== null ? `${Math.round(target.percent_left)}% left` : disabled ? "unavailable" : null;
+            return (
+              <label key={target.provider} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${checked ? "border-pass" : "border-line"} ${disabled ? "opacity-45" : ""}`}>
+                <input type="radio" name={group} checked={checked} disabled={disabled || busy} onChange={() => setSelected(target.provider)} className="size-2.5 shrink-0 appearance-none rounded-full border border-ink-3 checked:border-pass checked:bg-pass checked:shadow-[inset_0_0_0_2px_var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pass" />
+                <span className="flex-1">{name}</span>
+                {target.per_token && <span title="The supervisor or a worker uses per-token billing" className={`${chip} bg-sap-soft text-[10px] text-sap`}>per token</span>}
+                {detail && <span className="text-ink-3">{detail}</span>}
+              </label>
+            );
+          })}
+        </div>
+      )}
+      {target && (
+        <p className="mt-0.5 text-[11.5px] text-ink-2">
+          {target.workers === 0 ? "Session pauses, then supervisor moves." : `Session pauses, then supervisor and ${target.workers} worker${target.workers === 1 ? "" : "s"} move.`}
+        </p>
+      )}
+      {!choices && !error && <p role="status" className="text-xs text-ink-3">Loading providers…</p>}
+      {error && <p role="alert" className="text-xs text-sap">{error.text}</p>}
+      <div className="mt-1 flex gap-1.5">
+        <LoadingButton className={`${main} rounded-md border-pass bg-pass py-1 text-xs font-semibold text-canvas hover:bg-pass/90`} busy={busy} disabled={!selected || busy} onClick={() => void submit()}>Switch</LoadingButton>
+        <button type="button" className={`${button} rounded-md py-1 text-xs text-ink-2`} disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
   );
 }
 

@@ -284,18 +284,22 @@ def _live() -> Deadline | None:
 
 
 def carry(fn: Callable[..., T]) -> Callable[..., T]:
-    """``fn``, to run on a thread pool's threads under the caller's deadline:
-    ``ThreadPoolExecutor`` threads don't copy the context, so a request's
-    reads fanned out to a pool would otherwise have none. Every call shares
-    the one Deadline, so stopping the request stops them all."""
-    dl = _deadline.get()
+    """Run each joined pool task in its own copy of the submitting context."""
+    context = contextvars.copy_context()
 
     def run(*args: Any, **kwargs: Any) -> T:
-        token = _deadline.set(dl)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _deadline.reset(token)
+        return context.copy().run(fn, *args, **kwargs)
+
+    return run
+
+
+def carry_deadline(fn: Callable[..., T]) -> Callable[..., T]:
+    """Carry the shared deadline to work that can outlive the request."""
+    context = contextvars.Context()
+    context.run(_deadline.set, current())
+
+    def run(*args: Any, **kwargs: Any) -> T:
+        return context.copy().run(fn, *args, **kwargs)
 
     return run
 
@@ -389,6 +393,25 @@ def _load() -> float:
         used = cores * busy / total if total > 0 else (_sample[2] if _sample else 0.0)
         _sample = (now, ticks, used)
         return used
+
+
+def _check_load() -> float | None:
+    """Measure busy logical cores over a fresh CPU-tick window for check admission."""
+    with _sample_lock:
+        base = _cpu_ticks()
+    if base is None:
+        return None
+    threading.Event().wait(0.5)
+    with _sample_lock:
+        ticks = _cpu_ticks()
+    if ticks is None:
+        return None
+    busy, total = ((end - start) % 2 ** 32 if sys.platform == "darwin" else end - start
+                   for end, start in zip(ticks, base))
+    if total <= 0:
+        return None
+    cores = _cores()
+    return min(cores, max(0.0, cores * busy / total))
 
 
 def _loadavg() -> float:

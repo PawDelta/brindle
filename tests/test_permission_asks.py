@@ -7,11 +7,11 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import agents, permission_asks, permissions
+from brindle import agents, paths, permission_asks, permissions
 from brindle.cli import app
 from brindle.config import set_local
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Workspace
+from brindle.db import Agent, DB, Workspace
 from brindle.permissions import Rule
 
 TOKEN = "t" * 43
@@ -179,4 +179,79 @@ def test_report_covers_the_window_and_leaves_pending_asks_unanswered(db, clock):
     assert data["avg_wait_seconds"] == 15.0          # the saved action's 0 and the person's 30
     assert permission_asks.report(db, days=30, now=clock.now)["resolved_by"] == {
         "person": 1, "saved_action": 1, "unheld": 1}
+
+
+def test_policy_decisions_roll_up_without_changing_reports(db, clock, monkeypatch):
+    monkeypatch.setattr(permission_asks, "CHUNK_DECISIONS", 2)
+    cutoff = 86400 + 1000.5
+    repo, other = paths.native("/r"), paths.native("/other")
+    clock.now = cutoff
+    ask = permission_asks.start_ask(db, "w1", repo, "q1", "bash", "make build", "rule; asking the user")
+    permission_asks.finish_ask(db, ask, "allow_once", at=cutoff + 2)
+    permission_asks.record_decision(db, "w1", repo, "edit", "a.py", "allow", "saved", saved=True)
+    asks = db.conn.execute("SELECT * FROM permission_asks WHERE asked != 0 ORDER BY id").fetchall()
+    db.conn.executemany(
+        "INSERT INTO permission_asks (ts, repo_root, agent_id, kind, summary, reason, asked, outcome) "
+        "VALUES (?, ?, 'w1', ?, 'command', ?, 0, ?)",
+        [(cutoff - 0.25, repo, "bash", "rule", "allow"),
+         (cutoff, repo, "bash", "rule; asking the user", "allow"),
+         (cutoff + 0.25, repo, "bash", "rule", "allow"),
+         (cutoff + 0.25, repo, "bash", "rule", "deny"),
+         (cutoff + 0.25, other, "bash", "rule", "allow"),
+         (cutoff + 86400, repo, "bash", "rule", "allow")],
+    )
+    clock.now += 86400
+    windows = [(1, repo), (1, None), (2, repo)]
+
+    def reports(database):
+        return [permission_asks.report(database, days=days, now=clock.now, repo_root=repo)
+                for days, repo in windows]
+
+    before = reports(db)
+    assert [(r["decisions"], r["asks"]) for r in before] == [(6, 2), (7, 2), (7, 2)]
+    db.conn.execute("DROP TABLE IF EXISTS permission_decision_counts")
+    db.conn.close()
+    migrated = DB(db.path)
+    assert migrated.conn.execute("SELECT * FROM permission_asks ORDER BY id").fetchall() == asks
+    assert reports(migrated) == before
+    client = TestClient(build_app(TOKEN))
+    response = client.get("/v1/permissions/report", params={"days": 1, "repo": repo},
+                          headers={"Authorization": f"Bearer {TOKEN}"})
+    assert response.status_code == 200
+    assert response.json() == before[0]
+    clock.now = cutoff + 0.5
+    permission_asks.record_decision(migrated, "w2", repo, "bash", "other command", "allow", "rule")
+    permission_asks.record_decision(migrated, "w2", repo, "bash", "other command", "allow", "rule")
+    clock.now = cutoff + 86400
+    assert migrated.conn.execute("SELECT * FROM permission_asks ORDER BY id").fetchall() == asks
+    assert [r["decisions"] for r in reports(migrated)] == [8, 9, 9]
+    # Each row holds at most CHUNK_DECISIONS timestamps, so one decision rewrites a small row.
+    assert [tuple(r) for r in migrated.conn.execute(
+        "SELECT day, repo_root, kind, cause, outcome, chunk, count FROM permission_decision_counts "
+        "ORDER BY day, repo_root, outcome, chunk"
+    )] == [(1, other, "bash", "rule", "allow", 0, 1), (1, repo, "bash", "rule", "allow", 0, 2),
+           (1, repo, "bash", "rule", "allow", 1, 2), (1, repo, "bash", "rule", "allow", 2, 1),
+           (1, repo, "bash", "rule", "deny", 0, 1), (2, repo, "bash", "rule", "allow", 0, 1)]
+    migrated.conn.close()
+
+
+def test_a_counts_table_without_chunks_is_rebuilt(db, clock, monkeypatch):
+    monkeypatch.setattr(permission_asks, "CHUNK_DECISIONS", 2)
+    repo, day = paths.native("/r"), int(clock.now // 86400)
+    stamps = permission_asks._TIMESTAMP.pack(clock.now) * 2
+    db.conn.executescript(
+        "DROP TABLE permission_decision_counts;"
+        "CREATE TABLE permission_decision_counts (day INTEGER NOT NULL, repo_root TEXT NOT NULL, "
+        "kind TEXT NOT NULL, cause TEXT NOT NULL, outcome TEXT NOT NULL, count INTEGER NOT NULL, "
+        "timestamps BLOB NOT NULL, PRIMARY KEY (day, repo_root, kind, cause, outcome)) WITHOUT ROWID;")
+    db.conn.execute("INSERT INTO permission_decision_counts VALUES (?, ?, 'bash', 'rule', 'allow', 2, ?)",
+                    (day, repo, stamps))
+    db.conn.execute("INSERT INTO permission_asks (ts, repo_root, agent_id, kind, summary, reason, asked, outcome) "
+                    "VALUES (?, ?, 'w1', 'bash', 'command', 'rule', 0, 'allow')", (clock.now, repo))
+    db.conn.close()
+    reopened = DB(db.path)
+    permission_asks.record_decision(reopened, "w1", repo, "bash", "command", "allow", "rule")
+    assert [tuple(r) for r in reopened.conn.execute(
+        "SELECT chunk, count FROM permission_decision_counts ORDER BY chunk")] == [(0, 2), (1, 2)]
+    reopened.conn.close()
 

@@ -52,7 +52,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, filelock, knowledge, paths, pidctl, spawn
+from brindle import bus, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -84,8 +84,10 @@ to be asked each step.
   stated is a milestone, worded as the requirement itself ("view-only
   recipients can sign off"), not as the task ("update the sign-off code").
   Parts that depend on each other (server and app, a trigger and its
-  handler, several repos) get a stubs-first design task, then parallel
-  parts, plus one integration milestone whose check exercises them together.
+  handler, several repos) and are big enough for separate workers get a
+  stubs-first design task, then parallel parts, plus one integration
+  milestone whose check exercises them together; a small cohesive change
+  across them stays one task.
   Include a `summary` of a few words for the sidebar's single-line session label. Ask
   the user what we're building only when there is no request at all. Each
   milestone has a `check` command brindle can run from the root of this
@@ -221,7 +223,7 @@ Acting on what you find:
 def supervisor_rules(cfg: RepoConfig) -> str:
     """The built-in rules for acting on findings, plus the person's standing
     ``rules`` from their brindle config (user, repo, local)."""
-    text = SUPERVISOR_RULES
+    text = f"{SUPERVISOR_RULES}\n\n{engineering.SUPERVISOR}"
     if cfg.rules:
         text += ("\n\nStanding rules from the user (brindle config `rules`); follow them every time:\n"
                  + "\n".join(f"- {r}" for r in cfg.rules))
@@ -246,6 +248,10 @@ KICKOFF_REFUSED = (
 
 class AutopilotError(RuntimeError):
     pass
+
+
+class RouteUnavailable(AutopilotError):
+    """No eligible profile can take this task right now."""
 
 
 # -- goals.md ---------------------------------------------------------------
@@ -864,7 +870,10 @@ def set_goal(db: DB, root_id: str, goal: str,
         fields["goal_sha"] = _commit(ws, tracked_only=True)
     # Sweeps must see the old goal and its landing claims, or the complete
     # replacement. Preserved check results belong to the same transaction.
-    with db.tx() as c:
+    from brindle import sessions
+    from brindle.tasks import session_queue_lock
+
+    with session_queue_lock(db, root_id), db.tx() as c:
         previous = db.milestones(root_id)
         old = {(m.title, m.check_cmd): m for m in previous}
         sent = {m[0] for m in milestones}
@@ -884,6 +893,7 @@ def set_goal(db: DB, root_id: str, goal: str,
         # Changed milestones need a fresh audit.
         db.update_autopilot(root_id, goal=goal.strip(), detail=detail, state="running", note=None,
                             auditor_id=None, audit_sha=None, audit_ok=None, **fields)
+        sessions.reclaim_work(c, root_id)
         db.set_milestones(root_id, milestones)
         for m in db.milestones(root_id):
             prev = old.get((m.title, m.check_cmd))
@@ -892,25 +902,29 @@ def set_goal(db: DB, root_id: str, goal: str,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
                                 ever_passed=prev.ever_passed)
         db.bump_progress(root_id)
-    from brindle import visuals
-
-    visuals.claim_approvals(db, root_id, goal.strip())   # a design approved before this goal is its plan
-    bus.publish_agent(db, "autopilot.goal", root_id, goal=goal.strip(), milestones=len(milestones))
-    write_goals_file(db, root_id)
-    from brindle import sessions
-
-    # Always, not only when the summary changed: ``ap`` was read before the write, and
-    # another set_goal may have titled the window since. The refresh reads the committed row.
-    sessions.refresh_window_title(db, root_id)
-    knowledge.note(db, root_id, knowledge.INTENT,
-                   {"summary": "\n".join([goal.strip(), *(m[0] for m in milestones)]), "paths": []})
-    consider_plan_offer(db, root_id)
+    publish_goal(db, root_id, goal.strip(), [m[0] for m in milestones])
     if "plan_offer" in fields and ap is not None and ap.plan_offer:
         from brindle import plans, tasks
 
         if plans.holding(db, root_id) is None:   # the old goal's offer held tasks; the new goal's doesn't
             tasks.on_resumed(db, root_id, why="the new goal")
     return dropped
+
+
+def publish_goal(db: DB, root_id: str, goal: str, titles: list[str]) -> None:
+    """Publish a committed goal and write its session file."""
+    from brindle import visuals
+
+    visuals.claim_approvals(db, root_id, goal)
+    bus.publish_agent(db, "autopilot.goal", root_id, goal=goal, milestones=len(titles))
+    write_goals_file(db, root_id)
+    from brindle import sessions
+
+    # Always, not only when the summary changed: another set_goal may have titled
+    # the window since. The refresh reads the committed row.
+    sessions.refresh_window_title(db, root_id)
+    knowledge.note(db, root_id, knowledge.INTENT, {"summary": "\n".join([goal, *titles]), "paths": []})
+    consider_plan_offer(db, root_id)
 
 
 def _repo_identities(db: DB, root_id: str, milestones: list[Milestone]) -> set[str]:
@@ -982,7 +996,7 @@ class _QuotaWait(str):
 
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
-                 resolved: tuple[str, str | None] | None = None) -> str | None:
+                 resolved: tuple[str, str | None] | None = None, profile=None, agent=None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
     signed in, its provider has a quota or health block, it would break a budget
@@ -990,7 +1004,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     from brindle import quota
 
     try:
-        p = load_profile(name, repo_root)
+        p = profile or load_profile(name, repo_root)
     except KeyError:
         source = cfg.routing_sources.get(weight or "", "DEFAULT_ROUTING")
         return f"no profile {name} in {source}, skipped {name}"
@@ -1004,7 +1018,8 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     ws = workspace or Workspace("preflight", repo_root, "preflight", "root", "", None,
                                 repo_root, None, "", 0.0)
     try:
-        problem = agents.model_problem(name, ws, **({"resolved": resolved} if resolved else {}))
+        composed = {"profile": profile, "agent": agent} if profile is not None else {}
+        problem = agents.model_problem(name, ws, **composed, **({"resolved": resolved} if resolved else {}))
     except agents.AgentError as e:
         problem = str(e)
     if problem:
@@ -1081,7 +1096,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                      decision: dict | None = None, gate=None,
                      ceiling: str | None = None, design_heavy: bool = False,
                      goal: dict | None = None, after: list[str] | None = None,
-                     policy: dict | None = None, agent: str | None = None) -> tuple[str | None, bool, str]:
+                     policy: dict | None = None, agent: str | None = None,
+                     pin: str | None = None) -> tuple[str | None, bool, str]:
     """(profile, learned, why) for a task of ``weight``; profile is None when
     every candidate for the tier is out. ``decision`` gets the ``baseline``
     (the pick without learning). It gets ``over_budget`` and ``quota_waits``
@@ -1128,6 +1144,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     except Exception:  # noqa: BLE001 - no learner: the table's order stands
         learner = False
     found = cascade.workers(cfg, repo_root, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
+                            **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
                             **({"availability": availability} if workspace else {}))
     order, remaining = found.pool, found.order
@@ -1155,7 +1172,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                                  running_workers=running, **({"resolved": resolved} if resolved else {}))
             decision["policy_refusal"] = (d.reason or "the repo's policy refused it") if not d.allowed \
                 else dict(found.skipped)[name]
-        return None, False, f"every {weight} candidate was out ({'; '.join(skipped) or 'none configured'})"
+        constraint = f" on pinned provider {pin}" if pin else ""
+        return None, False, f"every {weight} candidate{constraint} was out ({'; '.join(skipped) or 'none configured'})"
     if not in_tier:
         skipped.insert(0, f"every {weight} candidate was out, so the cascade went on")
     if locked:
@@ -1359,7 +1377,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                    weight: str | None = None, why: list[str] | None = None,
                    decision: dict | None = None, *, design_heavy: bool = False,
                    max_tier: str | None = None, goal=None, policy: dict | None = None,
-                   agent: str | None = None) -> tuple[str, bool]:
+                   agent: str | None = None, require_available: bool = False) -> tuple[str, bool]:
     """The worker profile for a delegation, and whether learning chose it:
     ``requested`` if given, else (when no ``weight`` is given) the first
     unverified milestone's profile in the caller's session, else the repo's
@@ -1388,11 +1406,25 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     by size like any other (the agent's own ``agent_models`` order first) and
     ``decision["agent"]`` names who, for the launch to join to the pick.
     Naming a model or a pinned profile runs that profile, as before."""
+    from brindle import cascade
     from brindle.profiles import existing_profiles
 
+    pin = session_switch.routing_pin(db, caller_id)
     cfg = load_repo_config(repo_root)
     ctx = _policy_context(db, caller_id, policy)
     model_fields = ctx.get("model_fields")
+
+    def unavailable(name):
+        if require_available:
+            return _unavailable(name, cfg, repo_root, workspace=ctx.get("workspace"),
+                                resolved=model_fields(name) if model_fields else None)
+        return None
+
+    def session_profiles(names):
+        return cascade.on_provider(existing_profiles(names, repo_root), repo_root, pin)
+
+    def candidates_for_session(names):
+        return [n for n in session_profiles(names) if not unavailable(n)]
 
     def info(name: str) -> str:
         return model_cost_info(name, cfg, repo_root, resolved=model_fields(name) if model_fields else None)
@@ -1411,6 +1443,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
 
     if requested:
         req = requested.strip()
+        if pin and existing_profiles([req], repo_root) and load_profile(req, repo_root).provider != pin:
+            raise AutopilotError(f"cannot use {req!r}: session is pinned to {pin}")
         if ceiling and weight_order[profile_weight(req, cfg, repo_root)] > weight_order[ceiling]:
             raise AutopilotError(f"profile {req!r} exceeds configured max_weight {ceiling!r}")
         name = req
@@ -1428,10 +1462,11 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 who = milestone_agent
             elif why is not None and who is None:
                 why.append(f"weight {weight} overrides milestone profile {pending.profile.strip()}")
-        elif pending and pending.profile:
+        elif pending and pending.profile and (
+                not (pin or require_available) or candidates_for_session([pending.profile.strip()])):
             m_profile = pending.profile.strip()
             if ceiling and weight_order[profile_weight(m_profile, cfg, repo_root)] > weight_order[ceiling]:
-                candidates = existing_profiles([*cfg.routing.get(ceiling, []), cfg.default_agent], repo_root)
+                candidates = candidates_for_session([*cfg.routing.get(ceiling, []), cfg.default_agent])
                 name = next(iter(candidates), "")
                 if name and why is not None:
                     why.append(f"Milestone worker {m_profile} capped to {info(name)} by max_weight {ceiling}")
@@ -1476,7 +1511,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 picked, learned, note = None, False, ""
             else:
                 picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
-                                                         ceiling=ceiling, policy=ctx,
+                                                         ceiling=ceiling, policy=ctx, pin=pin,
                                                          agent=who, **options)
             quota_waits = routed.get("quota_waits", ())
             if unavailable or routed.get("over_budget"):
@@ -1494,51 +1529,57 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 # The cascade checked every profile this task may use: nothing unchecked stands in.
                 where = f"no permissible agent profile under max_weight {ceiling!r}" if ceiling \
                     else "no agent profile"
-                raise AutopilotError(f"{where} can take a {weight} task now: {note}")
+                raise RouteUnavailable(f"{where} can take a {weight} task now: {note}")
             name = picked
             if why is not None:
                 why.append(f"{note} (as {who})" if who else note)
         if not name:
+            defaults = candidates_for_session([cfg.default_agent, *cfg.learning_candidates])
+            default = next(iter(defaults), None) if pin else cfg.default_agent
+            learner_options = dict(options)
+            if pin:
+                learner_options["candidates"] = candidates_for_session(cfg.learning_candidates or cfg.routing.get("medium", []))
             name = learning.choose(db, cfg, repo_root, task, files, weight=weight,
-                                   default=cfg.default_agent, **options) or ""
+                                   default=default, **learner_options) or ""
             learned = bool(name)
-            name = next(iter(existing_profiles([name, cfg.default_agent, *cfg.learning_candidates], repo_root)), "")
+            name = next(iter(candidates_for_session([name]) or defaults), "")
             if not name or not cfg.routing_allows(name, design_heavy):
                 fallback_tier = "advanced" if name else "medium"
                 name, learned, note = _route_by_weight(
                     db, cfg, repo_root, ceiling or fallback_tier, task, files, routed,
-                    ceiling=ceiling, policy=ctx, **options)
+                    ceiling=ceiling, policy=ctx, pin=pin, **options)
                 if not name:
-                    raise AutopilotError(f"no available agent profile: {note}")
+                    message = f"no available agent profile: {note}"
+                    if routed.get("policy_refusal") or routed.get("over_budget"):
+                        raise AutopilotError(message)
+                    raise RouteUnavailable(message)
                 if why is not None:
                     why.append(note)
             if ceiling and weight_order[profile_weight(name, cfg, repo_root)] > weight_order[ceiling]:
-                candidates = existing_profiles([*cfg.routing.get(ceiling, []), cfg.default_agent], repo_root)
+                candidates = candidates_for_session([*cfg.routing.get(ceiling, []), cfg.default_agent])
                 if candidates:
                     if why is not None:
                         why.append(f"fallback profile {name} capped to {info(candidates[0])} by max_weight {ceiling}")
                     name = candidates[0]
-            routed.setdefault("baseline", cfg.default_agent)
+            routed.setdefault("baseline", default or name)
         routed["prior"] = learned and learning.used_prior(cfg, repo_root)
     if ceiling and weight_order[profile_weight(name, cfg, repo_root)] > weight_order[ceiling]:
-        permissible = [
-            n for n in existing_profiles(cfg.routing.get(ceiling, []), repo_root)
-            if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]
-        ]
+        tiers = dict.fromkeys((ceiling, "medium", "light"))
+        pool = dict.fromkeys(n for tier in tiers if weight_order[tier] <= weight_order[ceiling]
+                             for n in cfg.routing.get(tier, []))
+        permissible = [n for n in session_profiles(pool)
+                       if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]]
         if not permissible:
-            for tier in ("medium", "light"):
-                if weight_order[tier] <= weight_order[ceiling]:
-                    permissible.extend([
-                        n for n in existing_profiles(cfg.routing.get(tier, []), repo_root)
-                        if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]
-                    ])
-        if permissible:
-            orig_name = name
-            name = permissible[0]
-            if why is not None:
-                why.append(f"profile {orig_name} capped to {info(name)} by max_weight {ceiling}")
-        else:
             raise AutopilotError(f"no permissible agent profile under max_weight {ceiling!r}")
+        for candidate in permissible:
+            reason = unavailable(candidate)
+            if not reason:
+                if why is not None:
+                    why.append(f"profile {name} capped to {info(candidate)} by max_weight {ceiling}")
+                name = candidate
+                break
+        else:
+            raise RouteUnavailable(f"no available agent profile under max_weight {ceiling!r}: {reason}")
     try:
         selected = load_profile(name, repo_root)
     except KeyError:
@@ -1557,7 +1598,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             context = {"workspace": workspace, "resolved": model_fields(candidate)} if workspace else {}
             return not _unavailable(candidate, cfg, repo_root, weight=tier, **context)
 
-        replacement = next((n for n in alternatives if n != name and
+        replacement = next((n for n in cascade.on_provider(alternatives, repo_root, pin) if n != name and
                             cfg.routing_allows(n, design_heavy) and
                             (not ceiling or weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]) and
                             available(n)), None)
@@ -1841,6 +1882,19 @@ CANCEL_POLL = 1.0  # seconds between looks at ``cancel`` while a check runs
 TIMED_OUT = "(timed out after"   # what run_check's output carries when it killed a run on its timeout
 
 
+def _check_output(stdout: str, stderr: str) -> str:
+    streams = [
+        [line for line in text.splitlines() if "MallocStackLogging" not in line]
+        for text in (stdout, stderr)
+    ]
+    half = OUTPUT_TAIL_LINES // 2
+    stdout_budget = min(len(streams[0]), max(half, OUTPUT_TAIL_LINES - len(streams[1])))
+    stderr_budget = OUTPUT_TAIL_LINES - stdout_budget
+    stdout_tail = streams[0][-stdout_budget:] if stdout_budget else []
+    stderr_tail = streams[1][-stderr_budget:] if stderr_budget else []
+    return "\n".join(stdout_tail + stderr_tail)
+
+
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
               cancel=None) -> tuple[bool, str]:
     """Run one check command, at normal priority (a throttled check only makes
@@ -1855,7 +1909,8 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
-        cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
+        cwd=cwd, env={k: v for k, v in {**os.environ, **env}.items()
+                      if not k.startswith("MallocStackLogging")}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     if cancel is None:
@@ -1888,7 +1943,7 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                     return False, f"$ {cmd}\n(timed out after {timeout}s)"
                 raise CheckCancelled(cmd)
         returncode = proc.returncode
-    output = tail((stdout or "") + (stderr or ""))
+    output = _check_output(stdout or "", stderr or "")
     status = "" if returncode == 0 else f"(exit {returncode})"
     return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p)
 
@@ -2252,7 +2307,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             completed = True
             try:
                 ok, out = gates.run_checked(db, checkout, m.check_cmd, workspaces.workspace_env(checkout, repo_cfg),
-                                            repo_cfg.check_timeout, **opts)
+                                            repo_cfg.check_timeout, kind="milestone", session_id=root_id, **opts)
                 state, why = check_state(ok, out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
             except Exception as e:
                 completed = False

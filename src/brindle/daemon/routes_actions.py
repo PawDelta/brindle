@@ -39,7 +39,7 @@ from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
-from brindle import session_sync
+from brindle import session_switch, session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -427,6 +427,37 @@ def rename_session(db: DB, params: dict, body: Body) -> Any:
     return {"id": root.id, "name": name}
 
 
+def _switch_root(db: DB, root_id: str) -> Agent:
+    root, _ = _root(db, root_id)
+    if root.parent_id is not None or root.mode != "interactive":
+        raise ServiceError("invalid", "Only a session supervisor can switch providers")
+    identity_lock.ensure(root)
+    return root
+
+
+def switch_provider_targets(db: DB, params: dict, body: Body) -> Any:
+    """List manual switch targets and the number of workers in scope."""
+    root = _switch_root(db, params["root"])
+    targets = session_switch.targets(db, root.id, time.time())
+    workers = [a.provider for a in agents.tree(db, root.id) if session_switch.worker_can_switch(a)]
+    return {"targets": [dict(t, workers=len(workers) - workers.count(t["provider"])) for t in targets],
+            "workers": len(workers)}
+
+
+def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
+    """Move the session to body.provider and return root_id and workers_moved."""
+    provider = _get(body, "provider", required=True).strip()
+    if not provider:
+        raise ServiceError("invalid", "provider is required")
+    root = _switch_root(db, params["root"])
+    per_token = body.get("per_token")
+    if not isinstance(per_token, bool):
+        raise ServiceError("invalid", "Review the provider billing before switching.")
+    with active_ping.app_session_launch():
+        return session_switch.switch(db, root.id, provider, time.time(), expected_per_token=per_token,
+                                     billing_revision=body.get("billing_revision"))
+
+
 def handover_session(db: DB, params: dict, body: Body) -> Any:
     root, ws = _root(db, params["root"])
     dest = workspaces.checkout_for_target(db, ws.path, _get(body, "to", required=True))
@@ -507,6 +538,8 @@ def provider_switch(db: DB, params: dict, body: Body) -> Any:
             else:
                 ps.dismiss(db, each.id, now)
         return {"accepted": False}
+    if (notice or offer.state == "open") and session_switch.pinned_provider(db, root.id):
+        raise ServiceError("unavailable", "the session is pinned to its provider", 409)
     if _get(body, "always", bool, default=False):
         config.set_user("quota_switch", "auto")
 
@@ -2787,7 +2820,7 @@ _LIBRARY_SIGN_IN_CODES = {"not_logged_in", "invalid_grant", "invalid_token", "re
 
 def upstream_error(e: BaseException) -> ServiceError:
     """Map Library failures to a safe message and a code the app can act on."""
-    from brindle.pro.analysis_docs import NotEntitled, Refused
+    from brindle.pro.analysis_docs import NotEntitled, Refused, temporary_refusal_status
     from brindle.pro.auth import AuthError, TransportError
 
     if busy := _library_busy(e):
@@ -2803,10 +2836,11 @@ def upstream_error(e: BaseException) -> ServiceError:
             facts = {"refusal": e.facts}
             if e.status == 401:
                 return ServiceError("signed_out", _LIBRARY_ERRORS["signed_out"][1], 402)
-            if code == "key_unavailable":
-                return ServiceError(code, _LIBRARY_ERRORS[code][1], 503)
-            if e.status == 403 and not code:
-                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", 502,
+            temporary = temporary_refusal_status(e.status, e.code)
+            if temporary == 503:
+                return ServiceError("key_unavailable", _LIBRARY_ERRORS["key_unavailable"][1], temporary)
+            if temporary == 502:
+                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", temporary,
                                     **facts)
             if 400 <= e.status < 500:
                 _, message = _LIBRARY_ERRORS.get(code, _LIBRARY_ERRORS.get(e.status, _LIBRARY_ERRORS["bad_request"]))
@@ -2949,7 +2983,7 @@ def put_doc_format(db: DB, params: dict, body: Body) -> Any:
 # (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
 # 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
 SCOPES_KEPT_SECONDS = 30.0
-_scopes_kept: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+_scopes_kept: dict[tuple[str, str], tuple[str, float, list[dict]]] = {}
 _scopes_asking: dict[tuple[str, str], threading.Lock] = {}
 _scopes_lock = threading.Lock()
 
@@ -2965,20 +2999,29 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
     (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
     for SCOPES_KEPT_SECONDS per account and org; reads asked together are
     one server call."""
+    from brindle.pro import auth, credentials
+
     ent = _docs_entitlement(repo)
+    signin = credentials.request_signin_generation()
     key = (ent.sub, ent.org_id)
     with _scopes_lock:
         asking = _scopes_asking.setdefault(key, threading.Lock())
     with asking:
         with _scopes_lock:
+            live = auth.signin_generation_or_none()
             kept = _scopes_kept.get(key)
-        if kept is None or time.monotonic() - kept[0] >= SCOPES_KEPT_SECONDS:
-            scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
-            kept = (time.monotonic(), [s for s in scopes or [] if isinstance(s, dict)
-                                       and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)])
-            with _scopes_lock:
-                _scopes_kept[key] = kept
-    return [dict(s) for s in kept[1]]
+            if kept is not None and (kept[0] != live or time.monotonic() - kept[1] >= SCOPES_KEPT_SECONDS):
+                del _scopes_kept[key]
+                kept = None
+        if kept is not None and signin == live:
+            return [dict(s) for s in kept[2]]
+        scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+        scopes = [s for s in scopes or [] if isinstance(s, dict)
+                  and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)]
+        with _scopes_lock:
+            if signin is not None and signin == auth.signin_generation_or_none():
+                _scopes_kept[key] = (signin, time.monotonic(), scopes)
+    return [dict(s) for s in scopes]
 
 
 def scope_spec(scope: dict) -> str:
@@ -4134,6 +4177,8 @@ ROUTES = [
     _post("/sessions/{root}/close", close_session),
     _post("/sessions/{root}/rename", rename_session),
     _post("/sessions/{root}/handover", handover_session),
+    Route("/v1/sessions/{root}/switch-provider", _endpoint(switch_provider_targets), methods=["GET"]),
+    _post("/sessions/{root}/switch-provider", switch_session_provider),
     _post("/sessions/{root}/transfer", transfer_session),
     _post("/sessions/{root}/provider-switch", provider_switch),
     _post("/handovers/{id}", handover_choice),

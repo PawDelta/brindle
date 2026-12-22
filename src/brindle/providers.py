@@ -1092,6 +1092,9 @@ class Provider:
 
         return bool(prompt_answer.TOOL_PERMISSION.search("\n".join(prompt_answer.plain(screen).splitlines()[-25:])))
 
+    # Whether input_ready needs ``screen``'s styling (capture-pane -e).
+    styled_input_ready = False
+
     def input_ready(self, screen: str) -> bool:
         """Whether ``screen`` shows the CLI's own input box, so its launch is
         past any startup prompt."""
@@ -1129,11 +1132,16 @@ class Provider:
         from brindle import prompt_answer
 
         lines = prompt_answer.plain(screen).splitlines()
-        start, end = self._composer_bounds(lines)
+        start, end = self._draft_bounds(screen, lines)
         if start < 0 or end == len(lines):
             return None
         match = self.INPUT_LINE.match(lines[start])
         return "\n".join([match.group(1).lstrip(), *lines[start + 1:end]]).rstrip()
+
+    def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
+        """``_composer_bounds`` for ``composer_text``, for a provider that also
+        needs the captured ``screen``'s styling."""
+        return self._composer_bounds(lines)
 
     def clear_input(self, target: str, *, server) -> None:
         """Discard a multiline draft before retrying a worker's first brief."""
@@ -3256,8 +3264,20 @@ class Codex(Provider):
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
     WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
+    # A narrow pane wraps model · path · title, and the hint row under them
+    # loses "? for shortcuts" or changes altogether.
+    HINT_ROW = re.compile(r"^  (?:← for agents|tab to queue message)(?=\s*(?:⚠|$))")
+    # Codex draws the model and the path in two different 256 or true colours
+    # with a plain " · " between them, and colours every row the line wraps
+    # onto. A themed draft is coloured too, but in one colour.
+    STATUS_HEAD = re.compile(r"\x1b\[[0-9;]*38;([25];[0-9;]+)m[^\x1b]*\x1b\[(?:0|39)m · "
+                             r"(?!\x1b\[[0-9;]*38;\1m)\x1b\[[0-9;]*38;[25];")
+    STATUS_COLOUR = re.compile(r"\x1b\[[0-9;]*38;[25];")
 
-    def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
+    def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
+        return self._composer_bounds(lines, screen.splitlines())
+
+    def _composer_bounds(self, lines: list[str], styled: list[str] | None = None) -> tuple[int, int]:
         prompts = [i for i, line in enumerate(lines) if self.INPUT_LINE.match(line)]
         start = prompts[-1] if prompts else -1
         end = next((i for i in range(len(lines) - 1, start, -1)
@@ -3277,8 +3297,15 @@ class Codex(Provider):
             # Model names are configurable. Without shortcuts, require a
             # nonempty prompt so a path-like draft can never look empty.
             has_input = start >= 0 and lines[start].strip() != "›"
-            if (footer_start > start + 1 and (end < len(lines) or has_input)
-                    and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])):
+            rows = lines[footer_start + 1:block_end]
+            warnings_only = all(self.WARNING_ROW.fullmatch(line) for line in rows)
+            # A wrapped status line reads like draft text, so only Codex's
+            # colours prove what it is. The hint row under it can be plain.
+            hint = bool(rows) and bool(self.HINT_ROW.match(rows[-1]))
+            status = (styled or [])[footer_start:block_end - hint]
+            proven = (bool(status) and bool(self.STATUS_HEAD.search(status[0]))
+                      and all(self.STATUS_COLOUR.search(line) for line in status[1:]))
+            if footer_start > start + 1 and (proven or warnings_only and (end < len(lines) or has_input)):
                 end = footer_start
         return start, end
 
@@ -3288,7 +3315,7 @@ class Codex(Provider):
         plain = self.ANSI_SGR.sub("", screen)
         lines = screen.splitlines()
         plain_lines = plain.splitlines()
-        start, end = self._composer_bounds(plain_lines)
+        start, end = self._composer_bounds(plain_lines, lines)
         # A returned chat composer and its footer supersede old approval
         # dialogs in the transcript. A selected numbered menu choice is
         # still an approval, even if a shortcuts footer is visible below it.
@@ -3399,6 +3426,8 @@ class Codex(Provider):
     def tool_permission(self, screen: str) -> bool:
         return super().tool_permission(screen) or bool(self.APPROVAL.search(self.ANSI_SGR.sub("", screen)))
 
+    styled_input_ready = True  # a wrapped status line is proven by its colour
+
     def input_ready(self, screen: str) -> bool:
         return self.launch_ready(screen)
 
@@ -3414,7 +3443,12 @@ class Codex(Provider):
         footer = "\n".join(lines[start:])
         return bool(re.search(r"\d+% context left|esc to interrupt", footer, re.I)
                     or (any(self.MODEL_PATH.match(line) for line in lines[start + 1:])
-                        and any(self.FOOTER.match(line) for line in lines[start + 1:])))
+                        and any(self.FOOTER.match(line) for line in lines[start + 1:]))
+                    # A narrow pane's hint row drops "? for shortcuts". A draft
+                    # can say the same, so it counts only inside a found footer:
+                    # one holding a hint row was proven by its colour.
+                    or any(self.HINT_ROW.match(line)
+                           for line in lines[self._draft_bounds(screen, lines)[1]:]))
 
     def after_launch(self, target: str) -> bool:
         # Same situation as Claude Code: a new worktree of the user's own repo.
@@ -3426,12 +3460,12 @@ class Codex(Provider):
         while time.time() < deadline:
             time.sleep(0.5)
             try:
-                screen = tmux.capture(target, lines=60)
+                screen = tmux.capture(target, lines=60, escapes=True)
             except tmux.TmuxError:
                 return False
-            screen = self.ANSI_SGR.sub("", screen)
             if self.launch_ready(screen):
                 return True
+            screen = self.ANSI_SGR.sub("", screen)
             if self.TRUST_DIALOG.search(screen):
                 if self.TRUST_SELECTED.search(screen):
                     tmux.send_keys(target, "Enter")

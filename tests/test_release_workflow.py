@@ -6,7 +6,9 @@ import plistlib
 import re
 import shlex
 import shutil
+import socket
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +17,25 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 from conftest import sh
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundle check uses plutil")
+@pytest.mark.variant("the macOS smoke script runs outside Python coverage")
+def test_bundle_smoke_waits_for_listening_socket(tmp_path, monkeypatch):
+    script = (Path(__file__).resolve().parents[1] / "app/scripts/smoke_bundle.sh").read_text()
+    helper = script.split("wait_for_daemon() {", 1)[1].split("\n}", 1)[0]
+    # Stop after one poll in each startup phase, without advancing wall time.
+    probe = "wait_for_daemon() {" + helper + "\n}\nkill() { return 1; }\nwait_for_daemon . $$ || :"
+    monkeypatch.chdir(tmp_path)
+    info = tmp_path / "brindle" / "daemon.json"
+    info.parent.mkdir()
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind("daemon.sock")
+        info.write_text(json.dumps({"socket": "daemon.sock"}))
+        assert sh("bash -c " + shlex.quote(probe), tmp_path) == ""
+        server.listen()
+        info.write_text(json.dumps({"socket": "daemon.sock", "listening": True}))
+        assert sh("bash -c " + shlex.quote(probe), tmp_path) == "daemon.sock"
 
 
 @pytest.mark.variant("release approval dependencies are outside Python coverage")
