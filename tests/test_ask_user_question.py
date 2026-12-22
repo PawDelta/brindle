@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from brindle import agents, company_identity, company_login, identity_lock, permissions, signin_pause, tmux
+from brindle import agents, company_identity, company_login, identity_lock, permission_asks, permissions, signin_pause, tmux
 from brindle.config import set_local
 from brindle.daemon.holds import Holder
 from brindle.db import Agent
@@ -52,7 +52,8 @@ def test_ask_user_question_respects_a_policy_deny(db, supervisor):
     answer = agents.handle_hook(db, a.id, "permission-request", QUESTION)
     assert answer and answer["hookSpecificOutput"]["decision"]["behavior"] == "deny"
     assert not db.permission_requests_of(a.id)
-    assert db.conn.execute("SELECT asked FROM permission_asks WHERE agent_id=?", (a.id,)).fetchone()["asked"] == 0
+    data = permission_asks.report(db, repo_root=ws.repo_root)
+    assert (data["decisions"], data["asks"]) == (1, 0)
     assert db.get_agent(a.id).status == "processing"
 
 

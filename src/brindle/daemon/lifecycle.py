@@ -1669,6 +1669,7 @@ def _cull_sweep() -> None:
             active_ping.sweep_supervisor_prompts(db)
             if cull.claim(time.time()):
                 cull.sweep_quietly(db)
+            db.reclaim_free_pages()
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a sweep must never stop the watch

@@ -83,6 +83,8 @@ def main() -> int:
         print("agent status:", db.get_agent("w1").status, "session:", db.get_agent("w1").session_ref)
         for row in db.conn.execute("SELECT kind, summary, outcome, reason FROM permission_asks"):
             print("DECISION", tuple(row))
+        for row in db.conn.execute("SELECT kind, cause, outcome, count FROM permission_decision_counts"):
+            print("POLICY", tuple(row))
         db.conn.close()     # Windows deletes no open file
         config = Path.home() / ".claude.json"
         projects = json.loads(config.read_text(encoding="utf-8")).get("projects") or {} if config.exists() else {}

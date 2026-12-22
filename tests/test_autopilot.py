@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 from concurrent.futures import Future
 from pathlib import Path
@@ -24,6 +25,26 @@ The endpoint saves the name.
 ## Settings UI
 check: {UI_CHECK}
 """
+
+
+@pytest.mark.variant("long stderr noise after stdout pushed the failure summary out of the saved tail")
+def test_check_output_keeps_failure(tmp_path, monkeypatch):
+    script = tmp_path / "check.py"
+    script.write_text(
+        "import os, sys\n"
+        "print('failure summary')\n"
+        "print('env leaked' if any(k.startswith('MallocStackLogging') for k in os.environ) else 'env clean')\n"
+        "print('other diagnostic\\n' * 300, file=sys.stderr)\n"
+        "print('MallocStackLogging: warning\\n' * 300, file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    monkeypatch.setenv("MallocStackLogging", "1")
+    ok, output = autopilot.run_check(f'"{sys.executable}" check.py', str(tmp_path), {"MallocStackLoggingExtra": "1"}, 30)
+    assert not ok
+    assert "failure summary" in output and "env clean" in output
+    assert "MallocStackLogging: warning" not in output
+    assert "other diagnostic" in output
+    assert output.endswith("(exit 1)")
 
 
 def add_agent(db, ws, agent_id, mode="interactive", parent=None, status="processing"):
@@ -468,7 +489,7 @@ def phase_landing_session(db, tmp_path, monkeypatch):
     add_agent(db, ws, "boss")
     db.add_autopilot("boss")
     passing = set()
-    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a: (cmd in passing, ""))
+    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (cmd in passing, ""))
     monkeypatch.setattr(git, "dirty_files", lambda *a, **k: [])
     monkeypatch.setattr(git, "out", lambda *a: "head")
     monkeypatch.setattr(workspaces, "workspace_env", lambda *a: {})

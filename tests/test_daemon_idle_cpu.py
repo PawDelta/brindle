@@ -2,10 +2,105 @@
 whose git status can't be read isn't asked again every sweep, and a session
 root runs one sidebar, never two."""
 
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from brindle import bus
 from brindle.db import Agent, Workspace
+
+
+@pytest.mark.variant("Adding finished tasks exposes a full scan even when the queue returns the same task.")
+def test_daemon_idle_cpu_queue_poll_skips_finished_tasks(db):
+    from brindle import tasks
+
+    def add(state, count):
+        db.conn.executemany(
+            "INSERT INTO tasks(id, repo_root, caller_ws_id, profile, task_text, mode, isolate, state, created_at)"
+            " VALUES (?, '/repo', 'w', 'dev', '', 'assign', 1, ?, 0)",
+            ((f"{state}-{i}", state) for i in range(count)))
+
+    def poll():
+        steps = 0
+
+        def count():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.conn.set_progress_handler(count, 1)
+        try:
+            assert [task.id for task in tasks.queued(db)] == ["pending-0"]
+        finally:
+            db.conn.set_progress_handler(None, 0)
+        return steps
+
+    add("pending", 1)
+    before = poll()
+    add("merged", 256)
+    assert poll() < 2 * before
+
+
+@pytest.mark.variant("Repeated opens expose redundant chmods even when the final permissions are correct.")
+def test_daemon_idle_cpu_db_open_avoids_redundant_permission_writes(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    from brindle.db import DB
+
+    if os.name != "posix":
+        pytest.skip("POSIX file modes")
+    path = tmp_path / "daemon.db"
+    first = DB(str(path))
+    writes = 0
+    chmod = os.chmod
+
+    def record(target, mode):
+        nonlocal writes
+        writes += 1
+        chmod(target, mode)
+
+    try:
+        path.chmod(0o644)
+        monkeypatch.setattr(os, "chmod", record)
+        for _ in range(3):
+            DB(str(path)).conn.close()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert writes == 1
+    finally:
+        first.conn.close()
+
+
+@pytest.mark.variant("Polling status and readiness together detects duplicate reads of the same packed refs.")
+def test_daemon_idle_cpu_packed_refs_read_once_per_revision(tmp_path, monkeypatch):
+    from brindle import status_cache
+    from brindle.daemon import session_review
+
+    own = tmp_path / ".git"
+    own.mkdir()
+    (own / "HEAD").write_text("ref: refs/heads/session\n")
+    packed = own / "packed-refs"
+    ws = Workspace("w", str(tmp_path), "s", "worktree", "session", "main", str(tmp_path), None, "s", 0)
+    reads = 0
+    read_text = Path.read_text
+
+    def counted(path, *args, **kwargs):
+        nonlocal reads
+        if path == packed:
+            reads += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    for version, sha in enumerate(("a" * 40, "b" * 40), start=1):
+        replacement = own / "new-refs"
+        replacement.write_text(f"{sha} refs/heads/session\n{sha} refs/remotes/origin/main\n")
+        replacement.replace(packed)
+        for _ in range(3):
+            assert status_cache.read_head(tmp_path) == sha
+            fp = session_review._fingerprint(ws, "main")
+            assert fp is not None and (fp.head, fp.origin) == (sha, sha)
+        assert reads == version
 
 
 def test_a_failing_status_backs_off_instead_of_running_git_every_sweep(db, tmp_path):
@@ -49,8 +144,6 @@ def test_a_second_sidebar_for_a_session_does_not_start_while_one_runs(db, tmp_pa
     root's sidebar row points at the one still running. A tmux that can't say
     whose sidebar a pane is never lets one run unguarded."""
     import os
-
-    import pytest
 
     from brindle import agents, tmux, watch
 
