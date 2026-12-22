@@ -3008,7 +3008,8 @@ def team_read(id: str, area: str | None = None, around: int | None = None, secti
 
 @mcp.tool(description=_VERB_HELP["team_list"])
 def team_list(area: str, channel: str | None = None, what: str | None = None, repo: str | None = None,
-              limit: int | None = None, cursor: str | None = None) -> str:
+              limit: int | None = None, cursor: str | None = None, thread: str | None = None,
+              id: str | None = None) -> str:  # noqa: A002
     return _verb("team_list", locals())
 
 
