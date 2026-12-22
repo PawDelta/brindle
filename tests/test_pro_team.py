@@ -140,11 +140,77 @@ def test_undeclared_model_is_denied_when_a_list_is_set(team):
 ])
 def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, launches, detached,
                                                  allowed, listed, launched_model):
+    org_launch(db, repo, team, monkeypatch, launches, "dev.claude-opus", allowed, listed, launched_model)
+
+
+@pytest.mark.parametrize("profile, allowed, launched_model", [
+    pytest.param("dev.claude-opus", ("claude-opus-5-6",), "claude-opus-5-6", marks=pytest.mark.variant(
+        "an org that allows only the shipped version must keep it when the list moves the alias on")),
+    pytest.param("dev.claude-opus", ("claude-opus-5-7",), None, marks=pytest.mark.variant(
+        "an org that allows only an Opus brindle doesn't ship is refused, though the account has it")),
+    pytest.param("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "an unpinned worker must keep the shipped default when the org doesn't allow the listed one")),
+    pytest.param("developer", ("sonnet",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "a grant of the alias must not come to cover a version only the list knows")),
+    pytest.param("developer", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
+        "the default starts at the shipped version, so a grant of the listed one alone must not move it on")),
+    pytest.param("dev.claude-sonnet", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
+        "the alias can start the shipped version, so a grant of the listed one alone must not admit it")),
+])
+def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, team, monkeypatch, launches, detached,
+                                                        profile, allowed, launched_model):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row(), row("claude-sonnet-5-6", display="Claude Sonnet 5.6", aliases=["sonnet"]))
+    org_launch(db, repo, team, monkeypatch, launches, profile, allowed,
+               {"claude-opus-5-6", "claude-opus-5-7", "claude-sonnet-5-5", "claude-sonnet-5-6"}, launched_model)
+
+
+@pytest.mark.parametrize("configured, listed, launched_model", [
+    pytest.param(None, {"claude-sonnet-5-5"}, "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "the default must stay on the shipped version until the account has the listed one")),
+    pytest.param("haiku", {"claude-haiku-5-5"}, "claude-haiku-5-5", marks=pytest.mark.variant(
+        "so must an alias in the person's Claude settings")),
+    pytest.param("haiku", {"claude-haiku-5-5", "claude-haiku-5-6"}, "claude-haiku-5-6", marks=pytest.mark.variant(
+        "a configured alias moves on once the account has the listed version")),
+])
+def test_an_unpinned_worker_runs_a_listed_version_only_when_the_account_has_it(
+        brindle_home, db, repo, team, monkeypatch, launches, detached, configured, listed, launched_model):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row("claude-sonnet-5-6", aliases=["sonnet"]), row("claude-haiku-5-6", aliases=["haiku"]))
+    if configured:
+        settings = repo / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"model": configured}))
+    org_launch(db, repo, team, monkeypatch, launches, "developer",
+               ("claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-haiku-5-6"), listed,
+               launched_model)
+
+
+@pytest.mark.parametrize("profile, granted", [
+    pytest.param("dev.claude-opus", ("claude-opus-5-6", "claude-opus-5-7"), marks=pytest.mark.variant(
+        "an Opus worker must keep the granted version once the alias moves past it")),
+    pytest.param("developer", ("claude-sonnet-5-5", "claude-sonnet-5-6"), marks=pytest.mark.variant(
+        "an unpinned worker must keep the granted version once the default moves past it")),
+])
+def test_an_org_keeps_the_listed_version_it_allows_when_a_later_one_is_listed(
+        brindle_home, db, repo, team, monkeypatch, launches, detached, profile, granted):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row("claude-opus-5-8"), row(aliases=[]),
+         row("claude-sonnet-5-7", aliases=["sonnet"]), row("claude-sonnet-5-6", aliases=[]))
+    org_launch(db, repo, team, monkeypatch, launches, profile, granted,
+               {"claude-opus-5-7", "claude-opus-5-8", "claude-sonnet-5-6", "claude-sonnet-5-7"}, granted[-1])
+
+
+def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, launched_model):
+    """Assign, route and launch ``profile`` for an org that allows ``allowed``, on an account whose
+    Claude Code lists ``listed``: each must come to ``launched_model`` (None: refused)."""
     from brindle import agents, config, model_availability, policy, workspaces
     from brindle.service.routing import RoutingPolicy
 
     ws = workspaces.adopt_root(db, str(repo))
-    profile = "dev.claude-opus"
     team.policy_body["policy"]["allowed_models"] = list(allowed)
     monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: team)
     monkeypatch.setattr(policy, "plugin", lambda cfg, root: plugin(team))

@@ -407,7 +407,7 @@ def start(
     once either way), or pause it and start fresh. Without a terminal to ask
     in, the new one starts here alongside it. With --branch or --worktree it
     runs in that worktree instead, which gets the repo's .brindle config."""
-    from brindle import picker
+    from brindle import model_feed, picker
     from brindle.providers import NOT_SUPERVISOR, SUPERVISOR_PROVIDERS, get_provider
     from brindle.service import sessions as svc
 
@@ -460,6 +460,7 @@ def start(
     # handled by the detached cull.
     _pause_transferred(db, ws)
     _check_updates(ws.repo_root)
+    model_feed.refresh_async()
     _say(svc.pull_main(db, ws))
     started = _run(svc.launch, db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
                    **({"route": route} if route is not None else {}))
