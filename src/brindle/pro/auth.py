@@ -1352,12 +1352,17 @@ def _bump_lock_generation() -> None:
         os.close(fd)
 
 
+_signin_hooks: list[Callable[[], None]] = []
+
+
 def _note_signin() -> None:
     """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
     try:
         _write_marker()
     except OSError:
         log.debug("couldn't mark the sign-in changed")
+    for hook in _signin_hooks:
+        hook()
 
 
 def _invalidate_signin() -> None:

@@ -33,6 +33,8 @@ import json
 import logging
 import queue
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -362,7 +364,7 @@ def _library_transport():
 def _session(client=None, store=None):
     from brindle.pro import auth, credentials
 
-    store = store or credentials.request_store() or credentials.default_store()
+    store = store or credentials.request_store(pin=True) or credentials.default_store()
     # The daemon's warm sign-in holds it in memory: its requests read no keychain, and the
     # client, entitlement and token all come from the one sign-in pinned here.
     pinned = auth.warm_pin(store)
@@ -395,10 +397,10 @@ def require_entitlement(store=None):
         raise NotEntitled("Air-gap mode is on. The Library is unavailable.")
     try:
         if store is None:
-            store = credentials.request_store()
-            if auth._warm is not None:
-                # The daemon's warm sign-in holds the entitlement in memory.
-                default = store if store is not None else credentials.default_store()
+            store = credentials.request_store(pin=True)
+            if store is None and auth._warm is not None:
+                # Outside a request, the daemon's warm sign-in still holds the entitlement.
+                default = credentials.default_store()
                 view = auth.warm_view(default)
                 if view is not default:
                     store = view
@@ -489,6 +491,20 @@ class Refused(RuntimeError):
         return error
 
 
+ACCESS_REFUSALS = (401, 403, 404)
+_access_refusal: ContextVar[Callable[[], None] | None] = ContextVar("library_access_refusal", default=None)
+
+
+@contextmanager
+def observe_access_refusal(observe: Callable[[], None]):
+    """Report access refusals even when a Library caller can use a partial answer."""
+    token = _access_refusal.set(observe)
+    try:
+        yield
+    finally:
+        _access_refusal.reset(token)
+
+
 def api(method: str, path: str, body: dict | None = None, *, client=None, store=None) -> dict:
     """Call a Bearer endpoint; raises ``RuntimeError`` (a :class:`Refused`)
     with a readable reason on a non-200 answer, ``auth.AuthError`` when not
@@ -497,6 +513,8 @@ def api(method: str, path: str, body: dict | None = None, *, client=None, store=
 
     status, resp = _call(method, path, body, client=client, store=store)
     if status != 200:
+        if status in ACCESS_REFUSALS and (observe := _access_refusal.get()) is not None:
+            observe()
         raise Refused.from_response(status, resp, body)
     if isinstance(resp, dict) and auth.BINARY_KEY in resp:
         return resp

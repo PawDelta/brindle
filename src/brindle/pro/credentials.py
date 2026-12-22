@@ -64,6 +64,7 @@ class _RequestCredentials:
     def __init__(self):
         self.lock = Lock()
         self.default = None
+        self.pinned = None
         self.records = {}
 
 
@@ -80,14 +81,22 @@ def reading():
         _request.reset(token)
 
 
-def request_store():
+def request_store(*, pin: bool = False):
+    """Return the request's store, optionally bound to the daemon's held sign-in."""
     request = _request.get()
     if request is None:
         return None
     with request.lock:
         if request.default is None:
             request.default = default_store()
-        return request.default
+        if not pin:
+            return request.default
+        if request.pinned is None:
+            from brindle.pro import auth
+
+            pinned = auth.warm_pin(request.default)
+            request.pinned = pinned[0] if pinned is not None else request.default
+        return request.pinned
 
 
 def request_load(store):
