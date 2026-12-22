@@ -9,6 +9,7 @@ import shlex
 import sqlite3
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 from typer.testing import CliRunner
@@ -77,6 +78,8 @@ def _waiters(hooks):
     pytest.param("w1", "project-hooks", marks=pytest.mark.variant("A project that re-enables hooks still holds mail until the startup turn runs")),
     pytest.param("boss", "stop", marks=pytest.mark.variant("A tool-free first turn releases mail when it ends")),
     pytest.param("boss", "stop-failure", marks=pytest.mark.variant("An API failure releases mail when Claude fires StopFailure without Stop")),
+    pytest.param("w1", "interrupted", marks=pytest.mark.variant("The startup turn returns to idle without a tool or Stop hook")),
+    pytest.param("w1", "interrupted-no-waiter", marks=pytest.mark.variant("A supervisor send recovers an interrupted startup after the waiter exits")),
     pytest.param("boss", "clear", marks=pytest.mark.variant("A supervisor who clears an unsubmitted prompt gets the waiting mail")),
     pytest.param("boss", None, marks=pytest.mark.variant("A promptless launch can deliver on its first SessionStart")),
 ])
@@ -150,6 +153,31 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
         elif release == "stop-failure":
             [stop_failure] = hooks["StopFailure"][0]["hooks"]
             assert run(stop_failure, error_type="overloaded").exit_code == 0
+        elif release in ("interrupted", "interrupted-no-waiter"):
+            [submit] = hooks["UserPromptSubmit"][0]["hooks"]
+            transcript = tmp_path / "first-turn.jsonl"
+            idle = "❯\n? for shortcuts"
+            screen = idle
+            monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: screen)
+            assert run(submit, prompt=argv[-1], transcript_path=str(transcript)).exit_code == 0
+            user_entry = {"type": "user", "sessionId": "new-session",
+                          "message": {"role": "user", "content": argv[-1]}}
+            transcript.write_text(json.dumps({**user_entry, "timestamp": "2000-01-01T00:00:00Z"}) + "\n")
+            # Another submit hook can still block the prompt while the pane looks idle.
+            assert run(waiting, hook_event_name="SessionStart", source="startup").exit_code == 0
+            assert db.pending_count(agent.id) == 1
+            with transcript.open("a") as f:
+                f.write(json.dumps({**user_entry, "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
+            screen = "❯\nesc to interrupt"
+            assert run(waiting, hook_event_name="SessionStart", source="startup").exit_code == 0
+            assert db.pending_count(agent.id) == 1
+            screen = idle
+            if release == "interrupted-no-waiter":
+                wake._path(agent.id).unlink()
+                assert agents.send_message(db, agent.id, "mail after interruption", sender_id="boss") == "delivered"
+                assert db.pending_count(agent.id) == 0
+                assert len(peer_inbox) == 2 and "waiting mail" in peer_inbox[0] and "mail after interruption" in peer_inbox[1]
+                return agent.tmux_window
         if previous_hooks:
             [old_waiter] = _waiters(previous_hooks["SessionStart"])
             assert run(old_waiter, session="old-session", source="startup").exit_code == 0
