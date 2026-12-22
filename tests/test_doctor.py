@@ -75,3 +75,11 @@ def test_windows_clipboard_is_clip_exe(monkeypatch):
     [c] = doctor._clipboard_check()
     assert c.level == doctor.OK
     assert c.detail.startswith("clip.exe")
+
+
+def test_code_map_missing_graph_depends_on_graphify(repo, monkeypatch):
+    for installed, expected in ((True, doctor.OK), (False, doctor.WARN)):
+        monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
+        check = next(c for c in doctor._repo_checks(str(repo)) if c.name == "code map")
+        assert check.level == expected
+

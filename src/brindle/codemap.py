@@ -216,7 +216,6 @@ def _automatic_rebuild_allowed(checkout: str | Path) -> bool:
 def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
     """Seed a missing graph and the source checkout's cache, then refresh.
 
-    Without a stored graph the repo has not opted in, so leave it alone.
     Returns True if a background update was requested.
     """
     from brindle.config import load_repo_config
@@ -244,7 +243,10 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
 
     stored = store_path(repo_root)
     if not stored.is_file():
-        return False
+        if (Path(repo_root) / GRAPH).is_file() or not _automatic_rebuild_allowed(repo_root):
+            return False
+        refresh_later(repo_root, repo_root)
+        return True
     with _refresh_lock:
         if path.is_file():
             return False
@@ -417,10 +419,18 @@ def refreshes_held() -> Iterator[list[tuple[str, str | None]]]:
 _HANDS_LOCK_OVER = sys.platform != "win32"
 
 
+def _refreshable(checkout: str, repo_root: str | None) -> bool:
+    if graph_path(checkout) is not None:
+        return True
+    return bool(repo_root and os.path.realpath(checkout) == os.path.realpath(repo_root)
+                and not (Path(checkout) / GRAPH).is_file() and not store_path(repo_root).is_file()
+                and shutil.which("graphify"))
+
+
 def _request_refresh(checkout: str, repo_root: str | None, *, background: bool) -> None:
     """Reserve a checkout and transfer ownership to a detached runner."""
     checkout = str(Path(checkout).resolve())
-    if not _automatic_rebuild_allowed(checkout) or graph_path(checkout) is None:
+    if not _automatic_rebuild_allowed(checkout) or not _refreshable(checkout, repo_root):
         return
     with _refresh_files(checkout)[2].open("a") as guard:
         filelock.acquire(guard)
@@ -518,7 +528,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
     """Start one low-priority update and return its completion work."""
     if not _automatic_rebuild_allowed(checkout):
         return
-    if graph_path(checkout) is None:
+    if not _refreshable(checkout, repo_root):
         return
     from brindle.config import brindle_home
 
@@ -542,7 +552,8 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
     log.parent.mkdir(parents=True, exist_ok=True)
     proc = spawn.start(
         [*(() if pidctl.WINDOWS else ("nice", "-n", "10")),     # Windows has no nice
-         "graphify", "update", checkout, "--force"],
+         "graphify", *(["update", checkout, "--force"] if target_graph.is_file()
+                        else ["extract", ".", "--code-only"])],
         cwd=checkout,
         start_new_session=True,
         pass_fds=(lock_fd,) if _HANDS_LOCK_OVER else (),
