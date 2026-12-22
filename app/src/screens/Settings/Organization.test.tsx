@@ -79,16 +79,30 @@ it.each(["admin", "custom"])("disk_modes reconciles conflicts and saves exact pe
   expect(chat[key]).toMatchObject({ mode: "blocked", principals: [] });
 });
 
-it("shows an unreadable disk policy as blocked without edit controls", async () => {
-  const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: async () => Response.json({
-    org_id: "org", actor_sub: "admin", can_edit_org: true, can_edit_groups: true,
-    policy: { switches: {}, groups: {} },
-    chat: { settings: { team_chat: true }, version: 3, agent_disk_policy: {
-      mode: "everyone", can_edit: true, authority: "control", principals: null,
-    } },
-  }) });
+it.each(["malformed", "failed conflict refresh"])("shows an unreadable disk policy as blocked without edit controls for %s", async scenario => {
+  let conflicted = false;
+  const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: async (_, init) => {
+    if (init?.method === "PUT") {
+      conflicted = true;
+      return Response.json({ error: { code: "conflict" } }, { status: 409 });
+    }
+    if (conflicted) return Response.json({ error: { code: "unavailable", message: "Offline" } }, { status: 500 });
+    return Response.json({
+      org_id: "org", actor_sub: "admin", can_edit_org: true, can_edit_groups: true,
+      policy: { switches: {}, groups: {} },
+      chat: { settings: { team_chat: true }, version: 3, agent_disk_policy: {
+        mode: "everyone", can_edit: true, authority: "control", principals: scenario === "malformed" ? null : [],
+      } },
+    });
+  } });
   render(<Organization client={client} />);
   const row = await screen.findByTestId("org-setting-agent_disk_policy");
+  if (scenario === "failed conflict refresh") {
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.click(within(row).getByDisplayValue("blocked"));
+    fireEvent.click(within(row).getByRole("button", { name: /Save/ }));
+    expect(within(await screen.findByRole("alert")).getByRole("button")).toBeTruthy();
+  }
   expect(row.querySelector('[data-state="blocked"]')).not.toBeNull();
   expect(within(row).queryByRole("button")).toBeNull();
 });

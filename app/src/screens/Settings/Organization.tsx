@@ -175,7 +175,11 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
               applySettings(fresh);
             }
           } catch (readError) {
-            if (generation.current === current) setError(plainError(readError));
+            if (generation.current !== current) return;
+            if (id === DISK_POLICY && state.chat) {
+              setState({ ...state, chat: { ...state.chat, agent_disk_policy: undefined } });
+            }
+            setError(plainError(readError));
           }
         } else setError(plainError(e));
       }
