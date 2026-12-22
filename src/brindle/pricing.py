@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from brindle.model_catalog import ALIASES, CATALOG, FREE, MTOK, Price, normalize
+from brindle.model_catalog import ALIASES, BUILTIN, FREE, MTOK, Price, View, normalize, one_list, view
 
 AS_OF = _dt.date(2026, 10, 6)  # oldest retained rates; new entries carry sources in model_catalog
 STALE_DAYS = 90
@@ -43,10 +43,9 @@ FREE_LABEL = "Free"
 
 # Compatibility views for callers that inspect the tables. Model facts live in
 # model_catalog; adding a row there supplies both the regular and launch rates.
-PRICES: dict[str, Price] = {key: model.price for key, model in CATALOG.items()}
-PRICES.update({alias: PRICES[key] for alias, key in ALIASES.items()})
+PRICES: View[Price] = view(lambda model: model.price)
 PROMOS: dict[str, tuple[_dt.date, Price]] = {
-    key: model.promo for key, model in CATALOG.items() if model.promo is not None
+    key: model.promo for key, model in BUILTIN.items() if model.promo is not None
 }
 
 
@@ -90,6 +89,7 @@ def repo_overrides(repo_root: str | None) -> dict[str, Price]:
         return {}
 
 
+@one_list()
 def price_for(model: str | None, extra: dict[str, Price] | None = None) -> Price | None:
     """``model``'s price (``extra`` first, then a launch rate still running
     today, then ``PRICES``), or None when brindle doesn't know it."""
@@ -189,6 +189,7 @@ def route_model(model: str, *, api: str | None = None) -> str:
     return normalize(key or model)
 
 
+@one_list()
 def route_estimate(api: str | None, model: str | None, *, region: str | None = None, local: bool = False,
                    list_price: tuple[str, ...] = (), extra: dict[str, Price] | None = None) -> Estimate | None:
     """What ``model``'s tokens cost on route ``api`` (``region`` for Bedrock and

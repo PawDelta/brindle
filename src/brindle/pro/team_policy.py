@@ -1382,15 +1382,15 @@ _CLAUDE_PIN = re.compile(r"(?:arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:
 
 
 def resolve_claude_alias(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None) -> str | None:
-    """Select a compatible launch version under an org's concrete grants."""
-    from brindle.model_catalog import normalize
+    """Select a compatible launch version brindle shipped with, under an org's concrete grants."""
+    from brindle.model_catalog import builtin_normalize
 
     if model not in CLAUDE_FLOATING_ALIASES or pinned or model_allowed(allowed, model):
         return model
     # Start from the oldest compatible grant. The launch resolver can upgrade
     # it after checking what the account's CLI lists.
     family = model.removesuffix("[1m]")
-    for candidate in (_CLAUDE_55[family], normalize(family)):
+    for candidate in (_CLAUDE_55[family], builtin_normalize(family)):
         if model_allowed(allowed, candidate):
             return candidate + model.removeprefix(family)
     return model
@@ -1407,13 +1407,14 @@ def claude_alias_model(repo_root: str, model: str) -> str | None:
 
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:
     """Whether ``allowed`` (an org's allowed_models; None: any) lets a worker
-    run ``model``. Concrete models use catalog normalization. A floating alias
-    requires an alias grant, which also covers its previous version. A concrete
-    Claude version can authorize a company's pin to that version. Grants naming
-    route IDs match pins exactly."""
+    run ``model``. Concrete models use catalog normalization, by the built-in
+    aliases only: the published model list moving an alias never widens what a
+    grant of it covers. A floating alias (opus, sonnet) requires an alias grant,
+    which also covers its previous version. A concrete Claude version can
+    authorize a company's pin to that version. Grants naming route IDs match pins exactly."""
     if allowed is None:
         return True
-    from brindle.model_catalog import normalize, split_effort
+    from brindle.model_catalog import builtin_normalize as normalize, split_effort
 
     if model in CLAUDE_FLOATING_ALIASES:
         # Claude Code can choose a different version of the alias at launch.

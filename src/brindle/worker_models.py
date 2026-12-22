@@ -55,6 +55,9 @@ def model_tiers(model: str) -> tuple[str, ...]:
     return found.tiers if found else ()
 
 
+# A pick is described by the catalog brindle shipped with: the published list can
+# name a version the account doesn't have.
+@model_catalog.one_list(model_catalog.NOTHING_LISTED)
 def _pick(pick_id: str, model: str, how: str, provider: str, profile: str,
           tiers: tuple[str, ...] = ()) -> Model:
     return Model(pick_id, model_names.model_name(model, provider).display, how, provider, profile,

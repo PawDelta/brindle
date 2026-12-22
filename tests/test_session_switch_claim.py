@@ -213,6 +213,7 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
     monkeypatch.setattr(agents, "_launch", launch)
     delivered = db.enqueue("root", "Previously delivered context", None)
     db.mark_delivered(delivered)
+    startup = db.enqueue("root", "Generated launch input for the old supervisor", None, generated_startup=True)
     queued = [db.enqueue("root", f"Pending instruction [{i}]", None) for i in range(12)]
     held = db.enqueue_held("root", "Held instruction", None)
     transfer = sessions._hand_over_rows
@@ -227,6 +228,7 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
                            (delivered, queued[-1])).fetchall()
     mail = {row["id"]: row for row in rows}
     assert (mail[delivered]["agent_id"], mail[delivered]["delivered_at"]) == ("root", NOW)
+    assert db.get_message(successor.id, startup) is None
     for message in [*queued, held]:
         row = mail[message]
         assert (row["agent_id"], row["delivered_at"], row["held"]) == (successor.id, None, 1 if message == held else None)

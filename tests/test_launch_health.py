@@ -26,12 +26,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cli, cull, filelock, pool, procs, providers, secrets, sessions, tmux, workspaces
+from brindle import (agents, cli, cull, filelock, pool, procs, prompt_answer, providers, secrets, sessions, tmux,
+                     workspaces)
 from brindle.db import Agent
 from brindle.providers import ClaudeCode, trust_folder
 
 from test_reliability import CLAUDE_BUSY, CLAUDE_IDLE
-from test_codex_notify import CODEX_EMPTY_PANE
+from test_codex_notify import CODEX_EMPTY_PANE, CODEX_NARROW_PANE
 
 TRUST_SCREEN = (
     " Do you trust the files in this folder?\n\n"
@@ -576,14 +577,17 @@ def test_argv_health_waits_for_delayed_readiness_then_observes_current_error(
     assert db.pending_count(a.id) == 0 and sum("real task" in arg for arg in launches[-1]) == 1
 
 
-@pytest.mark.parametrize("provider,ready_screen", [("claude", "❯"), ("codex", CODEX_EMPTY_PANE)])
+@pytest.mark.parametrize("provider,ready_screen", [("claude", "❯"), ("codex", CODEX_NARROW_PANE)],
+                         ids=["claude", "codex"])
 def test_provider_readiness_returns_acceptance_only_after_current_prompt(monkeypatch, provider, ready_screen):
     now = [100.0]
     monkeypatch.setattr(time, "time", lambda: now[0])
     monkeypatch.setattr(time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
     ready_at = 190 if provider == "codex" else 106
     loading = "✨ Update available! 0.162.1 -> 0.163.0\nloading" if provider == "codex" else "loading"
-    monkeypatch.setattr(tmux, "capture", lambda *a, **k: loading if now[0] < ready_at else ready_screen)
+    # Like tmux, colours only for a reader that asks: a narrow Codex pane needs them.
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: loading if now[0] < ready_at
+                        else ready_screen if k.get("escapes") else prompt_answer.plain(ready_screen))
     assert agents.get_provider(provider).after_launch("%test") is True
     assert now[0] == ready_at
     monkeypatch.setattr(tmux, "capture", lambda *a, **k: "loading")
