@@ -1113,9 +1113,33 @@ def _show_privacy_notice(notice: str) -> bool:
     return True
 
 
+def _wait_for_line() -> None:
+    # Return once stdin has a line to read, or its end. A read alone can miss
+    # Ctrl-C until the next key: one that lands just before the read sleeps
+    # doesn't wake it. Here the signal also writes a byte to a pipe this waits
+    # on, whenever it lands, and Python then raises its KeyboardInterrupt.
+    if os.name != "posix":
+        return
+    import select
+    import signal
+
+    keyboard = sys.stdin.fileno()
+    woken, wake = os.pipe()
+    try:
+        os.set_blocking(wake, False)
+        signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        while keyboard not in (ready := select.select([keyboard, woken], [], [])[0]):
+            os.read(ready[0], 1)    # a signal that ends nothing: wait on
+    finally:
+        signal.set_wakeup_fd(-1)    # no command has one of its own here; clearing it can't fail
+        os.close(woken)
+        os.close(wake)
+
+
 def _read_answer() -> str:
     """Read a terminal line, returning "\\n" for Enter or "" at EOF."""
     try:
+        _wait_for_line()
         return sys.stdin.readline()
     except (EOFError, OSError, ValueError):
         return ""

@@ -50,6 +50,7 @@ def person(monkeypatch, tmp_path):
     def read_from_terminal():
         with monkeypatch.context() as terminal:
             terminal.setattr(sys, "stdin", SimpleNamespace(readline=read))
+            terminal.setattr(cli, "_wait_for_line", lambda: None)
             return read_answer()
 
     monkeypatch.setattr(cli, "_read_answer", read_from_terminal)

@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import select
+import signal
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -365,8 +367,7 @@ Path(sys.argv[2]).write_text(json.dumps({"code": code, "same_mode": termios.tcge
         "Enter alone or a y inside a command line was an answer, or the question wasn't asked again")),
     pytest.param([b"\x04"], 0, False, True, id="ctrl-d", marks=pytest.mark.variant(
         "the end of the input stopped the command, or was an answer")),
-    # The Enter after it changes nothing: Python can notice a signal only when the read it came before returns.
-    pytest.param([b"\x03\r"], 130, False, True, id="ctrl-c", marks=pytest.mark.variant(
+    pytest.param([b"\x03"], 130, False, True, id="ctrl-c", marks=pytest.mark.variant(
         "Ctrl-C went on with the command, or recorded an answer")),
 ])
 def test_a_line_answers_in_a_real_terminal(monkeypatch, tmp_path, typed, code, granted, on):
@@ -405,6 +406,42 @@ def test_a_line_answers_in_a_real_terminal(monkeypatch, tmp_path, typed, code, g
     assert _seen_and_granted() == (granted, granted)
     assert config.active_ping_setting() is on
     assert (b"brindle 0" in screen) is (code == 0)      # the command went on, or was aborted
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.variant("a Ctrl-C that landed just before the read slept did nothing until another key came")
+def test_ctrl_c_is_noticed_though_it_does_not_interrupt_the_read(monkeypatch):
+    # The signal is handled in another thread, once this one has let go of the
+    # interpreter in a system call: as when it lands just before the read, no
+    # call here is interrupted by it.
+    keyboard, typing = os.pipe()
+    reading, done, enter_needed = threading.Lock(), threading.Event(), []
+
+    def press_ctrl_c():
+        with reading:
+            signal.pthread_kill(threading.get_ident(), signal.SIGINT)  # posix-only: skipped on Windows
+        if not done.wait(5):
+            enter_needed.append(True)
+            os.write(typing, b"\n")
+
+    handler, interval = signal.signal(signal.SIGINT, signal.default_int_handler), sys.getswitchinterval()
+    sys.setswitchinterval(1000)     # the other thread runs only while this one is in a system call
+    presser = threading.Thread(target=press_ctrl_c)
+    try:
+        with open(keyboard, encoding="utf-8") as stdin, monkeypatch.context() as terminal:
+            terminal.setattr(sys, "stdin", stdin)
+            reading.acquire()
+            presser.start()
+            with pytest.raises(KeyboardInterrupt):
+                reading.release()
+                cli._read_answer()
+            done.set()
+            presser.join()
+    finally:
+        sys.setswitchinterval(interval)
+        signal.signal(signal.SIGINT, handler)
+        os.close(typing)
+    assert not enter_needed
 
 
 def test_typeahead_is_dropped_in_a_windows_console(monkeypatch):
