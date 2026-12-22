@@ -993,7 +993,7 @@ def poll_merged(db: DB) -> None:
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
                 read = sweep_timing.timed("check_pr_merged")(workspaces.merged_pull_request)
-                check = spawn.carry(read)
+                check = spawn.carry_deadline(read)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
                                        " WHERE url IS NOT NULL AND merged_at IS NULL").fetchall()
