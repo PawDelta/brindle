@@ -1128,7 +1128,10 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
             if now - since < cfg.review_start_delay or db.latest_review(ws.id, head) or reviewing:
                 continue
             # Its check run died (#186, #190): start it again before asking anyone.
-            if pipeline.restart_review(db, a, ws, since):
+            restarted = pipeline.restart_review(db, a, ws, since)
+            if restarted is None:
+                continue
+            if restarted:
                 done.append(f"restarted the review of `{ws.branch}`, which nothing was working on")
                 continue
             if now - since < max(UNPICKED_AFTER, 2 * wait):

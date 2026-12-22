@@ -30,7 +30,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 import shutil
 from dataclasses import dataclass, field
 
-from brindle import autopilot, check_scope, filelock, git, workspaces
+from brindle import autopilot, check_scope, duration_rerun, filelock, git, private_file, workspaces
 from brindle.config import RepoConfig
 from brindle.db import DB, Workspace
 
@@ -164,7 +164,8 @@ def _run_recorded(db: DB, ws: Workspace, run: str, env: dict[str, str], timeout:
         return _run_queued(db, ws, run, env, timeout, cancel)
     try:
         ok, out = _run_queued(db, ws, rec.command, {**env, **rec.env}, timeout, cancel)
-        if ok and head(ws) == sha and not git.dirty_files(ws.path):
+        # A duration rerun ran a few tests over the full run's coverage data: keep no map from it.
+        if ok and not duration_rerun.reran(out) and head(ws) == sha and not git.dirty_files(ws.path):
             rec.save(ws.path, sha)
         return ok, out
     finally:
@@ -413,21 +414,119 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
 
     slots = _concurrency(ws)
     env = {"PYTEST_XDIST_AUTO_NUM_WORKERS": str(check_xdist_workers(slots)), **env}
-    ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
-    if not ok and autopilot.TIMED_OUT in out:
-        # A timeout under load says nothing about the code: run once more when
-        # there is room, and if it times out again report it as a timeout.
-        ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
+    # Only a pytest command reports its durations: a script that runs pytest
+    # inside it (check_new_tests) is not rerun over its inner tests.
+    reports = revision = None
+    if duration_rerun.runs_pytest(cmd) and (revision := _revision(ws)) is not None:
+        try:
+            reports = private_file.make_temp_dir(prefix="brindle-durations-")
+        except OSError:
+            reports = None   # no report: no duration rerun, the check runs as before
+    try:
+        report = None if reports is None else os.path.join(reports, "check.jsonl")
+        first_env = env if report is None else {**env, duration_rerun.REPORT_ENV: report}
+        ok, out = _run_once(db, ws, cmd, first_env, timeout, cancel, slots)
         if not ok and autopilot.TIMED_OUT in out:
-            out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
-    return ok, out
+            # A timeout under load says nothing about the code: run once more when
+            # there is room, and if it times out again report it as a timeout.
+            # That second run is this check's one extra run: no duration rerun follows it.
+            ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
+            if not ok and autopilot.TIMED_OUT in out:
+                out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
+        elif not ok and report is not None:
+            ok, out = _rerun_over_limit(ws, cmd, env, timeout, cancel, slots, report, revision, out)
+        return ok, out
+    finally:
+        if reports is not None:
+            shutil.rmtree(reports, ignore_errors=True)
+
+
+DURATION_RERUN_WAIT_MAX = 180.0   # seconds a duration rerun waits for a quiet machine before it runs anyway
+DURATION_RERUN_BUSY_SHARE = 0.75   # "quiet": at most this share of the cores busy
+
+
+def _revision(ws: Workspace) -> str | None:
+    """The commit ``ws`` has checked out, or None when its tree is dirty or
+    unreadable: a duration rerun needs a revision both runs can be said to share."""
+    try:
+        return None if git.dirty_files(ws.path) else head(ws)
+    except (git.GitError, OSError):
+        return None
+
+
+def _quiet(ws: Workspace, cancel) -> bool:
+    """Wait, at most ``DURATION_RERUN_WAIT_MAX``, until at most
+    ``DURATION_RERUN_BUSY_SHARE`` of the cores are busy; whether they got there.
+    Meanwhile the branch reads "checks waiting for room" (``checks_state``)."""
+    from brindle import spawn
+
+    pause = threading.Event()
+    give_up = time.monotonic() + DURATION_RERUN_WAIT_MAX
+    if spawn._load() <= DURATION_RERUN_BUSY_SHARE * spawn._cores():
+        return True
+    with marker("checks-room", ws.id):
+        while spawn._load() > DURATION_RERUN_BUSY_SHARE * spawn._cores():
+            if cancel is not None and cancel():
+                raise Abandoned("duration rerun")
+            if time.monotonic() >= give_up:
+                return False
+            pause.wait(SLOT_POLL)
+    return True
+
+
+def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int, cancel, slots: int,
+                      report: str, revision: str | None, out: str) -> tuple[bool, str]:
+    """A failed run whose report (``duration_rerun``) says only test durations
+    failed it: once the machine is quiet, run ``cmd`` once more over exactly
+    the over-limit tests, without xdist, under the same limit, environment,
+    timeout and ``cancel``. Its pass stands for the run's only on the same
+    clean commit and when every one of those tests ran, passed and finished
+    in time; otherwise the run's own failure stands, with why."""
+    # The duration guard exits 1; any other exit (a crash after pytest's last
+    # hook, a later step of the line) is not a duration failure.
+    if out.rsplit("\n", 1)[-1] != "(exit 1)":
+        return False, out
+    found = duration_rerun.over_limit_only(duration_rerun.read(report))
+    if found is None or revision is None or _revision(ws) != revision:
+        return False, out
+    limit, wanted = found
+    folder = os.path.dirname(report)
+    ids = os.path.join(folder, "rerun-ids.json")
+    try:
+        with open(ids, "w") as f:
+            json.dump(sorted(wanted), f)
+    except OSError:
+        return False, out
+    again = os.path.join(folder, "rerun.jsonl")
+    rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
+    quiet = _quiet(ws, cancel)   # before taking a slot, so the wait holds up no other check
+    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
+        if _revision(ws) != revision:
+            why, rerun_out, timings = "the commit changed before it ran", "", {}
+        else:
+            extra = {} if cancel is None else {"cancel": cancel}
+            rerun_ok, rerun_out = autopilot.run_check(cmd, ws.path, rerun_env, timeout, **extra)
+            why, timings = duration_rerun.verdict(duration_rerun.read(again), wanted, limit)
+            if not rerun_ok and autopilot.TIMED_OUT in rerun_out:
+                why, rerun_out = "it timed out", ""   # the check's own failure stands, not a timeout
+            elif not rerun_ok:
+                why = why or "the command failed"
+            if why is None and _revision(ws) != revision:
+                why = "the commit changed while it ran"
+    head_line = (f"{duration_rerun.NOTE} of {len(wanted)} test(s) over {limit:g}s"
+                 + ("" if quiet else " (the machine stayed busy; ran anyway)"))
+    lines = [head_line, *duration_rerun.timing_lines(wanted, timings)]
+    if why is None:
+        return True, "\n".join([*lines, f"{duration_rerun.NOTE} passed: each ran within {limit:g}s alone",
+                                rerun_out, "(the first run's output follows)", out])
+    return False, "\n".join([out, *lines, f"{duration_rerun.NOTE} did not clear it: {why}", rerun_out])
 
 
 def did_no_work(out: str) -> bool:
     """Whether a passing run's output says it ran nothing, so its duration says
     nothing about how long the check takes: the ``check_scope.NOTHING_IN_SCOPE``
     line, or pytest summaries that all count no test run (a filter left none, and
-    ``|| [ $? -eq 5 ]`` passed it)."""
+    ``check_scope._or_none_collected`` passed its exit 5)."""
     if any(line.startswith(check_scope.NOTHING_IN_SCOPE) for line in out.splitlines()):
         return True
     summaries = _PYTEST_SUMMARY.findall(out)
