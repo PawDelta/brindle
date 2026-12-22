@@ -1115,7 +1115,7 @@ def _show_privacy_notice(notice: str) -> bool:
 
 def _wait_for_line() -> None:
     # Return once stdin has a line to read, or its end. A read alone can miss
-    # Ctrl-C until the next key: one that lands just before the read sleeps
+    # Ctrl-C until the next key: one that lands just before the read blocks
     # doesn't wake it. Here the signal also writes a byte to a pipe this waits
     # on, whenever it lands, and Python then raises its KeyboardInterrupt.
     if os.name != "posix":
