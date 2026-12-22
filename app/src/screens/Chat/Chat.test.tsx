@@ -22,6 +22,7 @@ import { ActiveWorkPanel } from "./ActiveWork";
 import { ChannelView, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
+import { PersonCard } from "./PersonCard";
 import { useChatWindow, WINDOW } from "./useChat";
 
 afterEach(cleanup);
@@ -973,6 +974,52 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow("c_search"));
     const header = await screen.findByTestId("channel-header");
     expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
+  });
+
+  it("removed_creation ignores a suggested channel lost while linking its project", async () => {
+    const { daemon, client, store } = chatApp([], {}, { [REPO]: "github.com/acme/proj" });
+    const linking = deferred<string>();
+    const release = deferred<void>();
+    client.chatLinks = async (conv) => {
+      linking.done(conv);
+      await release.promise;
+      throw new DaemonError("not_a_member", "removed", 403);
+    };
+    const card = await screen.findByTestId("suggested-channel");
+    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
+    fireEvent.click(within(screen.getByTestId("create-channel")).getByRole("button", { name: "Create" }));
+    const conv = await linking.promise;
+    daemon.data.chat!.state.conversations = [];
+    await act(async () => {
+      daemon.publish("chat.changed", { payload: { org: "o_acme", what: "conv", conv, removed: true } });
+      store.dispatch({ type: "chat_state", state: await client.chatState() });
+    });
+    expect(store.getState().chat.removed.get("o_acme")?.has(conv)).toBe(true);
+    await act(async () => release.done());
+    expect(store.getState().chat.convs[conv]).toBeUndefined();
+    expect(screen.queryByTestId("channel-view")).toBeNull();
+  });
+
+  it("removed_creation ignores a person card DM result from before a rejoin", async () => {
+    const store = createAppStore();
+    const dm = channelRow("d_maya", { type: "dm" });
+    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [dm] } });
+    const { client } = fakeChat([]);
+    const create = deferred<ChatConvDTO>();
+    client.chatCreate = () => create.promise;
+    const routes: Route[] = [];
+    render(<StoreContext.Provider value={store}><PersonCard client={client} navigate={(route) => routes.push(route)}
+      sub="u_maya" name="Maya" anchor={document.body} onClose={() => {}} /></StoreContext.Provider>);
+    const button = screen.getByRole("button", { name: "Message" });
+    fireEvent.click(button);
+    act(() => {
+      store.dispatch({ type: "chat_conv", conv: dm.conv, row: null });
+      store.dispatch({ type: "chat_conv", conv: dm.conv, row: { ...dm, head: 9 } });
+    });
+    await act(async () => create.done(dm));
+    expect(store.getState().chat.convs[dm.conv].head).toBe(9);
+    expect(routes).toEqual([]);
+    expect(button.hasAttribute("disabled")).toBe(false);
   });
 
   it("a dismissed DM updates the sidebar without navigating or closing a replacement channel draft", async () => {

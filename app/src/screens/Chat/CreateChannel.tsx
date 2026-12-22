@@ -10,6 +10,8 @@ import { PrincipalPicker } from "../../components/PrincipalPicker";
 import { Sheet } from "../../components/Sheet";
 import { field, main, quiet } from "../../components/ui";
 import type { ChatConvDTO, Who } from "../../store/chat";
+import { chatCreationFresh } from "../../store/chatAccount";
+import { useStore } from "../../store/useStore";
 
 export interface CreateChannelProps {
   client: DaemonClient;
@@ -28,6 +30,7 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const channelName = (text: string) => text.trim().toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
 
 export function CreateChannel({ client, account, currentAccount, onCreated, onClose, canPrivate, suggested, direct = false }: CreateChannelProps): ReactElement {
+  const store = useStore();
   const [name, setName] = useState(suggested?.name ?? "");
   const [visibility, setVisibility] = useState<"open" | "private">("open");
   const [members, setMembers] = useState<Who[]>([]);
@@ -44,11 +47,13 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
 
   const create = async () => {
     if (!ready || busy || !currentAccount()) return;
+    const { rejoins } = store.getState().chat;
+    const current = (conv: string) => currentAccount() && chatCreationFresh(store.getState().chat, rejoins, conv);
     setBusy(true);
     setError(null);
     try {
       let conv = await client.chatCreate(direct ? { type: "dm", members } : { type: "channel", name: clean, visibility, members }, account);
-      if (!currentAccount()) return;
+      if (!current(conv.conv)) return;
       if (suggested) {
         try {
           conv = { ...conv, ...await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined, account) };
@@ -56,7 +61,7 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
           // The channel exists; its project can be linked from Members.
         }
       }
-      if (currentAccount()) onCreated(conv);
+      if (current(conv.conv)) onCreated(conv);
     } catch (e) {
       if (currentAccount()) setError(said(e));
     } finally {
