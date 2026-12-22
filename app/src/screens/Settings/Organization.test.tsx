@@ -14,7 +14,7 @@ function chatStore(state: OrgSettings) {
   return store;
 }
 
-it("reconciles disk policy after a conflict and saves exact people and teams", async () => {
+it("disk_modes reconciles conflicts and saves exact people and teams", async () => {
   const key = "agent_disk_policy";
   const policy: DiskPolicy = { mode: "blocked", principals: [], can_edit: true, authority: "control" };
   const chat = { settings: { team_chat: true }, available: true, version: 3, [key]: policy };
