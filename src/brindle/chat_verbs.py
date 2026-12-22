@@ -102,9 +102,10 @@ DESCRIPTIONS = {
                    "Library, rules or learnings. For this repository's own knowledge base use kb_search.",
     "team_read": "Read one Team chat item by id: chat:<conv>:<seq> (with around for the lines near it), "
                  "chat:<conv>:<root>:<seq> for a reply, library:<doc>.",
-    "team_list": "List your channels with area chat, or give a channel for recent messages. With permission, "
-                 "use what=saved for one channel's locally saved history. Pass the returned cursor with "
-                 "what=saved and the same channel for older messages (up to 50 per page).",
+    "team_list": "List your channels with area chat, or give a channel for recent messages. If the organization "
+                 "allows it, what=saved lists every chat your owner can see, direct messages included, and "
+                 "what=saved with a channel (its id, or #name) reads that chat's locally saved history. Pass the "
+                 "returned cursor with what=saved and the same channel for older messages (up to 50 per page).",
     "team_propose": "Propose a Library item, a team rule or a learning (a person decides).",
     "team_post_message": "Post to a Team chat channel as this session, typed by kind: update, question or answer. "
                          "The only way to a channel, a person or another person's supervisor; send_message "
@@ -122,7 +123,8 @@ SCHEMAS: dict[str, dict] = {
                     "thread": _STR, "limit": {"type": "integer"}, "cursor": _STR},
     "team_read": {"area": _STR, "id": _STR, "around": {"type": "integer"}, "section": _STR},
     "team_list": {"area": _STR, "channel": _STR, "repo": _STR, "limit": {"type": "integer"},
-                  "what": {"type": "string", "description": "Use saved for this channel's cached history."},
+                  "what": {"type": "string",
+                           "description": "Use saved to list every visible chat, or with channel for its cached history."},
                   "cursor": {"type": "string", "description": "Older page cursor from what=saved."}},
     "team_propose": {"area": {"type": "string", "enum": ["library", "rules", "learnings"]},
                      "body": {"type": "object"}, "idempotency_key": _STR},
@@ -153,8 +155,9 @@ class _Ctx:
                  request: dict | None = None) -> None:
         self.db, self.org, self.sub, self.link, self.root_id = db, org, sub, link, root_id
         # An ordinary offered session's linked channel: the one channel its chat reads, searches, lists, posts
-        # and attachments reach (never a DM or another channel). None for a session kept to its work request,
-        # which _request_scope keeps narrower still: ``request`` is that request's mark as the verb began.
+        # and attachments reach (never a DM or another channel; only _saved, for a person the organization's
+        # policy allows, reads beyond it). None for a session kept to its work request, which _request_scope
+        # keeps narrower still: ``request`` is that request's mark as the verb began.
         self.linked, self.request = linked, request
 
 
@@ -263,34 +266,46 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
         raise VerbError(str(e)) from None
 
 
-def _saved_window(ctx: _Ctx, args: Args) -> str:
-    """Buffer one page of the offered channel until the live policy and scope checks pass again."""
-    from brindle import chat_storage
+def _saved(ctx: _Ctx, args: Args) -> str:
+    """The person's visible chats (every channel and DM they are in, not only the linked one), or one page of
+    one of them. Nothing is looked up before the live policy, account and scope checks pass, so a refusal
+    tells nothing of a chat; the answer is held until they pass again for every chat it shows."""
+    from brindle import chat_cache, chat_storage
 
-    row = _channel(ctx, args.get("channel"))
-    link, conv = ctx.link, row["conv"]
-    cursor = args.get("cursor")
+    link, cursor = ctx.link, args.get("cursor")
     if cursor is not None and (not isinstance(cursor, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", cursor)
                                or int(cursor) >= 2**63):
         raise VerbError("invalid saved chat cursor")
-    epoch = link.disk_epoch
+    if cursor is not None and not args.get("channel"):
+        raise VerbError("a saved chat cursor needs the channel it came with")
+    epoch, member = link.disk_epoch, link.write_memberships()
+    visible: set[str] = set()       # as of the latest check
+    shown: set[str] = set()         # what the answer tells of
 
     def permitted(org: str, sub: str) -> bool:
-        if not link.disk_access(org, sub):
+        readable = link.disk_access(org, sub)
+        if readable is None:
             return False
         # Delivery can lag a removal. Check the authenticated membership list without
         # applying this snapshot to the link or replacing its local epoch guard.
         boot = link.api.bootstrap()
         if boot["me"]["sub"] != sub or boot["settings"]["team_chat"] is not True:
             return False
-        channel = next((c for c in boot["conversations"] if c.get("conv") == conv), None)
-        return (channel is not None and channel.get("type") == "channel" and not channel.get("ended_at")
-                and channel.get("state", "active") == "active" and epoch is link.disk_epoch and row["live"]()
+        visible.clear()
+        visible.update(c["conv"] for c in boot["conversations"] if c["conv"] in readable
+                       and c.get("type") in ("channel", "dm") and not c.get("ended_at") and member(c["conv"]))
+        return (shown <= visible and epoch is link.disk_epoch
                 and allowed(ctx.db, ctx.root_id) == ctx.root_id and not _request_only(ctx)
-                and _linked(ctx.db, org, ctx.root_id) == conv)
+                and _linked(ctx.db, org, ctx.root_id) == ctx.linked)
 
     with chat_storage.agent_cache_read(ctx.db, ctx.sub, link, permitted=permitted):
-        return _channel_window(ctx, row, args, before=int(cursor) if cursor else None)
+        if args.get("channel"):
+            row = _channel(ctx, args["channel"], among=visible)
+            shown.add(row["conv"])
+            return _channel_window(ctx, row, args, before=int(cursor) if cursor else None)
+        rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at") and r["conv"] in visible]
+        shown.update(r["conv"] for r in rows)
+        return _conv_lines(rows)
 
 
 def _cache_read(db: Any, sub: str, link: Any):
@@ -312,8 +327,9 @@ def _data(lines: list[str]) -> str:
     return "\n".join([DATA_OPEN, *escaped, DATA_CLOSE])
 
 
-def _channel(ctx: _Ctx, name: Any) -> dict:
-    """A cached conversation by id, ``#name`` or name, that the person is in."""
+def _channel(ctx: _Ctx, name: Any, *, among: set[str] | None = None) -> dict:
+    """A cached conversation by id, ``#name`` or name, that the person is in: the session's linked channel
+    only, or for a saved read any of ``among`` (the chats :func:`_saved` just checked)."""
     from brindle import chat_cache
 
     want = str(name or "").strip().lstrip("#")
@@ -323,16 +339,18 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
     with _cache_read(ctx.db, ctx.sub, ctx.link):        # the channel is the one of the account the verb runs for
         rows = chat_cache.convs(ctx.db, ctx.org)
     for row in rows:
-        if row.get("ended_at"):
+        if row.get("ended_at") or (among is not None and row["conv"] not in among):
             continue
         try:
             title = json.loads(row.get("row") or "{}").get("name") or ""
         except ValueError:
             title = ""
         if want in (row["conv"], title):
-            if ctx.linked is not None and row["conv"] != ctx.linked:
+            if among is None and ctx.linked is not None and row["conv"] != ctx.linked:
                 break           # the same refusal as a channel the person isn't in: nothing told of it
             return {**row, "name": title, "live": lambda: memberships(row["conv"])}
+    if among is not None:
+        raise VerbError(f"you are in no chat {name!r}; team_list with what=saved and no channel lists yours")
     if ctx.linked is not None:
         raise VerbError(f"{LINKED_ONLY}: not {name!r}")
     raise VerbError(f"you are in no channel {name!r}; team_list with area chat lists yours")
@@ -467,13 +485,17 @@ def _list(ctx: _Ctx, args: Args) -> str:
     if (args.get("area") or "chat") != "chat":
         raise VerbError("this machine lists area chat; the Library board comes with card r2")
     if args.get("what") == "saved":
-        return _saved_window(ctx, args)
+        return _saved(ctx, args)
     if not args.get("channel"):
-        rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")
-                and (ctx.linked is None or r["conv"] == ctx.linked)]
-        return _data([f"{r['conv']} {r.get('type') or ''} #{json.loads(r.get('row') or '{}').get('name') or ''}"
-                      for r in rows] or ["(no channels)"])
+        return _conv_lines([r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")
+                            and (ctx.linked is None or r["conv"] == ctx.linked)])
     return _channel_window(ctx, _channel(ctx, args["channel"]), args)
+
+
+def _conv_lines(rows: list[dict]) -> str:
+    """Cached conversations, one a line: id, type and name."""
+    return _data([f"{r['conv']} {r.get('type') or ''} #{json.loads(r.get('row') or '{}').get('name') or ''}"
+                  for r in rows] or ["(no channels)"])
 
 
 def _channel_window(ctx: _Ctx, row: dict, args: Args, *, before: int | None = None) -> str:

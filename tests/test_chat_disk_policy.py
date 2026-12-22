@@ -2,23 +2,29 @@ import asyncio
 
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
-from test_routes_chat import ME, ORG, ThreadApi, _verb_session, signed_in
+from test_routes_chat import ME, ORG, ThreadApi, _verb_session, signed_in, synced
 
-from brindle import chat_cache, permissions
+from brindle import chat_cache, chat_verbs, permissions
 from brindle.daemon import holds, peer
 from brindle.pro import auth, chat_link, session_log
 
 
-def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkeypatch):
-    conv = _verb_session(db, tmp_path, monkeypatch, [
-        {"t": "message", "seq": i, "id": f"c:{i}", "at": i, "by": ME, "text": f"cache contents {i}"}
-        for i in range(1, 52)])
+def _messages(text):
+    return [{"t": "message", "seq": i, "id": f"c:{i}", "at": i, "by": ME, "text": f"{text} {i}"}
+            for i in range(1, 52)]
+
+
+def _allowed_lead(db, tmp_path, monkeypatch):
+    """An offered lead whose person the live policy allows: its linked channel, the link, the policy the
+    server answers with, and ``call``, which runs a verb through the daemon's own route."""
+    conv = _verb_session(db, tmp_path, monkeypatch, _messages("cache contents"))
     link = chat_link.active()
     link.api.pinned_signin = "login"
     monkeypatch.setattr(auth, "signin_generation", lambda: "login")
     chat_cache.set_person(db, ORG, chat_link.SIGNIN, chat_link.signin_key("login"))
     decision = {"org_id": ORG, "sub": ME["sub"], "allowed": True}
-    policy = {"settings": {"team_chat": True}, "version": 1, "available": True, "agent_disk_access": decision}
+    policy = {"settings": {"team_chat": True}, "version": 1, "available": True, "agent_disk_access": decision,
+              "agent_disk_conversation_ids": [conv]}
     link.api.settings = lambda: policy
     app = Starlette(routes=holds.ROUTES)
 
@@ -29,9 +35,18 @@ def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkey
     monkeypatch.setattr(peer, "caller_agents", lambda pid: {"boss"} if pid == 42 else set())
     client = TestClient(caller)
 
-    def read(agent="boss", **options):
-        args = {"area": "chat", "channel": conv, "what": "saved", "limit": 50, **options}
-        return client.post(f"{holds.PREFIX}/chat/team_list", json={"agent_id": agent, "args": args})
+    def call(verb, agent="boss", **args):
+        return client.post(f"{holds.PREFIX}/chat/{verb}", json={"agent_id": agent, "args": args})
+
+    return conv, link, policy, call
+
+
+def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkeypatch):
+    conv, link, policy, call = _allowed_lead(db, tmp_path, monkeypatch)
+    decision = policy["agent_disk_access"]
+
+    def read(**options):
+        return call("team_list", **{"area": "chat", "channel": conv, "what": "saved", "limit": 50, **options})
 
     assert read(agent="other").status_code == 403
     response = read()
@@ -40,7 +55,6 @@ def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkey
     cursor = first.splitlines()[-1].removeprefix("cursor=")
     older = read(cursor=cursor).json()["text"]
     assert f"chat:{conv}:1 " in older and f"chat:{conv}:2 " not in older
-    assert read(channel=None).status_code == 409
     assert read(channel="other").status_code == 409
     window = chat_cache.window
 
@@ -116,6 +130,89 @@ def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkey
     session_log.record_request(db, "boss", "req1", conv, ORG, "restricted", seq=1, sub=ME["sub"])
     permissions.set_session_preset("boss", "restricted")
     assert read().status_code == 409
+
+
+def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp_path, monkeypatch):
+    conv, link, policy, call = _allowed_lead(db, tmp_path, monkeypatch)
+    dm, archived, left, withheld = "d" * 32, "a" * 32, "e" * 32, "f" * 32
+    policy["agent_disk_conversation_ids"] = [conv, dm, archived, left]      # the server names all but ``withheld``
+    for ident, kind, name in ((dm, "dm", "Bea"), (archived, "channel", "old-plans"), (left, "channel", "left"),
+                              (withheld, "channel", "withheld")):
+        chat_cache.keep_created(db, ORG, {"conv": ident, "type": kind, "name": name})
+        synced(db, ident, _messages(name))
+        link.api.log[ident], link.api.types[ident] = _messages(name), kind
+        link.api.members[ident] = ident != left     # left on the server; delivery hasn't told the link yet
+        link.members.add(ident)
+    bootstrap = link.api.bootstrap
+
+    def with_state():
+        boot = bootstrap()
+        for row in boot["conversations"]:
+            row["state"] = "archived" if row["conv"] == archived else "active"
+        return boot
+
+    link.api.bootstrap = with_state
+
+    def saved(**options):
+        return call("team_list", what="saved", **options)
+
+    listed = saved()
+    assert listed.status_code == 200, listed.text
+    assert {line.split()[0] for line in listed.json()["text"].splitlines()[1:-1]} == {conv, dm, archived}
+    first = saved(channel=dm, limit=50).json()["text"]
+    assert f"chat:{dm}:51 " in first and f"chat:{dm}:1 " not in first
+    older = saved(channel=dm, limit=50, cursor=first.splitlines()[-1].removeprefix("cursor=")).json()["text"]
+    assert f"chat:{dm}:1 " in older and f"chat:{dm}:2 " not in older
+    assert f"chat:{archived}:51 " in saved(channel="#old-plans").json()["text"]
+    assert saved(channel=left).status_code == 409 and saved(channel=withheld).status_code == 409
+    assert saved(cursor="5").status_code == 409     # a page's cursor without its chat is not a listing
+
+    # Every other verb still reaches the linked channel only, for the same allowed person.
+    ordinary = call("team_list").json()["text"]
+    assert conv in ordinary and dm not in ordinary
+    for verb, args in (("team_list", {"channel": dm}), ("team_read", {"id": f"chat:{dm}:1"}),
+                       ("team_search", {"area": "chat", "query": "Bea", "channel": dm}),
+                       ("team_post_message", {"channel": dm, "kind": "update", "text": "hi"})):
+        assert call(verb, **args).status_code == 409
+
+    # Access, membership or the chat's id withdrawn once the answer is built, before it is released, withholds it.
+    data = chat_verbs._data
+    for args in ({}, {"channel": dm}):
+        for state, key, gone in ((policy["agent_disk_access"], "allowed", False), (link.api.members, dm, False),
+                                 (policy, "agent_disk_conversation_ids", [conv, archived])):
+            built, before = [], state[key]
+
+            def withdraw(lines, state=state, key=key, gone=gone, built=built):
+                built.append(lines)
+                state[key] = gone
+                return data(lines)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(chat_verbs, "_data", withdraw)
+                assert saved(**args).status_code == 409
+            assert built
+            state[key] = before
+            assert saved(**args).status_code == 200
+
+    # Without a readable list of ids nothing is read, the linked channel included.
+    for ids in (None, conv, [conv, None]):
+        with monkeypatch.context() as patch:
+            patch.setitem(policy, "agent_disk_conversation_ids", ids)
+            assert saved(channel=conv).status_code == 409
+    with monkeypatch.context() as patch:
+        patch.delitem(policy, "agent_disk_conversation_ids")
+        assert saved(channel=conv).status_code == 409
+
+    # A person who is not allowed learns nothing, not even which chats exist.
+    policy["agent_disk_access"]["allowed"] = False
+    refused = [saved(**args) for args in ({}, {"channel": conv}, {"channel": dm}, {"channel": "no-such-chat"})]
+    assert {r.status_code for r in refused} == {409} and len({r.text for r in refused}) == 1
+    policy["agent_disk_access"]["allowed"] = True
+
+    # Nor does a session kept to its work request, whoever it runs for.
+    session_log.record_request(db, "boss", "req1", conv, ORG, "restricted", seq=1, sub=ME["sub"])
+    permissions.set_session_preset("boss", "restricted")
+    assert [saved(**args).status_code for args in ({}, {"channel": dm})] == [409, 409]
 
 
 def test_disk_policy_is_read_again_on_a_settings_event_and_on_the_interval(monkeypatch):
