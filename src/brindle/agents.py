@@ -1410,6 +1410,10 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             db.update_agent(agent.id, tmux_window=target, tmux_server=server)
             agent.tmux_window, agent.tmux_server = target, server
             _retire_orphaned_delivery(db, agent)
+        if agent.parent_id is None and agent.mode == "interactive":
+            from brindle import sessions
+
+            sessions.refresh_window_title(db, agent.id)
         from brindle import procs
 
         try:
