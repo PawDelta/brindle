@@ -1290,11 +1290,14 @@ class ProPolicy(PolicyPlugin):
                         f"{', '.join(p.allowed_providers) or 'no providers'}")
         if p.allowed_models is not None:
             route = claude_route(p.org_id, p.agent_setup, info.provider)
-            if not model_allowed(p.allowed_models, info.model, pinned_model(route, info.model)):
-                got = f"model {info.model!r}" if info.model else "no declared model"
+            pin = pinned_model(route, info.model)
+            if not model_allowed(p.allowed_models, info.model, pin):
+                got = f"model {pin or info.model!r}" if info.model else "no declared model"
                 fix = (f"it is the default model of org {p.org_id}'s Claude route; an org admin must change "
                        "agent_setup" if route and info.model and info.model == route.default_model
                        else "set `model` in the profile")
+                if pin:
+                    fix = f"add {pin!r} to the org's allowed models"
                 return deny(model_refusal(p.org_id, p.allowed_models, got, who=who, fix=fix,
                                           store=self._store, client=self._client))
         if p.allowed_profiles is not None and not _listed(info.profile, p.allowed_profiles, self.repo_root):
@@ -1362,24 +1365,69 @@ def claude_route(org_id: str | None, setup: AgentSetup | None, provider: str | N
 
 def pinned_model(route: ClaudeSetup | None, model: str | None) -> str | None:
     """The route id an alias (opus, sonnet, haiku) runs as when ``route`` pins it, or None."""
+    if model == "opus[1m]":
+        model = "opus"
     if route is None or route.models is None or model not in ("opus", "sonnet", "haiku"):
         return None
     return getattr(route.models, model, None)
 
 
+_OPUS_55 = "claude-opus-5-5"
+# A system-defined Bedrock inference profile can identify the model in its
+# ARN. An application inference profile's ARN does not attest its backing model.
+_OPUS_PIN = re.compile(r"(?:arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:inference-profile/)?"
+                       r"(?:(?:[a-z-]+\.)?anthropic\.)?(claude-opus-\d+(?:-\d+)?)"
+                       r"(?:(?:-\d{8})?-v\d+(?::\d+)?|@\d{8})?(?:\[1m\])?")
+
+
+def resolve_opus_model(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None) -> str | None:
+    """Select a compatible launch version under an org's concrete grants."""
+    from brindle.model_catalog import normalize
+
+    if model not in ("opus", "opus[1m]") or pinned or model_allowed(allowed, model):
+        return model
+    # Start from the oldest compatible grant. The launch resolver can upgrade
+    # it after checking what the account's CLI lists.
+    for candidate in (_OPUS_55, normalize("opus")):
+        if model_allowed(allowed, candidate):
+            return candidate + model.removeprefix("opus")
+    return model
+
+
+def claude_opus_model(repo_root: str, model: str) -> str | None:
+    """Resolve Opus with the launching repo's policy and active route pin."""
+    org = ProPolicy(repo_root).policy()
+    if isinstance(org, Decision):
+        return model
+    pin = pinned_model(claude_route(org.org_id, org.agent_setup, "claude"), model)
+    return resolve_opus_model(org.allowed_models, model, pin)
+
+
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:
     """Whether ``allowed`` (an org's allowed_models; None: any) lets a worker
-    run ``model``: the model itself, matched as pricing normalizes it, or the
-    route id its alias is ``pinned`` to, matched exactly.
+    run ``model``. Concrete models use catalog normalization. A floating Opus
+    requires an alias grant, which also covers its previous version. A concrete
+    Opus version can authorize a company's pin to that version. Grants naming
+    route IDs match pins exactly.
 
     ``check_assign``, alias resolution and policy construction must all decide with
     this same test. Test what GET offers and what PUT accepts."""
     if allowed is None:
         return True
-    from brindle import pricing
+    from brindle.model_catalog import normalize, split_effort
 
-    if model and (model in allowed or pricing.normalize(model) in {pricing.normalize(m) for m in allowed}):
-        return True
+    if model in ("opus", "opus[1m]"):
+        # Claude Code can choose a different version of the alias at launch.
+        if any(split_effort(m)[0] == "opus" for m in allowed) or (pinned and pinned in allowed):
+            return True
+        pin = _OPUS_PIN.fullmatch(pinned) if pinned else None
+        return bool(pin and any(m.removesuffix("[1m]") == pin[1] for m in allowed))
+    if model:
+        canonical = normalize(model)
+        if model in allowed or canonical in {normalize(m) for m in allowed}:
+            return True
+        if canonical == _OPUS_55 and any(split_effort(m)[0] == "opus" for m in allowed):
+            return True
     return bool(pinned) and pinned in allowed
 
 
@@ -1421,6 +1469,17 @@ class Access:
     def route_model(self, provider: str | None, model: str | None) -> str | None:
         """The model a ``provider`` worker on ``model`` runs as: its pinned route id, else ``model``."""
         return self.pinned(provider, model) or model
+
+    def launch_model(self, provider: str | None, model: str | None) -> str | None:
+        """Resolve a requested model before evaluating a prospective launch."""
+        if provider != "claude" or model not in ("opus", "opus[1m]"):
+            return model
+        route = claude_route(self.org_id, self.agent_setup, provider)
+        if route is not None:
+            from brindle.company_login import route_model
+
+            model = route_model(route, model)
+        return resolve_opus_model(self.allowed_models, model, pinned_model(route, model))
 
     def allows_run(self, provider: str | None, model: str | None) -> bool:
         """Whether ``model`` may be used by ``provider``: check_assign's test (:func:`model_allowed`)."""

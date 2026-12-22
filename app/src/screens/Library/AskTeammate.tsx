@@ -54,14 +54,17 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
   const attempt = useRef<{ conv: string; to: string; title: string; client_id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    setTo("");
     if (!conv) { setMembers(null); return; }
     let live = true;
     const actor = { org, sub: me, gen };
     const current = () => live && chatAccountFresh(store.getState().chat, actor);
     if (!current()) return;
     setMembers("loading");
-    setTo("");
-    client.chatMembers(conv, actor).then((got) => { if (current()) setMembers(got.members.filter((m) => (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me)); },
+    client.chatMembers(conv, actor).then((got) => {
+      if (current()) setMembers(got.members.filter((m) =>
+        m.member !== false && (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me));
+    },
       (e: unknown) => { if (current()) { setMembers([]); setError(e instanceof Error ? e.message : String(e)); } });
     return () => { live = false; };
   }, [client, conv, org, me, gen, store]);
@@ -70,9 +73,11 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
   if (!open) {
     return <button type="button" data-action="ask-teammate" className={`${button} px-2 py-0.5 text-xs`} onClick={() => setOpen(true)}>Ask a teammate…</button>;
   }
+  const canSend = convs.some((c) => c.conv === conv) && Array.isArray(members) && members.some((m) => m.sub === to)
+    && state !== "sending";
   const send = async () => {
     const fresh = () => chatAccountFresh(store.getState().chat, account);
-    if (!fresh()) return;
+    if (!canSend || !fresh()) return;
     setState("sending");
     setError(null);
     const subject = `Take the plan: ${title}`.slice(0, 200);
@@ -101,7 +106,7 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
         <option value="">{members === "loading" ? "Loading…" : "Teammate…"}</option>
         {Array.isArray(members) && members.map((m) => <option key={m.sub} value={m.sub!}>{m.name || (m.handle ? `@${m.handle}` : m.sub)}</option>)}
       </select>
-      <button type="button" data-action="ask-teammate-send" className={main} disabled={!conv || !to || state === "sending"} onClick={send}>Ask</button>
+      <button type="button" data-action="ask-teammate-send" className={main} disabled={!canSend} onClick={send}>Ask</button>
       <button type="button" className={quiet} disabled={state === "sending"} onClick={() => setOpen(false)}>Cancel</button>
       {error && <span role="alert" className="text-sap">{error}</span>}
     </span>

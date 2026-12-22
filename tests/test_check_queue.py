@@ -10,7 +10,7 @@ import pytest
 
 from conftest import full_text, sh
 from portable import hold
-from brindle import agents, autopilot, cli, duration_rerun, gates, workspaces
+from brindle import agents, autopilot, check_share, cli, config, duration_rerun, gates, workspaces
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent
 
@@ -277,8 +277,10 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
     cache = disk.cache_top() / "repo-0123456789ab"
     (cache / "cargo-target").mkdir(parents=True)
     leased = []
+    tickets = []
 
     def run_check(*args, **kwargs):   # each run holds off the sweep's exclusive lease on its build cache
+        tickets.append([(t.width, t.kind) for t in check_share.running_tickets()])
         try:
             with filelock.locked(build_caches.lease_path(cache), blocking=False):
                 leased.append(False)
@@ -293,11 +295,13 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
     cancel = lambda: False   # noqa: E731
 
     env = {"KEEP": "1", "CARGO_TARGET_DIR": str(cache / "cargo-target")}
-    ok, out = gates._run_recorded(db, ws, PYTEST, env, 30, cancel, gates.head(ws))
+    ok, out = gates._run_recorded(db, ws, PYTEST, env, 30, cancel, gates.head(ws), kind="milestone")
 
     assert ok
     assert fake.ran == [[FAST, SLOW, OTHER], [SLOW]]
     assert leased == [True, True]
+    # The rerun is one worker, counted in the CPU budget and session order as the same kind of check.
+    assert [kind for _, kind in tickets[0]] == ["milestone"] and tickets[1] == [(1, "milestone")]
     assert fake.workers == ["auto", 0]
     assert fake.envs[1]["KEEP"] == "1" and fake.calls[1] == (30, cancel)   # the check's env, timeout, cancel
     assert "21.0s" in out and "1.2s" in out   # both timings reported
@@ -447,7 +451,7 @@ def test_warm_checks_gives_up_when_the_head_moves(db, repo, monkeypatch):
     ws = branch(db, repo, "one")
     seen = {}
 
-    def fake_summary(db_, ws_, cfg, cancel=None):
+    def fake_summary(db_, ws_, cfg, cancel=None, **kw):
         seen["before"] = cancel()
         (Path(ws.path) / "more.py").write_text("y = 1\n")
         sh("git add -A && git commit -qm more", Path(ws.path))
@@ -473,7 +477,7 @@ def test_a_waiter_reuses_the_holders_failure_instead_of_rerunning(db, repo, monk
 
     passing = False
     monkeypatch.setattr(autopilot, "run_check", failing)
-    monkeypatch.setattr(gates, "_concurrency", lambda ws: 4)
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 4)
     monkeypatch.setattr(gates.os, "cpu_count", lambda: 10)
     results = []
 
@@ -484,7 +488,7 @@ def test_a_waiter_reuses_the_holders_failure_instead_of_rerunning(db, repo, monk
     in_threads(3, run)
     assert calls == ["suite"]
     assert results == [(False, "boom (timed out)")] * 3
-    assert envs[0]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"   # 10 CPUs shared by 4 slots
+    assert envs[0]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "4"   # one run gets half the available CPU budget
     # a pass is cached by tree: another branch with the same tree (different head) doesn't rerun
     passing = True
     two = branch(db, repo, "one2")
