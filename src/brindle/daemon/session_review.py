@@ -1577,14 +1577,6 @@ def _git_dirs(path: str) -> tuple[Path, Path]:
     return own, common
 
 
-def _packed(common: Path) -> dict[str, str]:
-    try:
-        lines = (common / "packed-refs").read_text().splitlines()
-    except FileNotFoundError:
-        return {}
-    return {name: sha for sha, _, name in (line.partition(" ") for line in lines) if SHA_RE.fullmatch(sha)}
-
-
 def _ref(own: Path, common: Path, name: str, depth: int = 0) -> str | None:
     """``name``'s commit from the loose or packed refs; None when there is no such ref."""
     if depth > 4:
@@ -1593,7 +1585,7 @@ def _ref(own: Path, common: Path, name: str, depth: int = 0) -> str | None:
     try:
         text = (where / name).read_text().strip()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-        return _packed(common).get(name)
+        return git.packed_refs(common).get(name)
     if text.startswith("ref:"):
         return _ref(own, common, text.removeprefix("ref:").strip(), depth + 1)
     if not SHA_RE.fullmatch(text):

@@ -1,0 +1,376 @@
+import json
+import os
+import threading
+import time
+from contextlib import ExitStack, contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from brindle import autopilot, check_share, config, filelock, gates, spawn, workspaces
+from brindle.db import DB, Workspace
+
+
+@pytest.fixture
+def order_queue(brindle_home):
+    queue = brindle_home / "locks" / "check-queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as cleanup:
+        def enqueue(session, kind, arrival):
+            ticket = gates._enqueue(queue, arrival, 1, session_id=session, kind=kind)
+            cleanup.callback(gates._dequeue, ticket)
+            return ticket
+
+        yield queue, enqueue
+
+
+@pytest.mark.variant("when live counts tie, the session that started longest ago beats six earlier arrivals")
+def test_order_single_waiter_among_six(order_queue):
+    queue, enqueue = order_queue
+    with gates._check_slot(1, width=1, session_id="single"):
+        pass
+    # Give the first start a distinct timestamp even on a coarse filesystem.
+    os.utime(check_share.last_start_marker(queue.parent, "single"), (1, 1))
+    with gates._check_slot(1, width=1, session_id="busy"):
+        for arrival in range(1, 7):
+            enqueue("busy", "review", arrival)
+        single = enqueue("single", "review", 7)
+        assert gates._waiting_ahead(queue, single.name) == []
+    # Both sessions now have zero live runs. The earlier start wins the tie.
+    assert gates._waiting_ahead(queue, single.name) == []
+    with check_share.running_ticket(queue.parent, width=2, session_id="single", kind="review"):
+        assert gates._waiting_ahead(queue, single.name) == [1] * 6
+
+
+def test_order_kind_then_arrival_and_dead_waiter(order_queue):
+    queue, enqueue = order_queue
+    dead = enqueue("owner", "merge_gate", 1)
+    dead.file.close()  # process exit releases the lock and leaves the file
+    warm = enqueue("owner", "warm", 2)
+    later = enqueue("owner", "merge_gate", 4)
+    # Its next command re-enters later but retains the run's original place.
+    with gates.queue_place(3), gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
+        assert gates._waiting_ahead(queue, later.name) == []
+        assert gates._waiting_ahead(queue, warm.name) == [1]
+    assert not dead.path.exists()
+
+
+@pytest.mark.variant("an older warm check must eventually outrank fresh gates in its session")
+def test_order_warm_ages_under_arriving_merge_gates(order_queue, monkeypatch):
+    queue, enqueue = order_queue
+    now = 0
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    warm = enqueue("owner", "warm", now)
+    for now in (59, 119, 179):
+        with gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
+            pass
+    review = enqueue("owner", "review", now)
+    assert gates._waiting_ahead(queue, review.name) == [1]
+    now = 180
+    with pytest.raises(gates.Abandoned):
+        with gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
+            pytest.fail("a later gate passed the fully aged warm check")
+    assert gates._waiting_ahead(queue, warm.name) == []
+
+
+@pytest.mark.variant("a session with a live run must eventually precede newly arriving idle sessions")
+def test_order_busy_session_ages_among_new_sessions(order_queue, monkeypatch):
+    queue, enqueue = order_queue
+    now = 0
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    with check_share.running_ticket(queue.parent, width=1, session_id="busy", kind="review"):
+        busy = enqueue("busy", "merge_gate", 1)
+        for now in (1, 20, 59):
+            with gates._check_slot(1, lambda: True, session_id=f"new-{now}", kind="warm"):
+                pass
+        now = 60
+        enqueue("another", "merge_gate", now)
+        assert gates._waiting_ahead(queue, busy.name) == []
+
+
+@pytest.fixture
+def check_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 1)
+    monkeypatch.setattr(gates, "_concurrency", lambda ws: 1)
+    monkeypatch.setattr(spawn, "check_no_room", lambda root: None)
+    path = str(tmp_path)
+    return Workspace("ws", path, "worker", "worktree", "feat", "main", path, None, "check", 0,
+                     session_root="owner")
+
+
+@pytest.mark.parametrize("utilization, steps", [
+    pytest.param(1.5, [(1, [((), 0)], 6, 0)], id="lone-run",
+                 marks=pytest.mark.variant("clamp above-capacity utilization before giving a lone run half the budget")),
+    pytest.param(1.0, [(2, [((0, 0), 0)], 3, 0), (2, [((3, 0), 3)], 3, 0),
+                  (1, [((3, 3, 0), 6)], 3, 0), (1, [((3, 3, 3), 9)], 3, 0)],
+                 id="four-arrivals", marks=pytest.mark.variant("queued runs divide a shared CPU budget")),
+    pytest.param(1.0, [(1, [((), 0)], 6, 0), (1, [((6,), 6)], 6, 0),
+                  (1, [((6, 6), 12), ((6, 6), 12)], 1, 0)],
+                 id="one-at-a-time", marks=pytest.mark.variant("a full reservation waits and eventually starts at width one")),
+    pytest.param(1.0, [(2, [((6, 6), 12), ((6,), 6)], 3, 0)], id="run-finishes",
+                 marks=pytest.mark.variant("a waiting run adjusts its width when another run releases budget")),
+    pytest.param(1.0, [(1, [((-12,), 0)], 6, 0)], id="dead-ticket",
+                 marks=pytest.mark.variant("a stale running ticket cannot consume the budget")),
+    pytest.param(1.0, [(1, [((), None)], 5, 0)], id="windows",
+                 marks=pytest.mark.variant("reserve CPU for other work when kernel ticks are unavailable")),
+    pytest.param(0.25, [(1, [((), None)], 1, 0)], id="small-host",
+                 marks=pytest.mark.variant("a lone run that fits a budget under 2 starts at width 1, not after the wait")),
+    pytest.param(1.0, [(2, [((6,), 11.5), ((6,), 11.5)], 1, 1)], id="fractional-free-budget",
+                 marks=pytest.mark.variant("count waiting while free budget is positive and too small to admit a run")),
+    pytest.param(1.0, [(1, [((6, 6), 12), ((6, 6), 12)], None, 0)], id="cancelled-wait",
+                 marks=pytest.mark.variant("cancellation during a budget wait releases the slot and never launches")),
+])
+def test_check_width(db, check_workspace, brindle_home, monkeypatch, utilization, steps):
+    monkeypatch.setattr(spawn.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(config, "user_settings", lambda: {"check_utilization": utilization})
+    monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 1.0)
+    clock = [0.0]
+    waits = []
+
+    def advance(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(gates, "threading", SimpleNamespace(Event=lambda: SimpleNamespace(wait=advance)))
+    locks = brindle_home / "locks"
+    queue = locks / "check-queue"
+    queue.mkdir(parents=True)
+    dead_pid = os.getpid() + 1
+    config_keys = ("BRINDLE_CHECK_CPUS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_WORKERS")
+    holders = []
+
+    for i, (waiting, snapshots, expected, idle_wait) in enumerate(steps):
+        waits.clear()
+        samples = iter(snapshots)
+        with ExitStack() as fake_tickets:
+            def measure():
+                [own_ticket] = [t for t in check_share.running_tickets() if t.session_id == "owner"]
+                assert own_ticket.width == 0
+                if not waits:
+                    for _ in range(waiting - 1):
+                        queued = gates._enqueue(queue, time.time(), 1)
+                        fake_tickets.callback(gates._dequeue, queued)
+                widths, load = next(samples)
+                while holders:
+                    holders.pop().close()
+                for path in locks.glob("check-running-fake-*"):
+                    path.unlink()
+                for j, width in enumerate(widths):
+                    path = locks / f"check-running-fake-{j}.json"
+                    path.write_text(json.dumps({
+                        "pid": dead_pid if width < 0 else os.getpid(), "width": abs(width),
+                        "started_at": time.time(), "session_id": "fake", "kind": "review",
+                    }), encoding="utf-8")
+                    lock = open(path.with_suffix(".lock"), "a")
+                    if width >= 0:       # a negative width is a dead holder's: its lock is free
+                        filelock.acquire(lock, blocking=False)
+                    holders.append(lock)
+                return load
+
+            def check(cmd, cwd, env, cap):
+                [own_ticket] = [t for t in check_share.running_tickets() if t.session_id == "owner"]
+                assert own_ticket.width == expected
+                assert {int(env[key]) for key in config_keys} == {expected}
+                return True, "ok"
+
+            monkeypatch.setattr(spawn, "_check_load", measure)
+            monkeypatch.setattr(autopilot, "run_check", check)
+            if expected is None:
+                with pytest.raises(gates.Abandoned):
+                    gates._run_queued(db, check_workspace, f"suite-{i}", {}, 30,
+                                      cancel=lambda: bool(waits), session_id="owner")
+                with gates._check_slot(1, cancel=lambda: True):
+                    assert all(t.session_id != "owner" for t in check_share.running_tickets())
+            else:
+                assert gates._run_queued(db, check_workspace, f"suite-{i}", {}, 30, session_id="owner") == (True, "ok")
+        assert len(waits) == len(snapshots) - 1
+    [recorded_idle_wait] = db.conn.execute("SELECT COALESCE(SUM(idle_budget_wait_seconds), 0) "
+                                           "FROM check_share_counters").fetchone()
+    assert recorded_idle_wait == sum(step[3] for step in steps)
+
+
+@pytest.mark.variant("a merge gate's live ticket must carry its owner, kind, and actual worker width")
+def test_merge_gate_records_running_ticket(db, repo, check_workspace, monkeypatch):
+    ws = workspaces.create(db, str(repo), "feat", session_root=check_workspace.session_root).workspace
+
+    def check(cmd, cwd, env, cap):
+        [ticket] = check_share.running_tickets()
+        assert ticket.session_id == "owner"
+        assert ticket.kind == "merge_gate"
+        assert ticket.pid == os.getpid()
+        assert ticket.width == int(env["BRINDLE_CHECK_CPUS"])
+        assert ticket.started_at <= time.time()
+        return True, "ok"
+
+    monkeypatch.setattr(autopilot, "run_check", check)
+    cfg = config.RepoConfig(checks=["suite"], pre_commit=False)
+
+    assert gates.run(db, ws, cfg, review_required=False).ok
+    assert check_share.running_tickets() == []
+
+
+@pytest.mark.variant("a dead holder's ticket stays dead even when its pid now belongs to a live process")
+def test_ticket_of_dead_holder_is_ignored_and_removed(brindle_home):
+    locks = brindle_home / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    abandoned = locks / "check-running-dead.json"
+    abandoned.write_text(json.dumps({
+        "pid": os.getpid(), "width": 2, "started_at": time.time(), "session_id": "old", "kind": "review",
+    }), encoding="utf-8")
+    abandoned.with_suffix(".lock").touch()     # its holder died: nobody holds the lock
+    with check_share.running_ticket(locks, width=2, kind="review", session_id="live"):
+        assert [ticket.session_id for ticket in check_share.running_tickets()] == ["live"]
+    assert not abandoned.exists() and not abandoned.with_suffix(".lock").exists()
+    assert list(locks.glob("check-running-*")) == []
+
+
+@pytest.mark.parametrize("error", [
+    pytest.param(RuntimeError, marks=pytest.mark.variant("a command exception must remove the live ticket")),
+    pytest.param(gates.Abandoned, marks=pytest.mark.variant("cancellation removes the running ticket too")),
+])
+def test_ticket_removed_when_run_raises(db, check_workspace, monkeypatch, error):
+    def check(*args):
+        assert len(check_share.running_tickets()) == 1
+        raise error("abandoned run")
+
+    monkeypatch.setattr(autopilot, "run_check", check)
+
+    with pytest.raises(error):
+        gates._run_queued(db, check_workspace, "suite", {}, 30)
+    assert check_share.running_tickets() == []
+
+
+@pytest.mark.variant("repeated runs must accumulate attempts, timeout reruns, and slot wait in one row per kind")
+def test_counters_aggregate_attempts_and_slot_wait_by_kind(db, check_workspace, monkeypatch):
+    clock = [0.0]
+    slot = gates._check_slot
+
+    @contextmanager
+    def delayed_slot(*args, **kwargs):
+        with slot(*args, **kwargs) as publish:
+            clock[0] += 2.5
+            yield publish
+
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(gates, "_check_slot", delayed_slot)
+    kinds = ("merge_gate", "milestone", "review", "warm")
+    results = iter([(False, autopilot.TIMED_OUT), (False, "failed")] * 8 * len(kinds))
+    monkeypatch.setattr(autopilot, "run_check", lambda *args: next(results))
+
+    for kind in kinds:
+        for _ in range(8):
+            gates._run_queued(db, check_workspace, "suite", {}, 30, kind=kind)
+
+    rows = db.conn.execute("SELECT * FROM check_share_counters").fetchall()
+    assert {tuple(row) for row in rows} == {(kind, 16, 8, 40.0, 0.0) for kind in kinds}
+
+
+def test_counter_write_failure_preserves_check_result(db, check_workspace, monkeypatch):
+    db.conn.execute("DROP TABLE check_share_counters")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args: (False, "failed"))
+
+    assert gates._run_queued(db, check_workspace, "suite", {}, 30) == (False, "failed")
+
+
+@pytest.mark.parametrize(("cores", "reserved", "starts"), [
+    pytest.param(2, 0, True, marks=pytest.mark.variant("a 2-core host's guessed reserve exceeds the budget; "
+                                                       "a 12-core one never reaches this"),
+                 id="lone-run-starts"),
+    pytest.param(3, 1, False, marks=pytest.mark.variant("with another run holding cores, the guessed reserve still holds"),
+                 id="busy-small-host-waits"),
+])
+def test_unmeasured_small_host_width(cores, reserved, starts):
+    # Windows has no CPU reading (measured=None); a 2-3 core host's guessed
+    # reserve leaves under one core of budget.
+    _, width = check_share.worker_width(cores, 0.8 * cores, None, reserved, reserved, 1, reserved)
+    assert (width >= 1) is starts
+
+
+@pytest.mark.variant("a run sized moments ago must not cancel its own reservation against load it hasn't made yet")
+def test_width_keeps_a_just_sized_run_reserved_before_its_load_shows():
+    def ticket(sized_at):
+        return check_share.RunningTicket(1, 6, 0.0, "s", "review", sized_at)
+
+    now = 1000.0
+    # 4 cores of other load measured; a run sized at 6 a moment ago hasn't loaded yet.
+    fresh = [ticket(now - 1)]
+    loaded = check_share.loaded_width(fresh, now)
+    assert loaded == 0
+    assert check_share.worker_width(12, 12.0, 4.0, 6, 1, 1, loaded) == (2.0, 2)
+    # Once its workers show in the measurement, its reservation comes off the load.
+    settled = [ticket(now - check_share.LOAD_RAMP_SECONDS)]
+    assert check_share.loaded_width(settled, now) == 6
+    assert check_share.worker_width(12, 12.0, 10.0, 6, 1, 1, 6) == (2.0, 2)
+
+
+@pytest.mark.variant("two sessions' runs through the real slot, budget and order code get the planned widths and order")
+def test_two_sessions_share_checks_end_to_end(db, check_workspace, brindle_home, monkeypatch):
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 2)
+    monkeypatch.setattr(gates, "_concurrency", lambda ws: 2)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
+    monkeypatch.setattr(spawn.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
+    monkeypatch.setattr(config, "user_settings", lambda: {"check_utilization": 1.0})
+    names = ("a1", "a2", "a3", "b1")
+    started = {name: threading.Event() for name in names}
+    release = {name: threading.Event() for name in names}
+    order, widths, errors = [], {}, []
+
+    def check(cmd, path, env, *args, **kwargs):
+        order.append(cmd)
+        widths[cmd] = int(env["BRINDLE_CHECK_CPUS"])
+        started[cmd].set()
+        release[cmd].wait(10)
+        return True, "ok"
+
+    monkeypatch.setattr(autopilot, "run_check", check)
+
+    def run(name, session, kind):
+        ws = Workspace(f"ws-{name}", check_workspace.path, "worker", "worktree", name, "main",
+                       check_workspace.path, None, "check", 0, session_root=session)
+        own = DB(db.path)
+        try:
+            gates._run_queued(own, ws, name, {}, 30, kind=kind, session_id=session)
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+        finally:
+            own.conn.close()
+
+    def start(name, session, kind):
+        thread = threading.Thread(target=run, args=(name, session, kind), daemon=True)
+        thread.start()
+        return thread
+
+    def until(predicate):
+        deadline = time.monotonic() + 10
+        pause = threading.Event()
+        while not predicate():
+            assert time.monotonic() < deadline
+            pause.wait(0.01)
+
+    queued = lambda: check_share.queued_count(brindle_home / "locks")  # noqa: E731
+    threads = [start("a1", "A", "merge_gate")]
+    assert started["a1"].wait(10)
+    threads.append(start("a2", "A", "warm"))
+    assert started["a2"].wait(10)
+    threads.append(start("a3", "A", "milestone"))
+    until(lambda: queued() == 1)
+    threads.append(start("b1", "B", "warm"))
+    until(lambda: queued() == 2)
+
+    # Session B has nothing running, so its later, lower-kind run goes before A's milestone.
+    release["a1"].set()
+    assert started["b1"].wait(10)
+    assert not started["a3"].is_set()
+    release["a2"].set()
+    assert started["a3"].wait(10)
+    release["b1"].set()
+    release["a3"].set()
+    for thread in threads:
+        thread.join(10)
+
+    assert errors == []
+    assert order == ["a1", "a2", "b1", "a3"]
+    assert widths == {"a1": 6, "a2": 6, "b1": 3, "a3": 6}
+    assert check_share.running_tickets() == []
