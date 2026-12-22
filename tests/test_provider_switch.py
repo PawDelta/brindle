@@ -817,24 +817,29 @@ def test_handoff_failed_start_is_consumed_and_route_scopes_the_offer(db, repo, w
 
 
 @pytest.mark.variant("Codex can record environment context ahead of the startup prompt")
-def test_handoff_skips_codex_startup_context_and_keeps_later_quotes(db, repo, world, tmp_path, monkeypatch):
+@pytest.mark.parametrize("grouped", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Codex can group repository instructions with the environment in one user entry"))])
+def test_handoff_skips_codex_startup_context_and_keeps_later_quotes(db, repo, world, tmp_path, monkeypatch, grouped):
     from brindle import usage
     from brindle.providers import NO_BROWSER_NOTE
 
     _session(db, repo, provider="codex")
     task = "Check the launch"
     context = f"<environment_context>\n  <cwd>{repo}</cwd>\n  <shell>bash</shell>\n</environment_context>"
+    repo_instructions = f"# AGENTS.md instructions for {repo}\n\n<INSTRUCTIONS>\nProject brief\n</INSTRUCTIONS>"
+    context_blocks = (repo_instructions, context) if grouped else (context,)
     startup = f"Supervisor brief\n\n{task}{agents.RESUME_NOTE}\n\n{NO_BROWSER_NOTE}"
     rollout = tmp_path / "rollout.jsonl"
     db.update_agent("root", task=task, session_ref="known-session", config_home=str(tmp_path))
     monkeypatch.setattr(usage, "find_codex_rollout", lambda *args: rollout)
     entries = [{"type": "session_meta", "payload": {"id": "known-session"}}]
     entries.extend({"type": "response_item", "payload": {"type": "message", "role": "user",
-                    "content": [{"type": "input_text", "text": body}]}}
-                   for body in (context, startup, context, startup))
+                    "content": [{"type": "input_text", "text": body} for body in blocks]}}
+                   for blocks in (context_blocks, (startup,), context_blocks, (startup,)))
     rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
 
-    assert provider_switch._transcript_tail(db, db.get_agent("root")) == [f"user: {context}", f"user: {startup}"]
+    quoted_context = "\n".join(context_blocks)
+    assert provider_switch._transcript_tail(db, db.get_agent("root")) == [f"user: {quoted_context}", f"user: {startup}"]
 
 
 @pytest.mark.parametrize("legacy", [False, pytest.param(True, marks=pytest.mark.variant(

@@ -807,6 +807,13 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     return "\n".join(lines)
 
 
+def _codex_startup_context(text: str) -> bool:
+    text = text.strip()
+    return ((text.startswith("<environment_context>\n") and text.endswith("\n</environment_context>"))
+            or (text.startswith("# AGENTS.md instructions") and "\n\n<INSTRUCTIONS>\n" in text
+                and text.endswith("\n</INSTRUCTIONS>")))
+
+
 def _transcript_tail(db: DB, root: Agent) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
     from brindle import agents, provider_homes, usage
@@ -822,7 +829,6 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
         if root.provider == "codex":
             startup_prompts.append(handoff_preview(archived).strip())
     first_user = True
-    skipped_context = False
     truncated = False
     try:
         if root.provider == "codex":
@@ -866,9 +872,14 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                                 and payload.get("type") == "message"
                                 and payload.get("role") in ("user", "assistant")):
                             content = payload.get("content")
-                            text = "\n".join(b["text"] for b in content
-                                             if isinstance(b, dict) and b.get("type") in ("input_text", "output_text")
-                                             and isinstance(b.get("text"), str)) if isinstance(content, list) else ""
+                            blocks = [b["text"] for b in content
+                                      if isinstance(b, dict) and b.get("type") in ("input_text", "output_text")
+                                      and isinstance(b.get("text"), str)] if isinstance(content, list) else []
+                            # Codex can group several generated fragments in one user entry.
+                            if (first_user and payload["role"] == "user" and blocks and len(blocks) == len(content)
+                                    and all(_codex_startup_context(block) for block in blocks)):
+                                continue
+                            text = "\n".join(blocks)
                             if text.strip():
                                 message = {"role": payload["role"], "text": text.strip()}
                     elif isinstance(entry, dict) and root.provider == "antigravity":
@@ -879,11 +890,6 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                     if message:
                         text = message["text"]
                         if first_user and message["role"] == "user":
-                            if (root.provider == "codex" and not skipped_context
-                                    and text.startswith("<environment_context>\n")
-                                    and text.endswith("\n</environment_context>")):
-                                skipped_context = True
-                                continue
                             first_user = False
                             # Codex puts the profile before the startup prompt and the sandbox note after it.
                             submitted = text

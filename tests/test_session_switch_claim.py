@@ -283,6 +283,12 @@ def test_branch_handover_moves_provider_pin(db, setup, monkeypatch):
     assert (moved.provider, moved.parent_id) == ("codex", successor.id)
     assert session_switch.routing_pin(db, successor.id) == "codex"
     assert session_switch.routing_pin(db, "boss") is None
+    with pytest.raises(agents.AgentError, match=successor.id):
+        session_switch.switch(db, "boss", "claude", NOW)
+    # A handover can leave its original chat running, with new workers of its own.
+    fresh = replace(moved, id="fresh", parent_id="boss", status="starting")
+    db.add_agent(fresh)
+    session_switch.check_launch_owner(db, "boss", fresh)
 
 
 def test_branch_handover_rechecks_destination_goal(db, setup, monkeypatch):

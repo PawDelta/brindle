@@ -371,6 +371,9 @@ def test_switch_refuses_stale_finished_receipts_and_names_the_current_session(db
     for provider in ("codex", "claude"):
         with pytest.raises(agents.AgentError, match=newest["root_id"]):
             session_switch.switch(db, "root", provider, NOW)
+    autopilot.set_goal(db, first, "Independent work", [("New milestone", None, None)], replace=True)
+    with pytest.raises(agents.AgentError, match=newest["root_id"]):
+        session_switch.switch(db, "root", "codex", NOW)
 
 
 def test_repeated_switches_keep_full_handoff_notes(db, repo, world, monkeypatch, tmp_path):

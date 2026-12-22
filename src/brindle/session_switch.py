@@ -540,13 +540,16 @@ def check_launch_owner(db: DB, owner: str, agent: Agent) -> None:
         raise agents.AgentError(f"Session ownership changed before {agent.id} could launch.")
     claim = db.conn.execute("SELECT state, new_root_id FROM session_switches WHERE root_id=?", (owner,)).fetchone()
     if claim and (claim["state"] == "switching" or
-                  (agent.parent_id and claim["new_root_id"] and db.mark(owner, sessions.TRANSFERRED_TO) == claim["new_root_id"])):
+                  (agent.parent_id and claim["new_root_id"] and db.mark(owner, sessions.TRANSFERRED_TO))):
         raise agents.AgentError(f"Session {owner} is transferring its work.")
-    check_ready_to_resume(db, owner)
+    if agent.parent_id:
+        _check_incomplete_switch(db, owner)
+    else:
+        check_ready_to_resume(db, owner)
 
 
-def check_ready_to_resume(db: DB, root_id: str) -> None:
-    from brindle import agents, sessions
+def _check_incomplete_switch(db: DB, root_id: str) -> None:
+    from brindle import agents
 
     claim = _resume_claim(db, root_id)
     if claim and (root_id == claim["root_id"] or claim["state"] == "handed_over" or claim["pending_pause"]):
@@ -556,6 +559,12 @@ def check_ready_to_resume(db: DB, root_id: str) -> None:
             "SELECT 1 FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed')",
             (root_id,)).fetchone():
         raise agents.AgentError(f"Session {root_id} is still switching providers.")
+
+
+def check_ready_to_resume(db: DB, root_id: str) -> None:
+    from brindle import agents, sessions
+
+    _check_incomplete_switch(db, root_id)
     if destination := sessions.transfer_destination(db, root_id):
         raise agents.AgentError(f"Session {root_id} moved its work to session {destination}.")
 
@@ -736,6 +745,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                 raise agents.AgentError("the session's earlier provider switch needs reconciliation")
             _ensure_source_owner(row)
 
+        check_ready_to_resume(db, root_id)
         revision = db.mark(root_id, sessions.OWNERSHIP_REVISION)
         root, ws = provider_switch.switch_source(db, root_id, allow_paused=True)
         if db.conn.execute("SELECT 1 FROM provider_switches WHERE root_id=? AND state IN ('switching', 'done')",
