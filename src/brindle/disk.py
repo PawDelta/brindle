@@ -776,7 +776,8 @@ def dead_branches(db, repo_root: str, now: float | None = None) -> list[Branch]:
                 errors.append(e)
                 return
 
-    threads = [threading.Thread(target=spawn.carry(work), daemon=True) for _ in range(min(MERGE_CHECKS, len(cands)))]
+    threads = [threading.Thread(target=spawn.carry_deadline(work), daemon=True)
+               for _ in range(min(MERGE_CHECKS, len(cands)))]
     for t in threads:
         t.start()
     for t in threads:

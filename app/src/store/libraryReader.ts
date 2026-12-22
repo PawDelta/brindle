@@ -105,7 +105,8 @@ export function useLibraryPlanChanges(active: boolean): string {
    for the next; and the Library views start over when it changes, so nothing from before shows. */
 function signInKey(store: AppStore | null): string {
   const account = store?.getState().account;
-  return JSON.stringify([account?.signed_in ?? null, account?.email ?? null, account?.orgs?.find((o) => o.current)?.id ?? null]);
+  // org_id as well as the list's current row: the list is empty when it can't be read.
+  return JSON.stringify([account?.signed_in ?? null, account?.email ?? null, account?.org_id ?? null, account?.orgs?.find((o) => o.current)?.id ?? null]);
 }
 
 export function useLibrarySignIn(): string {

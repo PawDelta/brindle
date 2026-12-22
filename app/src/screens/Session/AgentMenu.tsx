@@ -268,7 +268,8 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
             <button
               type="button"
               role="menuitem"
-              className={`${item} whitespace-nowrap border-t border-line`}
+              // Nowrap sizes the menu to the label; the switch form fixes its width, so the label wraps inside it.
+              className={`${item} ${switching ? "" : "whitespace-nowrap"} border-t border-line`}
               data-testid="close-session"
               disabled={switching && busy}
               onClick={() => (closeMenu(), closeSession.close())}
