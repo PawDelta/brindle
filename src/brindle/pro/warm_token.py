@@ -65,6 +65,13 @@ class SignInRefreshing(keystore.KeychainReadBlocked):
         super().__init__("Another brindle process is refreshing your sign-in.")
 
 
+class SignInChanged(keystore.CredentialError):
+    """A view pinned to one sign-in was read after another replaced it."""
+
+    def __init__(self) -> None:
+        super().__init__("the brindle Pro sign-in changed during this request")
+
+
 _NONE = object()     # no reload has failed
 
 
@@ -97,11 +104,11 @@ class _View:
             # Under the refresh lock (a refresh through this view): the store itself, but
             # never a sign-in that replaced the one this view is pinned to.
             if self.signin is not None and self._holder._read_marker() != self.signin:
-                raise keystore.CredentialError("the brindle Pro sign-in changed during this request")
+                raise SignInChanged()
             return self._holder.store.load()
         record, generation = self._holder.snapshot()
         if self.generation is not None and generation != self.generation:
-            raise keystore.CredentialError("the brindle Pro sign-in changed during this request")
+            raise SignInChanged()
         return record
 
     def save(self, creds: dict) -> None:

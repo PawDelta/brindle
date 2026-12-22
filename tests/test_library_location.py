@@ -238,13 +238,15 @@ def test_org_switch_during_warm_pin(remote, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", [
-    pytest.param("cold", marks=pytest.mark.variant("cold reads must carry the original bearer into the fan-out")),
+    pytest.param("cold", marks=pytest.mark.variant("a cold read switched after its scopes is refused before the fan-out")),
     pytest.param("warm", marks=pytest.mark.variant("the warm daemon store must reject a replaced sign-in")),
     pytest.param("cold-401", marks=pytest.mark.variant("a 401 must not replay the listing with another org's bearer")),
     pytest.param("cold-expiring", marks=pytest.mark.variant("a preflight refresh must not adopt another org's bearer")),
     pytest.param("late-refusal", marks=pytest.mark.variant("a delayed refusal from the old org must preserve the new org's list")),
 ])
 def test_org_switch_during_read(remote, monkeypatch, mode):
+    """A listing whose sign-in changes while it reads is refused as account_changed (503): answered for
+    neither org, and nothing of it kept."""
     monkeypatch.setattr(library_listings, "time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
@@ -279,34 +281,39 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
         switch("org_B")
         warmed.append(_get(path, AUTH))
 
+    listed = []     # the org of each bearer the personal listing was asked with
+
     def list_mine(form, headers):
         org = "A" if headers["Authorization"] == f"Bearer {token_a}" else "B"
+        listed.append(org)
         if mode == "late-refusal" and org == "A":
             other = threading.Thread(target=warm_new_org)
             other.start()
             other.join()
             return 403, {"error": "forbidden"}
         if mode == "cold-401" and org == "A":
+            # Switched while A's listing is in flight; then A's bearer is refused.
+            other = threading.Thread(target=switch, args=("org_B",))
+            other.start()
+            other.join()
             return 401, {"error": "invalid_token"}
         return 200, {"docs": [{"doc_id": f"doc-of-org-{org}"}]}
 
-    remote.routes[scopes] = [(200, {"scopes": [mine]})] if mode == "late-refusal" else read_scopes
+    plain_scopes = [(200, {"scopes": [mine]})]
+    remote.routes[scopes] = plain_scopes if mode in ("late-refusal", "cold-401") else read_scopes
     remote.routes[MINE] = list_mine
     response = _get(path, AUTH)
-    if mode == "cold":
-        assert response == (200, {"docs": [{"doc_id": "doc-of-org-A"}]})
-    elif mode == "cold-401":
-        assert response[0] == 402
-        assert remote.paths().count(MINE) == 1
+    assert response[0] == 503 and response[1]["error"]["code"] == "account_changed"
+    if mode == "cold-401":
+        assert listed == ["A"]          # asked once, with A's bearer; never replayed with B's
     elif mode == "late-refusal":
-        assert response[0] == 403
+        assert listed == ["A", "B"]
         assert warmed == [(200, {"docs": [{"doc_id": "doc-of-org-B"}]})]
         remote.routes[MINE] = [busy]
         assert _get(path, AUTH) == warmed[0]
         return
     else:
-        assert response == (200, {"docs": []})
-        assert MINE not in remote.paths()
+        assert listed == []             # switched at the scope stage: no listing for either org
     switch("org_A")
     remote.routes[scopes] = remote.routes[MINE] = [busy]
     assert _get(path, AUTH)[0] == 429

@@ -65,12 +65,14 @@ class _ListingIdentity:
     def check(self) -> None:
         from brindle import keystore
         from brindle.daemon.routes_actions import upstream_error
-        from brindle.pro import auth
+        from brindle.pro import auth, warm_token
 
         try:
             # Bypass request_load's memo. A warm store checks its pinned generation here.
             if self.owns(self.store.load() or {}) and (self.signin is None or auth.signin_generation() == self.signin):
                 return
+        except warm_token.SignInChanged:
+            pass        # the warm store's own word that the sign-in was replaced: refused as below
         except (keystore.CredentialError, OSError) as e:
             raise upstream_error(e) from e
         raise ServiceError("account_changed", "The Library sign-in changed during this read.", 503)
