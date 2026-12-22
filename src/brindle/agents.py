@@ -29,7 +29,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import model_names
+from brindle import engineering, model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -41,7 +41,7 @@ from brindle.model_availability import (
 from brindle.pro import route_health
 from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import agent_root, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
+from brindle.profiles import agent_root, base_role, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -78,7 +78,7 @@ or a mock's own arguments. Every added test or row must catch a distinct bug."""
 
 _WORKER_STEPS = """Run only the tests that cover your change (a test file or a `-k` filter), not
 the full suite: brindle's merge gate runs the full suite on your branch.
-""" + TEST_GUIDANCE + """
+""" + TEST_GUIDANCE + "\n" + engineering.WORKER + """
 Before you finish, check your work against the task and its finish line, item
 by item. If the task turns out too big for one branch, finish a coherent part
 and say exactly what's left (and how you'd split it) rather than leaving every
@@ -91,7 +91,8 @@ When you have finished:
    supervisor should check.
 """
 
-_REPORT_ONLY_STEPS = """You don't edit or commit anything: when you have finished, call the
+_REPORT_ONLY_STEPS = engineering.REVIEW + """
+You don't edit or commit anything: when you have finished, call the
 `report_result` tool from the `brindle` MCP server with your findings.
 """
 
@@ -123,7 +124,8 @@ _WORKER_FINISH = "commit your work and call the brindle `report_result` tool"
 _REPORT_ONLY_FINISH = "call the brindle `report_result` tool with your findings"
 _REVIEW_FINISH = "call the brindle `submit_review` tool (don't edit files)"
 
-_REVIEW_STEPS = """Don't edit files. When you have finished, call the `submit_review` tool from
+_REVIEW_STEPS = engineering.REVIEW + """
+Don't edit files. When you have finished, call the `submit_review` tool from
 the `brindle` MCP server: approved=true only if you'd merge it as is, with a
 summary of your findings (most severe first, each with file:line and a fix).
 """
@@ -153,7 +155,7 @@ _REVIEW_BRIEF_HEAD = ("Your brief as a brindle reviewer (your agent id, branch a
                       "follow in your first message):")
 
 
-SUBAGENT_FOOTER = """
+_SUBAGENT_HEAD = """
 
 ---
 Work only in `{path}`: a git worktree on branch `{branch}` that is yours alone.
@@ -161,7 +163,13 @@ Your shell may start in another directory, so begin every Bash command with
 `cd {path} && ` (or use `git -C {path}`), and give file tools absolute paths
 under that directory. Don't change files anywhere else, and don't switch branches.
 {guidance}
-""" + TEST_GUIDANCE + """
+"""
+# A reviewer profile run as a subagent: it reads the branch and reports.
+SUBAGENT_REVIEW_FOOTER = _SUBAGENT_HEAD + engineering.REVIEW + """
+Don't edit or commit anything, and don't call any brindle tools. End with your
+findings.
+"""
+SUBAGENT_FOOTER = _SUBAGENT_HEAD + TEST_GUIDANCE + "\n" + engineering.WORKER + """
 Before you finish, check your work against the task and its finish line, item
 by item. If the task turns out too big for one branch, finish a coherent part
 and say exactly what's left (and how you'd split it) rather than leaving every
@@ -255,17 +263,25 @@ PERMISSION_GUIDANCE = (
 )
 
 
+def composed_role(agent: str | None, repo_root: str) -> str | None:
+    """The role a composed agent (``agent``, the role layer on a model) works
+    in (profiles.compose), whatever role the model's own profile has; None
+    when there is no agent layer or it can't be read (judge by the profile)."""
+    if not agent:
+        return None
+    try:
+        return agent_root(agent, repo_root)
+    except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
+        return None
+
+
 def is_review_profile(profile_name: str, repo_root: str, agent: str | None = None) -> bool:
     """Whether ``profile_name`` is a reviewer (or extends one): it reads a
     branch and reports, so it has nothing to commit, test or merge. A
-    composed agent (``agent``, the role layer on that model) works in the
-    role it is composed on (profiles.compose), whatever role the model's own
-    profile has; an agent that can't be read falls back to the profile."""
-    if agent:
-        try:
-            return agent_root(agent, repo_root) == "reviewer"
-        except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
-            pass
+    composed ``agent`` decides by its own role (composed_role)."""
+    role = composed_role(agent, repo_root)
+    if role:
+        return role == "reviewer"
     name: str | None = profile_name
     seen: set[str] = set()
     while name and name not in seen:
@@ -276,7 +292,7 @@ def is_review_profile(profile_name: str, repo_root: str, agent: str | None = Non
             name = load_profile(name, repo_root).extends   # one step up the chain
         except Exception:  # noqa: BLE001 - an unknown profile is a builder as before
             return False
-    return False
+    return base_role(profile_name, repo_root) == "reviewer"   # a standalone `role: reviewer`
 
 
 def worker_guidance(ws: Workspace, report_only: bool = False) -> str:
@@ -771,7 +787,8 @@ def spawn(
                                         guardrails.scope_prompt(guardrails.effective(profile))) if p)
         tuned = _with_overrides(profile, _weight_kind(weight), ws.repo_root)
         full = f"{tuned.prompt.strip()}\n\n{rules}".strip() if rules else tuned.prompt
-        prompt = raw_task = subagent_prompt(full, prompt or "", ws, done_when)
+        prompt = raw_task = subagent_prompt(full, prompt or "", ws, done_when,
+                                            report_only=is_review_profile(profile.name, ws.repo_root, agent_name))
     elif prompt and mode in ("handoff", "assign"):
         from brindle import codemap
         prompt = decorate_worker_prompt(prompt, agent_id, ws, done_when, provider, headless,
@@ -1313,6 +1330,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
             profile = replace(profile, prompt="\n\n".join(
                 p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
+        elif agent.mode in _WORKER_MODES and \
+                (composed_role(agent.agent, ws.repo_root) or base_role(agent.profile, ws.repo_root)) == SUPERVISOR:
+            # A supervisor given a piece of work: its worker brief has the implementation
+            # guidance, this the design and delegation part.
+            profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{engineering.DESIGN}")
     if agent.mode == "interactive":
         from brindle import codemap, repos
 
@@ -3722,7 +3744,7 @@ def _fix_round_note(db: DB, a: Agent) -> str:
 def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) -> str | None:
     """What an agent restarting without its old conversation is told: its
     task, followed by ``note``."""
-    if a.task and a.mode in ("handoff", "assign") and provider.launches_process:
+    if a.task and a.mode in _WORKER_MODES and provider.launches_process:
         # a.task is the raw task now (see decorate_worker_prompt); a fresh
         # start needs the same decoration it got the first time. A row
         # from before this change stored the already-decorated text, so
@@ -5333,14 +5355,17 @@ def _paste_blocked(agent: Agent) -> bool:
 # -- subagent provider -------------------------------------------------------------
 
 
-def subagent_prompt(profile_prompt: str, task: str, ws: Workspace, done_when: str | None) -> str:
-    """What the supervisor passes to its Agent tool for a subagent worker."""
+def subagent_prompt(profile_prompt: str, task: str, ws: Workspace, done_when: str | None,
+                    report_only: bool = False) -> str:
+    """What the supervisor passes to its Agent tool for a subagent worker
+    (``report_only``: a reviewer's, which reads and reports)."""
     parts = [profile_prompt.strip(), "Task:\n" + task.strip()]
     if done_when:
         parts.append(f"Finish line: {done_when.strip()}")
     body = "\n\n".join(p for p in parts if p)
-    return body + SUBAGENT_FOOTER.format(path=ws.path, branch=ws.branch,
-                                         guidance=worker_guidance(ws))
+    footer = SUBAGENT_REVIEW_FOOTER if report_only else SUBAGENT_FOOTER
+    return body + footer.format(path=ws.path, branch=ws.branch,
+                                guidance=worker_guidance(ws, report_only))
 
 
 def subagent_brief(agent: Agent, ws: Workspace) -> str:
@@ -5357,7 +5382,9 @@ def subagent_brief(agent: Agent, ws: Workspace) -> str:
         "between the markers exactly as written. With several tasks, you can run their "
         "subagents in parallel.\n"
         f"2. When it returns, call complete_subagent(agent_id=\"{agent.id}\", result=<its "
-        "summary>). Until then brindle shows it as working.\n"
+        "summary>). Until then brindle shows it as working. If it returns a question (a "
+        "scope decision) instead of finished work, settle it first (asking the user when the "
+        "choice is theirs) and resume the subagent with the answer.\n"
         f"3. Review with workspace_diff(\"{ws.id}\"), then merge_workspace and "
         "remove_workspace as for any worker.\n\n"
         f"----- prompt for your Agent tool -----\n{agent.task}\n----- end of prompt -----"
@@ -8369,7 +8396,9 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
             "decision": "block",
             "reason": "You haven't called the brindle `report_result` tool yet. "
             "If your task is finished, commit your work and call it now. "
-            "If you are blocked, call it with a description of what's blocking you.",
+            "If you are blocked, call it with a description of what's blocking you. "
+            "If you sent your supervisor a question and need its answer first, just stop: "
+            "the answer wakes you.",
         }
     if needs_report:
         db.set_status(agent.id, "idle")
