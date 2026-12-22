@@ -7,7 +7,7 @@ import subprocess
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from brindle import check_scope, codemap, git, spawn
+from brindle import check_scope, codemap, git, model_catalog, spawn
 from brindle.config import RepoConfig
 from brindle.db import Agent, DB, Workspace
 
@@ -48,6 +48,7 @@ def review_size(worker: Agent | None, db: DB | None, repo_root: str,
     return normalize_weight(weight or "medium")
 
 
+@model_catalog.one_list()
 def writer_model_last(names: list[str], worker: Agent | None, repo_root: str, *,
                       db: DB | None = None, workspace: Workspace | None = None,
                       parent_id: str | None = None,
@@ -57,7 +58,7 @@ def writer_model_last(names: list[str], worker: Agent | None, repo_root: str, *,
     Other models on the same provider remain independent review candidates.
     Unknown profiles stay in the pool so normal validation reports their errors.
     """
-    from brindle import agents, model_catalog
+    from brindle import agents
     from brindle.autopilot import effective_profile_model
     from brindle.profiles import ProfileError, compose, load_profile
 

@@ -478,10 +478,11 @@ def start(
 
 
 def _check_updates(repo_root: str) -> None:
-    from brindle import updates
+    from brindle import model_feed, updates
     from brindle.config import load_repo_config
 
     cfg = load_repo_config(repo_root)
+    model_feed.refresh_async()
     latest = updates.newer_version()
     if not latest or cfg.auto_update is not True:
         return
