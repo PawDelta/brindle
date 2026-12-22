@@ -285,7 +285,7 @@ def worker_agents(db: DB, repo_root: str) -> list[Agent]:
     return tasks.workers_with_live_launches(db, [
         a for a in every if roots.get(a.workspace_id) == repo_root and a.parent_id
         and a.mode in agents.REPORTING_MODES and a.mode != "review"
-        and agents.counts_as_load(db, a, active_only=False) and db.task_owner_open(a.id)
+        and agents.counts_as_load(db, a, active_only=False)
     ])
 
 

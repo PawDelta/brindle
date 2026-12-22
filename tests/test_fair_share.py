@@ -70,6 +70,23 @@ def test_closed_session_slots_live_launch_keeps_slot(rows):
     assert fair_share.running(rows) == {}
 
 
+def test_closed_session_slots_registered_launch_keeps_repo_slot(rows, monkeypatch):
+    session(rows, "a")
+    task = queued(rows, "a", at=1.0)
+    token = "registering"
+    monkeypatch.setattr(procs, "agent_pids", lambda ids, **kwargs: {})
+
+    with filelock.locked(tasks._guard_path(rows, token)):
+        assert rows.claim_task(task.id, guard=token)
+        worker = Agent("registering", "w", "developer", "claude", "a", "assign", "starting", "", None, 2.0)
+        rows.add_agent(worker, task_id=task.id)
+        assert policy.running_workers(rows, task.repo_root) == 1
+        assert fair_share.running(rows) == {"a": 1}
+
+    assert policy.running_workers(rows, task.repo_root) == 0
+    assert fair_share.running(rows) == {}
+
+
 def test_closed_session_slots_deleted_queue_takes_no_turn(rows):
     config.set_user("machine_max_workers", 1)
     session(rows, "b")
@@ -143,7 +160,11 @@ def test_closed_session_slots_settles_unstarted_queue(rows, end):
         assert fair_share.order(rows) == [first.id]
     else:
         assert rows.get_task(first.id).state == rows.get_task(second.id).state == "cancelled"
-        assert fair_share.running(rows) == {} and fair_share.order(rows) == []
+        assert tasks.cancel_reason(rows, first.id) and tasks.cancel_reason(rows, second.id)
+        workers = 0 if end == "workspace" else 1
+        assert sum(fair_share.running(rows).values()) == workers
+        assert policy.running_workers(rows, second.repo_root) == workers
+        assert fair_share.order(rows) == []
 
 
 def _session_capacity(rows, monkeypatch, competing):

@@ -2354,11 +2354,22 @@ def launching_workers(db: DB, repo_root: str, workers: list[Agent]) -> int:
 
 def workers_with_live_launches(db: DB, workers: list[Agent]) -> list[Agent]:
     """Workers normally use their reported state. A launch registration alone
-    is provisional, so its worker needs a live process (or a separate claim)."""
+    is provisional: count it once its worker is live or while its claim is held."""
     from brindle import procs
 
-    registered = {agent_id for agent_id, in db.conn.execute("SELECT agent_id FROM task_launches")}
-    missing_panes = {a.id for a in workers if a.id in registered and not agents.is_alive(a)}
+    registered = {agent_id: (token, caller_id) for agent_id, token, caller_id in db.conn.execute(
+        "SELECT l.agent_id, g.token, t.caller_id FROM task_launches l JOIN tasks t ON t.id=l.task_id "
+        "LEFT JOIN task_start_guards g ON g.task_id=l.task_id"
+    )}
+    missing_panes = set()
+    for agent in workers:
+        if agent.id not in registered:
+            continue
+        token, caller_id = registered[agent.id]
+        if _start_guard_active(db, token) and db.task_owner_open(caller_id):
+            continue
+        if not agents.is_alive(agent):
+            missing_panes.add(agent.id)
     if not missing_panes:
         return workers
     tagged = procs.agent_pids(missing_panes, through_ancestors=True)
@@ -2478,21 +2489,28 @@ def _guarded_claim(db: DB, t: Task) -> Iterator[tuple[bool, str | None, str | No
         yield result
 
 
+def _start_guard_active(db: DB, token: str | None) -> bool | None:
+    """The guard is held, released, or absent (None)."""
+    if token is None:
+        return None
+    path = os.path.realpath(db.path) + ".forced.lock" if token == "forced" else _guard_path(db, token)
+    try:
+        with open(path, "r+b") as lock, filelock.held(lock, blocking=False):
+            return False
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return True  # held, or inaccessible: we cannot conclude the launcher exited
+
+
 def launch_in_progress(db: DB, t: Task) -> bool:
     """A held start guard, or a legacy launch with a verifiably live worker."""
     if t.state != "starting":
         return False
     guard = db.conn.execute("SELECT token FROM task_start_guards WHERE task_id=?", (t.id,)).fetchone()
-    if guard is not None:
-        token = guard[0]
-        path = os.path.realpath(db.path) + ".forced.lock" if token == "forced" else _guard_path(db, token)
-        try:
-            with open(path, "r+b") as lock, filelock.held(lock, blocking=False):
-                return False
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return True  # held, or inaccessible: we cannot conclude the launcher exited
+    active = _start_guard_active(db, guard[0] if guard is not None else None)
+    if active is not None:
+        return active
     worker = db.conn.execute("SELECT agent_id FROM task_launches WHERE task_id=?", (t.id,)).fetchone()
     agent = db.get_agent(worker[0]) if worker else None
     return agent is not None and bool(workers_with_live_launches(db, [agent]))

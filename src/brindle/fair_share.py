@@ -63,7 +63,7 @@ def running(db: DB) -> dict[str, int]:
     with db.snapshot():
         workers = tasks.workers_with_live_launches(db, [
             a for a in db.list_agents() if a.mode in WORKER_MODES and agents.counts_as_load(db, a)
-            and agents.runs_process(a) and db.task_owner_open(a.id)
+            and agents.runs_process(a)
         ])
         launches = dict(db.conn.execute("SELECT task_id, agent_id FROM task_launches"))
         worker_ids = {a.id for a in workers}

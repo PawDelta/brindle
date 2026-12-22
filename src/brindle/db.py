@@ -7447,10 +7447,13 @@ class DB:
             "AND id NOT IN (SELECT task_id FROM task_launches) "
             "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
             "AND id NOT IN (SELECT task_id FROM task_interruptions) "
-            "AND (NOT ? OR id NOT IN (SELECT task_id FROM plan_cancel_holds)) RETURNING id",
+            "AND (NOT ? OR id NOT IN (SELECT task_id FROM plan_cancel_holds)) RETURNING id, repo_root",
             (agent_id, keep_plan_holds),
         ).fetchall()
-        self.conn.executemany("DELETE FROM task_worker_consents WHERE task_id=?", cancelled)
+        for task_id, repo_root in cancelled:
+            self.conn.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task_id,))
+            bus.publish(self, "task.cancelled", repo_root=repo_root, task_id=task_id,
+                        reason="its session was closed or removed")
 
     def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
