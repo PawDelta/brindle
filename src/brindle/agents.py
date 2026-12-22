@@ -3836,7 +3836,11 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
             supervisor_id=a.parent_id,
             report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
-            chunks=knowledge.replay_chunks(db, a.id)) + note
+            chunks=knowledge.replay_chunks(db, a.id)) + note + session_switch.worker_instructions(db, a)
+    if a.parent_id is None and a.mode == "interactive":
+        from brindle import provider_switch
+
+        return provider_switch.supervisor_resume_prompt(db, a, note)
     return (a.task + note) if a.task else None
 
 
@@ -4094,6 +4098,8 @@ def message_lead(db: DB, agent: Agent, sender_id: str | None) -> str | None:
     become part of the command."""
     if agent.provider == "shell":
         return None
+    if sender_id == "person":
+        return "brindle delivered this message from the person running brindle:"
     if not sender_id:
         return "brindle delivered this message:"
     sender = db.get_agent(sender_id)
@@ -4240,7 +4246,7 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     with db.tx():
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
-            sender = PERSON_SENDER if recipient.headless and recipient.provider == "native" else None
+            sender = PERSON_SENDER if recipient.parent_id or (recipient.headless and recipient.provider == "native") else None
             message_id = db.enqueue(recipient.id, body, sender,
                                     fold_visuals=recipient.id == root_id and fold_visuals)
             queued.append((recipient, message_id, body, sender))
@@ -4328,16 +4334,16 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
     _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
+    if person and (agent.parent_id or (agent.headless and agent.provider == "native")):
+        from brindle.native.supervisor import PERSON_SENDER
+
+        sender_id = PERSON_SENDER
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
         # over if a turn is still running. A native runner tells the person's
         # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
         # the text, all its model reads, is the same either way. A native
         # supervisor reads ``fold_visuals`` back when it claims the message.
-        if person and agent.provider == "native":
-            from brindle.native.supervisor import PERSON_SENDER
-
-            sender_id = PERSON_SENDER
         db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
                    fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" and not db.queue_held(agent.id) else "queued"

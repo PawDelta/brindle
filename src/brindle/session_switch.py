@@ -243,9 +243,7 @@ def targets(db: DB, root_id: str, now: float) -> list[Target]:
 
     if claim := _resume_claim(db, root_id):
         return [_recovery_choice(db, claim, now)[0]]
-    interrupted = db.conn.execute("SELECT 1 FROM session_switches WHERE root_id=? AND state IN ('switching','failed')",
-                                  (root_id,)).fetchone()
-    root, ws = provider_switch.switch_source(db, root_id, allow_paused=bool(interrupted))
+    root, ws = provider_switch.switch_source(db, root_id, allow_paused=True)
     return [target for target, _, _ in _targets(db, root, ws, now)]
 
 
@@ -291,6 +289,35 @@ def _worker_routes(db: DB, root_id: str, provider: str, paid_workers: set[str]):
     return workers, routes
 
 
+MOVED_WORKER = "provider-switch-worker"
+
+
+def worker_instructions(db: DB, worker: Agent) -> str:
+    """Restore delivered instructions when a moved worker starts a fresh conversation."""
+    if not db.mark(worker.id, MOVED_WORKER):
+        return ""
+    messages = db.conn.execute(
+        "WITH RECURSIVE supervisors(id, parent_id) AS ("
+        "SELECT id, parent_id FROM agents WHERE id=? UNION "
+        "SELECT a.id, a.parent_id FROM agents a JOIN supervisors s ON a.id=s.parent_id) "
+        "SELECT sender_id, body FROM inbox WHERE agent_id=? AND delivered_at IS NOT NULL "
+        "AND (held=1 OR noticed_at IS NULL) "
+        "AND (supervisor_context=1 OR sender_id IS NULL OR sender_id='person' "
+        "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY id",
+        (worker.parent_id, worker.id),
+    ).fetchall()
+    if not messages:
+        return ""
+    lines = ["\n\nInstructions delivered after your original task (oldest first). Some may already "
+             "be done. Check the branch, including its uncommitted edits, before acting."]
+    for message in messages:
+        sender = message["sender_id"]
+        who = ("the person or brindle" if sender is None else "the person" if sender == "person"
+               else f"supervisor {sender}")
+        lines.append(f"From {who}:\n{message['body']}")
+    return "\n\n".join(lines)
+
+
 def move_paused_workers(db: DB, root_id: str, provider: str, prepared) -> None:
     """Commit the routes inside the ownership transfer transaction."""
     from brindle import agents, provider_homes
@@ -312,6 +339,7 @@ def move_paused_workers(db: DB, root_id: str, provider: str, prepared) -> None:
                       "transcript_path=NULL, tmux_window='', inbox_socket=NULL, inbox_token=NULL, "
                       "failed_why=NULL, hooks_off=NULL, stop_blocked=NULL WHERE id=?",
                       (provider, approval.profile, home, headless, worker.id))
+            c.execute("INSERT OR IGNORE INTO agent_marks VALUES (?, ?, '1')", (worker.id, MOVED_WORKER))
         c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)",
                   (worker.id, LAUNCH_BILLING, json.dumps(asdict(approval))))
     count = sum(worker.provider != provider for worker, _, _ in routes)
@@ -455,8 +483,12 @@ def check_launch_owner(db: DB, owner: str, agent: Agent) -> None:
 def check_ready_to_resume(db: DB, root_id: str) -> None:
     from brindle import agents
 
+    claim = _resume_claim(db, root_id)
+    if claim and (root_id == claim["root_id"] or claim["state"] == "handed_over" or claim["pending_pause"]):
+        raise agents.AgentError(f"Finish the provider switch with `brindle switch {claim['to_provider']} "
+                                f"--session {claim['root_id']}`.")
     if db.mark(root_id, ABANDONED_STAGE) or db.conn.execute(
-            "SELECT 1 FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed', 'handed_over')",
+            "SELECT 1 FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed')",
             (root_id,)).fetchone():
         raise agents.AgentError(f"Session {root_id} is still switching providers.")
 
@@ -563,7 +595,7 @@ def transfer_pin(db: DB, old_id: str, new: Agent) -> None:
 
 def switch(db: DB, root_id: str, to_provider: str, now: float, *,
            expected_per_token: bool | None = None, billing_revision: str | None = None) -> SwitchResult:
-    """Claim once per source root. Concurrent callers share the first result.
+    """Claim once per source root. Requests for the same provider share the result.
 
     Hand over in the same checkout. The explicit choice consents to per-token
     billing and creates no automatic return offer.
@@ -573,11 +605,17 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
 
     # The form or CLI can address the paused source or its incomplete successor.
     incoming = _resume_claim(db, root_id)
-    if incoming and incoming["to_provider"] == to_provider:
+    if incoming:
         root_id = incoming["root_id"]
     with provider_switch.switch_lock(db, root_id), agents.resume_lock(root_id):
         row = db.conn.execute("SELECT * FROM session_switches WHERE root_id=?", (root_id,)).fetchone()
         if row is not None:
+            if row["state"] in ("handed_over", "resuming", "done") and row["to_provider"] != to_provider:
+                if row["state"] == "done":
+                    raise agents.AgentError(f"Session {root_id} already switched to {row['to_provider']}. "
+                                            f"Use `brindle switch {to_provider} --session {row['new_root_id']}`.")
+                raise agents.AgentError(f"Finish the provider switch with `brindle switch {row['to_provider']} "
+                                        f"--session {root_id}`.")
             new = db.get_agent(row["new_root_id"]) if row["new_root_id"] else None
             if new is not None:
                 if row["state"] == "done":
@@ -598,6 +636,8 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                                 or db.mark(root_id, sessions.TRANSFERRED_TO) != new.id):
                             raise agents.AgentError("the session's earlier provider switch needs reconciliation")
                         _ensure_source_owner(row)
+                        if row["pending_pause"]:
+                            _finish_pause(db, root_id)
                         sessions._finish_goal_transfer(db, old.id, new.id, replay=True)
                         sessions._repoint_orphaned_tasks(db, new.id)
                         # A fresh preview can replace the original launch approvals.
@@ -617,7 +657,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
             _ensure_source_owner(row)
 
         revision = db.mark(root_id, sessions.OWNERSHIP_REVISION)
-        root, ws = provider_switch.switch_source(db, root_id, allow_paused=row is not None)
+        root, ws = provider_switch.switch_source(db, root_id, allow_paused=True)
         if db.conn.execute("SELECT 1 FROM provider_switches WHERE root_id=? AND state IN ('switching', 'done')",
                            (root_id,)).fetchone():
             raise agents.AgentError("a quota switch has already claimed this session")
@@ -632,7 +672,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
             raise agents.AgentError("Billing changed for this provider. Review its billing and select a provider again.")
         # Eligibility probes can take time. Check the source again before committing to a handover.
         source_owner = (row["source_owner"] if row is not None else None) or signin_pause.recorded_identity(root_id)
-        live, live_ws = provider_switch.switch_source(db, root_id, fresh=True, allow_paused=row is not None)
+        live, live_ws = provider_switch.switch_source(db, root_id, fresh=True, allow_paused=True)
         source = (root.provider, root.profile, root.config_home, ws)
         if (live.provider, live.profile, live.config_home, live_ws) != source:
             raise agents.AgentError("the session changed while checking the target provider")

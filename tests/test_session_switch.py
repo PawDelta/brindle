@@ -130,7 +130,7 @@ def test_supervisor_moves_in_place_once(db, repo, world, monkeypatch, scenario):
                             entered.set()
                             return getattr(connection, name)
 
-                    return session_switch.switch(RequestDB(), "root", "antigravity", NOW + 1)
+                    return session_switch.switch(RequestDB(), "root", "codex", NOW + 1)
                 finally:
                     connection.conn.close()
 
@@ -159,6 +159,158 @@ def test_supervisor_moves_in_place_once(db, repo, world, monkeypatch, scenario):
 
 def launch(db, agent, ws, **kwargs):
     db.set_status(agent.id, "processing")
+
+
+def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo, world, monkeypatch):
+    from dataclasses import replace
+
+    _session(db, repo)
+    worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign",
+                     profile="developer-sonnet", tmux_window="@worker", task="Update the guide")
+    db.add_agent(worker)
+    supervisor = db.enqueue(worker.id, "Document the new flag", "root")
+    db.mark_delivered(supervisor)
+
+    def delivered(db, agent, message_id, text, sender_id):
+        db.mark_delivered(message_id)
+        return "delivered"
+
+    with monkeypatch.context() as m:
+        m.setattr(agents, "is_alive", lambda agent: agent.id == worker.id)
+        m.setattr(agents, "_hand_over", delivered)
+        agents.send_message(db, worker.id, "Include a usage example", person=True)
+    pending = db.enqueue(worker.id, "Also update the reference", "root")
+    prompts = {}
+
+    def capture(db, agent, ws, **kwargs):
+        prompts[agent.id] = kwargs["prompt"]
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    session_switch.switch(db, "root", "codex", NOW)
+
+    prompt = prompts[worker.id]
+    supervisor_at = prompt.index("Document the new flag")
+    person_at = prompt.index("Include a usage example")
+    assert prompt.index("Update the guide") < supervisor_at < person_at
+    assert "supervisor root" in prompt[:supervisor_at] and "person" in prompt[supervisor_at:person_at]
+    assert "Also update the reference" not in prompt
+    assert db.pending_count(worker.id) == 1 and not db.message_delivered(pending)
+    assert db.pop_pending(worker.id).id == pending
+    assert db.pop_pending(worker.id) is None
+
+
+def test_continue_interrupted_handover_requires_recovery_from_either_id(db, repo, world, monkeypatch):
+    _session(db, repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    launched = []
+
+    def capture(db, agent, ws, **kwargs):
+        launched.append(agent.id)
+        launch(db, agent, ws, **kwargs)
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    with monkeypatch.context() as m:
+        m.setattr(session_switch, "_complete", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            session_switch.switch(db, "root", "codex", NOW)
+    claim = db.conn.execute("SELECT * FROM session_switches WHERE root_id='root'").fetchone()
+    assert claim["state"] == "handed_over"
+    successor = claim["new_root_id"]
+
+    runner = CliRunner()
+    results = [runner.invoke(cli.app, ["continue", root_id, "--no-attach"]) for root_id in ("root", successor)]
+    assert not launched
+    for result in results:
+        assert result.exit_code != 0 and "brindle switch codex --session root" in result.output
+    result = runner.invoke(cli.app, ["switch", "codex", "--session", "root"])
+    assert result.exit_code == 0, result.output
+    assert launched == [successor]
+
+
+def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world, monkeypatch):
+    _session(db, repo)
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    moved = session_switch.switch(db, "root", "codex", NOW)
+    with pytest.raises(agents.AgentError):
+        session_switch.switch(db, "root", "claude", NOW)
+    assert session_switch.switch(db, "root", "codex", NOW) == moved
+
+
+def test_repeated_switches_keep_the_original_request_once(db, repo, world, monkeypatch, tmp_path):
+    from brindle import provider_switch
+
+    _session(db, repo)
+    original = "Explain why the examples differ."
+    db.update_agent("root", task=original)
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    conversation = tmp_path / "root.jsonl"
+    root_id = "root"
+    for target in ("codex", "claude", "codex", "claude"):
+        source = db.get_agent(root_id)
+        if source.provider == "claude":
+            turns = [("user", source.task), ("assistant", "I checked both examples.")]
+            if source.id != "root":
+                turns.insert(1, ("assistant", "Working notes\n" + "界" * 50_000))
+            conversation.write_text("".join(json.dumps({"type": role, "message": {
+                "role": role, "content": [{"type": "text", "text": body}]}}) + "\n"
+                for role, body in turns))
+            db.update_agent(root_id, transcript_path=str(conversation))
+        if root_id != "root":
+            assert "[brindle handover]" not in provider_switch.handoff_note(db, root_id, NOW)
+        root_id = session_switch.switch(db, root_id, target, NOW)["root_id"]
+        prompt = db.get_agent(root_id).task
+        assert prompt.count(original) == 1
+        assert prompt.count("[brindle handover]") == 1
+        assert len(prompt.encode()) < 24_000
+        if source.provider == "claude":
+            assert "I checked both examples." in prompt
+        if source.id == "root":
+            db.delete_agent(source.id)
+
+
+def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, world, monkeypatch):
+    from brindle import provider_switch, sessions
+
+    _session(db, repo)
+    db.update_agent("root", task="Preserve the original request", status="paused")
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    successor = "legacy"
+    _session(db, repo, "codex", successor)
+    legacy_task = sessions.handover_prompt(db, db.get_agent("root"), "Legacy transcript\n" + "🚲" * 150_000)
+    db.update_agent(successor, task=legacy_task, status="paused")
+    with db.tx() as c:
+        c.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", ("root", sessions.TRANSFERRED_TO, successor))
+        c.execute("INSERT INTO session_switches (root_id, to_provider, new_root_id, state, created_at) "
+                  "VALUES ('root', 'codex', ?, 'done', ?)", (successor, NOW))
+    db.mark_delivered(db.enqueue(successor, "Recent message\n" + "é" * 50_000, None))
+    db.update_autopilot(successor, goal="Goal\n" + "界" * 50_000, state="running")
+    seen = []
+
+    def capture(db, agent, ws, **kwargs):
+        seen.append(kwargs["prompt"])
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    agents.resume(db, successor)
+    assert len(seen[0].encode()) < 24_000
+    assert "Legacy transcript" not in seen[0]
+    db.set_status(successor, "paused")
+    session_switch.switch(db, successor, "claude", NOW)
+    assert len(seen) == 2
+    for prompt in seen:
+        assert len(prompt.encode()) < 24_000
+        assert "Preserve the original request" in prompt
+        assert "Recent message" in prompt and "truncated" in prompt.lower()
+    assert "2027-01-15 08:00:00 UTC" in provider_switch.handoff_note(db, successor, NOW)
 
 
 def test_pause_after_admission_keeps_task_pending(db, repo, world, monkeypatch):
