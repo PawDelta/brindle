@@ -337,30 +337,38 @@ def test_with_the_policy_on_the_hook_sees_every_tool_it_rules_on(db, ws):
         assert (got["hookEventName"], got["permissionDecision"]) == ("PreToolUse", "deny")
 
 
-@pytest.mark.parametrize("route", ["console script"])
-def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
+@pytest.mark.parametrize("launch_token", [
+    None,
+    pytest.param("test-launch", marks=pytest.mark.variant("A launch-tagged permission hook still uses the fast path and denies a matching edit")),
+])
+def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, launch_token):
     """`brindle _hook pre-tool --agent <id>` skips typer from either entry
     point, loads the profile once per call, and reads every rule source on
     each call, so a rule added after the first call applies to the next."""
     import io
-    import runpy
     import sys
     import types
 
     from brindle import entry, permissions
     from brindle.config import set_local
+    from brindle.db import ARGV_PENDING, CLAUDE_LAUNCH
 
     set_local(ws.repo_root, "permission_policy", "on")
     loads = []
     monkeypatch.setattr(agents, "load_profile", lambda *args: loads.append(args) or load_profile(*args))
     monkeypatch.setitem(sys.modules, "brindle.cli", types.ModuleType("brindle.cli"))  # no `app`: unreachable
-    monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent", worker(db, ws).id])
+    agent = worker(db, ws)
+    argv = ["brindle", "_hook", "pre-tool", "--agent", agent.id]
+    if launch_token:
+        db.set_mark(agent.id, CLAUDE_LAUNCH, ARGV_PENDING + launch_token)
+        argv += ["--launch-token", launch_token]
+    monkeypatch.setattr(sys, "argv", argv)
 
     def hook():
         payload = {"session_id": "s", "tool_name": "Edit", "tool_input": {"file_path": f"{ws.path}/secret.py"}}
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
         with pytest.raises(SystemExit) as done:
-            entry.main() if route == "console script" else runpy.run_module("brindle", run_name="__main__")
+            entry.main()
         assert done.value.code == 0
         return capsys.readouterr().out
 

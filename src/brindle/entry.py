@@ -98,12 +98,14 @@ def run() -> None:
 
         raise SystemExit(pane_run.main(sys.argv[2], sys.argv[4:]))
 
-    if len(sys.argv) == 5 and sys.argv[1:3] == ["_hook", "pre-tool"] and sys.argv[3] == "--agent":
+    if (sys.argv[1:4] == ["_hook", "pre-tool", "--agent"]
+            and (len(sys.argv) == 5 or (len(sys.argv) == 7 and sys.argv[5] == "--launch-token"))):
         from brindle import agents
         from brindle.db import DB
 
         try:
-            out = agents.hook_main(DB(), sys.argv[4], "pre-tool", sys.stdin.read())
+            kwargs = {"launch_token": sys.argv[6]} if len(sys.argv) == 7 else {}
+            out = agents.hook_main(DB(), sys.argv[4], "pre-tool", sys.stdin.read(), **kwargs)
         except Exception as e:  # noqa: BLE001 - Claude Code runs the call past a failed hook: refuse it
             out = agents.pre_tool_failure("pre-tool", e)
         if out:
