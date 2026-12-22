@@ -10,7 +10,9 @@ from brindle.service.errors import ServiceError
 CHAT_SWITCHES = ("team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "private_channels")
 CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
 DISK_EXCEPTIONS = "agent_disk_access_exceptions"
-CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES, DISK_EXCEPTIONS)
+DISK_POLICY = "agent_disk_policy"
+DISK_MODES = ("blocked", "selected", "everyone")
+CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES)
 
 
 def _require_identity(ent, org, sub):
@@ -29,12 +31,51 @@ def _chat_api(ent):
     return link.api
 
 
-def _chat_settings(ent):
+def _chat_settings(ent, *, required=False):
     """``{"settings", "version", "available", "why_off"?}``, or None when it can't be read."""
     try:
-        return _chat_api(ent).settings()
-    except Exception:  # noqa: BLE001 -- the rest of the screen still loads
+        chat = dict(_chat_api(ent).settings())
+        chat.pop("agent_disk_conversation_ids", None)
+        return chat
+    except ServiceError:
+        if required:
+            raise
         return None
+    except Exception as e:  # noqa: BLE001 -- the rest of the screen still loads
+        if required:
+            raise ServiceError("upstream", "The disk policy is unavailable.", 502) from e
+        return None
+
+
+def _disk_entitlement(repo):
+    from brindle import airgap, config
+    from brindle.pro import license
+
+    if repo:
+        config.load_repo_config(repo)
+    if airgap.enabled():
+        raise ServiceError("chat_off", "Team chat is unavailable in air-gap mode.", 403)
+    try:
+        return license.current(refresh=False)
+    except license.LicenseError as e:
+        raise ServiceError("chat_off", "Sign in to see the organization policy.", 403) from e
+
+
+def read_disk(repo=None, *, expected=None):
+    """Members can see the live chat policy without access to the Library."""
+    ent = _disk_entitlement(repo)
+    if expected is not None:
+        _require_identity(ent, *expected)
+    chat = _chat_settings(ent, required=True)
+    _require_identity(_disk_entitlement(repo), ent.org_id, ent.sub)
+    decision = chat.get("agent_disk_access")
+    policy = chat.get(DISK_POLICY)
+    version = chat.get("version")
+    if (not isinstance(decision, dict) or not isinstance(policy, dict)
+            or type(version) is not int or version < 0):
+        raise ServiceError("upstream", "The disk policy is unavailable.", 502)
+    _require_identity(ent, decision.get("org_id"), decision.get("sub"))
+    return {"org_id": ent.org_id, "actor_sub": ent.sub, "version": version, DISK_POLICY: policy}
 
 
 def read(repo=None, *, expected=None):
@@ -46,6 +87,11 @@ def read(repo=None, *, expected=None):
     analysis_policy.save_cached(ent.org_id, policy)
     provider_updates.record_org_policy(ent, request, policy)
     chat = _chat_settings(ent)
+    if chat:
+        _require_identity(_docs_entitlement(repo), ent.org_id, ent.sub)
+        decision = chat.get("agent_disk_access")
+        if isinstance(decision, dict):
+            _require_identity(ent, decision.get("org_id"), decision.get("sub"))
     return {"org_id": ent.org_id, "actor_sub": ent.sub, "plan": ent.plan, "policy": policy,
             "can_edit_org": ent.plan == "enterprise" and "analysis_docs_enterprise" in ent.features,
             "can_edit_groups": "analysis_docs_team" in ent.features, **({"chat": chat} if chat else {})}
@@ -56,7 +102,16 @@ def _save_chat(repo, ent, name, value, previous):
     from brindle.pro.chat_link import ChatError
 
     api = _chat_api(ent)
-    if name == DISK_EXCEPTIONS:
+    mode = None
+    if name in (DISK_EXCEPTIONS, DISK_POLICY):
+        if name == DISK_POLICY:
+            if not isinstance(value, dict) or value.keys() != {"mode", "principals"}:
+                raise ServiceError("invalid", "Choose a disk access mode and principals.", 422)
+            mode, value = value["mode"], value["principals"]
+        else:
+            mode = "selected" if value else "blocked"
+        if mode not in DISK_MODES or not isinstance(value, list):
+            raise ServiceError("invalid", "Choose a disk access mode and principals.", 422)
         seen = set()
         for entry in value:
             if (not isinstance(entry, dict) or entry.keys() != {"kind", "id"}
@@ -66,7 +121,8 @@ def _save_chat(repo, ent, name, value, previous):
             seen.add((entry["kind"], entry["id"]))
         if len(seen) != len(value) or len(seen) > 50:
             raise ServiceError("invalid", "Choose up to 50 distinct people or teams.", 422)
-        want = value
+        name = DISK_EXCEPTIONS
+        want = value if mode == "selected" else []
     elif name in CHAT_SWITCHES:
         if value not in ("on", "off"):
             raise ServiceError("invalid", "A chat switch is on or off.")
@@ -76,6 +132,8 @@ def _save_chat(repo, ent, name, value, previous):
     else:
         want = value
     body = {name: want, "if_version": int(previous) if str(previous).isdigit() else 0}
+    if mode is not None:
+        body["agent_disk_access_mode"] = mode
     if name == "team_chat" and not want:
         body["confirm"] = "off"
     try:
@@ -83,6 +141,8 @@ def _save_chat(repo, ent, name, value, previous):
     except ChatError as e:
         raise ServiceError("policy_changed" if e.code == "conflict" else e.code, str(e),
                            409 if e.code == "conflict" else e.status) from None
+    if mode is not None and (ent.role not in ("owner", "admin") or "analysis_docs" not in ent.features):
+        return read_disk(repo, expected=(ent.org_id, ent.sub))
     return read(repo, expected=(ent.org_id, ent.sub))
 
 
@@ -92,17 +152,23 @@ def save(body):
     org = _get(body, "org_id", required=True)
     actor = _get(body, "actor_sub", required=True)
     repo = _get(body, "repo")
+    name = _get(body, "name", required=True)
+    if name in (DISK_EXCEPTIONS, DISK_POLICY):
+        ent = _disk_entitlement(repo)
+        _require_identity(ent, org, actor)
+        if ent.role not in ("owner", "admin"):
+            policy = read_disk(repo, expected=(org, actor))[DISK_POLICY]
+            if policy.get("authority") != "control" or policy.get("can_edit") is not True:
+                raise ServiceError("forbidden", "Disk policy requires organization control access.", 403)
+        if (body.get("group") is not None or "value" not in body
+                or type(body.get("previous")) is not int or body["previous"] < 0):
+            raise ServiceError("invalid", "Disk policy requires an organization-wide edit and version.", 422)
+        return _save_chat(repo, ent, name, body["value"], body["previous"])
     ent = _docs_entitlement(repo)
     if ent.role not in ("owner", "admin"):
         raise ServiceError("forbidden", "only an organization owner or admin can do this", 403)
     _require_identity(ent, org, actor)
-    name = _get(body, "name", required=True)
     if name in CHAT_SETTINGS:
-        if name == DISK_EXCEPTIONS:
-            if (body.get("group") is not None or not isinstance(body.get("value"), list)
-                    or type(body.get("previous")) is not int or body["previous"] < 0):
-                raise ServiceError("invalid", "Disk exceptions require an organization-wide list.", 422)
-            return _save_chat(repo, ent, name, body["value"], body["previous"])
         return _save_chat(repo, ent, name, _get(body, "value", str, required=True), _get(body, "previous", (str, int), required=True))
     value = _get(body, "value", dict if name == provider_updates.SETTING else str, required=True)
     group = _get(body, "group")
