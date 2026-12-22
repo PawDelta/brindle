@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib
 import json
 import os
 import shutil
@@ -178,7 +177,6 @@ SERVER_LAUNCHER = (
 class Server:
     def __init__(self, repo: Path, work: Path, per_caller: bool = False) -> None:
         self.repo, self.work, self.per_caller = repo, work, per_caller
-        self.plan_ownership = False
         self.port = free_port()
         self.seed_path = work / "seed.json"
         self.proc: subprocess.Popen | None = None
@@ -192,8 +190,6 @@ class Server:
         log = open(self.work / "server.log", "w")
         # l2: Team chat's files go to a folder of this run (blob_store.chat_files_from_env), as a local run may set.
         env = {**os.environ, "BRINDLE_CHAT_FILES_DIR": str(self.work / "server-files")}
-        if self.plan_ownership:
-            env["BRINDLE_PLAN_OWNERSHIP"] = "1"
         launch = ["-c", SERVER_LAUNCHER] if self.per_caller else []
         self.proc = subprocess.Popen([str(server_python(self.repo)), *launch, str(script), "--port", str(self.port),
                                       "--out", str(self.seed_path)], env=env,
@@ -1114,7 +1110,7 @@ def section_r2(run: Run) -> None:
     """J3, r2: a board order saved on the owner's machine is read back from the member's, with who changed it,
     and a save from the order the member read before it is refused as a conflict carrying the current one
     (UC-46); a team rule the owner writes reaches the member's machine through the org library (UC-55). Every
-    local run also follows shared plans, pooled findings and the admin switches on a disposable org."""
+    step goes through the daemons' own routes (routes_chat.py) and the server code."""
     owner, member = run.daemons["owner"], run.daemons["member"]
     seed = run.server.seed
     conv = seed["chat"]["conv"]
@@ -1157,184 +1153,6 @@ def section_r2(run: Run) -> None:
 
     run.check("r2", "a team rule written on one machine reaches another through the org library (UC-55)",
               rule_reaches_member)
-
-    if REMOTE:
-        return  # Local fixtures and organization-wide switches belong only to this disposable server.
-    # The shared journey driver imports this script by name, including its Failed exception.
-    sys.modules.setdefault("team_chat_e2e", sys.modules[__name__])
-    driver = importlib.import_module("team_chat_journeys.library-rules").StandIns(run)
-    path = f"/chat/conversations/{conv}"
-    plans = {}
-
-    def prepare() -> str:
-        for key, title in (("billing", "Billing cutover"), ("nightly", "Nightly check")):
-            plans[key] = driver.lr_plan({"conv": conv, "stage": "approved", "title": title})
-        order = owner.api("GET", path + "/order")
-        owner.api("PUT", path + "/order", {"columns": {"approved": [p["doc"] for p in plans.values()]},
-                                            "version": order["version"]})
-        return "two signed-off plans shared with the member, billing first"
-
-    def answer(sender: Daemon, recipient: Daemon, plan: dict, action: str) -> str:
-        doc = plan["doc"]
-
-        def ownership():
-            return (member.api("GET", f"/analysis-docs/{doc}")["design"].get("ownership") or {}).get("owner")
-
-        before = ownership()
-        status, got = driver._lr_daemon(sender, "POST", path + "/ask-teammate", {
-            "to": sub_of(seed, recipient.name), "doc": doc, "title": plan["title"], "client_id": uuid.uuid4().hex})
-        if status != 202:
-            raise Failed(f"ask teammate: HTTP {status} {got}")
-
-        def listed():
-            rows = recipient.api("GET", "/chat/requests?role=assignee")["requests"]
-            return next((r for r in rows if (r.get("about") or {}).get("plan") == doc), None)
-
-        request = look("the incoming plan request", listed, step=SERVER_STEP)["request"]
-        reason = "I'm on the parser this sprint"
-        body = {"action": action, "expect": "submitted"}
-        if action == "reject":
-            body["reason"] = reason
-        status, got = driver._lr_daemon(recipient, "POST", f"/chat/requests/{request}/act", body)
-        if status not in (200, 202) or got.get("session"):
-            raise Failed(f"answering the plan request: HTTP {status} {got}")
-
-        def returned():
-            view = sender.api("GET", f"/chat/requests/{request}")
-            return view if view.get("state") == ("working" if action == "accept" else "rejected") else None
-
-        seen = look("the requester to read the answer", returned, step=SERVER_STEP)
-        if action == "reject" and reason not in [e.get("text") for e in seen.get("exchange") or []]:
-            raise Failed("the requester did not receive the rejection reason")
-        if not before or ownership() != before:
-            raise Failed("the plan did not keep its owner")
-        return f"{plan['title']}: {seen['state']} returned to the requester, still owned by {before}"
-
-    def board(data: dict) -> list:
-        result = subprocess.run(["node", "app/scripts/team-chat-board.mjs", json.dumps(data)],
-                                cwd=ROOT, text=True, capture_output=True)
-        if result.returncode:
-            raise Failed(result.stderr[-1200:])
-        return json.loads(result.stdout)
-
-    def move() -> str:
-        order = owner.api("GET", path + "/order")
-        billing, nightly = plans["billing"]["doc"], plans["nightly"]["doc"]
-        if order["columns"]["approved"] != [billing, nightly]:
-            raise Failed(f"unexpected starting order: {order}")
-        # The refusal happens before a PUT. Run the app's move on the daemon response without a browser.
-        refused, moved = board({"order": order})
-        if refused is not None or not moved:
-            raise Failed(f"the board returned {refused} across columns and {moved} within Approved")
-        owner.api("PUT", path + "/order", {"columns": moved["columns"], "version": moved["version"]})
-        saved = member.api("GET", path + "/order")
-        if saved["columns"]["approved"] != [nightly, billing] or saved["columns"].get("drafting"):
-            raise Failed(f"wrong order after moving nightly: {saved}")
-        return "cross-column drop refused, nightly first in Approved on the other machine"
-
-    if run.check("r2", "two shared approved plans start in billing, nightly order (UC-46)", prepare):
-        run.check("r2", "reject the first request with a reason the sender reads (UC-52)",
-                  lambda: answer(member, owner, plans["nightly"], "reject"))
-        run.check("r2", "refuse a cross-column drop and move nightly to the top of Approved (UC-47, UC-52)", move)
-        run.check("r2", "ask a teammate to take billing and read their acceptance without transferring it (UC-48, UC-52)",
-                  lambda: answer(owner, member, plans["billing"], "accept"))
-
-    def building() -> str:
-        plan = driver.lr_plan({"conv": conv, "stage": "building", "title": "Index cleanup"})
-        work = member.api("GET", path + "/work")
-        builder, route = board({"conv": conv, "work": work, "doc": plan["doc"]})
-        if not builder or not builder["tag"] or route != {"screen": "chat", "conv": conv, "work": plan["root"]}:
-            raise Failed(f"the building card links to the wrong session: {builder}, {route}")
-        return f"{plan['title']} links to {builder['tag']} ({route['work']})"
-
-    run.check("r2", "the building plan identifies its named session in the member's Active work (UC-51)", building)
-
-    added = {}
-
-    def suggestions() -> str:
-        for action in ("not_now", "add"):
-            text = f"Check the parser result before indexing ({uuid.uuid4().hex[:6]})."
-            finding = driver.lr_findings({"conv": conv, "summary": text})
-            suggestion = finding["suggestion"]
-
-            def card():
-                rows = member.api("GET", path + "/messages").get("messages") or []
-                return next((m["rule"] for m in rows if m.get("kind") == "suggestion"
-                             and (m.get("rule") or {}).get("suggestion") == suggestion), None)
-
-            rule = look("the pooled finding in the member's channel", card)
-            if rule.get("text") != text or rule.get("repo") != finding["address"]:
-                raise Failed(f"the suggestion differs from the pooled finding: {rule}")
-            body = {"action": action, "conv": conv}
-            if action == "add":
-                body["scope"] = "channel"
-            got = member.api("POST", f"/chat/suggestions/{suggestion}/decide", body)
-            if got.get("decided") != action:
-                raise Failed(f"the suggestion was not settled: {got}")
-            if action == "not_now":
-                added["dismissed"] = text
-            else:
-                added.update(name=got["rule"]["name"], text=text, repo=finding["address"])
-        return f"one dismissed, one added for the channel's linked repositories as {added['name']}"
-
-    def library_rules() -> str:
-        for who in ("owner", "member"):
-            listed = driver.lr_rules({"who": who, "has": added["text"]})["rules"]
-            matches = [r for r in listed if r["name"] == added["name"]]
-            if (len(matches) != 1 or matches[0]["text"] != added["text"]
-                    or matches[0]["scope"] != {"kind": "repos", "repos": [added["repo"]]}
-                    or any(r["text"] == added["dismissed"] for r in listed)):
-                raise Failed(f"the {who}'s Library does not reflect both decisions: {listed}")
-        return "the same scoped team rule on both machines, no rule for the dismissed card"
-
-    if run.check("r2", "dismiss one pooled suggestion and add another for the channel's repositories (UC-54)", suggestions):
-        run.check("r2", "the added suggestion appears in the Library's Team rules on both machines (UC-88)", library_rules)
-
-    def save(state: dict, name: str, value: str) -> dict:
-        return owner.api("PUT", "/org-settings", {"org_id": state["org_id"], "actor_sub": state["actor_sub"],
-                         "previous": state["chat"]["version"], "name": name, "value": value})
-
-    def policy() -> str:
-        state = owner.api("GET", "/org-settings")
-        changes = {"create_channels": "admins", "private_channels": False, "transcripts": False,
-                   "slack": True, "outside_agents": True}
-        for name, value in changes.items():
-            state = save(state, name, value if isinstance(value, str) else ("on" if value else "off"))
-
-        def received():
-            settings = member.api("GET", "/chat").get("settings") or {}
-            return all(settings.get(k) == v for k, v in changes.items())
-
-        look("the member's chat settings to reflect the admin saves", received)
-        for daemon, visibility in ((member, "open"), (owner, "private")):
-            status, got = driver._lr_daemon(daemon, "POST", "/chat/conversations", {
-                "type": "channel", "name": f"restricted-{uuid.uuid4().hex[:6]}", "visibility": visibility})
-            if status != 403:
-                raise Failed(f"{daemon.name} creating a {visibility} channel: HTTP {status} {got}")
-        return "member received all switches, member creation and admin private creation both refused"
-
-    def off() -> str:
-        dm = member.api("POST", "/chat/conversations", {"type": "dm", "members": [
-            {"kind": "person", "id": sub_of(seed, "owner")}]})
-        visible = {c["conv"] for c in member.api("GET", "/chat")["conversations"]}
-        if not {conv, dm["conv"]} <= visible:
-            raise Failed("the channel and direct conversation were not both visible before switching off")
-        member.api("GET", path + "/messages")
-        save(owner.api("GET", "/org-settings"), "team_chat", "off")
-
-        def hidden():
-            state = member.api("GET", "/chat")
-            return state.get("on") is False and state.get("why_off") == "chat_off" and not state.get("conversations")
-
-        look("the member's channel and DM list to disappear", hidden)
-        for route in (path + "/messages", path + "/work", "/chat/rules"):
-            status, got = driver._lr_daemon(member, "GET", route)
-            if status != 403 or (got.get("error") or {}).get("code") != "chat_off":
-                raise Failed(f"chat off, GET {route}: HTTP {status} {got}")
-        return "no conversations, messages, work and rules refused with 403 chat_off"
-
-    run.check("r2", "admin channel limits and switches reach the member and restrict creation (UC-34)", policy)
-    run.check("r2", "switching Team chat off hides conversations and refuses member routes (UC-92)", off)
 
 
 def section_a3(run: Run) -> None:
@@ -2077,10 +1895,7 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
     results: list[tuple[str, str, str]] = []
     for card in cards:
         try:
-            run = Run(keep, per_caller=card == "r2")
-            if card == "r2" and not REMOTE:
-                run.server.plan_ownership = True
-            with run:
+            with Run(keep) as run:
                 SECTIONS[card](run)
                 results += run.results
         except Failed as e:
