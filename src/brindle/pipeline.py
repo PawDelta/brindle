@@ -62,8 +62,8 @@ from contextlib import contextmanager, nullcontext
 from pathlib import PurePosixPath
 
 from brindle import (
-    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
-    learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
+    agents, autopilot, bus, cascade, codemap, codemap_docs, conflicts, engineering, events, filelock, gates, git,
+    history, learning, milestone_gate, policy, savings, session_switch, session_sync, tasks, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
@@ -1221,6 +1221,7 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
     model. Also return the reasons other candidates could not run."""
     from brindle import cascade, review_scope
     from brindle.profiles import existing_profiles, load_profile
+    from brindle import session_switch
 
     taken = {a.profile for a in db.list_agents(ws.id) if a.mode == "review" and a.id != reviewer.id
              and a.review_sha == sha and a.result is None and agents.alive_or_starting(a)}
@@ -1236,7 +1237,11 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
         if configured is not None:
             pool = configured
             locked = size in cfg.agent_models["reviewer"] or bool(cfg.routing_locked.get(size))
-    pool, same_model = review_scope.writer_model_last(existing_profiles(pool, ws.repo_root), worker, ws.repo_root,
+    pin = session_switch.routing_pin(db, reviewer.parent_id or (worker.id if worker else None))
+    pool = cascade.on_provider(existing_profiles(pool, ws.repo_root), ws.repo_root, pin)
+    if pin and not pool:
+        return [], f"no replacement reviewer on pinned provider {pin}"
+    pool, same_model = review_scope.writer_model_last(pool, worker, ws.repo_root,
                                                       db=db, workspace=ws,
                                                       parent_id=worker.parent_id if worker else None)
 
@@ -1732,6 +1737,10 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
     fix message; ``what``: "review" or "checks", for the wording. Under the
     merge lock."""
     report = worker.result or ""
+    # Review findings at a second commit: related ones point at the design, not one more
+    # patch. Counted from the reviews, as a fix round may also be a failed check run's.
+    repeat = (f"{engineering.REPEAT_FINDINGS}\n\n" if what == "review" and len(
+        {r.sha for r in db.workspace_reviews(ws.id) if not r.approved}) > 1 else "")
     # One round per report: a second verdict on the report already sent back
     # (the second review's, or a late one) adds its findings, not a round.
     rounds = (worker.pipeline_rounds or 1) if worker.pipeline == "fixing" else (worker.pipeline_rounds or 0) + 1
@@ -1745,7 +1754,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
                   "stop it with remove_workspace.", worker.id)
         progress = (f"round {rounds}, past the suggested {cfg.review_rounds}"
                     if rounds > cfg.review_rounds else f"round {rounds} of {cfg.review_rounds}")
-        fix = (f"{subject} ({progress}) {verb}:\n\n{summary}\n\n"
+        fix = (f"{subject} ({progress}) {verb}:\n\n{summary}\n\n{repeat}"
                "Fix what's valid, commit, and call report_result "
                f"again; brindle will have it {'checked and ' if what == 'checks' else ''}"
                "reviewed again.")
@@ -1771,7 +1780,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
             return
     if not needs_sup and _retry_on_heavy(db, worker, ws, cfg,
                        f"the {what} still asked for changes after {rounds - 1} fix round(s): "
-                       f"{summary}", report):
+                       f"{summary}\n\n{repeat}".strip(), report):
         return
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)
@@ -2064,6 +2073,9 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
         return False
     if ESCALATION_PROFILE not in cfg.routing.get("heavy", []):
         return False
+    pin = session_switch.routing_pin(db, worker.id)
+    if not cascade.on_provider([ESCALATION_PROFILE], ws.repo_root, pin):
+        return False
     weight = next((t.weight for t in db.list_tasks(ws.repo_root) if t.agent_id == worker.id), None)
     if weight != "heavy":
         return False
@@ -2179,6 +2191,9 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
                  "markers left, the tests covering the conflicting files pass, and report_result "
                  "was called")
     try:
+        pin = session_switch.routing_pin(db, worker.id)
+        if not cascade.on_provider([profile], ws.repo_root, pin):
+            raise agents.AgentError(f"cannot use {profile!r}: session is pinned to {pin}")
         problem = autopilot._unavailable(profile, cfg, ws.repo_root)
         if problem:
             raise agents.AgentError(problem)
@@ -2290,11 +2305,15 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     A branch whose task serves a goal milestone also passes that milestone's
     check on the merged code (``brindle.milestone_gate``); a slow one runs
     once before the base lock too, so the lock is held only for a re-run.
+    Every check run of the merge, the repo's and the milestone's, waits in
+    the check queue as of the merge's arrival (``gates.queue_place``): one
+    that queued afresh under the base lock would wait behind every run that
+    arrived meanwhile, and hold up every other merge into the base for it.
     A drain supplies ``audits`` to start those audits after it releases its lock."""
     from brindle import tasks
 
     pending: list[tuple[str, Workspace]] = [] if audits is None else audits
-    with merge_lock(ws.id):
+    with gates.queue_place(time.time()), merge_lock(ws.id):
         gate = None if _settled(db, ws) else milestone_gate.for_branch(db, ws)
         early = milestone_gate.early(db, ws, gate) if gate else None
         with base_lock(ws.repo_root, ws.base_branch):

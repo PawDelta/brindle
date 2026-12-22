@@ -1089,7 +1089,7 @@ def says_off(value: str | None, name: str) -> bool:
     return value.strip().lower() not in _NO_OPT_OUT
 
 
-def note_environment_opt_out() -> None:
+def note_environment_opt_out(*, queue_only: bool = False) -> None:
     """An opt-out seen in this process's environment (or the login shell's,
     or an air gap in ~/.brindle/config.json) is kept in the state file, for
     every sender to honour, the desktop daemon included, which never sees
@@ -1097,7 +1097,8 @@ def note_environment_opt_out() -> None:
     on``, the app's switch through ``POST /active-ping``). Call it before
     taking the state's lock. It waits for that lock LOCK_WAIT at most: past
     that the opt-out is queued (OPT_OUT_QUEUED), which every sender honours
-    at once, and the next call that gets the lock writes it and purges."""
+    at once, and the next call that gets the lock writes it and purges.
+    Offline database maintenance queues immediately to defer the purge."""
     from brindle import usage_events
 
     try:
@@ -1106,6 +1107,10 @@ def note_environment_opt_out() -> None:
             return
         path = _state_path()
         if config._read_json(path).get(ENV_OPT_OUT) is True and not queued:
+            return
+        if queue_only:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _queued_path().touch()
             return
         usage_events.snapshot_roots()   # read before the lock: its purge keeps their air gaps
         try:
@@ -1126,7 +1131,7 @@ def note_environment_opt_out() -> None:
         pass
 
 
-# An opt-out seen while another held the state's lock (note_environment_opt_out):
+# An opt-out whose purge was deferred (note_environment_opt_out):
 # a file beside the state, written without the lock, honoured like ENV_OPT_OUT.
 OPT_OUT_QUEUED = "active-ping-opt-out"
 

@@ -39,7 +39,7 @@ from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
-from brindle import session_sync
+from brindle import session_switch, session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -427,6 +427,37 @@ def rename_session(db: DB, params: dict, body: Body) -> Any:
     return {"id": root.id, "name": name}
 
 
+def _switch_root(db: DB, root_id: str) -> Agent:
+    root, _ = _root(db, root_id)
+    if root.parent_id is not None or root.mode != "interactive":
+        raise ServiceError("invalid", "Only a session supervisor can switch providers")
+    identity_lock.ensure(root)
+    return root
+
+
+def switch_provider_targets(db: DB, params: dict, body: Body) -> Any:
+    """List manual switch targets and the number of workers in scope."""
+    root = _switch_root(db, params["root"])
+    targets = session_switch.targets(db, root.id, time.time())
+    workers = [a.provider for a in agents.tree(db, root.id) if session_switch.worker_can_switch(a)]
+    return {"targets": [dict(t, workers=len(workers) - workers.count(t["provider"])) for t in targets],
+            "workers": len(workers)}
+
+
+def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
+    """Move the session to body.provider and return root_id and workers_moved."""
+    provider = _get(body, "provider", required=True).strip()
+    if not provider:
+        raise ServiceError("invalid", "provider is required")
+    root = _switch_root(db, params["root"])
+    per_token = body.get("per_token")
+    if not isinstance(per_token, bool):
+        raise ServiceError("invalid", "Review the provider billing before switching.")
+    with active_ping.app_session_launch():
+        return session_switch.switch(db, root.id, provider, time.time(), expected_per_token=per_token,
+                                     billing_revision=body.get("billing_revision"))
+
+
 def handover_session(db: DB, params: dict, body: Body) -> Any:
     root, ws = _root(db, params["root"])
     dest = workspaces.checkout_for_target(db, ws.path, _get(body, "to", required=True))
@@ -507,6 +538,8 @@ def provider_switch(db: DB, params: dict, body: Body) -> Any:
             else:
                 ps.dismiss(db, each.id, now)
         return {"accepted": False}
+    if (notice or offer.state == "open") and session_switch.pinned_provider(db, root.id):
+        raise ServiceError("unavailable", "the session is pinned to its provider", 409)
     if _get(body, "always", bool, default=False):
         config.set_user("quota_switch", "auto")
 
@@ -2253,8 +2286,9 @@ def _validate_profile_model(repo: str, name: str, provider: str, model: str | No
     access = RoutingPolicy.load(repo).access
     if access.org_id is not None or access.error:
         why = access.error or access.refusal(provider)
-        if not why and not access.allows_run(provider, model):
-            why = model_refusal(access.org_id, access.allowed_models, model or "no declared model",
+        if not why and not access.allows_run(provider, access.launch_model(provider, model)):
+            got = access.route_model(provider, model) or "no declared model"
+            why = model_refusal(access.org_id, access.allowed_models, got,
                                 who=f"profile {name!r}")
         if why:
             raise ServiceError("forbidden", why, 403)
@@ -4133,6 +4167,8 @@ ROUTES = [
     _post("/sessions/{root}/close", close_session),
     _post("/sessions/{root}/rename", rename_session),
     _post("/sessions/{root}/handover", handover_session),
+    Route("/v1/sessions/{root}/switch-provider", _endpoint(switch_provider_targets), methods=["GET"]),
+    _post("/sessions/{root}/switch-provider", switch_session_provider),
     _post("/sessions/{root}/transfer", transfer_session),
     _post("/sessions/{root}/provider-switch", provider_switch),
     _post("/handovers/{id}", handover_choice),

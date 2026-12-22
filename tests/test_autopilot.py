@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 from concurrent.futures import Future
 from pathlib import Path
@@ -25,6 +26,26 @@ The endpoint saves the name.
 ## Settings UI
 check: {UI_CHECK}
 """
+
+
+@pytest.mark.variant("long stderr noise after stdout pushed the failure summary out of the saved tail")
+def test_check_output_keeps_failure(tmp_path, monkeypatch):
+    script = tmp_path / "check.py"
+    script.write_text(
+        "import os, sys\n"
+        "print('failure summary')\n"
+        "print('env leaked' if any(k.startswith('MallocStackLogging') for k in os.environ) else 'env clean')\n"
+        "print('other diagnostic\\n' * 300, file=sys.stderr)\n"
+        "print('MallocStackLogging: warning\\n' * 300, file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    monkeypatch.setenv("MallocStackLogging", "1")
+    ok, output = autopilot.run_check(f'"{sys.executable}" check.py', str(tmp_path), {"MallocStackLoggingExtra": "1"}, 30)
+    assert not ok
+    assert "failure summary" in output and "env clean" in output
+    assert "MallocStackLogging: warning" not in output
+    assert "other diagnostic" in output
+    assert output.endswith("(exit 1)")
 
 
 def add_agent(db, ws, agent_id, mode="interactive", parent=None, status="processing"):
@@ -469,7 +490,7 @@ def phase_landing_session(db, tmp_path, monkeypatch):
     add_agent(db, ws, "boss")
     db.add_autopilot("boss")
     passing = set()
-    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a: (cmd in passing, ""))
+    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (cmd in passing, ""))
     monkeypatch.setattr(git, "dirty_files", lambda *a, **k: [])
     monkeypatch.setattr(git, "out", lambda *a: "head")
     monkeypatch.setattr(workspaces, "workspace_env", lambda *a: {})
@@ -2325,7 +2346,99 @@ def test_session_pr_state_of_a_payload(payload, expected):
     got = session_review.pr_state_of("https://github.com/o/r/pull/391", payload)
     if got is not None:
         assert got.pop("conflicting", False) == (payload.get("mergeable") == "CONFLICTING")
+        got.pop("failed_runs", None)
     assert got == (expected and {"number": 391, "state": expected[0], "done": expected[1], "total": expected[2]})
+
+
+@pytest.mark.parametrize("recorded", [
+    pytest.param(True, marks=pytest.mark.variant("The reported case: a PR brindle recorded in session_prs, swept by"
+                                                 " refresh_pr_states' own loop, not found by HEAD")),
+    False,
+])
+def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, recorded):
+    from brindle import identity_lock
+    from brindle.daemon import session_review
+
+    class Inline:
+        def submit(self, fn, *args):
+            fn(*args)
+            done = Future()
+            done.set_result(None)
+            return done
+
+    url, now, alive = "https://github.com/o/r/pull/392", [1.0], [False]
+    answers = []
+    db.conn.execute("UPDATE agents SET headless=1 WHERE id='boss'")
+    if recorded:
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)",
+                        (url,))
+    else:
+        # The Inbox's lookup of the PR holding the session's HEAD, already made.
+        monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "c" * 40)
+        monkeypatch.setattr(session_review, "_head_cache", {("c" * 40, root[1].path): (0.0, [{"url": url}])})
+    monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(session_review, "_pr_pool", Inline())
+    monkeypatch.setattr(session_review, "_pr_cache", {})
+    monkeypatch.setattr(session_review, "_pr_flights", {})
+    monkeypatch.setattr(session_review, "_pr_changed", set())
+    reads, locked = [], [None]
+
+    def github(u, cwd):                         # GitHub now
+        reads.append(u)
+        return answers[-1]
+
+    monkeypatch.setattr(workspaces, "pull_request_checks", github)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: alive[0])
+    monkeypatch.setattr(identity_lock, "locked_by", lambda agent_id, fresh=False: locked[0])
+    told = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id = 'boss'").fetchone()[0]
+
+    def sweep(payload):
+        answers[:] = [payload]
+        now[0] += session_review.PR_STATE_TTL
+        session_review.refresh_pr_states(db)
+
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    assert told() == 0                          # not running: nothing claimed, told later
+    alive[0], locked[0] = True, "another account"
+    reads.clear()
+    session_review.refresh_pr_states(db)
+    session_review.refresh_pr_states(db)
+    assert told() == 0 and reads == []          # a send the identity lock refuses doesn't ask GitHub every sweep
+    locked[0] = None
+    answers[:] = [{**_rollup(None), "headRefOid": "d" * 40}]
+    session_review.refresh_pr_states(db)        # back while the cached read still says the replaced commit failed
+    session_review.refresh_pr_states(db)
+    assert told() == 0                          # not asked to fix a commit that's no longer the PR's head
+    assert len(reads) == 1                      # and the moved head, once read, isn't read again each sweep
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    first = told()
+    assert first > 0
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    assert told() == first                      # same head: told once
+    sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
+    second = told()
+    assert second > first                       # a new push that fails again is news
+    sweep({**_rollup(None), "headRefOid": "b" * 40})
+    sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
+    third = told()
+    assert third > second                       # a re-run that fails again on the same head is news too
+
+    def run(name, conclusion, finished):
+        return {"name": name, "status": "COMPLETED", "conclusion": conclusion, "completedAt": finished} \
+            if finished else {"name": name, "status": "IN_PROGRESS"}
+
+    def checks(*runs):
+        return {"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "b" * 40, "statusCheckRollup": list(runs)}
+
+    sweep(checks(run(None, "FAILURE", "t1")))
+    fourth = told()
+    assert fourth > third                       # re-run, failed again, never seen running between two reads
+    sweep(checks(run(None, "FAILURE", "t1"), run("shard 2", "FAILURE", "t2"), run("shard 3", None, None)))
+    sweep(checks(run(None, "FAILURE", "t1"), run("shard 2", "FAILURE", "t2"), run("shard 3", "FAILURE", "t3")))
+    sweep(checks(run(None, "SUCCESS", "t4"), run("shard 2", "FAILURE", "t2"), run("shard 3", "FAILURE", "t3")))
+    assert told() == fourth                     # more shards of the same run failing, one fixed by a re-run: no news
+    sweep(checks(run(None, "SUCCESS", "t4"), run("shard 2", "FAILURE", "t5"), run("shard 3", "FAILURE", "t3")))
+    assert told() > fourth                      # a told shard re-run and failed again
 
 
 def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):

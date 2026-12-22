@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from brindle import agents, cull, permission_grants, permission_routing, permissions
+from brindle import agents, cull, permission_asks, permission_grants, permission_routing, permissions
 from brindle.config import load_repo_config, set_local
 from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
@@ -148,7 +148,8 @@ def test_the_supervisor_answers_before_the_person_sees_it(db, team, monkeypatch)
     assert ask(db, command) == "allow"
     [message] = team.sent
     assert command in message
-    assert history(db) == [("policy", "allow"), ("supervisor", "allow")]
+    assert history(db) == [("supervisor", "allow")]
+    assert permission_asks.report(db)["decisions"] == 2
 
 
 def test_supervisor_answer_retires_still_visible_menu_before_first_sweep(db, team, monkeypatch):
@@ -238,15 +239,16 @@ def test_allowed_request_does_not_prompt_again(db, team, monkeypatch, who, insid
     the CLI gets: not a prompt in the pane."""
     monkeypatch.setattr(agents, "_pane_state", lambda agent: "busy")
     team.caller = who
-    prior = []
+    prior_decisions = 0
     if who == "boss" and inside is None:
         permissions.apply_preset("autonomous")
         permissions.add_rule("bash", "make", "ask", "prefix")
         waiting(monkeypatch)
         until = 'until s=$(gh run view 1 --json status --jq .status); [[ $s == completed* ]]; do echo w; done; echo "$s"'
         assert ask(db, until, agent_id=who) == "allow"
-        prior = [("policy", "allow")]
-        assert history(db) == prior
+        prior_decisions = 1
+        assert permission_asks.report(db)["decisions"] == prior_decisions
+        assert history(db) == []
 
     def answered(holder):
         if who == "boss":
@@ -260,7 +262,8 @@ def test_allowed_request_does_not_prompt_again(db, team, monkeypatch, who, insid
             assert team.says("boss", holder.request_id, "allow")[0] == 200
     waiting(monkeypatch, *[lambda holder: None] * (agents.ANSWERED_LOOKS * 5), answered)
     assert ask(db, "make build", agent_id=who, inside=inside) == "allow"
-    assert history(db) == [*prior, (resolved_by, "allow")]
+    assert history(db) == [(resolved_by, "allow")]
+    assert permission_asks.report(db)["decisions"] == prior_decisions + 1
     if who == "boss":
         assert team.sent == []
 

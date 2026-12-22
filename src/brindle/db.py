@@ -313,6 +313,23 @@ CREATE TABLE IF NOT EXISTS handovers (
     UNIQUE (from_agent, stop)
 );
 CREATE INDEX IF NOT EXISTS handovers_chain ON handovers(chain);
+
+CREATE TABLE IF NOT EXISTS session_provider_pins (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL
+);
+-- One manual claim per source supervisor. The successor can claim another move.
+CREATE TABLE IF NOT EXISTS session_switches (
+    root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    to_provider TEXT NOT NULL,
+    state TEXT NOT NULL,
+    new_root_id TEXT,
+    workers_moved INTEGER,
+    pending_pause TEXT,
+    source_owner TEXT,
+    paid_workers TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL
+);
 -- Repos attached to a session (brindle Pro multi_repo; see brindle.repos):
 -- assign/handoff may put workers there by alias.
 CREATE TABLE IF NOT EXISTS session_repos (
@@ -634,6 +651,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+CREATE INDEX IF NOT EXISTS tasks_state_created ON tasks(state, created_at);
 -- Keep the chain when a replacement is itself cancelled. Requeueing either
 -- id must find the same latest attempt, even across process restarts.
 CREATE TABLE IF NOT EXISTS task_requeues (
@@ -818,11 +836,9 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     hold_until REAL,                -- when the hook stops holding it for the app
     PRIMARY KEY (agent_id, tool_use_id)
 );
--- The history permission_requests lacks (see brindle.permission_asks): one row
--- per permission hook decision, kept after it is answered. ``asked`` is 1 for
--- a request that was left to the person (or settled by a saved action), 0 for
--- one the policy decided itself. Like history it has no foreign keys, so it
--- survives session pruning.
+-- History kept after permission_requests goes away (see brindle.permission_asks).
+-- Each request left to the person or settled by a saved action has its own row.
+-- The migration moves older policy decisions (asked=0) into daily counts.
 CREATE TABLE IF NOT EXISTS permission_asks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -840,6 +856,8 @@ CREATE TABLE IF NOT EXISTS permission_asks (
     wait_seconds REAL               -- NULL when the end of the person's wait wasn't seen
 );
 CREATE INDEX IF NOT EXISTS permission_asks_ts ON permission_asks(ts);
+-- Finds policy rows an older hook wrote, for permission_asks.migrate_decisions.
+CREATE INDEX IF NOT EXISTS permission_asks_policy ON permission_asks(ts) WHERE asked = 0;
 -- One row per delegation: which profile brindle would have used without
 -- learning, which it used, and how the task went (see brindle.savings). Local
 -- only, and like history it has no foreign keys, so it survives session
@@ -941,6 +959,15 @@ CREATE TABLE IF NOT EXISTS session_pr_merges (
     state TEXT NOT NULL,            -- merging | submitted | failed | pushing (a phase landing's push)
     owner TEXT,                    -- unique token whose session-pr-merge marker is held while acting
     error TEXT
+);
+-- The failed CI check runs of a session PR's head its supervisor was told about
+-- (session_review._notify_pr_ci_failure; check_name and run: pr_state_of's failed_runs).
+CREATE TABLE IF NOT EXISTS session_pr_failed_runs (
+    url TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    run TEXT NOT NULL,
+    PRIMARY KEY (url, head_sha, check_name, run)
 );
 -- What a phase landing's push (session_pr_merges state 'pushing') sends to the PR at url: kept with
 -- the claim, so a push whose owner went away is reconciled against the PR's head before any merge.
@@ -1960,7 +1987,20 @@ BEGIN
 END""",
 )
 
-SCHEMA += _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
+# Policy decisions counted by day (see brindle.permission_asks).
+DECISION_COUNTS_SCHEMA = """CREATE TABLE IF NOT EXISTS permission_decision_counts (
+    day INTEGER NOT NULL,           -- UTC days since the Unix epoch
+    repo_root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    chunk INTEGER NOT NULL,         -- 0, 1, ...: the bucket's timestamps, a bounded number per row
+    count INTEGER NOT NULL,
+    timestamps BLOB NOT NULL,       -- packed doubles for exact partial-day windows
+    PRIMARY KEY (day, repo_root, kind, cause, outcome, chunk)
+) WITHOUT ROWID"""
+
+SCHEMA += DECISION_COUNTS_SCHEMA + ";\n" + _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
 -- Per-agent waiting and reminder metrics (outlives session pruning like history).
 CREATE TABLE IF NOT EXISTS agent_wait_metrics (
     agent_id TEXT PRIMARY KEY,
@@ -2033,6 +2073,14 @@ CREATE TABLE IF NOT EXISTS plan_releases (
     at REAL NOT NULL,
     boot TEXT
 );
+-- Aggregate check tuning metrics, bounded to one row per check kind.
+CREATE TABLE IF NOT EXISTS check_share_counters (
+    kind TEXT PRIMARY KEY CHECK (kind IN ('merge_gate', 'milestone', 'review', 'warm')),
+    runs INTEGER NOT NULL,
+    timeout_reruns INTEGER NOT NULL,
+    queue_wait_seconds REAL NOT NULL,
+    idle_budget_wait_seconds REAL NOT NULL
+) WITHOUT ROWID;
 """
 
 
@@ -2872,6 +2920,8 @@ class DB:
             # rebuilds from tmux. FULL cost 2.2 ms a commit on Windows (0.03 with NORMAL), 0.04 on a Mac
             # (0.007): scripts/windows/test-sqlite-sync.md. A connection's own setting, so set on every open.
             self.conn.execute("PRAGMA synchronous=NORMAL")
+            # SQLite trims the WAL to 8 MiB when it can reset the log.
+            self.conn.execute("PRAGMA journal_size_limit=8388608")
             version = self._user_version()
             if self._schema_is_current(version):
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
@@ -2902,6 +2952,10 @@ class DB:
         if self._schema_is_current(version):
             self._enforce_permissions()
             return
+        if self.path != ":memory:" and self.conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+            # This must precede both WAL mode and the first table. Existing
+            # databases switch only through the explicit compact command.
+            self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # Batch the schema of a new database to avoid a disk sync per statement.
         # An existing schema keeps the statements apart to avoid taking a SQLite write lock on open.
@@ -2914,19 +2968,29 @@ class DB:
         if self.path and self.path != ":memory:":
             _set_up[self.path] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
 
+    def reclaim_free_pages(self) -> None:
+        """Return up to 128 already-free pages to the filesystem."""
+        if (self.conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+                and self.conn.execute("PRAGMA freelist_count").fetchone()[0]):
+            # Stepping the pragma to completion reclaims the whole batch.
+            self.conn.execute("PRAGMA incremental_vacuum(128)").fetchall()
+            # Apply the truncation to the main file without waiting for readers.
+            self.conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
             return
-        import os
+        import stat
 
         from brindle import private_file
         base = str(self.path)
         for target in (base, base + "-wal", base + "-shm"):
-            if os.path.exists(target):
-                try:
-                    private_file.restrict_file(target)     # 0600; on Windows an ACL for this user alone
-                except OSError:
-                    pass
+            try:
+                mode = os.stat(target).st_mode
+                if private_file.WINDOWS or stat.S_IMODE(mode) != 0o600:
+                    private_file.restrict_file(target)
+            except OSError:
+                pass
 
 
     @staticmethod
@@ -3171,6 +3235,23 @@ class DB:
                           " JOIN kb_docs d ON d.id = r.doc_id")
                 c.execute("DROP TABLE local_doc_requests")
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(agents)")}
+        for table, column, definition in (("session_switches", "paid_workers", "TEXT NOT NULL DEFAULT '[]'"),
+                                          ("session_switches", "pending_pause", "TEXT"),
+                                          ("session_switches", "source_owner", "TEXT")):
+            if column not in {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
+                with self.tx() as c:
+                    if column not in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        if cols.intersection({"pinned_provider", "pending_switch"}):
+            # Early design builds stored these on the released agents table.
+            with self.tx() as c:
+                current = {r["name"] for r in c.execute("PRAGMA table_info(agents)")}
+                if "pinned_provider" in current:
+                    c.execute("INSERT OR IGNORE INTO session_provider_pins (agent_id, provider) "
+                              "SELECT id, pinned_provider FROM agents WHERE pinned_provider IS NOT NULL")
+                    c.execute("ALTER TABLE agents DROP COLUMN pinned_provider")
+                if "pending_switch" in current:
+                    c.execute("ALTER TABLE agents DROP COLUMN pending_switch")
         for col, kind in (("status_since", "REAL"), ("task", "TEXT"), ("session_ref", "TEXT"),
                           ("stop_blocked", "INTEGER"), ("headless", "INTEGER"),
                           ("transcript_path", "TEXT"), ("done_when", "TEXT"),
@@ -3301,6 +3382,9 @@ class DB:
                           ("hold_until", "REAL")):
             if col not in request_cols:
                 self.conn.execute(f"ALTER TABLE permission_requests ADD COLUMN {col} {kind}")
+        from brindle.permission_asks import migrate_decisions
+
+        migrate_decisions(self)
         self._move_session_repo_branches()
         self._move_task_wait_noted()
         self._move_agent_roles()
@@ -3905,7 +3989,8 @@ class DB:
         row = self.conn.execute("SELECT title FROM agent_milestones WHERE agent_id=?", (agent_id,)).fetchone()
         return row["title"] if row else None
 
-    def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
+    def add_agent(self, a: Agent, *, task_id: str | None = None,
+                  on_insert: Callable[[Agent], None] | None = None) -> None:
         from brindle import active_ping
 
         if a.tmux_server is None:
@@ -3940,6 +4025,8 @@ class DB:
             if a.agent is not None:
                 c.execute("INSERT INTO agent_roles (agent_id, agent) VALUES (?,?)", (a.id, a.agent))
             active_ping.mark_app_session(c, a)
+            if on_insert is not None:
+                on_insert(a)
 
     def data_version(self) -> int:
         """Changes whenever another connection commits to the database: a
@@ -4486,6 +4573,8 @@ class DB:
         with self._goal_archive_tx(kept) as c:
             if not opened:
                 c.execute("DELETE FROM task_launches WHERE agent_id=?", (agent_id,))
+                c.execute("DELETE FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed')",
+                          (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
             self._close_root_plans(c, agent_id)
@@ -4583,8 +4672,8 @@ class DB:
         other path (read_messages, the waiter, a pane delivery) takes it too.
         Returns the claim's time, or None if another path already had it: one
         that delivered it, or a pane delivery typing it (its row stays
-        undelivered while its mark owns it). None too while a supervisor
-        restart holds the recipient's queue (RESTART_HOLD). Until
+        undelivered while its mark owns it). A supervisor restart or pending
+        worker switch also holds the recipient's queue. Until
         ``finish_delivery`` or ``release_delivery``, the send counts as in
         flight (_deliveries_in_flight), so no restart stops the recipient under it."""
         now = time.time()
@@ -4593,7 +4682,7 @@ class DB:
                             (message_id,)).fetchone()
             if (row is None or (recipient is not None and (row["agent_id"] != recipient or row["held"]))
                     or _pane_delivery_message(c, row["agent_id"]) == message_id
-                    or _restart_holds(c, row["agent_id"], now)):
+                    or self.queue_held(row["agent_id"], now)):
                 return None
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message_id))
             c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
@@ -4650,7 +4739,7 @@ class DB:
         a process that died in it, so a repeat is risked rather than a loss."""
         now = time.time()
         with self.tx() as c:
-            if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id, now):
+            if _pane_delivery_message(c, agent_id) is not None or self.queue_held(agent_id, now):
                 return None
             held = self.stranded_handoff(agent_id, before)
             if held is None:
@@ -4824,9 +4913,9 @@ class DB:
         process that dies before its first write loses nothing. ``waiter_pid``:
         the claim is that waiter's, recorded with it (see ``waiter_claims``).
         ``message_id`` restricts the claim to a checkpoint's original inbox row.
-        None too while a supervisor restart holds the queue (RESTART_HOLD)."""
+        A supervisor restart or pending worker switch also holds the queue."""
         with self.tx() as c:
-            if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id):
+            if _pane_delivery_message(c, agent_id) is not None or self.queue_held(agent_id):
                 return None
             row = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND delivered_at IS NULL "
@@ -4900,6 +4989,10 @@ class DB:
     def restart_holding(self, agent_id: str) -> bool:
         """Whether a supervisor restart holds ``agent_id``'s queue (RESTART_HOLD)."""
         return _restart_holds(self.conn, agent_id)
+
+    def queue_held(self, agent_id: str, now: float | None = None) -> bool:
+        """Whether queued mail must wait for a supervisor restart."""
+        return _restart_holds(self.conn, agent_id, now)
 
     def deliveries_in_flight(self, agent_id: str) -> bool:
         """Whether mail to ``agent_id`` is part way to it: a pane delivery
@@ -6861,6 +6954,18 @@ class DB:
                 (repo_root, command, seconds, recorded),
             )
 
+    def increment_check_share(self, kind: str, *, timeout_rerun: bool, queue_wait_seconds: float,
+                              idle_budget_wait_seconds: float = 0.0) -> None:
+        self.conn.execute(
+            "INSERT INTO check_share_counters (kind, runs, timeout_reruns, queue_wait_seconds, idle_budget_wait_seconds) "
+            "VALUES (?, 1, ?, ?, ?) "
+            "ON CONFLICT(kind) DO UPDATE SET runs = check_share_counters.runs + 1, "
+            "timeout_reruns = check_share_counters.timeout_reruns + excluded.timeout_reruns, "
+            "queue_wait_seconds = check_share_counters.queue_wait_seconds + excluded.queue_wait_seconds, "
+            "idle_budget_wait_seconds = check_share_counters.idle_budget_wait_seconds + excluded.idle_budget_wait_seconds",
+            (kind, int(timeout_rerun), queue_wait_seconds, idle_budget_wait_seconds),
+        )
+
     # -- native subagents ----------------------------------------------------
 
     def start_native_subagent(self, sub_id: str, parent_id: str, agent_type: str | None) -> None:
@@ -7285,14 +7390,17 @@ class DB:
         if repo_root:
             clauses.append(_same_path("repo_root"))
             args.append(_path_arg(repo_root))
-        if isinstance(state, tuple):
-            if not state:
-                return []
-            clauses.append(f"{_TASK_STATE} IN ({','.join('?' for _ in state)})")
-            args.extend(state)
-        elif state:
-            clauses.append(f"{_TASK_STATE}=?")
-            args.append(state)
+        if state == ():
+            return []
+        if state:
+            states = state if isinstance(state, tuple) else (state,)
+            # The queue is polled repeatedly. Seek by stored state first so
+            # finished tasks are never visited to check their interruption.
+            column = _TASK_STATE if "interrupted" in states else "t.state"
+            clauses.append(f"{column} IN ({','.join('?' for _ in states)})")
+            args.extend(states)
+            if "interrupted" not in states:
+                clauses.append("i.task_id IS NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.conn.execute(f"{_TASK_ROWS} {where} ORDER BY created_at", args)
         return [_load_task(r) for r in rows]
@@ -7324,7 +7432,7 @@ class DB:
         A task a plan's end left held for the supervisor (plan_cancel_holds)
         is never claimed here, whatever its caller read before: only the
         supervisor's start_now (claim_forced_task) starts it."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             claimed = c.execute(
                 "UPDATE tasks SET state='starting', started_at=? WHERE id=? AND state='pending'"
                 " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (time.time(), task_id)
@@ -7370,7 +7478,7 @@ class DB:
         forced-start slot only one wins. ``forced`` is its own column: no
         write of the waiting reason can erase it. Only the holder of the
         database's forced-start lock may set guarded."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             claimed = c.execute(
                 "UPDATE tasks SET state='starting', forced=1, started_at=? WHERE id=? AND state='pending' "
                 "AND NOT EXISTS (SELECT 1 FROM tasks WHERE state='starting' AND forced=1)",

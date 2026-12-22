@@ -15,7 +15,7 @@ import typer
 
 from brindle import agents, git, identity_lock, tmux, workspaces
 from brindle import history as history_mod
-from brindle import keys_cmds, repo_cmds
+from brindle import db_compact, keys_cmds, repo_cmds
 from brindle.usage import format_tokens
 from brindle.config import write_template
 from brindle.db import DB, Workspace
@@ -92,6 +92,7 @@ agent_app = typer.Typer(no_args_is_help=True, help="Manage agents.")
 app.add_typer(agent_app, name="agent")
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
+app.add_typer(db_compact.app, name="db")
 trash_app = typer.Typer(no_args_is_help=True, help="Recover removed worktrees.")
 app.add_typer(trash_app, name="trash")
 
@@ -991,6 +992,32 @@ def transfer(
     _do_transfer(db, s, dest, branch)
 
 
+@app.command()
+def switch(provider: str) -> None:
+    """Move this session and its workers to PROVIDER."""
+    from brindle import session_switch
+    from brindle.service import sessions as svc
+
+    provider = provider.strip()
+    if not provider:
+        _fail("give a provider to switch to")
+    db = DB()
+    if caller_id := os.environ.get("BRINDLE_AGENT_ID"):
+        from brindle import spawn
+
+        command = _run(session_switch.self_switch_command, db, caller_id, provider, time.time())
+        typer.echo(f"Session {caller_id} will pause and switch to {provider}.")
+        if _run(spawn.orphan, command):
+            _fail("could not start the provider switch")
+        return
+    root_id = _run(svc.session_root, db, os.getcwd())
+    now = time.time()
+    revision = _run(session_switch.recovery_billing_revision, db, root_id, provider, now)
+    consent = {"billing_revision": revision} if revision is not None else {}
+    result = _run(session_switch.switch, db, root_id, provider, now, **consent)
+    typer.echo(f"Session {result['root_id']} · {result['workers_moved']} worker(s) moved")
+
+
 @app.command(cls=_WorkCommand)
 def handover(
     to: str = typer.Option(..., "--to", help="Branch or worktree path for the new supervisor (created if needed)."),
@@ -1123,7 +1150,7 @@ _TRIGGERS_ITSELF = frozenset({"account", "login"})
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
 # a person using brindle at a prompt. `ci run` never counts, wherever it runs.
-_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "db", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
 # or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
@@ -1168,7 +1195,7 @@ def default(
             and (not name.startswith("_") or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
-        note_environment_opt_out()
+        note_environment_opt_out(queue_only=name == "db")
     if person and (show_version or (
             name not in _TRIGGERS_ITSELF and not isinstance(ctx.command.get_command(ctx, name), _WorkCommand))):
         bare_start = not name and not show_version
@@ -3933,6 +3960,22 @@ def quit_cmd(root_id: str) -> None:
         agents.pause(db, root_id)
 
 
+@app.command("_switch-session", hidden=True)
+def switch_session_cmd(root_id: str, provider: str, billing_revision: str) -> None:
+    """Complete a supervisor's switch outside the pane the pause will close."""
+    from brindle import session_switch
+    from brindle.redact import mask
+
+    _outlive_terminal()
+    db = _helper_db()
+    try:
+        session_switch.switch(db, root_id, provider, time.time(), billing_revision=billing_revision)
+    except Exception as exc:
+        db.enqueue(root_id, f"Provider switch failed: {mask(str(exc))}", None)
+    finally:
+        db.conn.close()
+
+
 @app.command("_close", hidden=True)
 def close_cmd(agent_id: str, delay: float = typer.Option(0.0)) -> None:
     time.sleep(delay)
@@ -4264,7 +4307,7 @@ def warm_checks_cmd(workspace_id: str) -> None:
         # A new commit makes this run's result useless (the review and the
         # gate want the new head), so give up and free the check slot.
         gates.check_summary(db, ws, workspaces.config_for(db, ws),
-                            cancel=lambda: gates.head(ws) != sha)
+                            cancel=lambda: gates.head(ws) != sha, kind="warm")
     except gates.Abandoned:
         pass
 

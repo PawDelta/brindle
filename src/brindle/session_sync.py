@@ -903,7 +903,7 @@ def run_checks(db: DB, ws_id: str, old_sha: str) -> str | None:
     failed: list[str] = []
     for cmd in cfg.checks:
         # Scoped by what the sync brought in, with the repo's caps; a tree whose full run passed is reused.
-        ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, against=(old_sha, files))
+        ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, against=(old_sha, files), kind="warm")
         if not ok:
             failed.append(f"{cmd}\n{autopilot.tail(output)}")
     if failed:

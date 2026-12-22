@@ -9,7 +9,8 @@ if TYPE_CHECKING:
     from brindle.db import DB, Milestone
 
 
-_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows")
+AFTER_PUSH_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows")
+_KINDS = AFTER_PUSH_KINDS
 
 
 def after_push_marks(db: DB, milestone: Milestone) -> dict[str, str]:
@@ -24,17 +25,9 @@ def restore_after_push_marks(db: DB, milestone: Milestone, marks: dict[str, str]
                          for kind in _KINDS if kind in marks])
 
 
-def capture_milestones(db: DB, root_id: str) -> list[tuple[Milestone, dict[str, str]]]:
-    """Read commands, verdicts and their row-bound marks from the same revision."""
-    with db.snapshot():
-        return [(m, after_push_marks(db, m)) for m in db.milestones(root_id)]
-
-
-def carry_after_push(db: DB, source: str | list[tuple[Milestone, dict[str, str]]], new_root: str) -> None:
-    """Bind marks and their check result inside the goal replacement transaction."""
+def carry_after_push(db: DB, source: list[tuple[Milestone, dict[str, str]]], new_root: str) -> None:
+    """Bind marks and their check result inside the handover transaction."""
     old_rows = defaultdict(deque)
-    if isinstance(source, str):
-        source = capture_milestones(db, source)
     for old, marks in source:
         old_rows[old.title].append((old, marks))
     for new in db.milestones(new_root):

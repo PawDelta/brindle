@@ -134,14 +134,10 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
         p = load_profile(profile, None if user_library else repo_root)
         model = p.model
-        if model and resolve_version:
+        if (model and resolve_version) or p.provider == "claude":
             from brindle.agents import routing_model
 
             model = routing_model(p, repo_root, cwd=cwd, env=env)
-        if p.provider == "claude":
-            from brindle import company_login
-
-            model = company_login.claude_model(model, repo_root)
         if not model and default_model(p.provider):
             from brindle.providers import default_launch_model
 
@@ -151,6 +147,10 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
                 # Legacy managed routes can also supply the unpinned model.
                 model = effective_profile_model(p, repo_root, model) or None
+                if model in ("opus", "opus[1m]"):
+                    from dataclasses import replace
+
+                    model = routing_model(replace(p, model=model), repo_root, cwd=cwd, env=env)
             return p.provider, model
         if not model:
             try:
@@ -208,6 +208,19 @@ def assign_decision(cfg: RepoConfig, repo_root: str, profile: str, task: str, mo
     return _decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))
 
 
+def worker_delegation(db: DB, worker_id: str, agent: Agent) -> tuple[str, list[str], Agent | None]:
+    """Read the task's current assignment context, including a transferred caller."""
+    from brindle import tasks
+
+    row = db.conn.execute(
+        "SELECT task_text, files, caller_id FROM tasks WHERE agent_id=? OR "
+        "id=(SELECT task_id FROM task_launches WHERE agent_id=?)", (worker_id, worker_id)
+    ).fetchone()
+    caller_id = row["caller_id"] if row else agent.parent_id
+    return (row["task_text"] if row else agent.task or "", tasks._loads(row["files"]) if row else [],
+            db.get_agent(caller_id) if caller_id else None)
+
+
 def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, str] | None = None, *,
                  resolved: tuple[str, str | None] | None = None) -> Decision:
     """Recheck delegation in the actual pane context before dispatch.
@@ -220,16 +233,22 @@ def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, st
     db = DB()
     try:
         running = sum(a.id != agent.id for a in worker_agents(db, ws.repo_root))
+        source = getattr(agent, "_policy_source_id", None)
+        task, mode, delegation = agent.task or "", agent.mode, {}
+        if source:
+            task, files, actor = worker_delegation(db, source, agent)
+            mode = "handoff" if mode == "handoff_detached" else mode
+            delegation = dict(files=files, actor=actor, weight=agent.weight)
     finally:
         db.conn.close()
-    return check_assign(cfg, ws.repo_root, agent.profile, agent.task or "", agent.mode,
-                        branch=ws.branch, running_workers=running, cwd=ws.path, env=env,
+    return check_assign(cfg, ws.repo_root, agent.profile, task, mode,
+                        branch=ws.branch, running_workers=running, cwd=ws.path, env=env, **delegation,
                         **({"resolved": resolved} if resolved is not None else {}))
 
 
 def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | None = None,
                      user_library: bool = False):
-    """Resolve unpinned launch defaults once for a decision about an existing checkout."""
+    """Resolve launch defaults and the Opus alias in an existing checkout."""
     from functools import cache
 
     from brindle import agents, model_catalog, profiles
@@ -240,7 +259,8 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
             profile = profiles.load_profile(name, None if user_library else ws.repo_root)
         except (KeyError, profiles.ProfileError):
             return None
-        if profile.model or not model_catalog.default_model(profile.provider):
+        opus_alias = profile.provider == "claude" and profile.model in ("opus", "opus[1m]")
+        if not opus_alias and (profile.model or not model_catalog.default_model(profile.provider)):
             return None
         if user_library:
             _, model = _profile_fields(name, ws.repo_root, user_library=True, cwd=ws.path)
