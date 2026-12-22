@@ -79,7 +79,8 @@ def test_the_list_is_fetched_once_a_day_and_says_nothing_about_the_person(brindl
 
 
 @pytest.mark.parametrize("code, reply", [
-    (302, "https://example.com/models.json"),
+    pytest.param(302, "https://example.com/models.json", marks=pytest.mark.variant(
+        "a redirect to another host must not be followed")),
     (200, json.dumps(document(row("claude-opus-5-9"), padding="x" * model_feed.MAX_BYTES)).encode()),
     (200, json.dumps(document(row("claude-opus-5-9"), schema=2)).encode()),
     (200, json.dumps(document(models={"claude-opus-5-9": row("claude-opus-5-9")})).encode()),
@@ -96,6 +97,7 @@ def test_a_bad_reply_keeps_the_last_good_copy_and_counts_as_todays_check(brindle
     assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
 
 
+@pytest.mark.variant("the daemon looks every 30 seconds: a full disk must not turn that into a request each time")
 def test_a_home_that_cannot_be_written_is_not_asked_for_again_all_day(brindle_home, site, monkeypatch):
     def full(path, text):
         raise OSError("no space left")

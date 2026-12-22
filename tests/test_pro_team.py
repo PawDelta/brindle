@@ -144,8 +144,10 @@ def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, la
 @pytest.mark.parametrize("profile, allowed, launched_model", [
     pytest.param("dev.claude-opus", ("claude-opus-5-6",), "claude-opus-5-6", marks=pytest.mark.variant(
         "an org that allows only the shipped version must keep it when the list moves the alias on")),
-    ("dev.claude-opus", ("claude-opus-5-7",), "claude-opus-5-7"),
-    ("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5"),
+    pytest.param("dev.claude-opus", ("claude-opus-5-7",), "claude-opus-5-7", marks=pytest.mark.variant(
+        "an org that allows only the listed Opus must be able to run it")),
+    pytest.param("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "an unpinned worker must keep the shipped default when the org doesn't allow the listed one")),
     pytest.param("developer", ("sonnet",), "claude-sonnet-5-5", marks=pytest.mark.variant(
         "a grant of the alias must not come to cover a version only the list knows")),
     pytest.param("developer", ("claude-sonnet-5-6",), "claude-sonnet-5-6", marks=pytest.mark.variant(
