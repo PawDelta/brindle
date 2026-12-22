@@ -123,18 +123,43 @@ it("keeps Add usable when Undo refreshes away the rule being edited", async () =
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 });
 
-it.each(["replacement before the write response", "later revision with the rule absent"])("refuses Undo after a teammate change — %s", async (scenario) => {
+it.each(["replacement before the write response", "later revision with the rule absent", "another rule being edited"])("reconciles Remove and Undo after a teammate changes %s", async (scenario) => {
   const { client, rules } = library();
+  const editing = scenario === "another rule being edited";
+  if (editing) await client.chatPutRule("draft", { text: "Initial", scope: { kind: "org" } });
   await client.chatPutRule("first", { text: "Original", scope: { kind: "org" } });
-  openRules({ ...client, chatDeleteRule: async name => {
-    const removed = await client.chatDeleteRule(name);
-    // The daemon reads the library again after pushing the deletion.
-    return scenario === "replacement before the write response"
-      ? client.chatPutRule(name, { text: "Replacement", scope: { kind: "org" } })
-      : removed;
-  } });
+  openRules({
+    ...client,
+    chatDeleteRule: async name => {
+      const removed = await client.chatDeleteRule(name);
+      // The daemon reads the library again after pushing the deletion.
+      if (scenario === "later revision with the rule absent") return removed;
+      return client.chatPutRule(editing ? "draft" : name, { text: "Replacement", scope: { kind: "org" } });
+    },
+    chatPutRule: async (name, rule) => {
+      const restored = await client.chatPutRule(name, rule);
+      return editing ? client.chatDeleteRule("draft") : restored;
+    },
+  }, ["team/repo"]);
+  if (editing) {
+    fireEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "My draft" } });
+    fireEvent.click(screen.getAllByRole("radio")[1]);
+    fireEvent.click(screen.getByRole("checkbox"));
+  }
   fireEvent.click(await screen.findByRole("button", { name: "Remove first" }));
-  if (scenario === "later revision with the rule absent") {
+  if (editing) {
+    await screen.findByText("Replacement");
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("My draft");
+    expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })); });
+    expect(rules.has("first")).toBe(true);
+    expect(rules.has("draft")).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("My draft");
+    expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Discard my draft" })).toBeTruthy();
+  } else if (scenario === "later revision with the rule absent") {
     const undo = await screen.findByRole("button", { name: "Undo" });
     await client.chatPutRule("other", { text: "Other", scope: { kind: "org" } });
     await act(async () => { fireEvent.click(undo); });

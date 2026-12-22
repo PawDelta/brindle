@@ -186,10 +186,10 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       const got = recovered ?? await run(undoing?.version ?? load.got.version);
       if (n !== asked.current || !fresh()) return;
       // The daemon reads again after writing. A teammate's change may already be in that response.
-      const replaced = then && !matchesChange(got, then);
       refresh(got);
-      if (!replaced || !editing || editing.name !== then?.name) setEditing(null);
-      if (replaced) return conflict();
+      if (then && !matchesChange(got, then)) return conflict();
+      // Only a confirmed Add or Edit completes the draft. Remove and Undo also refresh the list.
+      if (then?.expected) setEditing(null);
       setUndo(then && { ...then, version: got.version });
     } catch (e) {
       if (n !== asked.current || !fresh()) return;
