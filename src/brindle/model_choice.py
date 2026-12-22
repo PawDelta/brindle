@@ -1,4 +1,10 @@
-"""Person authorization for explicit built-in model choices at agent entry points."""
+"""Person authorization for explicit built-in model choices at agent entry points.
+
+Each sentence is one instruction. A negation withdraws every model named in
+that sentence, so "Use Sonnet, not Opus" withdraws both. An uncertain sentence
+grants nothing. A separate, affirmative sentence such as "Use Sonnet" can
+authorize the choice. This favors refusal over inferring permission.
+"""
 from __future__ import annotations
 
 import re
@@ -9,42 +15,17 @@ from brindle.db import DB, Milestone
 
 REQUESTED = "Requested by the person"
 
-_LEAD = (r"(?:(?:please|okay|ok|yes|now|just|actually|then|also|and|but|so|let['’]?s|go ahead and|from now on|"
-         r"for (?:this|the) (?:task|review|job|fix|bug))\s+)*")
-_POLITE = r"(?:can|could|would|will) you"
-_REQUEST_LEAD = _LEAD + r"(?:(?:" + _POLITE + "|" + visual_offers._ASK_YOU_TO + r")\s+" + _LEAD + r")?"
-_DIRECTIVE_VERB = r"(?:use|try|run|have|let|put|give|assign|pick|choose|select|switch to|go with)"
-_TASK_VERB = r"(?:ask|build|check|code|debug|delegate|do|fix|handle|implement|review|solve|test|work|write)"
-_DIRECTIVE = re.compile(_REQUEST_LEAD + _DIRECTIVE_VERB + r"\b", re.I)
-_TASK_WITH = re.compile(_REQUEST_LEAD + _TASK_VERB + r"\b.*\bwith\s*$", re.I)
-_REQUEST_START = re.compile(_REQUEST_LEAD + "(?:" + _DIRECTIVE_VERB + "|" + _TASK_VERB + r")\b", re.I)
-_WANT = re.compile(_LEAD + r"(?:i|we) (?:want|would prefer)\s+(?:the\s+)?$", re.I)
-_NEGATION = r"(?:do not|should not|don['’]?t|shouldn['’]?t|never|no longer|under no circumstances)"
-_DANGLING = re.compile(_LEAD + r"(?:(?:i|we|you)\s+)?" + _NEGATION +
-                       r"(?:\s+(?:ever|even|really|actually|under any circumstances))*", re.I)
-_WITHDRAW_WORDS = (r"(?:" + _NEGATION + r"|(?:can|won|wouldn|couldn|mustn|needn)['’]?t|cannot|"
-                   r"(?:must|will|would|could|need) not|avoid|skip|rather than|instead of|"
-                   r"(?:stop|quit) (?:using|running|assigning|choosing|picking))")
-_WITHDRAW = re.compile(r"\b" + _WITHDRAW_WORDS + r"\b", re.I)
-_WITHDRAW_START = re.compile(_REQUEST_LEAD + r"(?:(?:i|we|you)\s+(?:need to\s+|should\s+|must\s+)?)?" +
-                             _WITHDRAW_WORDS + r"\b", re.I)
-_BARE_WITHDRAW = re.compile(r"\b(?:not|no(?:\s+more)?|without)\s+(?:the\s+)?$", re.I)
-_DEFAULTS = re.compile(_REQUEST_LEAD + r"(?:let (?:brindle|routing) (?:pick|choose|decide)(?: (?:the )?models?)?|"
-                       r"(?:use|go back to|switch back to) (?:brindle['’]s |the )?"
-                       r"(?:defaults|default (?:model|models|settings)|routing))"
-                       r"(?:\s+(?:please|now|from now on|instead|again|thanks|"
-                       r"for (?:the rest of )?(?:this|the) (?:session|task)|"
-                       r"for (?:everything|(?:all|every)(?: (?:tasks?|reviews?|workers?|models?))?)))*\s*[.!…]*", re.I)
-_SENTENCE = re.compile(r"(?<=[.!?…？])\s+|\n+")
-_CLAUSE = re.compile(r"(?P<coordinating>(?:[,;]\s*|\s+)(?:and(?: then)?|then)\s+)(?=" + _REQUEST_LEAD +
-                     "(?:" + _DIRECTIVE_VERB + "|" + _TASK_VERB + "|" + _WITHDRAW_WORDS + r"|not|no)\b)"
-                     r"|[,;]\s*|\s+but\s+|\s+(?=\b(?:rather than|instead of)\b)", re.I)
-_POLITE_QUESTION = re.compile(r"(?:no,\s*)?" + _LEAD + _POLITE + r"\b", re.I)
-_QUESTION = re.compile(_LEAD + r"(?:why|what|which|who|when|where|how|should (?:we|i|you)|"
-                       r"(?:can|could|would|will) (?:we|i)|(?:do|have) (?:we|you|i|they)|is|are|does|did)\b", re.I)
-_UNCLEAR = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|or|said|told|suggested|quoted)\b", re.I)
-_UNCLEAR_JOIN = re.compile(_UNCLEAR.pattern + r"|\bwhy\b", re.I)
-_MENTION_ONLY = re.compile(r"\b(?:about|of)\s*$|\b(?:what|why|how|who|which|when|where)\b", re.I)
+_SENTENCE = re.compile(r"(?<=[.!?…？！。])\s+|\n+")
+_WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn)t|"
+                       r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|"
+                       r"instead\s+of|rather\s+than)\b", re.I)
+_DIRECTIVE = re.compile(r"\b(?:use|try|run|have|let|put|give|assign|pick|choose|switch|go\s+with|want|with)\b", re.I)
+_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
+                     r"suggested|quoted|heard)\b", re.I)
+_QUESTION = re.compile(r"^(?!(?:please\s+)?(?:can|could|would|will)\s+you\b)"
+                       r"(?:.*[?？]$|(?:should|can|could|would|will|do|have|did|does|is|are)\s+"
+                       r"(?:we|you|i|they|it)\b)", re.I)
+_DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|routing|let\s+brindle)\b", re.I)
 
 
 class ModelChoiceError(ValueError):
@@ -81,81 +62,34 @@ def input_terms() -> list[str]:
 @lru_cache(maxsize=1)
 def _model_mention() -> re.Pattern:
     names = sorted(_model_labels(), key=len, reverse=True)
-    return re.compile(r"(?<![\w.-])(?P<quote>[`\"]?)(?P<model>" + "|".join(map(re.escape, names)) +
-                      r")(?P=quote)(?![\w-]|\.\w)", re.I)
+    return re.compile(r"(?<![\w.-])(" + "|".join(map(re.escape, names)) + r")(?![\w-]|\.\w)", re.I)
 
 
-def _withdraws(text: str) -> bool:
-    return bool(_WITHDRAW.search(text) or _BARE_WITHDRAW.search(text))
-
-
-def _can_join_request(preceding: str) -> bool:
-    if _withdraws(preceding):
-        return bool(_WITHDRAW_START.match(preceding) and _model_mention().search(preceding))
-    return bool(_REQUEST_START.match(preceding))
-
-
-def _clause_spans(sentence: str):
-    """Split joined grants only when the preceding clause establishes a directive."""
-    start = 0
-    for split in _CLAUSE.finditer(sentence):
-        if split["coordinating"] and not _WITHDRAW_START.match(sentence, split.end()):
-            if (_UNCLEAR_JOIN.search(sentence, 0, split.start())
-                    or not _can_join_request(sentence[start:split.start()].strip())):
-                continue
-        yield start, split.start()
-        start = split.end()
-    yield start, len(sentence)
-
-
-def _clauses(text: str):
-    """Yield clauses outside mentions with their original spelling."""
-    unquoted = visual_offers._QUOTED.sub(
-        lambda m: m[0] if _model_mention().fullmatch(m[0]) else "\0" * len(m[0]), text)
+def _sentences(text: str):
+    """Yield each sentence's unquoted text and its exact original wording."""
+    unquoted = visual_offers._QUOTED.sub(lambda m: "\0" * len(m[0]), text)
     start = 0
     for sentence in _SENTENCE.split(unquoted):
         start = unquoted.index(sentence, start)
         original = text[start:start + len(sentence)]
         start += len(sentence)
-        phrase = sentence.strip()
-        polite = _POLITE_QUESTION.match(phrase)
-        if not polite and (_QUESTION.match(phrase) or phrase.endswith(("?", "？"))):
-            continue
-        can_grant = not visual_offers._CONDITIONAL.match(phrase)
-        dangling = False
-        for begin, end in _clause_spans(sentence):
-            clause = sentence[begin:end].strip()
-            if _DANGLING.fullmatch(clause):
-                dangling = True
-            else:
-                yield clause, original[begin:end].strip(), dangling, can_grant
-                if _DIRECTIVE.match(clause) or _WITHDRAW.match(clause):
-                    dangling = False
+        yield sentence.strip(" \t\r\0"), original.strip()
 
 
 def _instructions(text: str) -> dict[str, list[str]]:
-    """Each mentioned model gets its own directive. An empty list withdraws it."""
+    """Map profiles to authorizing sentences, or an empty list for withdrawal."""
+    labels = _model_labels()
     choices: dict[str, list[str]] = {}
-    for clause, original, dangling, can_grant in _clauses(text):
-        if not dangling and _DEFAULTS.fullmatch(clause):
-            choices = {profile: [] for models in _model_labels().values() for profile in models}
-            continue
-        mentions = list(_model_mention().finditer(clause))
-        if not mentions:
-            continue
-        before = clause[:mentions[0].start()]
-        directive = _DIRECTIVE.match(before) or _TASK_WITH.match(before) or _WANT.match(before)
-        if _withdraws(before) or (dangling and directive):
-            for match in mentions:
-                for profile in _model_labels()[match["model"].casefold()]:
-                    choices[profile] = []
-            continue
-        if dangling or not can_grant or len(mentions) != 1 or _UNCLEAR.search(clause):
-            continue
-        model = mentions[0]
-        if (directive and not _MENTION_ONLY.search(before)
-                and not visual_offers._NEGATES.search(clause[model.end():].casefold())):
-            for profile in _model_labels()[model["model"].casefold()]:
+    for sentence, original in _sentences(text):
+        named = {profile for mention in _model_mention().findall(sentence) for profile in labels[mention.casefold()]}
+        if not named:
+            if _DEFAULTS.search(sentence):
+                choices = {profile: [] for models in labels.values() for profile in models}
+        elif _WITHDRAW.search(sentence):
+            choices.update((profile, []) for profile in named)
+        elif (len({profile.split(".")[1] for profile in named}) == 1 and _DIRECTIVE.search(sentence)
+              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
+            for profile in named:
                 choices.setdefault(profile, []).append(original)
     return choices
 
@@ -167,8 +101,8 @@ def note_person_words(c, root_id: str, text: str, at: float) -> None:
     c.executemany("INSERT INTO person_model_grants (root_id, profile, words, said_at) VALUES (?,?,?,?) "
                   "ON CONFLICT(root_id, profile) DO UPDATE SET words=excluded.words, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at",
-                  [(root_id, profile, text if clauses else "", at)
-                   for profile, clauses in _instructions(text).items()])
+                  [(root_id, profile, text if sentences else "", at)
+                   for profile, sentences in _instructions(text).items()])
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
@@ -196,9 +130,9 @@ def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | N
     words = _current_words(db, autopilot.root_of(db, caller_id), model) if caller_id else ""
     if words and asked and len(asked) <= visual_offers.MAX_KEPT_CHARS:
         quote = asked.strip()
-        clauses = _instructions(words).get(model, ())
-        if (clauses and quote and _instructions(quote).get(model) and visual_offers.word_quote(quote).search(words)
-                and any(quote in clause or clause in quote for clause in clauses)):
+        sentences = _instructions(words).get(model, ())
+        if (sentences and quote and _instructions(quote).get(model) and visual_offers.word_quote(quote).search(words)
+                and any(quote in sentence or sentence in quote for sentence in sentences)):
             return True
     family = model.split(".")[1].removeprefix("claude-").removeprefix("gpt-").replace("-", " ").title()
     how = ("Pass the person's exact request from the app chat as asked." if words

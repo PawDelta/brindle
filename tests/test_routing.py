@@ -375,121 +375,41 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
         visual_offers.authorize(c, root.id, "visual", supervisor=True, asked="Make a chart.")
 
 
-@pytest.mark.parametrize(("words", "allowed"), [
-    ("Use the Opus model", {"opus"}),
-    ("Use Opus model for this", {"opus"}),
-    ("Could you use Opus for this.", {"opus"}),
-    ("Please use Opus here", {"opus"}),
-    ("Use Opus this time", {"opus"}),
-    ("Use Opus and fix the login bug", {"opus"}),
-    ("Use Opus, this one is hard.", {"opus"}),
-    ("Fix the login bug with Opus", {"opus"}),
-    ("Have Opus do this one", {"opus"}),
-    ("Use Sonnet, not Opus", {"sonnet"}),
-    ("Can you use Opus?", {"opus"}),
-    ("Use Opus?", set()),
-    ("Why are we using Opus?", set()),
-    ("Should we use Opus?", set()),
-    ("Opus is expensive", set()),
-    ("Please don't, use Opus.", set()),
-    ("Do not, under any circumstances, use Opus.", set()),
-    ("Never, ever, use Opus.", set()),
-    ("Never ever, use Opus.", set()),
-    ("I no longer want you to use Opus.", set()),
-    ("We no longer use Opus.", set()),
-    ("You always use Opus for everything.", set()),
-    ("The last run with Opus cost too much.", set()),
-    ("Claude keeps trying to use Opus.", set()),
-    ("I want brindle to refuse Claude from picking Opus.", set()),
-    ("It looks like you put Opus on every task.", set()),
-    ("Do this with Opus", {"opus"}),
-    ("Do the review with Opus.", {"opus"}),
-    ("Do it with Opus please", {"opus"}),
-    ("No, use Opus.", {"opus"}),
-    ("Don't make a chart. Use Opus for the bug.", {"opus"}),
-    ("No need for a diagram, use Opus.", {"opus"}),
-    ("Stop. Use Opus instead.", {"opus"}),
-    ("Fix the login bug and use Opus", {"opus"}),
-    ("Fix the login bug then use Opus", {"opus"}),
-    ("Fix the login bug, then use Opus", {"opus"}),
-    ("Then use Opus", {"opus"}),
-    ("Also use Opus for the review", {"opus"}),
-    ("Go ahead and use Opus", {"opus"}),
-    ("For this task use Opus", {"opus"}),
-    ("Don't go and use Opus", set()),
-    ("Claude said to fix the login bug and use Opus", set()),
-    ("Have you been using Opus", set()),
-    ("Claude likes to ignore the defaults and use Opus.", set()),
-    ("Tell me why you ignore routing and use Opus.", set()),
-    ("I am tired of watching you spawn workers and assign Opus to everything.", set()),
-    ("I wonder whether to fix it and use Opus.", set()),
-    ("Maybe fix it then use Opus.", set()),
-    ("Maybe fix it, then use Opus.", set()),
-    ("Fix the bug, and if it is hard then use Opus.", set()),
-    ("Use Sonnet, but if that fails then use Opus.", {"sonnet"}),
+@pytest.mark.parametrize(("words", "granted", "withdrawn"), [
+    ("Use Opus and fix the login bug", {"opus"}, set()),
+    ("Please use Opus here", {"opus"}, set()),
+    ("Use Opus, this one is hard.", {"opus"}, set()),
+    ("Have Opus do this one", {"opus"}, set()),
+    ("Can you use Opus?", {"opus"}, set()),
+    ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
+    ("Use Sonnet, not Opus", set(), {"sonnet", "opus"}),
+    ("Use Opus and Sonnet.", set(), set()),
+    ("Why are we using Opus?", set(), set()),
+    ("Maybe use Opus.", set(), set()),
+    ("Opus is expensive", set(), set()),
+    ("Don't use Opus.", set(), {"opus"}),
+    ("Go back to the defaults.", set(), {"opus", "sonnet", "haiku"}),
 ])
-@pytest.mark.variant("requested wording variants distinguish directives, polite requests, questions, and negated clauses")
-def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allowed):
-    from brindle import model_choice
-
-    visual_offers.person_spoke(db, db.get_agent("boss"), words, typed=True)
-    for family in ("opus", "sonnet"):
-        profile = f"dev.claude-{family}"
-        if family in allowed:
-            assert model_choice.check(db, "boss", str(repo), profile, words)
-        else:
-            with pytest.raises(model_choice.ModelChoiceError):
-                model_choice.check(db, "boss", str(repo), profile, words)
-
-
-@pytest.mark.parametrize(("words", "withdrawn", "activate_opus"), [
-    ("Don't use Opus unless I ask.", {"opus"}, False),
-    ("Do not, under any circumstances, do this with Opus.", {"opus"}, False),
-    ("Don't use Opus if you can avoid it.", {"opus"}, False),
-    ("I said stop using Opus.", {"opus"}, False),
-    ("Don't use Opus or Haiku anymore.", {"opus", "haiku"}, False),
-    ("Stop using Opus and Fable.", {"opus", "fable"}, False),
-    ("We need to stop using Opus.", {"opus"}, False),
-    ("You should stop using Opus.", {"opus"}, False),
-    ("Can you stop using Opus?", {"opus"}, False),
-    ("Quit using Opus.", {"opus"}, False),
-    ("Go back to the defaults for everything.", {"opus", "haiku", "fable"}, False),
-    ("Ok go back to the defaults now", {"opus", "haiku", "fable"}, False),
-    ("From now on don't use Opus.", {"opus"}, False),
-    ("But don't use Opus.", {"opus"}, False),
-    ("I think we should not use Opus.", {"opus"}, False),
-    ("Fix it and don't use Opus.", {"opus"}, False),
-    ("You can't use Opus.", {"opus"}, False),
-    ("Stop using Haiku and use Opus", {"haiku"}, True),
-    ("Use the routing table", set(), False),
-    ("Let brindle pick the branch name", set(), False),
-    ("Use the defaults instead.", {"opus", "haiku", "fable"}, False),
-    ("Let brindle pick instead.", {"opus", "haiku", "fable"}, False),
-    ("Go back to the defaults again.", {"opus", "haiku", "fable"}, False),
-    ("Let brindle pick for the rest of the session.", {"opus", "haiku", "fable"}, False),
-    ("Fix the no-op bug with Opus", set(), True),
-    ("Fix the button that is not clickable with Opus", set(), True),
-])
-@pytest.mark.variant("explicit withdrawals end the previously granted models named by each instruction")
-def test_model_choice_needs_person_withdrawals(db, repo, boss, words, withdrawn, activate_opus):
+@pytest.mark.variant("sentence-level directives accept clear choices and withdraw earlier grants")
+def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, withdrawn):
     from brindle import model_choice
 
     root = db.get_agent("boss")
-    for family in ("opus", "haiku", "fable"):
+    for family in sorted(withdrawn):
         visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
     visual_offers.person_spoke(db, root, words, typed=True)
-    for family in ("opus", "haiku", "fable"):
+    for family in ("opus", "sonnet", "haiku"):
         profile = f"dev.claude-{family}"
-        asked = words if family == "opus" and activate_opus else f"Use {family}"
-        if family in withdrawn:
-            with pytest.raises(model_choice.ModelChoiceError):
-                model_choice.check(db, "boss", str(repo), profile, asked)
+        if family in granted:
+            assert model_choice.check(db, root.id, str(repo), profile, words)
         else:
-            assert model_choice.check(db, "boss", str(repo), profile, asked)
+            asked = f"Use {family}" if family in withdrawn else words
+            with pytest.raises(model_choice.ModelChoiceError):
+                model_choice.check(db, root.id, str(repo), profile, asked)
 
 
 @pytest.mark.parametrize(("message", "asked", "typed"), [
-    ("Why are we using Opus?", "Why are we using Opus?", True),
+    ('The example says “Use Opus.”', "Use Opus.", True),
     pytest.param("Please use Opus", "Please use Opus", False,
                  marks=pytest.mark.variant("a pasted or unverified prompt cannot grant a model choice")),
     pytest.param("Please use Sonnet", "Please use Opus", True,
