@@ -1626,7 +1626,7 @@ def session_panes(session: str) -> list[tuple[int, str]]:
 @dataclass
 class PaneInfo:
     id: str
-    pid: int             # 0 for a dead pane tmux gives none: no process to check or signal
+    pid: int             # 0: a dead pane tmux gives none (strict listings only), so no process to signal
     path: str            # its current folder; '' when tmux can't say (deleted, dead)
     command: str         # what runs in it now
     dead: bool
@@ -1698,7 +1698,9 @@ def session_infos(prefix: str = "brindle_", fresh: bool = False, *, strict: bool
         if s is None:
             s = found[name] = SessionInfo(name, attached.strip() not in ("", "0"), num(created),
                                           num(activity), None, [])
-        if pid.isdigit() or (not pid and dead == "1"):
+        # A pid-less dead pane is left out of an ordinary listing: idle-terminal
+        # cleanup leaves alone any session it sees a dead pane in.
+        if pid.isdigit() or (strict and not pid and dead == "1"):
             s.panes.append(PaneInfo(pane, int(pid or 0), path.strip(), cmd.strip(), dead == "1",
                                     start, num(wact)))
     if isinstance(DIALECT, Psmux):
