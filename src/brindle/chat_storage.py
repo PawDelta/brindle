@@ -7,6 +7,7 @@ Even a live policy allow can authorize only a scoped daemon read, never raw path
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -21,18 +22,20 @@ if TYPE_CHECKING:
 
 def denied_paths() -> tuple[str, ...]:
     """Absolute sandbox denies, including sidecars that SQLite may create after launch."""
-    db = os.path.abspath(config.db_path())
-    files = os.path.abspath(config.brindle_home() / "chat" / "files")
+    db = str(config.db_path())
+    files = config.brindle_home() / "chat" / "files"
     # SQLite can create journals beside the resolved database even if the
     # configured database itself is a symlink.
     roots = [base + suffix for base in dict.fromkeys((db, os.path.realpath(db)))
              for suffix in ("", "-wal", "-shm", "-journal")]
-    roots.append(files)
-    return tuple(dict.fromkeys((*roots, *(os.path.realpath(p) for p in roots))))
+    roots.append(str(files))
+    # Resolve the original components: abspath collapses link/.. before
+    # following link, which can select a different parent on disk.
+    return tuple(dict.fromkeys(form(p) for p in roots for form in (os.path.abspath, os.path.realpath)))
 
 
 def protected(path: str | os.PathLike[str]) -> bool:
-    """Check a file tool's absolute target, both as named and through symlinks."""
+    """Check a file tool's absolute target, including symlinks and hard links."""
     name = os.fspath(path)
     if not os.path.isabs(name) or not paths.placeable(name):
         return True
@@ -44,9 +47,16 @@ def protected(path: str | os.PathLike[str]) -> bool:
                 key = paths.match_key(candidate).casefold()
                 if any(key == base or key.startswith(base + "/") for base in bases):
                     return True
+        # A second name for a DB, journal or cached file can be anywhere.
+        # A link count cannot tell us where the other names are. Directories
+        # naturally have multiple links, so only apply this to regular files.
+        try:
+            info = os.stat(name)
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(info.st_mode) and info.st_nlink != 1
     except (OSError, ValueError):
         return True
-    return False
 
 
 @contextmanager

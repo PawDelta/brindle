@@ -7,7 +7,7 @@ from brindle.pro import auth, chat_link
 from brindle.service.errors import ServiceError
 
 
-def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path):
+def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path, monkeypatch):
     database = tmp_path / "state.sqlite"
     database.touch()
     brindle_home.mkdir(exist_ok=True)
@@ -24,7 +24,28 @@ def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path)
     alias.symlink_to(folder, target_is_directory=True)
     assert chat_storage.protected(alias / "report.txt")
     assert chat_storage.protected(config.db_path())
-    assert not chat_storage.protected(config.db_path().with_name("brindle.db.example"))
+    ordinary = config.db_path().with_name("brindle.db.example")
+    ordinary.touch()
+    assert not chat_storage.protected(ordinary)
+
+    child = tmp_path / "data" / "child"
+    child.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(child, target_is_directory=True)
+    with monkeypatch.context() as patch:
+        patch.setenv("BRINDLE_HOME", str(link / ".." / "state"))
+        denied = chat_storage.denied_paths()
+        resolved = config.brindle_home().resolve()
+        for home in (tmp_path / "state", resolved):
+            assert str(home / "chat" / "files") in denied
+            assert str(home / "brindle.db") in denied
+            assert str(home / "brindle.db-wal") in denied
+
+    for source in (database, database.with_name("state.sqlite-wal"), folder / "report.txt"):
+        source.touch()
+        outside = tmp_path / ("linked-" + source.name)
+        outside.hardlink_to(source)
+        assert chat_storage.protected(outside)
 
 
 def test_mediated_read_requires_live_member_policy(db, monkeypatch):
