@@ -380,8 +380,10 @@ def test_an_answer_that_could_not_be_saved_is_asked_for_again(person, monkeypatc
 
 # Runs one command as a terminal's foreground job, and reports the terminal's mode before and after it.
 IN_A_TERMINAL = """
-import fcntl, json, sys, termios
+import fcntl, json, signal, sys, termios
 from pathlib import Path
+# As a person's shell starts it: tests run from a script's background job inherit an ignored Ctrl-C.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 from brindle import cli, telemetry_region
 from brindle.pro import auth

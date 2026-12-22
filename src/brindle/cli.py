@@ -1178,8 +1178,8 @@ def _prompt_line(prompt: str) -> str | None:
     # mode; None at EOF. Ctrl-C aborts the command.
     if not _drop_typeahead():
         return None
-    typer.echo(prompt, err=True, nl=False)
     try:
+        typer.echo(prompt, err=True, nl=False)
         line = _read_answer()
     except KeyboardInterrupt:
         typer.echo("", err=True)
