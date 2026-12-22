@@ -9,22 +9,30 @@ from brindle.db import DB, Milestone
 
 REQUESTED = "Requested by the person"
 
-_LEAD = r"(?:(?:please|okay|ok|yes|now|just|actually|let['’]?s|i want (?:you )?to)[ ,]+)*"
-_DIRECTIVE = re.compile(r"\b(?:use|try|run|have|let|put|give|assign|pick|choose|select|want|(?:switch to)|(?:go with))\b", re.I)
-_TASK_WITH = re.compile(r"\b(?:ask|build|check|code|debug|delegate|do|fix|handle|implement|review|solve|test|work|write)\b"
-                        r".*\bwith\s+[`\"]?$", re.I)
-_BARE_NEGATION = re.compile(_LEAD + r"(?:not|no|avoid|skip|rather than|instead of|stop (?:using|running))\s+", re.I)
-_DEFAULTS = re.compile(_LEAD + r"(?:let (?:brindle|routing) (?:pick|choose|decide)|"
-                       r"(?:use|go back to|switch back to) (?:brindle['’]s |the )?(?:defaults?|routing)"
-                       r"(?: model| models| settings)?)(?:\s+(?:please|from now on))?\s*[.!…]*", re.I)
+_LEAD = r"(?:(?:please|okay|ok|yes|now|just|actually|let['’]?s)\s+)*"
+_POLITE = r"(?:can|could|would|will) you"
+_REQUEST_LEAD = _LEAD + r"(?:(?:" + _POLITE + "|" + visual_offers._ASK_YOU_TO + r")\s+)?" + _LEAD
+_DIRECTIVE = re.compile(_REQUEST_LEAD + r"(?:use|try|run|have|let|put|give|assign|pick|choose|select|switch to|go with)\b",
+                        re.I)
+_TASK_WITH = re.compile(_REQUEST_LEAD + r"(?:ask|build|check|code|debug|delegate|do|fix|handle|implement|review|solve|test|work|write)"
+                        r"\b.*\bwith\s*$", re.I)
+_WANT = re.compile(_LEAD + r"(?:i|we) (?:want|would prefer)\s+(?:the\s+)?$", re.I)
+_NEGATION = r"(?:do not|should not|don['’]?t|shouldn['’]?t|never|no longer|under no circumstances)"
+_DANGLING = re.compile(_LEAD + r"(?:(?:i|we|you)\s+)?" + _NEGATION +
+                       r"(?:\s+(?:ever|even|really|actually|under any circumstances))*", re.I)
+_WITHDRAW = re.compile(_REQUEST_LEAD + r"(?:(?:i|we|you)\s+(?:said\s+|need to\s+|should\s+|must\s+)?)?"
+                       r"(?:" + _NEGATION + r"|not|no|avoid|skip|rather than|instead of|"
+                       r"(?:stop|quit) (?:using|running|assigning|choosing|picking))\b", re.I)
+_DEFAULTS = re.compile(_REQUEST_LEAD + r"(?:let (?:brindle|routing) (?:pick|choose|decide)|"
+                       r"(?:use|go back to|switch back to) (?:brindle['’]s |the )?"
+                       r"(?:defaults|default (?:model|models|settings)|routing))\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?…？])\s+|\n+")
 _CLAUSE = re.compile(r"[,;]\s*|\s+but\s+|\s+(?=\b(?:rather than|instead of)\b)", re.I)
-_POLITE_QUESTION = re.compile(_LEAD + r"(?:can|could|would|will) you\b", re.I)
+_POLITE_QUESTION = re.compile(r"(?:no,\s*)?" + _LEAD + _POLITE + r"\b", re.I)
 _QUESTION = re.compile(_LEAD + r"(?:why|what|which|who|when|where|how|should (?:we|i|you)|"
-                       r"(?:can|could|would|will) (?:we|i)|is|are|do(?! not\b)|does|did)\b", re.I)
+                       r"(?:can|could|would|will) (?:we|i)|do (?:we|you|i|they)|is|are|does|did)\b", re.I)
 _UNCLEAR = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|said|suggested|quoted|or)\b", re.I)
 _MENTION_ONLY = re.compile(r"\b(?:about|of)\s*$|\b(?:what|why|how|who|which|when|where)\b", re.I)
-_STATEMENT = re.compile(_LEAD + r"(?:i|we|you|they)\s+(?:use|run|have|try)\b", re.I)
 
 
 class ModelChoiceError(ValueError):
@@ -76,41 +84,46 @@ def _clauses(text: str):
         start += len(sentence)
         phrase = sentence.strip()
         polite = _POLITE_QUESTION.match(phrase)
-        if (visual_offers._CONDITIONAL.match(phrase) or (not polite and
-                (_QUESTION.match(phrase) or phrase.endswith(("?", "？"))))):
+        if not polite and (_QUESTION.match(phrase) or phrase.endswith(("?", "？"))):
             continue
+        can_grant = not visual_offers._CONDITIONAL.match(phrase)
+        dangling = False
         begin = 0
         for part in _CLAUSE.split(sentence):
             begin = sentence.index(part, begin)
             end = begin + len(part)
-            prior = sentence[:begin].rstrip(" ,;") + " "
-            if not visual_offers._NEGATED.search(prior.casefold()):
-                yield part.strip(), original[begin:end].strip()
+            clause = part.strip()
+            if _DANGLING.fullmatch(clause):
+                dangling = True
+            else:
+                yield clause, original[begin:end].strip(), dangling, can_grant
+                if _DIRECTIVE.match(clause) or _WITHDRAW.match(clause):
+                    dangling = False
             begin = end
 
 
 def _instructions(text: str) -> dict[str, list[str]]:
     """Each mentioned model gets its own directive. An empty list withdraws it."""
     choices: dict[str, list[str]] = {}
-    for clause, original in _clauses(text):
-        if _DEFAULTS.fullmatch(clause):
+    for clause, original, dangling, can_grant in _clauses(text):
+        if not dangling and _DEFAULTS.match(clause):
             choices = {profile: [] for models in _model_labels().values() for profile in models}
             continue
         mentions = list(_model_mention().finditer(clause))
-        if len(mentions) != 1 or _UNCLEAR.search(clause):
+        if not mentions:
+            continue
+        before = clause[:mentions[0].start()]
+        directive = _DIRECTIVE.match(before) or _TASK_WITH.match(before) or _WANT.match(before)
+        if _WITHDRAW.match(clause) or (dangling and directive):
+            for match in mentions:
+                for profile in _model_labels()[match["model"].casefold()]:
+                    choices[profile] = []
+            continue
+        if dangling or not can_grant or len(mentions) != 1 or _UNCLEAR.search(clause):
             continue
         model = mentions[0]
-        before = clause[:model.start()]
-        bare_negation = _BARE_NEGATION.match(before)
-        directive = (not _MENTION_ONLY.search(before) and not _STATEMENT.match(before)
-                     and (_DIRECTIVE.search(before) or _TASK_WITH.search(before)))
-        if not (directive or bare_negation):
-            continue
-        negative = bare_negation or visual_offers._NEGATES.search(clause.casefold())
-        for profile in _model_labels()[model["model"].casefold()]:
-            if negative:
-                choices[profile] = []
-            else:
+        if directive and not _MENTION_ONLY.search(before) and not visual_offers._NEGATES.search(clause.casefold()):
+            for profile in _model_labels()[model["model"].casefold()]:
                 choices.setdefault(profile, []).append(original)
     return choices
 
@@ -119,12 +132,11 @@ def note_person_words(c, root_id: str, text: str, at: float) -> None:
     """Store per-model instructions from verified typed input, in input order."""
     if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
         return
-    cancelled = visual_offers._cancels(text)
     c.executemany("INSERT INTO person_model_grants (root_id, profile, words, said_at) VALUES (?,?,?,?) "
                   "ON CONFLICT(root_id, profile) DO UPDATE SET words=excluded.words, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at",
                   [(root_id, profile, text if clauses else "", at)
-                   for profile, clauses in _instructions(text).items() if not (cancelled and clauses)])
+                   for profile, clauses in _instructions(text).items()])
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
@@ -156,8 +168,9 @@ def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | N
         if (clauses and quote and _instructions(quote).get(model) and visual_offers.word_quote(quote).search(words)
                 and any(quote in clause or clause in quote for clause in clauses)):
             return True
+    family = model.split(".")[1].removeprefix("claude-").removeprefix("gpt-").replace("-", " ").title()
     how = ("Pass the person's exact request from the app chat as asked." if words
-           else f"The person can type “Use {model}” in the Brindle app chat for this session.")
+           else f"The person can type “Use {family}” in the Brindle app chat for this session.")
     raise ModelChoiceError(f"Only the person may choose a built-in model. Please {guidance}. {how}")
 
 
@@ -170,7 +183,7 @@ def prepare_milestones(db: DB, root_id: str, items: list[tuple], previous: list[
     merged, changed = [], []
     for title, check_cmd, detail, profile, alias, *phase in items:
         prior = stored.get(title)
-        selected = prior if profile is None else profile or None
+        selected = profile or prior
         item = (title, check_cmd, detail, selected, alias, *phase)
         if selected != prior:
             attached = repos.resolve_attached(db, root_id, alias) if alias else None

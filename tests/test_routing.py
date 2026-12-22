@@ -392,6 +392,23 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Should we use Opus?", set()),
     ("Opus is expensive", set()),
     ("Please don't, use Opus.", set()),
+    ("Do not, under any circumstances, use Opus.", set()),
+    ("Never, ever, use Opus.", set()),
+    ("Never ever, use Opus.", set()),
+    ("I no longer want you to use Opus.", set()),
+    ("We no longer use Opus.", set()),
+    ("You always use Opus for everything.", set()),
+    ("The last run with Opus cost too much.", set()),
+    ("Claude keeps trying to use Opus.", set()),
+    ("I want brindle to refuse Claude from picking Opus.", set()),
+    ("It looks like you put Opus on every task.", set()),
+    ("Do this with Opus", {"opus"}),
+    ("Do the review with Opus.", {"opus"}),
+    ("Do it with Opus please", {"opus"}),
+    ("No, use Opus.", {"opus"}),
+    ("Don't make a chart. Use Opus for the bug.", {"opus"}),
+    ("No need for a diagram, use Opus.", {"opus"}),
+    ("Stop. Use Opus instead.", {"opus"}),
 ])
 @pytest.mark.variant("requested wording variants distinguish directives, polite requests, questions, and negated clauses")
 def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allowed):
@@ -405,6 +422,38 @@ def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allo
         else:
             with pytest.raises(model_choice.ModelChoiceError):
                 model_choice.check(db, "boss", str(repo), profile, words)
+
+
+@pytest.mark.parametrize(("words", "withdrawn"), [
+    ("Don't use Opus unless I ask.", {"opus"}),
+    ("Do not, under any circumstances, do this with Opus.", {"opus"}),
+    ("Don't use Opus if you can avoid it.", {"opus"}),
+    ("I said stop using Opus.", {"opus"}),
+    ("Don't use Opus or Haiku anymore.", {"opus", "haiku"}),
+    ("Stop using Opus and Fable.", {"opus", "fable"}),
+    ("We need to stop using Opus.", {"opus"}),
+    ("You should stop using Opus.", {"opus"}),
+    ("Can you stop using Opus?", {"opus"}),
+    ("Quit using Opus.", {"opus"}),
+    ("Go back to the defaults for everything.", {"opus", "haiku", "fable"}),
+    ("Ok go back to the defaults now", {"opus", "haiku", "fable"}),
+])
+@pytest.mark.variant("explicit withdrawals end the previously granted models named by each instruction")
+def test_model_choice_needs_person_withdrawals(db, repo, boss, words, withdrawn):
+    from brindle import model_choice
+
+    root = db.get_agent("boss")
+    for family in ("opus", "haiku", "fable"):
+        visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
+    visual_offers.person_spoke(db, root, words, typed=True)
+    for family in ("opus", "haiku", "fable"):
+        profile = f"dev.claude-{family}"
+        asked = f"Use {family}"
+        if family in withdrawn:
+            with pytest.raises(model_choice.ModelChoiceError):
+                model_choice.check(db, "boss", str(repo), profile, asked)
+        else:
+            assert model_choice.check(db, "boss", str(repo), profile, asked)
 
 
 @pytest.mark.parametrize(("message", "asked", "typed"), [

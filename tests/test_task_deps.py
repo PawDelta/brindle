@@ -1221,6 +1221,8 @@ def test_model_choice_needs_person_preserves_persons_goal_file(db, repo, boss):
     mcp_server.set_goal("API", [{"title": "Implement API", "profile": "dev.gpt-sol",
                                  "detail": "Keep the model on another update"}])
     assert db.milestones("boss")[0].detail == "Keep the model on another update"
+    mcp_server.set_goal("API", [{"title": "Implement API", "profile": "", "detail": "Keep the model"}])
+    assert db.milestones("boss")[0].detail == "Keep the model"
     out = asyncio.run(mcp_server.assign(task="Implement API", dry_run=True))
     assert out.startswith("Dry run") and "profile: dev.gpt-sol" in out
 
