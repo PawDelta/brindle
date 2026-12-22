@@ -445,6 +445,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
                                     (agent.id, provider_switch.HANDOFF_STARTUP, snapshot[0]))
                     # Quota switches can start their successor before the transfer commits.
                     if worker_routes is None:
+                        provider_switch.copy_handoffs(db.conn, old_root_id, agent.id)
                         provider_switch.save_handoff(db.conn, agent.id, *snapshot)
 
             launch_hook["on_insert"] = record_launch
@@ -567,8 +568,9 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         # Completed goals and sessions without autopilot have no blocked-goal note.
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (old_root_id, TRANSFERRED_TO, new.id))
-        c.execute("UPDATE agent_marks SET agent_id=? WHERE agent_id=? AND kind GLOB ?",
-                  (new.id, old_root_id, provider_switch.HANDOFF_ARCHIVE + "*"))
+        provider_switch.copy_handoffs(c, old_root_id, new.id)
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind GLOB ?",
+                  (old_root_id, provider_switch.HANDOFF_ARCHIVE + "*"))
         if snapshot:
             provider_switch.save_handoff(c, new.id, *snapshot)
         reclaim_work(c, new.id)

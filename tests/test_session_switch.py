@@ -327,7 +327,8 @@ def test_repeated_switches_keep_full_handoff_notes(db, repo, world, monkeypatch,
 
     def first_launch(db, agent, ws, *, prompt, **kwargs):
         assert correction in prompt and turn in prompt
-        assert original not in prompt and len(prompt.encode()) <= 64 * 1024
+        assert len(original.encode()) > provider_switch._prompt_budget()
+        assert original not in prompt and len(prompt.encode()) <= provider_switch._prompt_budget()
         assert "read_messages(handoff_offset=0)" in prompt
         assert db.mark("root", sessions.TRANSFERRED_TO) is None
         with monkeypatch.context() as m:
@@ -341,8 +342,20 @@ def test_repeated_switches_keep_full_handoff_notes(db, repo, world, monkeypatch,
     db.mark_delivered(db.enqueue(first, db.get_agent(first).task, None))
     db.delete_agent("root")
 
-    monkeypatch.setattr(agents, "_launch", launch)
-    second = session_switch.switch(db, first, "claude", NOW + 1)["root_id"]
+    earlier = db.mark(first, provider_switch.HANDOFF_STARTUP)
+
+    def second_launch(db, agent, ws, **kwargs):
+        assert db.mark(first, sessions.TRANSFERRED_TO) is None
+        assert db.mark(first, earlier) is not None
+        current = db.mark(agent.id, db.mark(agent.id, provider_switch.HANDOFF_STARTUP))
+        with monkeypatch.context() as m:
+            m.setenv("BRINDLE_AGENT_ID", agent.id)
+            assert mcp_server.read_messages(handoff_offset=len(current) + 2).startswith("Session root, recorded at")
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", second_launch)
+    second = provider_switch.handover_supervisor(db, db.get_agent(first), ws, "claude", NOW + 1, fresh=True).id
+    assert db.mark(first, earlier) is None
     db.delete_agent(first)
     monkeypatch.setenv("BRINDLE_AGENT_ID", second)
     parts = []
@@ -361,15 +374,19 @@ def test_repeated_switches_keep_full_handoff_notes(db, repo, world, monkeypatch,
     assert archive.count(correction) == archive.count(turn) == 1
 
 
-def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, world, monkeypatch):
-    from brindle import sessions
+@pytest.mark.parametrize("resume_first", [True, pytest.param(False, marks=pytest.mark.variant(
+    "A direct switch from a paused legacy handoff must save the old prompt even if it was never resumed"))])
+def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, world, monkeypatch, resume_first):
+    from brindle import mcp_server, provider_switch, sessions
 
     _session(db, repo)
     db.update_agent("root", task="Preserve the original request", status="paused")
     monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
     successor = "legacy"
     _session(db, repo, "codex", successor)
-    legacy_task = sessions.handover_prompt(db, db.get_agent("root"), "Legacy transcript\n" + "🚲" * 150_000)
+    excerpt = "Legacy transcript: the source verified the desktop fallback."
+    legacy_task = sessions.handover_prompt(db, db.get_agent("root"),
+                                           f"{excerpt}\n" + "🚲" * (provider_switch._prompt_budget() // 4 + 1000))
     db.update_agent(successor, task=legacy_task, status="paused")
     with db.tx() as c:
         c.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", ("root", sessions.TRANSFERRED_TO, successor))
@@ -382,14 +399,19 @@ def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, wo
         launch(db, agent, ws, **kwargs)
 
     monkeypatch.setattr(agents, "_launch", capture)
-    agents.resume(db, successor)
-    assert "Legacy transcript" not in seen[0]
-    db.set_status(successor, "paused")
-    session_switch.switch(db, successor, "claude", NOW)
-    assert len(seen) == 2
+    if resume_first:
+        agents.resume(db, successor)
+        assert excerpt not in seen[0]
+        monkeypatch.setenv("BRINDLE_AGENT_ID", successor)
+        assert excerpt in mcp_server.read_messages(handoff_offset=0)
+        db.set_status(successor, "paused")
+    following = session_switch.switch(db, successor, "claude", NOW)["root_id"]
+    db.delete_agent(successor)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", following)
+    assert excerpt in mcp_server.read_messages(handoff_offset=0)
+    assert len(seen) == 1 + resume_first
     for prompt in seen:
-        assert len(prompt.encode()) < 24_000
-        assert "Preserve the original request" in prompt
+        assert len(prompt.encode()) <= provider_switch._prompt_budget() + len(agents.RESUME_NOTE)
         assert "read_messages(handoff_offset=0)" in prompt
 
 
@@ -401,7 +423,8 @@ def test_ordinary_fresh_supervisor_restart_preserves_long_request_and_resume_not
     from brindle import provider_switch, sessions
 
     ws = _session(db, repo, provider="codex")
-    instruction = "Keep these examples verbatim:\n" + "🚲" * 8000 + "\nConfirm the last example."
+    instruction = "Keep these examples verbatim:\n" + "🚲" * (provider_switch._prompt_budget() // 4 + 1000)
+    instruction += "\nConfirm the last example."
     prompts = []
 
     def capture(db, agent, ws, **kwargs):
@@ -419,6 +442,7 @@ def test_ordinary_fresh_supervisor_restart_preserves_long_request_and_resume_not
         db.update_agent(root_id, task=instruction)
     saved = db.get_agent(root_id).task
     assert instruction in saved
+    assert len(saved.encode()) > provider_switch._prompt_budget()
     db.set_status(root_id, "paused")
     agents.resume(db, root_id)
     assert prompts[-1] == saved + agents.RESUME_NOTE

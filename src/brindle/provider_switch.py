@@ -694,6 +694,12 @@ def save_handoff(c, root_id: str, entry: str, text: str, request: str) -> None:
     c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (root_id, ORIGINAL_REQUEST, request))
 
 
+def copy_handoffs(c, source_id: str, successor_id: str) -> None:
+    c.execute("INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) "
+              "SELECT ?, kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid",
+              (successor_id, source_id, HANDOFF_ARCHIVE + "*"))
+
+
 def read_handoff(db: DB, root_id: str, offset: int) -> str:
     notes = db.conn.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid DESC",
                             (root_id, HANDOFF_ARCHIVE + "*")).fetchall()
@@ -726,22 +732,30 @@ def original_request(db: DB, root: Agent) -> str:
         root = previous
 
 
+def _archive_legacy_handoff(db: DB, root: Agent, note: str = "") -> str | None:
+    entry = db.mark(root.id, HANDOFF_STARTUP)
+    if entry:
+        return db.mark(root.id, entry)
+    if not root.task or not _switch_predecessor(db, root):
+        return None
+    with db.tx() as c:
+        if entry := db.mark(root.id, HANDOFF_STARTUP):
+            return db.mark(root.id, entry)
+        # This startup may be the only surviving copy of the old source's context.
+        entry = handoff_entry(handoff_preview(root.task) + note)
+        save_handoff(c, root.id, entry, root.task, original_request(db, root))
+        c.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", (root.id, HANDOFF_STARTUP, entry))
+    return root.task
+
+
 def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:
     if not root.task:
         return None
-    prompt = root.task + note
-    entry = db.mark(root.id, HANDOFF_STARTUP)
-    if len(root.task.encode("utf-8")) <= _prompt_budget() or not (entry or _switch_predecessor(db, root)):
-        return prompt
-    full = db.mark(root.id, entry) if entry else None
-    if full is None:
-        # Recover a pre-archive launch without putting its old startup text in the new note.
-        full = handoff_note(db, root.id, time.time(), moving_inbox=True)
-        entry = handoff_entry(handoff_preview(full) + note)
-        with db.tx() as c:
-            save_handoff(c, root.id, entry, full, original_request(db, root))
-            c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (root.id, HANDOFF_STARTUP, entry))
-    return handoff_preview(full) + note
+    if len(root.task.encode("utf-8")) > _prompt_budget():
+        full = _archive_legacy_handoff(db, root, note)
+        if full is not None:
+            return handoff_preview(full) + note
+    return root.task + note
 
 
 def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False) -> str:
@@ -915,6 +929,7 @@ def handover_supervisor(db: DB, root: Agent, ws, provider: str, now: float, *,
         release = {"fresh": fresh, "before_release": before_release} if fresh or before_release is not None else {}
         if worker_routes is not None:
             release["worker_routes"] = worker_routes
+        _archive_legacy_handoff(db, root)
         note = handoff_note(db, root.id, now, moving_inbox=worker_routes is not None)
         return sessions.handover_to(db, root.id, ws, note,
                                     provider=provider, pause_old=pause_old, **release).agent
