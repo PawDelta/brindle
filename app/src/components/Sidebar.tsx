@@ -826,7 +826,9 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
           canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
           onClose={() => setCreating(null)}
           onCreated={(conv) => {
-            store.dispatch({ type: "chat_conv", conv: conv.conv, row: conv });
+            // Starting a DM can return an existing pair whose unread state has since changed.
+            const row = creating.direct ? { ...conv, ...store.getState().chat.convs[conv.conv] } : conv;
+            store.dispatch({ type: "chat_conv", conv: conv.conv, row });
             // A dismissed sheet still created the conversation, but no longer owns navigation.
             if (activeSheet.current !== creating || !currentAccount()) return;
             setCreating(null);
