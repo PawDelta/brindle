@@ -1426,7 +1426,7 @@ SECTIONS: dict[str, Callable[[Run], None]] = {
 }
 
 
-# -- c1: the chat screens' server half (UC-10, UC-11, UC-12, UC-35, UC-70) and l2's add control (UC-38) -------
+# -- c1: the chat screens' server half (UC-10, UC-11, UC-12, UC-35, UC-70, UC-87, UC-89) and l2's add control (UC-38)
 
 
 class C1:
@@ -1628,25 +1628,59 @@ def c1_suggested(c: C1) -> str:
     return f"no channel linked {address} until accepted; then #search-infra links it"
 
 
-def c1_library_link(c: C1) -> str:
-    """UC-38: a message the composer's add control linked to a Library document carries it, with its title, to
-    every member's device."""
+def c1_open_library(c: C1) -> str:
+    """UC-87: open the Library from chat without a message link, then read a listed decision."""
     topic = f"c1 cache plan {uuid.uuid4().hex[:8]}"
     root = c.checkout("library", "github.com/acme-search/search-lib")
     c.owner.api("PUT", f"/chat/conversations/{c.general}/links", {"repos": [str(root)]})
-    c.owner.api("POST", "/decisions", {"repo": str(root), "topic": topic, "decision": "Keep the cache in Redis",
+    decision = f"Keep the cache in Redis under key {uuid.uuid4().hex[:8]}"
+    c.owner.api("POST", "/decisions", {"repo": str(root), "topic": topic, "decision": decision,
                                        "rationale": "it is deployed"})
     doc = look("the owner's decision to reach the Library from the member's daemon",
                lambda: next((x for x in c.member.api("GET", "/analysis-docs").get("docs") or []
                              if topic in str(x.get("title") or "")), None), step=SERVER_STEP)
+    c.found["library"] = doc
+    opened = c.member.api("GET", f"/analysis-docs/{doc['doc_id']}")
+    if not any(decision in (f.get("md") or "") for f in opened.get("files") or []):
+        raise Failed(f"the member opened {doc['doc_id']} without the recorded decision")
+    return f"the member listed and opened '{doc['title']}' and read the owner's decision"
+
+
+def c1_library_link(c: C1) -> str:
+    """UC-38: a message the composer's add control linked to a Library document carries it, with its title, to
+    every member's device."""
+    doc = c.found["library"]
     text = f"c1 the plan for the cache {uuid.uuid4().hex[:6]}"
     c.send(c.member, c.general, text, library=doc["doc_id"])
     message = look("the member's message to reach the owner's device with its Library link",
                    lambda: (lambda m: m if m and m.get("library") else None)(c.cached(c.owner, c.general, text)))
     (link,) = message["library"]
-    if link.get("doc") != doc["doc_id"] or topic not in str(link.get("title") or ""):
+    if link.get("doc") != doc["doc_id"] or link.get("title") != doc["title"]:
         raise Failed(f"the message's Library link is not the document linked: {link}")
     return f"the owner's device shows the message linking '{link.get('title')}' ({link.get('kind')})"
+
+
+def c1_message_row(c: C1) -> str:
+    """UC-89: the row's prose, age and delete action over the two devices."""
+    text = f"**Cache update** {uuid.uuid4().hex[:6]}\n\n- Warm the cache\n- Check the hit rate"
+    start = int(time.time())
+    c.send(c.owner, c.general, text)
+    received = look("the member to receive the multiline post", lambda: c.cached(c.member, c.general, text))
+    sent = look("the owner to see the synced post", lambda: c.cached(c.owner, c.general, text))
+    if not sent["mine"] or received["mine"] or sent["seq"] != received["seq"]:
+        raise Failed("the two devices disagree on the message or who can delete it")
+    at = received.get("at")
+    if at is None or sent.get("at") != at or not start <= at <= time.time():
+        raise Failed(f"the message has inconsistent posting times: {sent.get('at')}, {at}")
+    path = f"/chat/conversations/{c.general}/messages"
+    seq = sent["seq"]
+    status, got = http("DELETE", f"http://{LOCAL}:{c.owner.port}/v1{path}/{seq}", c.owner.token)
+    if status not in (200, 202):
+        raise Failed(f"the owner's confirmed delete: HTTP {status} {got}")
+    look("the member's row to lose its text after deletion",
+         lambda: any(m["seq"] == seq and m.get("deleted") and not m.get("text")
+                     for m in c.member.api("GET", path)["messages"]))
+    return f"both devices showed multiline post {seq} at {sent['at']}; the member saw its deletion"
 
 
 def section_c1(run: Run) -> None:
@@ -1664,7 +1698,12 @@ def section_c1(run: Run) -> None:
     run.check("c1", "direct and group conversations are read only by their people, an admin included (UC-35)",
               lambda: c1_direct(c))
     run.check("c1", "a suggested channel exists only once accepted, and links its project (UC-70)", lambda: c1_suggested(c))
-    run.check("c1", "the composer's add control links a Library document into a message (UC-38)", lambda: c1_library_link(c))
+    run.check("c1", "the Library lists and opens a shared decision independently of message links (UC-87)",
+              lambda: c1_open_library(c))
+    if "library" in c.found:
+        run.check("c1", "the composer's add control links a Library document into a message (UC-38)", lambda: c1_library_link(c))
+    run.check("c1", "a multiline channel post carries its posting time and the author's confirmed delete syncs (UC-89)",
+              lambda: c1_message_row(c))
 
 
 SECTIONS["c1"] = section_c1
