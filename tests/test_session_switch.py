@@ -169,8 +169,7 @@ def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo
     worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign",
                      profile="developer-sonnet", tmux_window="@worker", task="Update the guide")
     db.add_agent(worker)
-    supervisor = db.enqueue(worker.id, "Document the new flag", "root")
-    db.mark_delivered(supervisor)
+    supervisor = db.enqueue_held(worker.id, "Document the new flag", "root")
 
     def delivered(db, agent, message_id, text, sender_id):
         db.mark_delivered(message_id)
@@ -180,6 +179,9 @@ def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo
         m.setattr(agents, "is_alive", lambda agent: agent.id == worker.id)
         m.setattr(agents, "_hand_over", delivered)
         agents.send_message(db, worker.id, "Include a usage example", person=True)
+    with monkeypatch.context() as m:
+        m.setattr("time.time", lambda: NOW + 1)
+        assert [msg.id for msg in db.read_held(worker.id)] == [supervisor]
     pending = db.enqueue(worker.id, "Also update the reference", "root")
     prompts = {}
 
@@ -194,8 +196,8 @@ def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo
     prompt = prompts[worker.id]
     supervisor_at = prompt.index("Document the new flag")
     person_at = prompt.index("Include a usage example")
-    assert prompt.index("Update the guide") < supervisor_at < person_at
-    assert "supervisor root" in prompt[:supervisor_at] and "person" in prompt[supervisor_at:person_at]
+    assert prompt.index("Update the guide") < person_at < supervisor_at
+    assert "person" in prompt[:person_at] and "supervisor root" in prompt[person_at:supervisor_at]
     assert "Also update the reference" not in prompt
     assert db.pending_count(worker.id) == 1 and not db.message_delivered(pending)
     assert db.pop_pending(worker.id).id == pending
@@ -214,15 +216,19 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
                      profile="developer-sonnet", tmux_window="@worker", task="Update the guide")
     db.add_agent(worker)
     older = "Original follow-up\n" + "界" * 90_000 + "\nKeep this final condition."
-    oldest = db.enqueue(worker.id, older, "root")
-    db.mark_delivered(oldest)
-    pending = db.enqueue(worker.id, "Send this through the normal queue", "root")
+    held = db.enqueue_held(worker.id, older, "root")
     for i in range(26):
         db.mark_delivered(db.enqueue(worker.id, f"Earlier instruction {i}", "root"))
     another = db.enqueue(worker.id, "Review these sample strings\n" + "é" * 4200, "root")
     db.mark_delivered(another)
+    with monkeypatch.context() as m:
+        m.setattr("time.time", lambda: NOW + 1)
+        assert [msg.id for msg in db.read_held(worker.id)] == [held]
     latest = "Cover the rewritten example.\n" + "é" * 300
-    db.mark_delivered(db.enqueue(worker.id, latest, "person"))
+    with monkeypatch.context() as m:
+        m.setattr("time.time", lambda: NOW + 2)
+        db.mark_delivered(db.enqueue(worker.id, latest, "person"))
+    pending = db.enqueue(worker.id, "Send this through the normal queue", "root")
     prompts = {}
 
     def capture(db, agent, ws, **kwargs):
@@ -242,16 +248,17 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
     monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
     through = int(guide[1])
     listing = mcp_server.read_messages(history_through=through)
-    assert f"read_messages(message_id={oldest}, history_through={through})" in listing
+    assert through == held and f"message_id={held}," not in listing
     next_page = re.search(r"read_messages\(history_through=(\d+), history_after=(\d+)\)", listing)
     assert next_page is not None
     later = mcp_server.read_messages(history_through=int(next_page[1]), history_after=int(next_page[2]))
     assert f"read_messages(message_id={another}, history_through={through})" in later
+    assert later.index(f"message_id={another},") < later.index(f"message_id={held},")
     assert not re.search(rf"message_id={pending}\b", listing + later)
     parts = []
     offset = 0
     while offset < len(older):
-        part = mcp_server.read_messages(message_id=oldest, history_through=through, history_offset=offset)
+        part = mcp_server.read_messages(message_id=held, history_through=through, history_offset=offset)
         continuation = re.search(r"\n\nContinue .* history_offset=(\d+)\)$", part)
         if continuation is None:
             parts.append(part)
@@ -341,7 +348,7 @@ def test_repeated_switches_keep_full_handoff_notes(db, repo, world, monkeypatch,
     with monkeypatch.context() as m:
         m.setattr(agents, "_launch", first_launch)
         first = provider_switch.handover_supervisor(db, db.get_agent("root"), ws, "codex", NOW).id
-    db.mark_delivered(db.enqueue(first, db.get_agent(first).task, None))
+    db.mark_delivered(db.enqueue(first, db.get_agent(first).task, None, generated_startup=True))
     db.delete_agent("root")
 
     earlier = db.mark(first, provider_switch.HANDOFF_STARTUP)

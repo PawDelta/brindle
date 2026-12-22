@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import agents, antigravity, inbox, mcp_server, redact, session_switch, workspaces
-from brindle.db import DB, Agent
+from brindle.db import DB, RELAUNCH_WAIT_NOTICE, Agent
 from brindle.providers import Antigravity
 
 IDLE_SCREEN = "Accept-edits mode\n> \n? for shortcuts\n"
@@ -196,7 +196,10 @@ def test_provider_latency_agy_warmup_queued_before_task(db, boss, launcher_inbox
 
 
 @pytest.mark.variant("SQL backfill must distinguish generated startup and continuation rows from genuine follow-ups")
-def test_moved_agy_worker_omits_generated_startup_and_legacy_continuations(db, boss, fake_tmux, helpers, monkeypatch):
+@pytest.mark.parametrize("move_before_read", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Switching an unread launch discards its startup rows and restores the wait notice before the next launch"))])
+def test_moved_agy_worker_omits_generated_startup_and_legacy_continuations(db, boss, fake_tmux, helpers, monkeypatch,
+                                                                      move_before_read):
     from dataclasses import replace
 
     monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *args: None)
@@ -220,13 +223,37 @@ def test_moved_agy_worker_omits_generated_startup_and_legacy_continuations(db, b
     db.set_status(worker.id, "paused")
     worker = db.get_agent(worker.id)
     fresh = agents._fresh_start_prompt(db, worker, ws, Antigravity(), agents.RESUME_NOTE)
+    pending = db.enqueue(worker.id, "Check the rendered guide", "boss")
+    notice = "The saved wait ended while this worker was paused."
+    db.set_mark(worker.id, RELAUNCH_WAIT_NOTICE, notice)
     agents._launch(db, worker, ws, prompt=fresh, resume=None, watch_pane=False)
+    assert db.mark(worker.id, RELAUNCH_WAIT_NOTICE) is None
+    if move_before_read:
+        newer_notice = "Another declared wait ended before the switch."
+        db.set_mark(worker.id, RELAUNCH_WAIT_NOTICE, newer_notice)
+        db.set_status("boss", "paused")
+        db.set_status(worker.id, "paused")
+        worker = db.get_agent(worker.id)
+        successor = replace(db.get_agent("boss"), id="next-boss", provider="codex")
+        db.add_agent(successor)
+        approved = session_switch.ApprovedBilling("codex", "developer-codex", False)
+        with db.tx() as c:
+            c.execute("INSERT INTO session_switches (root_id, to_provider, new_root_id, state, created_at) "
+                      "VALUES (?, ?, ?, 'handed_over', ?)", ("boss", "codex", successor.id, time.time()))
+            session_switch.move_paused_workers(db, "boss", "codex", ([worker], [(worker, approved, None)]))
+        assert db.get_agent(worker.id).provider == "codex"
+        assert db.pending_count(worker.id) == 1 and not db.message_delivered(pending)
+        assert db.mark(worker.id, RELAUNCH_WAIT_NOTICE) == f"{notice}\n\n{newer_notice}"
+        return
     assert antigravity.WARMUP_END in db.pop_pending(worker.id).body
     restarted_task = db.pop_pending(worker.id).body
     assert restarted_task.count("write the readme") == 2
     assert restarted_task.count(instruction) == 1
+    assert notice in restarted_task
     assert agents.HEADLESS_CONTINUE not in restarted_task
     assert antigravity.WARMUP_END not in restarted_task and "read_messages(history_through=" not in restarted_task
+    assert db.pop_pending(worker.id).id == pending
+    assert db.pop_pending(worker.id) is None
 
 
 @pytest.mark.parametrize("tool", ["assign", pytest.param("handoff", marks=pytest.mark.variant(

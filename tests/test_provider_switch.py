@@ -908,15 +908,20 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     assert usage.agent_transcripts(db, db.get_agent("root")) == [log]
     without_text = provider_switch.handoff_note(db, "root", NOW)
     assert "user handoff context" not in without_text
-    db.set_mark("root", provider_switch.handoff_entry(transcript_correction), transcript_correction)
+    entry = provider_switch.handoff_entry(transcript_correction)
+    db.set_mark("root", entry, transcript_correction)
+    db.set_mark("root", provider_switch.HANDOFF_STARTUP, entry)
+    db.mark_delivered(db.enqueue("root", transcript_correction, None, generated_startup=True))
+    db.mark_delivered(db.enqueue("root", transcript_correction, "person"))
     log.write_text("\n".join(json.dumps(entry) for entry in (
         {"type": "USER_MESSAGE", "text": f"brindle delivered this message: {transcript_correction}"},
         {"type": "PLANNER_RESPONSE", "text": "recorded response"},
+        {"type": "USER_MESSAGE", "text": transcript_correction},
     )) + "\n")
     tail = provider_switch.handoff_note(db, "root", NOW)
-    assert "recorded response" in tail and transcript_correction not in tail
+    assert "recorded response" in tail and tail.count(transcript_correction) == 2
     log.unlink()
-    assert provider_switch.handoff_note(db, "root", NOW) == without_text
+    assert provider_switch.handoff_note(db, "root", NOW).count(transcript_correction) == 1
 
 
 def test_switch_back_once_original_limit_resets(db, repo, world, spawned):

@@ -5,7 +5,7 @@ import os
 from dataclasses import asdict, dataclass, replace
 from typing import TypedDict
 
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, PERSON_SENDER, Agent, Workspace
 
 
 class Target(TypedDict):
@@ -300,7 +300,7 @@ INSTRUCTION_TEXT_PAGE = 4000
 def _instruction_sender(sender: str | None) -> str:
     if sender is None:
         return "the person or brindle"
-    return "the person" if sender == "person" else f"supervisor {sender}"
+    return "the person" if sender == PERSON_SENDER else f"supervisor {sender}"
 
 
 def worker_instructions(db: DB, worker: Agent, prompt: str, *, inline: bool = True) -> str:
@@ -314,9 +314,9 @@ def worker_instructions(db: DB, worker: Agent, prompt: str, *, inline: bool = Tr
         "SELECT id, sender_id, body FROM inbox WHERE agent_id=? AND delivered_at IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
         "AND (held=1 OR noticed_at IS NULL) "
-        "AND (supervisor_context=1 OR sender_id IS NULL OR sender_id='person' "
-        "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY id DESC",
-        (worker.parent_id, worker.id),
+        "AND (supervisor_context=1 OR sender_id IS NULL OR sender_id=? "
+        "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY delivered_at DESC, id DESC",
+        (worker.parent_id, worker.id, PERSON_SENDER),
     )
     # Reserve space for the instructions on checking the branch and reading the
     # history. Leave room for the provider's own launch arguments as well.
@@ -365,7 +365,9 @@ def worker_instruction_history(db: DB, worker: Agent, through: int, after: int, 
         if message is None:
             return "No matching instruction text."
         return instruction_text_page(message.body, offset, f"message_id={message_id}, history_through={through}")
-    remaining = [message_id for message_id in ids if message_id > after]
+    if after and after not in ids:
+        return "No matching instructions from your provider switch."
+    remaining = ids[ids.index(after) + 1:] if after else ids
     page = remaining[:INSTRUCTION_HISTORY_PAGE]
     lines = []
     for message_id in page:
@@ -396,6 +398,7 @@ def move_paused_workers(db: DB, root_id: str, provider: str, prepared) -> None:
         if not worker_identity_allows_switch(db, worker):
             raise agents.AgentError(f"Worker {worker.id} changed during the switch.")
         if worker.provider != provider:
+            db.discard_pending_startup(worker.id)
             c.execute("UPDATE agents SET provider=?, profile=?, config_home=?, headless=?, session_ref=NULL, "
                       "transcript_path=NULL, tmux_window='', inbox_socket=NULL, inbox_token=NULL, "
                       "failed_why=NULL, hooks_off=NULL, stop_blocked=NULL WHERE id=?",
