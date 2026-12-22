@@ -598,7 +598,20 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-_pack_lock = threading.RLock()      # one writer of a learned.md at a time: each reads it whole, then replaces it
+_pack_lock = threading.Lock()
+
+
+@contextmanager
+def _pack_writer(repo_root: str) -> Iterator[Path]:
+    """Serialize CLI and daemon writers on a stable lock separate from the replaced pack."""
+    from brindle import filelock
+    from brindle.config import brindle_home
+    from brindle.profiles import learned_pack_path
+
+    path = learned_pack_path(repo_root)
+    name = hashlib.sha256(os.fsencode(path.parent.resolve() / path.name)).hexdigest()
+    with _pack_lock, filelock.locked(brindle_home() / "locks" / f"learned-{name}.lock"):
+        yield path
 
 
 def _replace_file(path: Path, data: bytes) -> None:
@@ -622,14 +635,13 @@ def _replace_file(path: Path, data: bytes) -> None:
 def write_rule(repo_root: str, r: LearnedRule) -> Path:
     """Add ``r`` to learned.md: its text as an entry of the pack's prose, its
     mechanical checks merged into the pack's frontmatter lists."""
-    with _pack_lock:
-        return _write_rule(repo_root, r)
+    with _pack_writer(repo_root) as path:
+        return _write_rule(path, r)
 
 
-def _write_rule(repo_root: str, r: LearnedRule) -> Path:
-    from brindle.profiles import _frontmatter, _list, _without_comment, learned_pack_path
+def _write_rule(path: Path, r: LearnedRule) -> Path:
+    from brindle.profiles import _frontmatter, _list, _without_comment
 
-    path = learned_pack_path(repo_root)
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
     eol = "\r\n" if "\r\n" in old else "\n"
     meta, body = _frontmatter(old.replace("\r\n", "\n"))
@@ -1025,16 +1037,13 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
     (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
     its entry is named by the whole id, and one already in the pack is not added twice (a replay after
     a stop between the write and the daemon's record of it)."""
-    from brindle.profiles import learned_pack_path
-
     now = time.time()
     r = LearnedRule(repo_root=repo_root, key=suggestion, profile="team", title="suggested in Team chat",
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
-    path = learned_pack_path(repo_root)
-    with _pack_lock:        # the check and the write are one step: two replays add the entry once
+    with _pack_writer(repo_root) as path:
         if not (path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8")):
-            path = write_rule(repo_root, r)
+            _write_rule(path, r)
     push_index_quietly(db, repo_root)
     return path
 

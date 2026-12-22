@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -850,6 +851,32 @@ def _without_preset(db, root):
     with permissions.editing() as store:
         del store.session_presets[root]
     return db.get_agent(root)
+
+
+def test_preset_lookup_fault_distinguishes_sessions_in_each_db(accepting, monkeypatch):
+    from brindle.config import set_local
+    from brindle.db import Agent
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    managed, root, ws = _accepted(client, repo)
+    set_local(ws.repo_root, "permission_policy", "off")
+    ordinary = DB(":memory:")
+    ordinary.add_workspace(ws)
+    ordinary.add_agent(managed.get_agent(root))
+    for db in (ordinary, managed):
+        db.add_agent(Agent("child", ws.id, "developer", "native", root, "handoff", "idle", "", None, 2.0))
+
+    def unavailable(db, root_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(session_log, "request_of", unavailable)
+    assert runner.permission_decision(managed, "child", ws, "assign", {}) == "deny"
+    _without_preset(managed, root)
+    for agent_id in (root, "child"):
+        assert runner.permission_decision(ordinary, agent_id, ws, "Read", {"file_path": ws.path}) is None
+        assert runner.permission_decision(managed, agent_id, ws, "Read", {"file_path": ws.path}) == "deny"
+    assert runner.permission_decision(ordinary, "unknown", ws, "Read", {"file_path": ws.path}) == "deny"
 
 
 @pytest.mark.parametrize("policy", [
