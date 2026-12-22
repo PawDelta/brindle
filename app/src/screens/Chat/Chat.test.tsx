@@ -1012,30 +1012,38 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
-  it("removed_creation ignores a person card DM result from before a rejoin", async () => {
+  it.each(["rejoin", "refresh"])("removed_creation late_dm person card DM preserves state after a %s", async (change) => {
     const store = createAppStore();
-    const dm = channelRow("d_maya", { type: "dm" });
-    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [dm] } });
+    const dm = channelRow("d_maya", { type: "dm", head: 8, read_seq: 8, unread: false, mentions: 0 });
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [dm] };
+    store.dispatch({ type: "chat_state", state });
     const { client } = fakeChat([]);
     const create = deferred<ChatConvDTO>();
     client.chatCreate = () => create.promise;
     const routes: Route[] = [];
-    render(<StoreContext.Provider value={store}><PersonCard client={client} navigate={(route) => routes.push(route)}
+    const card = render(<StoreContext.Provider value={store}><PersonCard client={client} navigate={(route) => routes.push(route)}
       sub="u_maya" name="Maya" anchor={document.body} onClose={() => {}} /></StoreContext.Provider>);
     const button = screen.getByRole("button", { name: "Message" });
     fireEvent.click(button);
-    act(() => {
-      store.dispatch({ type: "chat_conv", conv: dm.conv, row: null });
-      store.dispatch({ type: "chat_conv", conv: dm.conv, row: { ...dm, head: 9 } });
-    });
+    const updated = { ...dm, head: 9, unread: true, mentions: 1 };
+    if (change === "refresh") {
+      card.unmount();
+      act(() => store.dispatch({ type: "chat_state", state: { ...state, conversations: [updated] } }));
+    } else {
+      act(() => {
+        store.dispatch({ type: "chat_conv", conv: dm.conv, row: null });
+        store.dispatch({ type: "chat_conv", conv: dm.conv, row: updated });
+      });
+    }
     await act(async () => create.done(dm));
-    expect(store.getState().chat.convs[dm.conv].head).toBe(9);
+    expect(store.getState().chat.convs[dm.conv]).toMatchObject(updated);
     expect(routes).toEqual([]);
-    expect(button.hasAttribute("disabled")).toBe(false);
+    if (change === "rejoin") expect(button.hasAttribute("disabled")).toBe(false);
   });
 
-  it("a dismissed DM updates the sidebar without navigating or closing a replacement channel draft", async () => {
-    const { client } = chatApp();
+  it.each(["new", "existing"])("late_dm a dismissed %s DM keeps the latest sidebar state and replacement draft", async (kind) => {
+    const dm = channelRow("c_maya", { type: "dm", head: 8, read_seq: 8, unread: false, mentions: 0 });
+    const { client, store, daemon } = chatApp(kind === "existing" ? [dm] : []);
     const create = deferred<ChatConvDTO>();
     client.chatCreate = () => create.promise;
     fireEvent.click(await screen.findByRole("button", { name: "New message" }));
@@ -1047,7 +1055,12 @@ describe("Chat screens", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create a channel" }));
     const draft = () => within(screen.getByTestId("create-channel")).getByPlaceholderText<HTMLInputElement>("e.g. search");
     fireEvent.change(draft(), { target: { value: "New project" } });
-    await act(async () => create.done(channelRow("c_maya", { type: "dm" })));
+    const latest = kind === "existing" ? { ...dm, head: 9, unread: true, mentions: 1 } : dm;
+    if (kind === "existing") {
+      act(() => store.dispatch({ type: "chat_state", state: { ...daemon.data.chat!.state, conversations: [latest] } }));
+    }
+    await act(async () => create.done(dm));
+    expect(store.getState().chat.convs[dm.conv]).toMatchObject(latest);
     await sidebarRow("c_maya");
     expect(draft().value).toBe("New project");
     expect(screen.queryByTestId("channel-view")).toBeNull();

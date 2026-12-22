@@ -76,7 +76,7 @@ export function PersonCard({ client, navigate, sub, name, handle, role, anchor, 
         if (open.current) setBusy(false);
         return;
       }
-      store.dispatch({ type: "chat_conv", conv: made.conv, row: made });
+      store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
       if (!open.current) return;
       close.current();
       navigate({ screen: "chat", conv: made.conv });
