@@ -1433,7 +1433,8 @@ def test_request_read_scope_a_chat_only_requesters_lead_reads_beyond_its_request
                                                                  f"{SECRET} ({s})") for s in range(1, 6)])
     chat_cache.apply_events(db, api.org, OTHER, [_channel_message(OTHER, 1, SECRET)])
     library: list[str] = []
-    monkeypatch.setattr(analysis_docs, "read_doc", lambda _db, _root, doc: library.append(doc) or {"files": [{"md": SECRET}]})
+    monkeypatch.setattr(analysis_docs, "read_doc",
+                        lambda _db, _root, doc, **kw: library.append(doc) or {"files": [{"md": SECRET}]})
     api.search = lambda args: api.calls.append(("search", args)) or {"hits": [{"id": "library:d1", "snippet": SECRET}]}
     asked: list[str] = []
     answer = {"now": None}          # the owner hasn't answered yet

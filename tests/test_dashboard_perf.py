@@ -46,8 +46,12 @@ def test_render_head_tracks_worktree_refs(tmp_path, monkeypatch, storage):
     monkeypatch.setattr(git, "out", lambda *a, **k: pytest.fail("rendering launched git"))
     for sha in ("a" * 40, "b" * 40):
         if storage != "missing":
-            target.write_text((f"ref: {ref}" if storage == "cycle" else
-                               f"{sha} {ref}" if storage == "packed" else sha) + "\n")
+            # As git writes refs: a lock file renamed over the old one. Rewriting
+            # in place can keep a same-size file's stamp on Windows.
+            lock = target.with_name(target.name + ".lock")
+            lock.write_text((f"ref: {ref}" if storage == "cycle" else
+                             f"{sha} {ref}" if storage == "packed" else sha) + "\n")
+            os.replace(lock, target)
         assert status_cache.read_head(work) == (None if storage in ("missing", "cycle") else sha)
 
 

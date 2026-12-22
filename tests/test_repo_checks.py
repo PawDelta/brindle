@@ -139,6 +139,30 @@ def test_app_e2e_installs_playwrights_chromium_only_where_it_is_missing(tmp_path
     assert not repo_check._browser_missing()    # both there: no download
 
 
+@pytest.mark.parametrize("command, runner, flag", [
+    ("app-unit", "vitest", "--maxWorkers"),
+    pytest.param("app-e2e", "playwright", "--workers",
+                 marks=pytest.mark.variant("Playwright uses a different CLI worker flag from Vitest")),
+])
+def test_check_cpu_share_reaches_app_runner(monkeypatch, command, runner, flag):
+    monkeypatch.delenv("BRINDLE_BASE_BRANCH", raising=False)
+    monkeypatch.setenv("BRINDLE_NO_BROWSER", "1")
+    monkeypatch.setenv("BRINDLE_CHECK_CPUS", "3")
+    seen = []
+
+    def run(argv, **kwargs):
+        if argv[1] == runner:
+            seen.append(runner)
+            if f"{flag}=3" not in argv:
+                return repo_check.subprocess.CompletedProcess(argv, 1)
+        return repo_check.subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(repo_check.subprocess, "run", run)
+
+    assert repo_check.main([command]) == 0
+    assert seen == [runner]
+
+
 def test_windows_pytest_leaves_out_what_the_known_failures_list_names(tmp_path, monkeypatch, capsys):
     tests = tmp_path / "tests"
     tests.mkdir()
