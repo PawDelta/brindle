@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonClient, DaemonError, isChatSetting, type DiskPolicy, type OrgSettings } from "../../api/client";
 import { Organization } from "./Organization";
+import { MemberDiskPolicyEditor } from "./DiskPolicyRow";
 import { SettingsRail } from "../../components/SettingsRail";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -14,11 +15,11 @@ function chatStore(state: OrgSettings) {
   return store;
 }
 
-it("disk_modes reconciles conflicts and saves exact people and teams", async () => {
+it.each(["admin", "custom"])("disk_modes reconciles conflicts and saves exact people and teams for %s", async actor => {
   const key = "agent_disk_policy";
   const policy: DiskPolicy = { mode: "blocked", principals: [], can_edit: true, authority: "control" };
   const chat = { settings: { team_chat: true }, available: true, version: 3, [key]: policy };
-  const state = { org_id: "org", actor_sub: "admin", can_edit_org: false, can_edit_groups: true,
+  const state = { org_id: "org", actor_sub: actor, can_edit_org: false, can_edit_groups: true,
     policy: { switches: {}, groups: {} }, chat };
   const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: async (url, init) => {
     if (String(url).includes("/chat/people")) return Response.json({ people: [
@@ -37,10 +38,16 @@ it("disk_modes reconciles conflicts and saves exact people and teams", async () 
       chat[key] = { ...policy, mode, can_edit: mode !== "blocked",
         principals: principals.map((p: { id: string }) => ({ ...p, label: p.id === "u" ? "Uma" : "Ops" })) };
       if (mode === "everyone") chat.settings.team_chat = false;
+      if (actor === "custom") return Response.json({ version: chat.version });
+    }
+    if (actor === "custom") {
+      if (!String(url).includes("disk=1")) return new Response(null, { status: 403 });
+      return Response.json({ org_id: state.org_id, actor_sub: actor, version: chat.version, [key]: chat[key] });
     }
     return Response.json(state);
   } });
-  render(<Organization client={client} />);
+  render(actor === "custom" ? <MemberDiskPolicyEditor client={client} response={await client.diskPolicy()} chatAvailable />
+    : <Organization client={client} />);
   const row = await screen.findByTestId(`org-setting-${key}`);
   const choose = (mode: string) => fireEvent.click(within(row).getByDisplayValue(mode));
   const edit = async () => {

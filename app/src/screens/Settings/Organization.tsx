@@ -1,28 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DaemonError, DISK_POLICY, isChatSetting, type ChatSettingName, type DaemonClient, type DiskPolicy, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
-import { PrincipalPicker } from "../../components/PrincipalPicker";
-import type { Who } from "../../store/chat";
+import { DaemonError, DISK_POLICY, isChatSetting, type ChatSettingName, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
 import { plainError } from "../../api/wording";
 import { alert, field, h2, label, main, quiet } from "../../components/ui";
 import { OutsideAgents } from "./OutsideAgents";
 import { PROVIDER_UPDATE_CHOICES } from "./ProviderUpdatesSetting";
-import { SavedMessagesPolicy } from "./SavedMessagesPolicy";
-
-const DISK_CHOICES = [
-  { value: "blocked", name: "Block everyone" },
-  { value: "selected", name: "Allow selected people and direct members of selected teams" },
-  { value: "everyone", name: "Allow everyone" },
-] as const;
-
-function readableDiskPolicy(policy?: DiskPolicy) {
-  if (policy?.authority !== "control" || typeof policy.can_edit !== "boolean"
-    || !DISK_CHOICES.some(choice => choice.value === policy.mode) || !Array.isArray(policy.principals)) return;
-  if (policy.mode !== "selected") return policy.principals.length === 0 ? policy : undefined;
-  if (!policy.principals.length || !policy.principals.every(p =>
-    (p?.kind === "person" || p?.kind === "team") && typeof p.id === "string" && p.id.trim()
-    && typeof p.label === "string" && p.label.trim())) return;
-  return policy;
-}
+import { DiskPolicyRow, type DiskUpdate } from "./DiskPolicyRow";
 
 const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   { id: "share", name: "Sharing", help: "Whether plans can be shared with people, teams and everyone here. People choose who, plan by plan." },
@@ -100,8 +82,6 @@ function display(state: OrgSettings, id: OrgSettingName) {
 export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> & Partial<Pick<DaemonClient, "chatPeople">>; adminOrgId?: string }) {
   const [state, setState] = useState<OrgSettings | null>(null);
   const [editing, setEditing] = useState<OrgSettingName | typeof DISK_POLICY | null>(null);
-  const [diskMode, setDiskMode] = useState<DiskPolicy["mode"]>("blocked");
-  const [principals, setPrincipals] = useState<Who[]>([]);
   const [selected, setSelected] = useState("off");
   const [membersChoose, setMembersChoose] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -134,8 +114,6 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
   // SettingsScreen admits owners and admins on both Team and Enterprise. Chat settings
   // remain readable when chat is off, but the daemon's agent routes require live chat.
   const chatAvailable = state?.chat?.available === true && state.chat.settings.team_chat === true;
-  const disk = readableDiskPolicy(state?.chat?.[DISK_POLICY]);
-  const invalidSelection = diskMode === "selected" && (!chatAvailable || !principals.length || principals.length > 50);
   const loadPeople = useCallback(async (q: string) => {
     if (!state || !client.chatPeople || !chatAvailable) return [];
     return (await client.chatPeople(q, undefined, { org: state.org_id, sub: state.actor_sub })).people;
@@ -150,7 +128,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     setEditing(id);
     setError(null);
   };
-  const save = async () => {
+  const save = async (update?: DiskUpdate) => {
     if (!state || !editing || saving.current) return;
     const current = generation.current;
     const id = editing;
@@ -167,8 +145,8 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       setState(next);
       if (scope && !next.policy.groups[scope]) setScope("");
     };
-    if (id === DISK_POLICY && (!disk?.can_edit || scope || invalidSelection)) return;
-    const value = id === DISK_POLICY ? { mode: diskMode, principals: diskMode === "selected" ? principals : [] }
+    if (id === DISK_POLICY && (!state.chat?.agent_disk_policy?.can_edit || scope || !update)) return;
+    const value = id === DISK_POLICY ? update!
       : id === "provider_cli_updates" ? { mode: selected as ProviderUpdateMode, locked: !membersChoose }
       : id === "share_links" || isChatSetting(id) ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
     saving.current = true;
@@ -223,33 +201,9 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
           <div className="flex justify-end gap-s1"><button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button type="button" className={main} disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : scope ? "Save for group" : "Save for everyone"}</button></div>
         </div> : <div className="grid grid-cols-[minmax(0,1fr)_minmax(120px,280px)_64px] items-center gap-x-s3"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p></div><span className="text-sm">{display(view, row.id)}</span>{canEdit(row.id) ? <button type="button" className={`${quiet} justify-self-end text-xs`} aria-label={`Change ${row.name}`} disabled={busy} onClick={() => open(row.id)}>Change</button> : <span className="text-xs text-ink-3">{scope ? "Org policy" : "Enterprise"}</span>}</div>}
       </div>)}
-      {isFixed && !scope && view.chat && <div data-testid={`org-setting-${DISK_POLICY}`} data-state={editing === DISK_POLICY ? "editing" : "reading"} className="flex flex-col gap-s1 border-t border-line px-s2 py-s1">
-        {editing !== DISK_POLICY ? <div className="flex items-center justify-between gap-s2">
-          <SavedMessagesPolicy mode={disk?.mode === "selected" ? "except" : disk?.mode ?? "blocked"} names={disk?.principals.map(p => p.label) ?? []} />
-          {disk?.can_edit && <button type="button" className={quiet} disabled={busy} aria-label="Change agents reading saved messages"
-            onClick={() => {
-              setDiskMode(disk.mode);
-              setPrincipals(disk.principals.map(({ kind, id }) => ({ kind, id })));
-              setEditing(DISK_POLICY);
-              setError(null);
-            }}>Change</button>}
-        </div> : <fieldset disabled={busy} className="flex flex-col gap-s1">
-          <legend className="text-sm font-medium">Agents reading saved messages</legend>
-          <p className="text-xs text-ink-3">Each allowed person's agents can read saved messages in every chat they can see, including direct messages.</p>
-          {DISK_CHOICES.map(choice => <label key={choice.value} className="flex items-center gap-2.5 text-sm">
-            <input type="radio" name={DISK_POLICY} value={choice.value} checked={diskMode === choice.value}
-              onChange={() => setDiskMode(choice.value)} className="accent-branch" />{choice.name}
-          </label>)}
-          {diskMode === "selected" && (chatAvailable ? <>
-            <PrincipalPicker label="Allowed people and teams" value={principals} onChange={setPrincipals} load={loadPeople} kinds={["person", "team"]} />
-            <span className="text-xs">{principals.length} / 50</span>
-          </> : <p className="text-xs text-ink-3">Turn on Team chat to choose people and teams.</p>)}
-          <div className="flex items-center justify-end gap-s1">
-            <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
-            <button type="button" className={main} disabled={invalidSelection} onClick={() => void save()}>{busy ? "Saving…" : "Save for everyone"}</button>
-          </div>
-        </fieldset>}
-      </div>}
+      {isFixed && !scope && view.chat && <DiskPolicyRow policy={view.chat.agent_disk_policy}
+        editing={editing === DISK_POLICY} busy={busy} chatAvailable={chatAvailable} loadPeople={loadPeople}
+        onEdit={() => { setEditing(DISK_POLICY); setError(null); }} onCancel={() => setEditing(null)} onSave={save} />}
     </div>)}
     {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={() => setReload(n => n + 1)}>Reload</button></div>}
     <p className="px-s2 text-xs text-ink-3">Every change is recorded with who made it and when.</p>
