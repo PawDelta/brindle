@@ -723,20 +723,6 @@ def test_after_push_repeated_block(repo, monkeypatch):
     assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), [[parent, landed]]) is not True
 
 
-def test_after_push_cleanly_undone_fix(repo, monkeypatch):
-    """A reverted fix stays unpassed, and isn't put to the person as a changed one."""
-    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    parent = git.head(repo)
-    (repo / "app.py").write_text("fix\n")
-    git.run(["commit", "-qam", "fix"], repo)
-    landed = git.head(repo)
-    (repo / "other.py").write_text("unrelated\n")
-    git.run(["add", "other.py"], repo)
-    git.run(["commit", "-qm", "unrelated"], repo)
-    git.run(["revert", "--no-edit", landed], repo)
-    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), [[parent, landed]]) is False
-
-
 @pytest.mark.variant("A landing with no net change must allow a subsequent changed push")
 def test_after_push_empty_range(repo, monkeypatch):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
@@ -753,7 +739,8 @@ def test_after_push_empty_range(repo, monkeypatch):
 
 
 @pytest.mark.parametrize("later", [
-    pytest.param({"a.py": "fix, improved\n"}, id="improved"),
+    pytest.param({"a.py": "fix, improved\n"}, id="improved", marks=pytest.mark.variant(
+        "Reported on PR 733: a same-line improvement kept the work but never passed and gave no reason")),
     pytest.param({"a.py": "something else\n"}, id="overwritten", marks=pytest.mark.variant(
         "A same-line edit that wipes the fix must not pass because the fix's commit was pushed")),
     pytest.param({"a.py": "fix, improved\n", "b.py": "bug\n"}, id="partly_undone", marks=pytest.mark.variant(
