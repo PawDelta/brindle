@@ -151,6 +151,30 @@ def test_idle_sync_checks_identical_tree(db, sess, other, told, monkeypatch):
     assert not told
 
 
+def test_idle_sync_identical_tree_preserves_released_milestone_work(db, sess, other, told, monkeypatch):
+    before = commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [(_, original)] = told
+    db.conn.execute("UPDATE session_sync_checks SET released=0 WHERE claim=?", (original[-1],))
+
+    rechecked = []
+    monkeypatch.setattr(autopilot, "recheck_after_merge", lambda db, ws, old, new: rechecked.append((old, new)))
+    monkeypatch.setattr(gates, "run_checked", lambda *args, **kwargs: pytest.fail("identical trees need no repo check"))
+    upstream = commit(other, "own.py", "own\n", push=True)
+    session_sync.refresh_idle_sessions(db, {})
+    assert contains(sess.path, upstream)
+    session_sync.dispatch_released_checks(db)
+    [(_, stale), (_, current)] = told
+    assert session_sync.run_checks(db, *stale[-3:]) is None
+    assert session_sync.run_checks(db, *current[-3:]) is None
+    assert rechecked == [(before, original[-2])]
+    assert session_sync._pending_check(db, sess) is None
+
+
 @pytest.mark.parametrize("use", [
     pytest.param("message", marks=pytest.mark.variant("A user message releases saved checks for daemon dispatch")),
     pytest.param("pr", marks=pytest.mark.variant("The PR gate releases saved sync work after its own checks")),
@@ -507,6 +531,75 @@ def test_idle_sync_keeps_check_range_when_the_daemon_exits_after_merge(db, sess,
         assert len([args for to, args in told if to == "detached"]) == 1
     finally:
         reopened.conn.close()
+
+
+@pytest.mark.parametrize("interrupted", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("the daemon can exit after storing intent but before changing HEAD")),
+])
+def test_idle_sync_keeps_checks_deferred_after_an_unapplied_active_merge(db, sess, other, told, monkeypatch,
+                                                                         interrupted):
+    path = Path(sess.path)
+    before = commit(path, "own.py", "own\n")
+    upstream = commit(other, "hot.py", "fix\n", push=True)
+    collision = path / "hot.py"
+    collision.write_text("untracked work\n")
+
+    def exit_before_merge(*args, **kwargs):
+        raise SystemExit
+
+    if interrupted:
+        with monkeypatch.context() as patch:
+            patch.setattr(git, "merge_local_base", exit_before_merge)
+            with pytest.raises(SystemExit):
+                session_sync.sync(db, sess)
+        session_sync.dispatch_released_checks(db)
+    else:
+        assert session_sync.sync(db, sess) is None
+    intent_after_failure = session_sync._sync_check_intent(db, sess)
+    assert git.head(path) == before
+    assert collision.read_text() == "untracked work\n"
+    collision.unlink()
+
+    session_sync.refresh_idle_sessions(db, {})
+    assert contains(path, upstream)
+    session_sync.dispatch_released_checks(db)
+    assert not told
+    assert intent_after_failure is None
+    assert session_sync._pending_check(db, sess)["released"] == 0
+
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert [to for to, _ in told] == ["detached"]
+
+
+def test_active_sync_keeps_check_range_when_squash_replay_only_partly_applies(db, sess, other, told, monkeypatch):
+    path = Path(sess.path)
+    before = commit(path, "own.py", "own\n")
+    first = commit(other, "first.py", "first fix\n")
+    upstream = commit(other, "second.py", "second fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+
+    def replay_then_fail(db, ws, ref):
+        _, conflicts = git.merge_local_base(ws.path, first, no_ff=True)
+        assert not conflicts
+        raise git.GitError("the rest of the replay failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_sync, "_replay_squashes", replay_then_fail)
+        assert session_sync.sync(db, sess) is None
+    assert contains(path, first) and not contains(path, upstream)
+    session_sync.dispatch_released_checks(db)
+    assert not told
+
+    session_sync.refresh_idle_sessions(db, {})
+    assert contains(path, upstream)
+    session_sync.dispatch_released_checks(db)
+    [(_, argv)] = told
+    checked = []
+    monkeypatch.setattr(gates, "run_checked", lambda *args, against, **kw: (checked.append(against) or True, ""))
+    session_sync.run_checks(db, *argv[-3:])
+    assert checked == [(before, ["first.py", "second.py"])]
 
 
 @pytest.mark.parametrize("direct, fail_at", [

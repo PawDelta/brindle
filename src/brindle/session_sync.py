@@ -587,14 +587,14 @@ def _sync_locked(db: DB, ws: Workspace, default: str, *, idle: bool = False, che
         " checks=MAX(session_sync_check_intents.checks, excluded.checks),"
         " released=MAX(session_sync_check_intents.released, excluded.released)",
         (ws.id, ws.branch, before, d.sha, checks, checks and not idle))
-    files = _replay_squashes(db, ws, d.sha)
-    new, files = (before, files) if files else git.merge_local_base(ws.path, d.sha, no_ff=True)
+    try:
+        files = _replay_squashes(db, ws, d.sha)
+        new, files = (before, files) if files else git.merge_local_base(ws.path, d.sha, no_ff=True)
+    except Exception:
+        _discard_unapplied_sync_check_intent(db, ws)
+        raise
     if files:
-        # A conflict can follow a successful squash replay. Keep the earlier
-        # base when any of that work reached HEAD.
-        head = git.head(ws.path)
-        db.conn.execute("DELETE FROM session_sync_check_intents WHERE workspace_id=? AND branch=? AND old_sha=?",
-                        (ws.id, ws.branch, head))
+        _discard_unapplied_sync_check_intent(db, ws)
         text = (f"origin/{default} has {d.behind} commit(s) {ws.branch} lacks, and merging it conflicts in: "
                 f"{', '.join(files)}. Brindle will try to queue a resolver for when the session is quiet. "
                 f"Merges into {ws.branch} are refused until it is synced (a branch that contains "
@@ -941,15 +941,26 @@ def _sync_check_intent(db: DB, ws: Workspace):
                            " WHERE workspace_id=? AND branch=?", (ws.id, ws.branch)).fetchone()
 
 
+def _discard_unapplied_sync_check_intent(db: DB, ws: Workspace) -> None:
+    """Clear a failed attempt only when the checkout is still at its original base."""
+    try:
+        if git.current_branch(ws.path) != ws.branch:
+            return
+        head = git.head(ws.path)
+    except (OSError, git.GitError):
+        return   # The next recovery can verify the checkout.
+    db.conn.execute("DELETE FROM session_sync_check_intents WHERE workspace_id=? AND branch=? AND old_sha=?",
+                    (ws.id, ws.branch, head))
+
+
 def _recover_sync_check_intent(db: DB, ws: Workspace) -> None:
     """Under both sync locks, identify the merge on the checkout's first-parent history."""
     intent = _sync_check_intent(db, ws)
     if intent is None:
         return
     head, before = git.head(ws.path), intent["old_sha"]
-    if head == before:
-        return
-    path = git.out(["rev-list", "--first-parent", "--parents", "--reverse", f"{before}..{head}"], ws.path)
+    path = (git.out(["rev-list", "--first-parent", "--parents", "--reverse", f"{before}..{head}"], ws.path)
+            if head != before else "")
     history = [entry.split() for entry in path.splitlines()]
     if not history or history[0][1:2] != [before]:
         db.conn.execute("DELETE FROM session_sync_check_intents WHERE workspace_id=? AND branch=?",
