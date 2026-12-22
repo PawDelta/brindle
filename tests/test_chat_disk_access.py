@@ -3,18 +3,30 @@ import tomllib
 
 import pytest
 
-from brindle import attachments, chat_cache, chat_storage, codex_hook, config, permissions, providers
+from brindle import attachments, chat_cache, chat_storage, config, permissions, providers
 from brindle.native.tools import Toolbox, core_tools
 from brindle.profiles import load_profile
 from brindle.service.errors import ServiceError
 
 
-def test_provider_launch_denies_chat_storage(brindle_home, tmp_path, monkeypatch):
-    monkeypatch.setattr(codex_hook, "policy_on", lambda cwd: True)
+@pytest.mark.parametrize("policy", [
+    "on",
+    pytest.param("off", marks=pytest.mark.variant("the permission switch must not remove the chat storage denies")),
+    pytest.param("unreadable", marks=pytest.mark.variant("a failed policy lookup must not remove the chat storage denies")),
+])
+def test_provider_launch_denies_chat_storage(brindle_home, repo, monkeypatch, policy):
+    if policy == "unreadable":
+        broken = repo / ".brindle" / "config.local.json"
+        broken.parent.mkdir(exist_ok=True)
+        broken.write_text("{")
+        with pytest.raises(ValueError):
+            config.load_repo_config(str(repo))
+    else:
+        config.set_local(str(repo), "permission_policy", policy)
     monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])
-    job = providers.job_provider_sandbox_policy("claude", str(tmp_path))
+    job = providers.job_provider_sandbox_policy("claude", str(repo))
     for mode in ("assign", "interactive"):
-        ctx = providers.LaunchContext("abc", load_profile("developer"), "go", cwd=str(tmp_path), mode=mode)
+        ctx = providers.LaunchContext("abc", load_profile("developer"), "go", cwd=str(repo), mode=mode)
         flags = providers._codex_sandbox(ctx)
         table = next(flag for flag in flags if ".filesystem=" in flag)
         filesystem = tomllib.loads(table)["permissions"][providers.CODEX_PROFILE]["filesystem"]
@@ -29,7 +41,6 @@ def test_provider_launch_denies_chat_storage(brindle_home, tmp_path, monkeypatch
                 for suffix in ("", "/**"):
                     assert f"{tool}({providers._rule_path(path)}{suffix})" in settings["permissions"]["deny"]
 
-    monkeypatch.setattr(codex_hook, "policy_chosen", lambda cwd: False)
     monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [("config.toml", {"sandbox_mode": "read-only"})])
     with pytest.raises(providers.CodexSandboxRefused):
         providers._codex_sandbox(ctx)

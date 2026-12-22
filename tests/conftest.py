@@ -781,6 +781,17 @@ def no_launch_catalog_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_codex_config_layers(monkeypatch):
+    """Every Codex launch asks Codex for its config layers: a test that puts no
+    fake app-server in place has none, and runs no real Codex to say so."""
+    from brindle import codex_hook, providers
+
+    real_server, real_layers = codex_hook._AppServer, providers._codex_layers
+    monkeypatch.setattr(providers, "_codex_layers",
+                        lambda cwd: [] if codex_hook._AppServer is real_server else real_layers(cwd))
+
+
+@pytest.fixture(autouse=True)
 def provider_http(monkeypatch):
     """No network for `brindle keys set`: the provider answers 200 unless a test
     changes ``status``/``body``; ``calls`` lists the URLs asked."""

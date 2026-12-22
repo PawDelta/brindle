@@ -334,17 +334,15 @@ class ClaudeTooOld(RuntimeError):
 
 
 class CodexSandboxRefused(RuntimeError):
-    """The permission policy is on, but Codex would ignore brindle's sandbox
-    profile: ``problem``, a clause saying why, and ``fix``, what would change that."""
+    """Codex would ignore brindle's sandbox profile: ``problem``, a clause
+    saying why, and ``fix``, what would change that."""
 
     def __init__(self, problem: str, fix: str) -> None:
         self.problem, self.fix = problem, fix
-        super().__init__(
-            f"brindle won't start this Codex worker: permission_policy is on, but {problem}. {fix}, or turn the "
-            'permission policy off for this repo ("permission_policy": "off" in .brindle/config.local.json)')
+        super().__init__(f"brindle won't start this Codex agent: {problem}. {fix}, then try again")
 
 
-def _codex_layers(cwd: str) -> list[tuple[str, dict]] | None:
+def _codex_layers(cwd: str | None) -> list[tuple[str, dict]] | None:
     """Every Codex config layer a launch in ``cwd`` reads, highest precedence
     first, as (where, its settings): Codex's own answer (app-server
     ``config/read``, which covers its managed layers: managed_config.toml,
@@ -373,19 +371,19 @@ def _codex_layers(cwd: str) -> list[tuple[str, dict]] | None:
         return None
 
 
-def codex_sandbox_base(cwd: str) -> str:
-    """The permissions profile brindle's own builds on for a Codex worker in
+def codex_sandbox_base(cwd: str | None) -> str:
+    """The permissions profile brindle's own builds on for a Codex agent in
     ``cwd`` (the person's resolved ``default_permissions``, else Codex's
     workspace sandbox). Raises CodexSandboxRefused when Codex would ignore
     brindle's profile, or run it with full access: a ``sandbox_mode`` in any
     layer (or the active profile) wins over ``default_permissions``."""
-    ignored = "so Codex would ignore the sandbox profile that stops its commands reading credential files"
+    ignored = "so Codex would ignore the sandbox profile that stops its commands reading protected files"
     layers = _codex_layers(cwd)
     if layers is None:
         raise CodexSandboxRefused(
             "Codex didn't report its config layers (`codex app-server` config/read; is Codex installed and "
             "current?), so brindle can't tell whether a sandbox_mode would make Codex ignore the sandbox profile "
-            "that stops its commands reading credential files", "Update Codex")
+            "that stops its commands reading protected files", "Update Codex")
     active = next((c["profile"] for _, c in layers if isinstance(c.get("profile"), str)), None)
     for where, cfg in layers:
         if "sandbox_mode" in cfg:
@@ -404,10 +402,11 @@ def codex_sandbox_base(cwd: str) -> str:
 
 
 def _codex_sandbox(ctx: LaunchContext) -> list[str]:
-    """The ``-c`` flags for a Codex agent's sandbox. With the permission
-    policy on: a permissions profile for this launch only, the person's own
-    default (else Codex's workspace sandbox) plus brindle's writable build
-    caches and credential store denies. Interactive supervisors have network
+    """The ``-c`` flags for a Codex agent's sandbox: a permissions profile for
+    this launch only, the person's own default (else Codex's workspace sandbox)
+    plus brindle's writable build caches and the chat storage denies, whatever
+    the permission policy says or if it can't be read. With the policy on, also
+    the credential store denies. Interactive supervisors then have network
     access and can use their personal CLI sign-ins; their filesystem profile
     still denies brindle's stores and Codex's auth file to the sandbox itself.
     That is no promise the supervisor can't reach them: with network on, local
@@ -415,29 +414,34 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     are reachable, and what they run is outside the sandbox. So, as for a
     Claude supervisor, the gate is brindle's permission rules (the hook;
     permissions.control_socket). Where Codex would ignore
-    that profile (codex_sandbox_base) refuse the launch even for default-on
-    policy: falling back to writable roots would drop the chat storage denies.
-    Otherwise the writable roots the older way. Nothing in the person's
+    that profile (codex_sandbox_base) the launch is refused: nothing else
+    would keep its commands out of chat storage. Nothing in the person's
     config files changes."""
     from brindle import codex_hook
 
     document = ctx.mode == "doc_question"
     roots = [] if document else _codex_writable_roots(ctx)
-    plain = ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"] if roots else []
     codex_hook.skip_policy(ctx.cwd, None)   # decided afresh each launch: the config may have changed
-    if not document and not (ctx.cwd and codex_hook.policy_on(ctx.cwd)):
-        return plain
+    policy = document or codex_hook.policy_on(ctx.cwd)
     base = codex_sandbox_base(ctx.cwd)
     if document:
         base = ":read-only"
     supervisor = ctx.mode == "interactive"
-    denied = _codex_denied_reads(include_personal=not supervisor)
+    if policy:
+        denied = _codex_denied_reads(include_personal=not supervisor)
+        network = supervisor
+    else:
+        denied = list(chat_storage.denied_paths())
+        # Codex reads sandbox_workspace_write only without a permissions
+        # profile: keep the network access the person gave its sandbox there.
+        own = _codex_config().get("sandbox_workspace_write")
+        network = base == ":workspace" and isinstance(own, dict) and own.get("network_access") is True
     entries = {**{root: "write" for root in roots}, **{path: "deny" for path in denied}}
     table = "{" + ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in entries.items()) + "}"
     flags = ["-c", f"default_permissions={json.dumps(CODEX_PROFILE)}",
              "-c", f"permissions.{CODEX_PROFILE}.extends={json.dumps(base)}",
              "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}"]
-    if supervisor:
+    if network:
         # Network on also opens local sockets (tmux, Docker, the SSH agent):
         # brindle's permission rules, not this profile, keep the supervisor in line.
         flags += ["-c", f"permissions.{CODEX_PROFILE}.network={{enabled=true}}"]
