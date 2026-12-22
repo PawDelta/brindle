@@ -1418,8 +1418,7 @@ def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: st
         if any(split_effort(m)[0] == "opus" for m in allowed) or (pinned and pinned in allowed):
             return True
         pin = _OPUS_PIN.fullmatch(pinned) if pinned else None
-        return bool(pin and pin[1] in (_OPUS_55, normalize("opus"))
-                    and any(m.removesuffix("[1m]") == pin[1] for m in allowed))
+        return bool(pin and any(m.removesuffix("[1m]") == pin[1] for m in allowed))
     if model:
         canonical = normalize(model)
         if model in allowed or canonical in {normalize(m) for m in allowed}:

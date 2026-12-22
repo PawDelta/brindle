@@ -548,7 +548,7 @@ def _parse_claude_catalog(output: bytes, request_id: str) -> Catalog:
         payload = response["response"]
         account = payload["account"]
         if account.get("apiProvider") == "firstParty" and all(
-            account.get(field) in (None, "none") for field in ("tokenSource", "apiKeySource")
+            account.get(field) in (None, "", "none") for field in ("subscriptionType", "tokenSource", "apiKeySource")
         ):
             raise _DiscoveryError("missing_key")
         _ids(payload, "models", "value")

@@ -147,8 +147,10 @@ def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, la
     monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: team)
     monkeypatch.setattr(policy, "plugin", lambda cfg, root: plugin(team))
     models = [{"value": "opus" if model == "claude-opus-5-6" else model, "resolvedModel": model} for model in listed]
+    account = {"email": "member@example.test", "organization": "Example",
+               "subscriptionType": "Claude Ultra", "apiProvider": "firstParty"}
     response = {"type": "control_response", "response": {"request_id": "models", "subtype": "success",
-                "response": {"account": {"apiProvider": "firstParty", "tokenSource": "oauth"}, "models": models}}}
+                "response": {"account": account, "models": models}}}
     monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
         discover=lambda request, limit: model_availability._parse_claude_catalog(json.dumps(response).encode(), "models")))
 
