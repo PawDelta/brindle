@@ -1638,17 +1638,27 @@ def send_message(to_agent_id: str, message: str) -> str:
 
 
 @mcp.tool()
-def read_messages(message_id: int = 0, history_through: int = 0, history_after: int = 0, history_offset: int = 0) -> str:
+def read_messages(message_id: int = 0, history_through: int = 0, history_after: int = 0, history_offset: int = 0,
+                  original_request: bool = False) -> str:
     """Read your unread messages from agents and brindle (marks them read), one
     line each. Call it when a "brindle (HH:MM:SS): N new messages" notice arrives, or
     when you're about to stop. message_id: return that message's full text instead.
     history_through and history_after: list earlier delivered instructions using the
     values your provider-switch prompt and history pages give. For a long instruction,
-    use its message_id and history_through, then follow each history_offset to read it in full."""
+    use its message_id and history_through, then follow each history_offset to read it in full.
+    original_request: read the full original request named in your supervisor handoff, starting
+    with the first page. Follow each history_offset for the rest."""
     db = DB()
     caller, _ = _caller(db)
     if not caller:
         return "Not running as a brindle agent; no messages."
+    if original_request:
+        from brindle import provider_switch, session_switch
+
+        if caller.parent_id is not None or caller.mode != "interactive":
+            return "This request is available to the supervisor taking over the session."
+        return session_switch.instruction_text_page(provider_switch.original_request(db, caller), history_offset,
+                                                    "original_request=true")
     if history_through:
         from brindle import session_switch
 
@@ -2560,6 +2570,8 @@ def get_progress() -> str:
     from brindle import learned_rules
 
     text = autopilot.progress(db, found[0])
+    if (ap := db.get_autopilot(found[0])) and ap.detail:
+        text += f"\n\nGoal details:\n{ap.detail}"
     repo_root = found[1].repo_root
     notes = [*quota.notes(repo_root), *learned_rules.notes(db, repo_root), *_learning_notes(db, repo_root)]
     return "\n".join([text, *(f"Note: {n}." for n in notes)])

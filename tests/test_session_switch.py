@@ -305,10 +305,14 @@ def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world,
 
 
 def test_repeated_switches_keep_the_original_request_once(db, repo, world, monkeypatch, tmp_path):
-    from brindle import provider_switch
+    import re
+
+    from brindle import mcp_server, provider_switch
 
     _session(db, repo)
-    original = "Explain why the examples differ."
+    first_requirement = "Explain why the examples differ."
+    last_requirement = "Finish by verifying the fallback examples."
+    original = f"{first_requirement}\n" + "界" * 6200 + f"\n{last_requirement}"
     db.update_agent("root", task=original)
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
@@ -328,17 +332,54 @@ def test_repeated_switches_keep_the_original_request_once(db, repo, world, monke
             assert "[brindle handover]" not in provider_switch.handoff_note(db, root_id, NOW)
         root_id = session_switch.switch(db, root_id, target, NOW)["root_id"]
         prompt = db.get_agent(root_id).task
-        assert prompt.count(original) == 1
+        assert prompt.count(first_requirement) == 1
         assert prompt.count("[brindle handover]") == 1
         assert len(prompt.encode()) < 24_000
         if source.provider == "claude":
             assert "I checked both examples." in prompt
         if source.id == "root":
             db.delete_agent(source.id)
+    assert db.get_agent("root") is None
+    assert db.mark(root_id, provider_switch.ORIGINAL_REQUEST) == original
+    assert last_requirement not in prompt and "read_messages(original_request=true)" in prompt
+    monkeypatch.setenv("BRINDLE_AGENT_ID", root_id)
+    parts = []
+    offset = 0
+    while offset < len(original):
+        page = mcp_server.read_messages(original_request=True, history_offset=offset)
+        continuation = re.search(r"\n\nContinue .* history_offset=(\d+)\)$", page)
+        if continuation is None:
+            parts.append(page)
+            break
+        parts.append(page[:continuation.start()])
+        previous, offset = offset, int(continuation[1])
+        assert offset > previous
+    assert "".join(parts) == original
+
+
+def test_quota_handover_exposes_the_original_request_on_the_first_turn(db, repo, world, monkeypatch):
+    from brindle import mcp_server, provider_switch, sessions
+
+    ws = _session(db, repo)
+    final_requirement = "Verify the fallback examples."
+    original = "Explain the difference.\n" + "界" * 4800 + f"\n{final_requirement}"
+    db.update_agent("root", task=original)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+
+    def capture(db, agent, ws, **kwargs):
+        assert db.mark("root", sessions.TRANSFERRED_TO) is None
+        with monkeypatch.context() as m:
+            m.setenv("BRINDLE_AGENT_ID", agent.id)
+            tail = mcp_server.read_messages(original_request=True, history_offset=len(original) - len(final_requirement))
+        assert tail == final_requirement
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    provider_switch.handover_supervisor(db, db.get_agent("root"), ws, "codex", NOW)
 
 
 def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, world, monkeypatch):
-    from brindle import provider_switch, sessions
+    from brindle import mcp_server, provider_switch, sessions
 
     _session(db, repo)
     db.update_agent("root", task="Preserve the original request", status="paused")
@@ -352,7 +393,9 @@ def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, wo
         c.execute("INSERT INTO session_switches (root_id, to_provider, new_root_id, state, created_at) "
                   "VALUES ('root', 'codex', ?, 'done', ?)", (successor, NOW))
     db.mark_delivered(db.enqueue(successor, "Recent message\n" + "é" * 50_000, None))
-    db.update_autopilot(successor, goal="Goal\n" + "界" * 50_000, state="running")
+    goal = "Goal\n" + "界" * 50_000
+    detail = "Specify the final condition\n" + "🚲" * 8000
+    db.update_autopilot(successor, goal=goal, detail=detail, state="running")
     seen = []
 
     def capture(db, agent, ws, **kwargs):
@@ -364,13 +407,17 @@ def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, wo
     assert len(seen[0].encode()) < 24_000
     assert "Legacy transcript" not in seen[0]
     db.set_status(successor, "paused")
-    session_switch.switch(db, successor, "claude", NOW)
+    following = session_switch.switch(db, successor, "claude", NOW)["root_id"]
     assert len(seen) == 2
     for prompt in seen:
         assert len(prompt.encode()) < 24_000
         assert "Preserve the original request" in prompt
         assert "Recent message" in prompt and "truncated" in prompt.lower()
-    assert "2027-01-15 08:00:00 UTC" in provider_switch.handoff_note(db, successor, NOW)
+    note = provider_switch.handoff_note(db, successor, NOW)
+    assert "2027-01-15 08:00:00 UTC" in note and "get_progress" in note
+    monkeypatch.setenv("BRINDLE_AGENT_ID", following)
+    progress = mcp_server.get_progress()
+    assert goal in progress and detail in progress
 
 
 def test_ordinary_fresh_supervisor_restart_preserves_long_request_and_resume_note(db, repo, world, monkeypatch):

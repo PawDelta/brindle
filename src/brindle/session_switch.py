@@ -342,6 +342,17 @@ def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
     return "\n\n".join(lines)
 
 
+def instruction_text_page(body: str, offset: int, read_args: str) -> str:
+    if offset < 0 or offset >= len(body):
+        return "No matching instruction text."
+    end = offset + INSTRUCTION_TEXT_PAGE
+    text = body[offset:end]
+    if end < len(body):
+        text += (f"\n\nContinue this instruction with read_messages({read_args}, "
+                 f"history_offset={end})")
+    return text
+
+
 def worker_instruction_history(db: DB, worker: Agent, through: int, after: int, *,
                                message_id: int = 0, offset: int = 0) -> str:
     """List the worker's recorded overflow with links to its existing inbox messages."""
@@ -350,14 +361,9 @@ def worker_instruction_history(db: DB, worker: Agent, through: int, after: int, 
         return "No matching instructions from your provider switch."
     if message_id:
         message = db.get_message(worker.id, message_id) if message_id in ids else None
-        if message is None or offset < 0 or offset >= len(message.body):
+        if message is None:
             return "No matching instruction text."
-        end = offset + INSTRUCTION_TEXT_PAGE
-        text = message.body[offset:end]
-        if end < len(message.body):
-            text += (f"\n\nContinue this instruction with read_messages(message_id={message_id}, "
-                     f"history_through={through}, history_offset={end})")
-        return text
+        return instruction_text_page(message.body, offset, f"message_id={message_id}, history_through={through}")
     remaining = [message_id for message_id in ids if message_id > after]
     page = remaining[:INSTRUCTION_HISTORY_PAGE]
     lines = []

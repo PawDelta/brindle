@@ -403,6 +403,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
     prompt = handover_prompt(db, old, note)
+    save_request_at_launch = provider is not None and worker_routes is None
     if provider is not None:
         prompt = provider_switch.bounded_text(prompt, provider_switch.HANDOFF_PROMPT_BYTES)
     else:
@@ -429,13 +430,18 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     if not took_over:
         # Always a supervisor, even from a session started as something else.
         launch_hook = {"before_launch": before_release} if before_release is not None else {}
-        if owner:
-            def keep_owner(agent: Agent) -> None:
-                identity_lock.ensure_owner(owner)
-                db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
-                                (agent.id, session_switch.HANDOVER_OWNER, owner))
+        if owner or save_request_at_launch:
+            def record_launch(agent: Agent) -> None:
+                if owner:
+                    identity_lock.ensure_owner(owner)
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                    (agent.id, session_switch.HANDOVER_OWNER, owner))
+                if save_request_at_launch:
+                    # A quota switch can start its successor before transferring ownership.
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                    (agent.id, provider_switch.ORIGINAL_REQUEST, provider_switch.original_request(db, old)))
 
-            launch_hook["on_insert"] = keep_owner
+            launch_hook["on_insert"] = record_launch
         if worker_routes is not None:
             launch_hook["start_paused"] = True
             launch_hook["on_insert"] = launch_hook.pop("before_launch")

@@ -688,7 +688,7 @@ def original_request(db: DB, root: Agent) -> str:
             return saved
         prompt = root.task or ""
         if not prompt.startswith(sessions.HANDOVER_PREFIX):
-            return bounded_text(prompt, 4096)
+            return prompt
         # Legacy sessions kept only the generated prompt. Follow the recorded
         # handover to the original row without copying anything from the note.
         source = sessions.handover_source(prompt)
@@ -734,11 +734,18 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     recorded = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     lines = [f"Session {root_id}, recorded at {recorded}"]
     if request:
-        lines.extend(("\nOriginal request:", request))
-    if ap and ap.goal and ap.goal.strip() != request.strip():
-        lines.extend(("\nGoal:", bounded_text("\n".join(filter(None, (ap.goal, ap.detail))), 2560)))
-    elif ap and ap.detail:
-        lines.extend(("\nGoal details:", bounded_text(ap.detail, 2560)))
+        excerpt = bounded_text(request, 4096)
+        lines.extend(("\nOriginal request:", excerpt))
+        if excerpt != request:
+            lines.append("Read the full original request with read_messages(original_request=true).")
+    if ap:
+        goal = ap.goal if ap.goal and ap.goal.strip() != request.strip() else None
+        if goal or ap.detail:
+            goal_text = "\n".join(filter(None, (goal, ap.detail)))
+            excerpt = bounded_text(goal_text, 2560)
+            lines.extend(("\nGoal:" if goal else "\nGoal details:", excerpt))
+            if excerpt != goal_text:
+                lines.append("Call get_progress for the full goal and its details.")
     milestones = [f"- {m.title} [{m.status}]\n{m.output or 'No result recorded.'}" for m in db.milestones(root_id)]
     lines.extend(("\nMilestones and last results:", bounded_text("\n".join(milestones), 1536)))
     workers = []
