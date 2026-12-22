@@ -788,6 +788,9 @@ class ChatLink:
         self._gate: tuple[Any, asyncio.Semaphore] | None = None
         self._person: asyncio.Task | None = None
         self._retention: asyncio.Task | None = None
+        self._disk_monitor: asyncio.Task | None = None
+        self._disk_changed = asyncio.Event()
+        self.disk_epoch = object()  # a refusal invalidates concurrent reads, never remember an allow
         self._person_again = False
         self._tasks: set[asyncio.Task] = set()
         self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
@@ -892,6 +895,32 @@ class ChatLink:
     # f3: the reconnecting loop and what it reads after each connect
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self.run())
+        self._disk_monitor = asyncio.get_running_loop().create_task(self._monitor_disk_access())
+
+    def disk_access(self, org: str, sub: str) -> bool:
+        """Resolve this member's effective policy afresh, even at an unchanged settings version."""
+        try:
+            policy = self.api.settings()
+            decision = policy.get("agent_disk_access")
+            if (type(policy.get("version")) is int and policy.get("available") is True
+                    and policy["settings"].get("team_chat") is True
+                    and decision.get("allowed") is True and decision.get("org_id") == org == self.org
+                    and decision.get("sub") == sub):
+                return True
+        except Exception:
+            # A failed or malformed settings response must not take ordinary chat offline.
+            pass
+        self.disk_epoch = object()
+        return False
+
+    async def _monitor_disk_access(self) -> None:
+        while not self._stopping and self.expected_sub:
+            self._disk_changed.clear()
+            await asyncio.to_thread(self.disk_access, self.org, self.expected_sub)
+            try:
+                await asyncio.wait_for(self._disk_changed.wait(), RECHECK)
+            except TimeoutError:
+                pass
 
     def wake(self, conv: str) -> None:
         """From any thread (a local route that just queued a row): send the conversation's waiting
@@ -1865,6 +1894,8 @@ class ChatLink:
         always does. The server keeps the person's own subscription open for `settings` events while chat
         is off, so the event that switches it on reads the bootstrap again and brings chat back; if the
         server ends that subscription, ``_subscription_ended`` closes the connection."""
+        self.disk_epoch = object()
+        self._disk_changed.set()
         try:
             await self.refresh()
         except ChatError as e:
@@ -2098,12 +2129,14 @@ class ChatLink:
 
     async def stop(self) -> None:
         self._stopping = True
+        self.disk_epoch = object()
         if self._ended is not None:
             self._ended.set()
         conn, self._conn = self._conn, None
         if conn is not None:
             await _shut(conn)
-        tasks = [t for t in (self._task, self._person, self._retention, *self._catching.values(), *self._tasks)
+        tasks = [t for t in (self._task, self._person, self._retention, self._disk_monitor,
+                             *self._catching.values(), *self._tasks)
                  if t and not t.done()]
         for task in tasks:
             task.cancel()

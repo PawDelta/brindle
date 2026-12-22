@@ -102,7 +102,9 @@ DESCRIPTIONS = {
                    "Library, rules or learnings. For this repository's own knowledge base use kb_search.",
     "team_read": "Read one Team chat item by id: chat:<conv>:<seq> (with around for the lines near it), "
                  "chat:<conv>:<root>:<seq> for a reply, library:<doc>.",
-    "team_list": "List Team chat: area chat with a channel gives its recent messages; without one, your channels.",
+    "team_list": "List your channels with area chat, or give a channel for recent messages. With permission, "
+                 "use what=saved for one channel's locally saved history. Pass the returned cursor with "
+                 "what=saved and the same channel for older messages (up to 50 per page).",
     "team_propose": "Propose a Library item, a team rule or a learning (a person decides).",
     "team_post_message": "Post to a Team chat channel as this session, typed by kind: update, question or answer. "
                          "The only way to a channel, a person or another person's supervisor; send_message "
@@ -119,8 +121,9 @@ SCHEMAS: dict[str, dict] = {
                     "query": _STR, "channel": _STR, "sender": _STR, "after": _STR, "before": _STR,
                     "thread": _STR, "limit": {"type": "integer"}, "cursor": _STR},
     "team_read": {"area": _STR, "id": _STR, "around": {"type": "integer"}, "section": _STR},
-    "team_list": {"area": _STR, "channel": _STR, "what": _STR, "repo": _STR, "limit": {"type": "integer"},
-                  "cursor": _STR},
+    "team_list": {"area": _STR, "channel": _STR, "repo": _STR, "limit": {"type": "integer"},
+                  "what": {"type": "string", "description": "Use saved for this channel's cached history."},
+                  "cursor": {"type": "string", "description": "Older page cursor from what=saved."}},
     "team_propose": {"area": {"type": "string", "enum": ["library", "rules", "learnings"]},
                      "body": {"type": "object"}, "idempotency_key": _STR},
     "team_post_message": {"channel": _STR, "text": _STR, "kind": {"type": "string", "enum": list(KINDS)},
@@ -258,6 +261,36 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
             return _DAEMON[verb](ctx, args)
     except ServiceError as e:
         raise VerbError(str(e)) from None
+
+
+def _saved_window(ctx: _Ctx, args: Args) -> str:
+    """Buffer one page of the offered channel until the live policy and scope checks pass again."""
+    from brindle import chat_storage
+
+    row = _channel(ctx, args.get("channel"))
+    link, conv = ctx.link, row["conv"]
+    cursor = args.get("cursor")
+    if cursor is not None and (not isinstance(cursor, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", cursor)
+                               or int(cursor) >= 2**63):
+        raise VerbError("invalid saved chat cursor")
+    epoch = link.disk_epoch
+
+    def permitted(org: str, sub: str) -> bool:
+        if not link.disk_access(org, sub):
+            return False
+        # Delivery can lag a removal. Check the authenticated membership list without
+        # applying this snapshot to the link or replacing its local epoch guard.
+        boot = link.api.bootstrap()
+        if boot["me"]["sub"] != sub or boot["settings"]["team_chat"] is not True:
+            return False
+        channel = next((c for c in boot["conversations"] if c.get("conv") == conv), None)
+        return (channel is not None and channel.get("type") == "channel" and not channel.get("ended_at")
+                and channel.get("state", "active") == "active" and epoch is link.disk_epoch and row["live"]()
+                and allowed(ctx.db, ctx.root_id) == ctx.root_id and not _request_only(ctx)
+                and _linked(ctx.db, org, ctx.root_id) == conv)
+
+    with chat_storage.agent_cache_read(ctx.db, ctx.sub, link, permitted=permitted):
+        return _channel_window(ctx, row, args, before=int(cursor) if cursor else None)
 
 
 def _cache_read(db: Any, sub: str, link: Any):
@@ -433,15 +466,25 @@ def _list(ctx: _Ctx, args: Args) -> str:
 
     if (args.get("area") or "chat") != "chat":
         raise VerbError("this machine lists area chat; the Library board comes with card r2")
+    if args.get("what") == "saved":
+        return _saved_window(ctx, args)
     if not args.get("channel"):
         rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")
                 and (ctx.linked is None or r["conv"] == ctx.linked)]
         return _data([f"{r['conv']} {r.get('type') or ''} #{json.loads(r.get('row') or '{}').get('name') or ''}"
                       for r in rows] or ["(no channels)"])
-    row = _channel(ctx, args["channel"])
+    return _channel_window(ctx, _channel(ctx, args["channel"]), args)
+
+
+def _channel_window(ctx: _Ctx, row: dict, args: Args, *, before: int | None = None) -> str:
+    from brindle import chat_cache
+
     limit = max(1, min(int(args.get("limit") or 20), 50))
-    found, _ = chat_cache.window(ctx.db, ctx.org, row["conv"], limit=limit)
-    return _data([_line(row["conv"], row["name"], m) for m in found] or ["(no messages)"])
+    found, more = chat_cache.window(ctx.db, ctx.org, row["conv"], limit=limit, before=before)
+    page = _data([_line(row["conv"], row["name"], m) for m in found] or ["(no messages)"])
+    if args.get("what") == "saved" and more and found:
+        page += f"\ncursor={found[0]['seq']}"
+    return page
 
 
 def _server(ctx: _Ctx, fn: Any, *args: Any) -> dict:
@@ -541,7 +584,7 @@ REQUEST_SCOPE_VERBS = ("team_request_status", "team_post_message", "team_search"
 def _request_scope(ctx: _Ctx, verb: str, args: Args) -> str | None:
     """None when ``verb`` may run for this request-bound session now; else the answer it gets instead (the
     owner was asked). Raises for what is outside the request."""
-    if verb not in REQUEST_SCOPE_VERBS:
+    if verb not in REQUEST_SCOPE_VERBS or (verb == "team_list" and args.get("what") == "saved"):
         raise VerbError("this session was started for a work request: in Team chat it reports on that request "
                         "(team_request_status, and team_post_message in its thread) and reads it, nothing else")
     made = _request_mark(ctx)
