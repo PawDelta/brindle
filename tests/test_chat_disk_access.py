@@ -82,8 +82,13 @@ def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):
     child = tmp_path / "data" / "child"
     child.mkdir(parents=True)
     (tmp_path / "link").symlink_to(child, target_is_directory=True)
-    (child.parent / "redirect.txt").hardlink_to(cached)
-    assert shell("cat < link/../redirect.txt") == "deny"
+    # Windows collapses link/.. before following the symlink. POSIX follows
+    # link first. Create the hard link through the exact path the redirect uses.
+    redirect = "link/../redirect.txt"
+    target = tmp_path / redirect
+    target.hardlink_to(cached)
+    assert target.samefile(cached)
+    assert shell(f"cat < {redirect}") == "deny"
 
 
 def test_chat_cache_cannot_be_attached(brindle_home, repo):
