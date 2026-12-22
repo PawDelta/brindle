@@ -2636,7 +2636,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         raise AgentError(str(e)) from e
     from brindle import wake
 
-    if wake.applies_poke(provider.name, agent.mode, bool(agent.headless)):
+    hooks_disabled = provider.hooks_disabled(ws.path, profile.setting_sources) if launch_token is not None else None
+    if not hooks_disabled and wake.applies_poke(provider.name, agent.mode, bool(agent.headless)):
         try:
             with _launch_step("arm_poke_s"):
                 wake.arm_poke(agent.id)   # this session runs the FileChanged waiter (wake.poke)
@@ -2670,7 +2671,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             db.record_agent_launch_model(agent.id, model)
         previous_launch = None
         if launch_token is not None:
-            launch = ARGV_PENDING + launch_token if prompt else launch_token
+            launch = ARGV_PENDING + launch_token if prompt and not hooks_disabled else launch_token
             with delivery_lock(agent.id):
                 previous_launch = db.mark(agent.id, CLAUDE_LAUNCH)
                 db.set_mark(agent.id, CLAUDE_LAUNCH, launch)
@@ -4509,7 +4510,9 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     if agent.status == "waiting" and (db.hook_permission_request(agent.id) is not None
                                       or agent_state(db, agent) == "waiting"):
         return None  # its hook holds a request or an active background/declared wait: the pane doesn't override it
-    _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
+    launch = db.mark(agent.id, CLAUDE_LAUNCH) if provider.name == "claude" and samples >= 2 else None
+    hooks_disabled = provider.hooks_disabled(*_settings_scope(db, agent))
+    _sync_hooks_off(db, agent, hooks_disabled)
     if (agent.status == "idle" and samples < 2 and not agent.hooks_off) or (agent.status == "unknown" and samples < 2):
         return None
     kept = kept_turn(agent) if agent.status == "unknown" else None
@@ -4564,6 +4567,10 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
         agent.status = new
     if (new == "idle" and samples >= 2 and (changed or agent.hooks_off)
             and db.pending_count(agent.id)):
+        if hooks_disabled and launch and launch.startswith(ARGV_PENDING):
+            # /hooks can turn off the events that release the launch hold.
+            # A concurrent launch must keep its own hold.
+            db.replace_mark(agent.id, CLAUDE_LAUNCH, launch, launch.removeprefix(ARGV_PENDING))
         try:
             flush(db, agent.id)
         except tmux.TmuxError:

@@ -74,6 +74,8 @@ def _waiters(hooks):
 
 @pytest.mark.parametrize(("agent_id", "release"), [
     ("w1", "submit"),
+    pytest.param("boss", "stop", marks=pytest.mark.variant("A tool-free first turn releases mail when it ends")),
+    pytest.param("boss", "stop-failure", marks=pytest.mark.variant("An API failure releases mail when Claude fires StopFailure without Stop")),
     pytest.param("boss", "clear", marks=pytest.mark.variant("A supervisor who clears an unsubmitted prompt gets the waiting mail")),
     pytest.param("boss", None, marks=pytest.mark.variant("A promptless launch can deliver on its first SessionStart")),
 ])
@@ -124,6 +126,12 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
             assert run(tool, tool_name="Read").exit_code == 0
         elif release == "clear":
             assert run(started, source="clear").exit_code == 0
+        elif release == "stop":
+            stop, _ = hooks["Stop"][0]["hooks"]
+            assert run(stop).exit_code == 0
+        elif release == "stop-failure":
+            [stop_failure] = hooks["StopFailure"][0]["hooks"]
+            assert run(stop_failure, error_type="overloaded").exit_code == 0
         if previous_hooks:
             [old_waiter] = _waiters(previous_hooks["SessionStart"])
             assert run(old_waiter, session="old-session", source="startup").exit_code == 0
@@ -140,6 +148,41 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
     db.enqueue(agent_id, "waiting mail", None)
     agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume="saved" if previous_hooks else None,
                    watch_pane=False, model_checked=True)
+
+
+@pytest.mark.parametrize(("agent_id", "disable_before_launch"), [
+    ("w1", True),
+    pytest.param("boss", False, marks=pytest.mark.variant("Disabling hooks after launch releases the active hold and stops routing through the waiter")),
+])
+def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeypatch, tmp_path,
+                                                   agent_id, disable_before_launch):
+    from brindle import prompt_answer
+
+    task = "Finish the original task"
+    db.update_agent(agent_id, task=task)
+    db.enqueue(agent_id, "waiting mail", None)
+    settings = tmp_path / "claude-config" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    if disable_before_launch:
+        settings.write_text(json.dumps({"disableAllHooks": True}))
+
+    monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: True)
+    monkeypatch.setattr(agents, "_open_window", lambda db, agent, *a, **k: agent.tmux_window)
+    agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
+                   watch_pane=False, model_checked=True)
+
+    if disable_before_launch:
+        db.set_status(agent_id, "idle")
+        assert agents.flush(db, agent_id)
+    else:
+        assert not agents.flush(db, agent_id) and not peer_inbox
+        settings.write_text(json.dumps({"disableAllHooks": True}))
+        monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "❯\n? for shortcuts")
+        assert agents.screen_status(db, db.get_agent(agent_id), samples=2, gap=0) == "idle"
+    assert peer_inbox == ["waiting mail"]
+    assert db.pending_count(agent_id) == 0
 
 
 def test_waiter_leaves_quietly(db, boss, monkeypatch):
@@ -288,7 +331,11 @@ def test_mail_not_handed_over_is_queued_again(db, boss, monkeypatch):
 
 
 @pytest.mark.variant("Returned mail stays ahead of newer mail and a status-write failure after handover must still exit with code 2")
-def test_taken_mail_keeps_its_place_and_its_hand_over_survives_a_busy_db(db, boss, monkeypatch):
+@pytest.mark.parametrize("failure_stage", [
+    "status",
+    pytest.param("acquire", marks=pytest.mark.variant("A delivery lock failure returns the claim before the waiter exits")),
+])
+def test_taken_mail_keeps_its_place_and_its_hand_over_survives_a_busy_db(db, boss, monkeypatch, failure_stage):
     for body in ("one", "two"):
         db.enqueue("boss", body, None)
     _, taken = wake.take(db, db.get_agent("boss"))
@@ -302,6 +349,12 @@ def test_taken_mail_keeps_its_place_and_its_hand_over_survives_a_busy_db(db, bos
     monkeypatch.setattr(wake, "wait", lambda db, agent_id: wake.take(db, db.get_agent(agent_id)))
     monkeypatch.setattr(wake.signal, "signal", lambda *a: None)
     monkeypatch.setattr(sys, "stderr", out)
+    if failure_stage == "acquire":
+        monkeypatch.setattr(agents, "delivery_lock", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            wake.main(db, "boss")
+        assert db.pending_count("boss") == 3 and not db.waiter_claims("boss")
+        return
     monkeypatch.setattr(db, "set_status", locked)
     assert wake.main(db, "boss") == 2   # any other exit code and Claude Code never reads it
     assert [b for _, b in _framed(out.getvalue(), _nonce(out.getvalue()))] == ["one", "two", "newer"]

@@ -92,7 +92,7 @@ def _path(agent_id: str) -> Path:
 
 def enabled(agent: Agent) -> bool:
     """Whether ``agent``'s session runs the waiter (one has registered)."""
-    return applies(agent.provider, agent.mode, bool(agent.headless)) and _path(agent.id).exists()
+    return not agent.hooks_off and applies(agent.provider, agent.mode, bool(agent.headless)) and _path(agent.id).exists()
 
 
 def silent(agent: Agent) -> bool:
@@ -127,7 +127,7 @@ def pokeable(agent: Agent) -> bool:
     hook (one launched by an older brindle wasn't: its mail waits for its
     next Stop or SessionStart instead). Its launch made the poke file, so
     this holds before its first waiter has registered too."""
-    return silent(agent) and poke_path(agent.id).exists()
+    return not agent.hooks_off and silent(agent) and poke_path(agent.id).exists()
 
 
 def poke(agent: Agent) -> bool:
@@ -435,25 +435,26 @@ def main(db: DB, agent_id: str, *, launch_token: str | None = None) -> int:
     if not got:
         return 0
     text, taken = got
-    with agents.delivery_lock(agent_id):
-        agent = db.get_agent(agent_id)
-        if (not agent or not applies(agent.provider, agent.mode, bool(agent.headless)) or agent.status in ENDED
-                or not current_launch(db, agent_id, launch_token) or db.queue_held(agent_id)):
-            give_back(db, agent_id, taken)
-            return 0
-        try:
+    handed = False
+    try:
+        with agents.delivery_lock(agent_id):
+            agent = db.get_agent(agent_id)
+            if (not agent or not applies(agent.provider, agent.mode, bool(agent.headless)) or agent.status in ENDED
+                    or not current_launch(db, agent_id, launch_token) or db.queue_held(agent_id)):
+                return 0
             sys.stderr.write(text + "\n")
             sys.stderr.flush()
-        except BaseException:
+            handed = True
+            # Handed over: from here only exit code 2 makes Claude Code read it, so
+            # neither a late stop signal nor a busy database may change that.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            for step in (lambda: _finish_claim(db, agent_id, taken),
+                         lambda: db.set_status(agent_id, "processing", only_if="idle")):  # it wakes with this
+                try:
+                    step()
+                except Exception:  # noqa: BLE001 - the mail is written: nothing here may cost it its exit code
+                    pass   # not logged: stderr is what the model reads, and reclaim reads the claim's record
+    finally:
+        if not handed:
             give_back(db, agent_id, taken)
-            raise
-        # Handed over: from here only exit code 2 makes Claude Code read it, so
-        # neither a late stop signal nor a busy database may change that.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        for step in (lambda: _finish_claim(db, agent_id, taken),
-                     lambda: db.set_status(agent_id, "processing", only_if="idle")):  # it wakes with this
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - the mail is written: nothing here may cost it its exit code
-                pass   # not logged: stderr is what the model reads, and reclaim reads the claim's record
     return 2
