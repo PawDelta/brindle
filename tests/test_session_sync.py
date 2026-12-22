@@ -292,6 +292,7 @@ def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other,
 @pytest.mark.parametrize("unavailable", [
     "finished",
     pytest.param("locked", marks=pytest.mark.variant("a locked supervisor cannot receive the failure yet")),
+    pytest.param("switched", marks=pytest.mark.variant("a locked supervisor hands delivery to a new account")),
     pytest.param("replaced", marks=pytest.mark.variant("the recipient changes while preparing the notice")),
 ])
 def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess, other, told, monkeypatch, unavailable):
@@ -302,17 +303,20 @@ def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess,
     config.set_local(sess.repo_root, "checks", ["git status"])
     can_deliver = False
 
+    def add_successor():
+        db.add_agent(Agent("replacement", sess.id, "supervisor", "claude", None,
+                           "interactive", "idle", "%10", None, time.time()))
+
     def fail_check(*args, **kwargs):
         if unavailable == "finished":
             db.set_status("lead", "done")
         return False, "failure from check"
 
     def check_identity(agent):
-        if unavailable == "locked" and not can_deliver:
+        if agent.id == "lead" and (unavailable == "switched" or (unavailable == "locked" and not can_deliver)):
             raise agents.AgentError("locked session")
         if unavailable == "replaced" and db.get_agent("replacement") is None:
-            db.add_agent(Agent("replacement", sess.id, "supervisor", "claude", None,
-                               "interactive", "idle", "%10", None, time.time()))
+            add_successor()
 
     monkeypatch.setattr(gates, "run_checked", fail_check)
     monkeypatch.setattr(identity_lock, "ensure", check_identity)
@@ -326,16 +330,19 @@ def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess,
     assert len(told) == 1
     assert session_sync._pending_check(db, sess) is None
 
-    if unavailable == "finished":
-        db.set_status("lead", "idle")
+    if unavailable == "switched":
+        db.set_status("lead", "paused")
+    if unavailable in ("finished", "switched"):
+        add_successor()
     can_deliver = True
     clock[0] += 120
     session_sync.dispatch_released_checks(db)
-    target = "replacement" if unavailable == "replaced" else "lead"
-    queued = db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (target,)).fetchall()
-    assert sum("failure from check" in row["body"] for row in queued) == 1
+    target = "lead" if unavailable == "locked" else "replacement"
     session_sync.dispatch_released_checks(db)
     assert len(told) == 1
+    queued = db.conn.execute("SELECT agent_id, body FROM inbox").fetchall()
+    [failure] = [row for row in queued if "failure from check" in row["body"]]
+    assert failure["agent_id"] == target and argv[-2] in failure["body"]
 
 
 @pytest.mark.variant("a temporary branch switch keeps the saved check for later instead of dropping it")

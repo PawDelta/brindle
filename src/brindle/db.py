@@ -1063,12 +1063,11 @@ CREATE TABLE IF NOT EXISTS session_sync_checks (
     attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace_id, branch)
 );
--- Completed failures awaiting an eligible inbox. These never run a check again.
+-- Completed failures awaiting the checkout's current supervisor.
 CREATE TABLE IF NOT EXISTS session_sync_check_notices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
-    recipient_id TEXT,
     body TEXT NOT NULL,
     due_at INTEGER NOT NULL
 );
@@ -3141,7 +3140,9 @@ class DB:
         self._migrate_agent_waits()
         if "attempts" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(session_sync_checks)")}:
             with self.tx() as c:
-                c.execute("ALTER TABLE session_sync_checks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+                columns = {row["name"] for row in c.execute("PRAGMA table_info(session_sync_checks)")}
+                if "attempts" not in columns:
+                    c.execute("ALTER TABLE session_sync_checks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         job_columns = {"kill_claim_id", "wrapper_birth"}
         if not job_columns.issubset({row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}):
             with self.tx() as c:

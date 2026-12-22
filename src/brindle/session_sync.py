@@ -1114,7 +1114,7 @@ def _prepare_check_notice(db: DB, recipient: Agent) -> tuple[Agent, bool] | None
 
 
 def _dispatch_check_notices(db: DB) -> None:
-    """Move completed failures to their supervisor's inbox when it is available."""
+    """Move completed failures to the checkout's current supervisor."""
     now = int(_check_clock())
     rows = db.conn.execute("SELECT * FROM session_sync_check_notices WHERE due_at<=? ORDER BY id", (now,)).fetchall()
     for row in rows:
@@ -1125,16 +1125,12 @@ def _dispatch_check_notices(db: DB) -> None:
                                (now + CHECK_REDISPATCH_SECONDS, row["id"], now)).rowcount:
             continue
         roots = supervisors(db, ws)
-        if row["recipient_id"] is not None:
-            roots = [root for root in roots if root.id == row["recipient_id"]]
         if not roots or (notice := _prepare_check_notice(db, roots[-1])) is None:
             continue
         recipient, pull = notice
         with db.tx() as c:
             roots = supervisors(db, ws)
-            if db.get_workspace(ws.id) != ws or not any(root.id == recipient.id for root in roots):
-                continue
-            if row["recipient_id"] is None and roots[-1].id != recipient.id:
+            if db.get_workspace(ws.id) != ws or not roots or roots[-1].id != recipient.id:
                 continue
             if not c.execute("DELETE FROM session_sync_check_notices WHERE id=?", (row["id"],)).rowcount:
                 continue
@@ -1209,11 +1205,9 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
             handed_off = obsolete or _schedule_milestone_rechecks(db, ws, new_sha)
             if obsolete:
                 text = None
-            intended = owner
             if text is not None:
                 roots = supervisors(db, ws)
                 if roots and (failed or roots[-1].status in autopilot.BUSY):
-                    intended = roots[-1].id
                     notice = _prepare_check_notice(db, roots[-1])
             with db.tx() as c:
                 if superseded():
@@ -1226,13 +1220,12 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
                             queued = agents.queue_system_message(db, recipient, text, pull=pull)
                         else:
                             notice = None
-                            if roots:
-                                intended = roots[-1].id
                     if notice is None:
                         if failed:
+                            saved = f"Saved check result for sync commit {new_sha}.\n\n{text}"
                             c.execute("INSERT INTO session_sync_check_notices"
-                                      " (workspace_id, branch, recipient_id, body, due_at) VALUES (?, ?, ?, ?, ?)",
-                                      (ws_id, ws.branch, intended, mask(text), int(_check_clock())))
+                                      " (workspace_id, branch, body, due_at) VALUES (?, ?, ?, ?)",
+                                      (ws_id, ws.branch, mask(saved), int(_check_clock())))
                         elif bus.publish_ws(db, "session.sync.checked", ws, branch=ws.branch, ok=True,
                                             old_sha=old_sha, new_sha=new_sha) is None:
                             return None
