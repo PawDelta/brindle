@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonClient, DaemonError, isChatSetting, type OrgSettings } from "../../api/client";
+import { DaemonClient, DaemonError, isChatSetting, type DiskPolicy, type OrgSettings } from "../../api/client";
 import { Organization } from "./Organization";
+import { MemberDiskPolicyEditor } from "./DiskPolicyRow";
 import { SettingsRail } from "../../components/SettingsRail";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -14,10 +15,11 @@ function chatStore(state: OrgSettings) {
   return store;
 }
 
-it("reconciles disk exceptions after a conflict and saves exact people and teams", async () => {
-  const key = "agent_disk_access_exceptions";
-  const chat = { settings: { team_chat: true }, available: true, version: 3, [key]: [] as { kind: string; id: string }[] };
-  const state = { org_id: "org", actor_sub: "admin", can_edit_org: false, can_edit_groups: true,
+it.each(["admin", "custom"])("disk_modes reconciles conflicts and saves exact people and teams for %s", async actor => {
+  const key = "agent_disk_policy";
+  const policy: DiskPolicy = { mode: "blocked", principals: [], can_edit: true, authority: "control" };
+  const chat = { settings: { team_chat: true }, available: true, version: 3, [key]: policy };
+  const state = { org_id: "org", actor_sub: actor, can_edit_org: false, can_edit_groups: true,
     policy: { switches: {}, groups: {} }, chat };
   const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: async (url, init) => {
     if (String(url).includes("/chat/people")) return Response.json({ people: [
@@ -27,19 +29,30 @@ it("reconciles disk exceptions after a conflict and saves exact people and teams
       const body = JSON.parse(String(init.body));
       if (chat.version === 3) {
         chat.version++;
-        chat[key] = [{ kind: "team", id: "t" }];
+        chat[key] = { ...policy, mode: "selected", principals: [{ kind: "team", id: "t", label: "Ops" }] };
       }
       if (body.previous !== chat.version) return Response.json({ error: { code: "conflict" } }, { status: 409 });
       chat.version++;
-      chat[body.name as typeof key] = body.value;
-      chat.settings.team_chat = false;
+      const { mode, principals } = body.value;
+      if (body.name !== key || principals.some((p: object) => "label" in p)) return new Response(null, { status: 400 });
+      chat[key] = { ...policy, mode, can_edit: mode !== "blocked",
+        principals: principals.map((p: { id: string }) => ({ ...p, label: p.id === "u" ? "Uma" : "Ops" })) };
+      if (mode === "everyone") chat.settings.team_chat = false;
+      if (actor === "custom") return Response.json({ version: chat.version });
+    }
+    if (actor === "custom") {
+      if (!String(url).includes("disk=1")) return new Response(null, { status: 403 });
+      return Response.json({ org_id: state.org_id, actor_sub: actor, version: chat.version, [key]: chat[key] });
     }
     return Response.json(state);
   } });
-  render(<Organization client={client} />);
+  render(actor === "custom" ? <MemberDiskPolicyEditor client={client} response={await client.diskPolicy()} chatAvailable />
+    : <Organization client={client} />);
   const row = await screen.findByTestId(`org-setting-${key}`);
+  const choose = (mode: string) => fireEvent.click(within(row).getByDisplayValue(mode));
   const edit = async () => {
     fireEvent.click(within(row).getByRole("button"));
+    choose("selected");
     const picker = within(within(row).getByTestId("principal-picker"));
     await picker.findByRole("option", { name: "Uma" });
     fireEvent.change(picker.getByRole("combobox"), { target: { value: "person:u" } });
@@ -48,15 +61,50 @@ it("reconciles disk exceptions after a conflict and saves exact people and teams
   };
   await edit();
   await screen.findByRole("alert");
-  expect(chat[key]).toEqual([{ kind: "team", id: "t" }]);
+  expect(within(row).getByRole("listitem").textContent).toBe("Ops");
   await edit();
   await waitFor(() => expect(row.dataset.state).toBe("reading"));
-  expect(chat[key]).toEqual([{ kind: "team", id: "t" }, { kind: "person", id: "u" }]);
+  expect(chat[key]).toMatchObject({ mode: "selected", principals: [{ kind: "team", id: "t" }, { kind: "person", id: "u" }] });
+  expect(within(row).getAllByRole("listitem").map(item => item.textContent)).toEqual(["Ops", "Uma"]);
+  fireEvent.click(within(row).getByRole("button"));
+  choose("everyone");
+  fireEvent.click(within(row).getByRole("button", { name: /Save/ }));
+  await waitFor(() => expect(row.dataset.state).toBe("reading"));
+  expect(chat[key]).toMatchObject({ mode: "everyone", principals: [] });
   fireEvent.click(within(row).getByRole("button"));
   expect(within(row).queryByRole("combobox")).toBeNull();
-  fireEvent.click(within(row).getByRole("button", { name: /Clear/ }));
+  choose("blocked");
   fireEvent.click(within(row).getByRole("button", { name: /Save/ }));
-  await waitFor(() => expect(chat[key]).toEqual([]));
+  await waitFor(() => expect(within(row).queryByRole("button")).toBeNull());
+  expect(chat[key]).toMatchObject({ mode: "blocked", principals: [] });
+});
+
+it.each(["malformed", "failed conflict refresh"])("shows an unreadable disk policy as blocked without edit controls for %s", async scenario => {
+  let conflicted = false;
+  const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: async (_, init) => {
+    if (init?.method === "PUT") {
+      conflicted = true;
+      return Response.json({ error: { code: "conflict" } }, { status: 409 });
+    }
+    if (conflicted) return Response.json({ error: { code: "unavailable", message: "Offline" } }, { status: 500 });
+    return Response.json({
+      org_id: "org", actor_sub: "admin", can_edit_org: true, can_edit_groups: true,
+      policy: { switches: {}, groups: {} },
+      chat: { settings: { team_chat: true }, version: 3, agent_disk_policy: {
+        mode: "everyone", can_edit: true, authority: "control", principals: scenario === "malformed" ? null : [],
+      } },
+    });
+  } });
+  render(<Organization client={client} />);
+  const row = await screen.findByTestId("org-setting-agent_disk_policy");
+  if (scenario === "failed conflict refresh") {
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.click(within(row).getByDisplayValue("blocked"));
+    fireEvent.click(within(row).getByRole("button", { name: /Save/ }));
+    expect(within(await screen.findByRole("alert")).getByRole("button")).toBeTruthy();
+  }
+  expect(row.querySelector('[data-state="blocked"]')).not.toBeNull();
+  expect(within(row).queryByRole("button")).toBeNull();
 });
 
 it("org_settings_error_plain", async () => {

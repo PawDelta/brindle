@@ -1696,8 +1696,10 @@ def analysis_doc_policy(db: DB, request: Request) -> Any:
 
 @_json
 def org_settings(db: DB, request: Request) -> Any:
-    from brindle.daemon.org_settings import read
+    from brindle.daemon.org_settings import read, read_disk
 
+    if request.query_params.get("disk") == "1":
+        return read_disk(_repo(request))
     return read(_repo(request))
 
 
