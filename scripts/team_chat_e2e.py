@@ -24,8 +24,8 @@ manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in th
 
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
 ``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
-against a server of its own. ELSEWHERE runs supplementary tests
-that cannot satisfy the server gate. It only reads: docs/design/team-chat/e2e-report.md is written from
+against a server of its own. Only the plan ownership and Inbox filter cases rely solely on tests in
+ELSEWHERE (spec section 1). It only reads: docs/design/team-chat/e2e-report.md is written from
 such a run only by ``--all --write-report``.
 It fails, never skips, when the server repository is missing or any step fails.
 """
@@ -2012,6 +2012,8 @@ USE_CASE_IDS = tuple(
     for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
     for number in range(first, last + 1)
 )
+# Section 1 assigns these to existing plan ownership tests and a device-only component test.
+SUPPLEMENTARY_ONLY = {"UC-50", "UC-83"}
 BROWSER = "app/e2e/chat.e2e.ts"
 B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
 B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
@@ -2128,8 +2130,8 @@ NOTES = [
     "plan-ownership work already in the app, so it is reported through that work's test. UC-89: the settings rail "
     "and an inline status line stand where the mock-up draws tabs and toasts. No other built screen was found to "
     "differ.",
-    "**Not reached by any test** (the gaps table below): these use cases have no journey step and no test of "
-    "their own. Their screens and routes are built, but nothing in this run exercises them.",
+    "**Required results.** UC-50 uses the plan ownership test and UC-83 uses the Inbox filter component test. "
+    "Every other use case requires a passing real-server journey step.",
 ]
 
 # c1's screens (and the Inbox filter, UC-83), in the app's own tests beside section c1's steps.
@@ -2337,23 +2339,32 @@ def journey_steps() -> list[str]:
 
 
 def uncovered() -> list[str]:
-    """Static check for --final. A supplementary test cannot replace a journey step."""
+    """Static check for --final against the kind of step section 1 requires."""
     steps = server_steps([("", name) for name in journey_steps()])
-    return [uc for uc in USE_CASE_IDS if uc not in steps]
+    return [uc for uc in USE_CASE_IDS if not (ELSEWHERE.get(uc) if uc in SUPPLEMENTARY_ONLY else steps.get(uc))]
 
 
-def missing_passes(results: list[tuple[str, str, str]]) -> list[str]:
+def missing_passes(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
+    """Only the two standalone cases can qualify through supplementary results."""
     passed = server_steps([(o, n) for o, n, _ in results if o == "PASS"])
-    return [uc for uc in USE_CASE_IDS if uc not in passed]
+    missing = []
+    for uc in USE_CASE_IDS:
+        if uc in SUPPLEMENTARY_ONLY:
+            entries = ELSEWHERE.get(uc)
+            if not entries or any(elsewhere.get(e, ("FAIL", ""))[0] != "PASS" for e in entries):
+                missing.append(uc)
+        elif uc not in passed:
+            missing.append(uc)
+    return missing
 
 
 def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
     """docs/design/team-chat/e2e-report.md: each use case of section 1, the steps that cover it and their
-    results from this run, then every journey step. Returns IDs with no passing server step."""
+    results from this run, then every journey step. Returns IDs missing their required pass."""
     import datetime
 
     steps = covering([(outcome, name) for outcome, name, _ in results], elsewhere)
-    rows, gaps = [], missing_passes(results)
+    rows, gaps = [], missing_passes(results, elsewhere)
     for uc, title in use_cases():
         covered = steps.get(uc, [])
         if not covered:
@@ -2376,7 +2387,7 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         f"- Run on {datetime.date.today().isoformat()}; brindle at `{_commit(ROOT)}` (with this branch's changes), "
         f"the server at `{_commit(server_repo())}`.",
         f"- {passed} of {total} steps passed: {len(results)} journey steps and {len(elsewhere)} tests outside it.",
-        f"- {len(USE_CASE_IDS) - len(gaps)} of {len(USE_CASE_IDS)} use cases have a passing real-server step; {len(gaps)} do not "
+        f"- {len(USE_CASE_IDS) - len(gaps)} of {len(USE_CASE_IDS)} use cases have their required pass; {len(gaps)} do not "
         "(listed at the end).",
         "- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all "
         "--write-report`.",
@@ -2397,7 +2408,7 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "|---|---|---|",
         *[f"| {o} | {n} | {d.replace('|', '/')} |" for o, n, d in results],
         "",
-        "## No passing real-server step",
+        "## Missing required passes",
         "",
         ", ".join(gaps) if gaps else "None.",
         "",
@@ -2413,7 +2424,8 @@ def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
     if write:
         write_report(results, elsewhere)
-    gaps = [("FAIL", f"coverage: {uc}", "no passing real-server step") for uc in missing_passes(results)]
+    gaps = [("FAIL", f"coverage: {uc}", "missing supplementary pass" if uc in SUPPLEMENTARY_ONLY
+             else "no passing real-server step") for uc in missing_passes(results, elsewhere)]
     return results + gaps + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
 
 

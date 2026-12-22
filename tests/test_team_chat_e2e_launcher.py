@@ -13,9 +13,10 @@ import team_chat_e2e  # noqa: E402
 
 def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeypatch):
     e2e = team_chat_e2e
-    monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-01", "UC-06"))
-    monkeypatch.setattr(e2e, "ELSEWHERE", {"UC-06": ["cache_test"]})
-    monkeypatch.setattr(e2e, "run_elsewhere", lambda entries: {"cache_test": ("PASS", "")})
+    monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-01", "UC-06", "UC-50", "UC-83"))
+    monkeypatch.setattr(e2e, "ELSEWHERE", {"UC-06": ["cache"], "UC-50": ["take"], "UC-83": ["filter"]})
+    supplementary = {name: ("PASS", "") for name in ("cache", "take", "filter")}
+    monkeypatch.setattr(e2e, "run_elsewhere", lambda entries: supplementary)
     journey = [("PASS", "delivery (UC-01)", "")]
     monkeypatch.setattr(e2e, "run_sections", lambda cards, keep: journey)
     monkeypatch.setattr(e2e, "journey_steps", lambda: [name for _, name, _ in journey])
@@ -24,9 +25,14 @@ def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeyp
     assert e2e.uncovered() == ["UC-06"]
     journey.append(("SKIP", "session cache (UC-06)", ""))
     assert e2e.uncovered() == []
-    assert e2e.missing_passes(journey) == ["UC-06"]
+    assert e2e.missing_passes(journey, supplementary) == ["UC-06"]
     journey[-1] = ("PASS", "session cache (UC-06)", "")
     assert e2e.report(e2e.run_all()) == 0
+    del supplementary["take"]
+    supplementary["filter"] = ("SKIP", "")
+    assert e2e.missing_passes(journey, supplementary) == ["UC-50", "UC-83"]
+    supplementary["filter"] = ("PASS", "")
+    assert e2e.report(e2e.run_all()) == 1
 
 
 @pytest.mark.variant("SERVER_LAUNCHER is a string the server's interpreter executes, so coverage can't see its lines; "
