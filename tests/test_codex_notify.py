@@ -143,6 +143,13 @@ FOOTER_34 = (f"{MODEL}~/\n{WRAP}Projects/brindle/.brindle/\n"
                  "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
                  None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
                  marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
+    pytest.param("› \n\n" + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
+                 "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
+                 None, "", id="wrapped_footer-empty-bare-prompt",
+                 marks=pytest.mark.variant("an empty composer with no placeholder was read as typed into")),
+    pytest.param("› \n\n  notes · /tmp/project\n  keep this draft\n  ← for agents\n",
+                 "typing", None, id="wrapped_footer-lookalike-bare-prompt",
+                 marks=pytest.mark.variant("with an empty first line, only colour keeps a paste off a lookalike draft")),
     pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "\x1b[39m  \x1b[1mtab\x1b[0m to queue message\n",
                  "typing", "half a request", id="wrapped_footer-mid-turn-draft",
                  marks=pytest.mark.variant("delivery reads its own text back above the uncoloured mid-turn hint")),

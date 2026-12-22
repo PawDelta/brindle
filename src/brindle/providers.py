@@ -3295,8 +3295,7 @@ class Codex(Provider):
             hint = bool(rows) and bool(self.HINT_ROW.match(rows[-1]))
             status = (styled or [])[footer_start:block_end - hint]
             coloured = bool(status) and all(self.STATUS_COLOUR.search(line) for line in status)
-            if footer_start > start + 1 and (coloured and has_input
-                                             or warnings_only and (end < len(lines) or has_input)):
+            if footer_start > start + 1 and (coloured or warnings_only and (end < len(lines) or has_input)):
                 end = footer_start
         return start, end
 
