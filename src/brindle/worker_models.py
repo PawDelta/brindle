@@ -44,29 +44,27 @@ class Model:
     how: str
     provider: str            # CLI name, or "native" for local and hosted
     profile: str             # the profile a pick runs on
+    tiers: tuple[str, ...] = TIERS
     model: str | None = None  # what Ollama pulls, or what a hosted pick's profile asks OpenRouter for
     key_env: str | None = None
     name: str = ""           # shown for a pick with no model of its own
-    sizes: tuple[str, ...] = TIERS   # its tiers when model_catalog has none for it
 
     # Read from the catalog each time: an alias can move to a newer version while brindle runs.
     @property
     def label(self) -> str:
         return model_names.model_name(self.model, self.provider).display if self.model else self.name
 
-    @property
-    def tiers(self) -> tuple[str, ...]:
-        return (model_tiers(self.model) if self.model else ()) or self.sizes
-
 
 def model_tiers(model: str) -> tuple[str, ...]:
-    found = model_catalog.lookup(model)
+    """The task sizes ``model`` suits, by the catalog brindle shipped with."""
+    found = model_catalog.BUILTIN.get(model_catalog.builtin_normalize(model))
     return found.tiers if found else ()
 
 
 def _pick(pick_id: str, model: str, how: str, provider: str, profile: str,
           tiers: tuple[str, ...] = ()) -> Model:
-    return Model(pick_id, how, provider, profile, model, OPENROUTER_KEY if how == KEY else None, sizes=tiers)
+    return Model(pick_id, how, provider, profile, model_tiers(model) or tiers, model,
+                 OPENROUTER_KEY if how == KEY else None)
 
 
 # These are existing profile bindings. Adding model facts never requires

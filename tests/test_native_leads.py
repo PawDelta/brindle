@@ -1,6 +1,8 @@
 """New session's "In brindle" group: the models a session's lead can run on in
 brindle's own loop (native.leads, GET /providers/native-leads)."""
 
+import pytest
+
 from brindle import keystore, model_availability
 from brindle.native import catalog, leads, serve
 
@@ -49,6 +51,7 @@ def test_key_models_come_from_the_catalog_resolver_and_never_a_subscription(repo
     assert leads.default_lead(rows).model == "anthropic/claude-sonnet-5-5"
 
 
+@pytest.mark.variant("two reads of the published list in one request would mix versions when a new list arrives between them")
 def test_a_model_list_that_changes_mid_request_is_read_once(repo, brindle_home, monkeypatch):
     from test_model_feed import keep, row
 

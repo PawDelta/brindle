@@ -139,9 +139,9 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
             model = routing_model(p, repo_root, cwd=cwd, env=env)
         if not model and default_model(p.provider):
-            from brindle.providers import default_launch_model
+            from brindle.agents import routing_default_model
 
-            model = default_launch_model(p, cwd or repo_root, env=env)
+            model = routing_default_model(p, repo_root, cwd=cwd, env=env)
             if p.provider == "claude":
                 from brindle.autopilot import effective_profile_model
 

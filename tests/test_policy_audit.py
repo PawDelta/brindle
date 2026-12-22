@@ -109,6 +109,38 @@ def test_unpinned_codex_uses_the_configured_or_catalog_model(repo, monkeypatch, 
     assert policy.assign_decision(cfg, str(repo), profile.name, "audit", "review").allowed
 
 
+@pytest.mark.parametrize("configured, account, expected", [
+    pytest.param(None, {"gpt-6.2-sol", "gpt-6.3-sol"}, "gpt-6.3-sol", marks=pytest.mark.variant(
+        "brindle's own default moves on once the account lists the newer version")),
+    pytest.param(None, {"gpt-6.2-sol"}, "gpt-6.2-sol", marks=pytest.mark.variant(
+        "a listed version this account doesn't have must not become the default")),
+    pytest.param("gpt-6.2-sol", {"gpt-6.2-sol", "gpt-6.3-sol"}, "gpt-6.2-sol", marks=pytest.mark.variant(
+        "a version the person set in Codex's own config must stay, though it is also the default")),
+])
+def test_the_codex_default_follows_the_model_list_with_the_account(brindle_home, repo, monkeypatch, configured,
+                                                                   real_codex_default_model, account, expected):
+    from brindle import model_availability
+    from test_model_feed import keep, row
+
+    class AppServer:
+        def __init__(self, *a, **kw):
+            pass
+
+        def call(self, method, params):
+            return {"config": {"model": configured}}
+
+        def close(self):
+            pass
+
+    keep(brindle_home, row("gpt-6.3-sol", provider="codex", family="GPT", maker="OpenAI", aliases=[]))
+    monkeypatch.setattr(codex_hook, "_AppServer", AppServer)
+    monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
+        discover=lambda request, limit: model_availability.Catalog(frozenset(account), "codex")))
+    profile = replace(profiles.load_profile("reviewer-codex", str(repo)), model=None, env={})
+    monkeypatch.setattr(profiles, "load_profile", lambda *a: profile)
+    assert policy._profile_fields(profile.name, str(repo)) == ("codex", expected)
+
+
 @pytest.mark.parametrize("context", ["worktree", "profile_home"])
 @pytest.mark.variant("Worktree config and profile CODEX_HOME are independent bypass paths through the same resolver")
 def test_unpinned_codex_policy_checks_the_launch_context(db, repo, tmp_path, monkeypatch, org_policy,

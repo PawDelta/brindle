@@ -1113,7 +1113,7 @@ def codex_default_model(monkeypatch):
     from brindle import providers
 
     resolve = providers.codex_default_model
-    monkeypatch.setattr(providers, "codex_default_model", lambda cwd, *, env=None: "gpt-5.3-codex")
+    monkeypatch.setattr(providers, "codex_default_model", lambda cwd, **kw: "gpt-5.3-codex")
     return resolve
 
 

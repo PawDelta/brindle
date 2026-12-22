@@ -11,7 +11,8 @@ from urllib.response import addinfourl
 import pytest
 
 from brindle import (
-    airgap, cli, filelock, model_catalog, model_feed, model_names, pricing, private_file, updates, worker_models,
+    airgap, cli, config, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file, updates,
+    worker_models,
 )
 
 NOW = 1_800_000_000.0
@@ -186,15 +187,15 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     def seen():
         pick = worker_models.find("claude-opus")
         return (model_catalog.normalize("opus"), model_names.model_name("opus").display, pricing.price_for("opus").output,
-                pick.label, pick.tiers, model_catalog.newer_versions("claude-opus-5-5")[0],
+                pick.label, model_catalog.newer_versions("claude-opus-5-5")[0],
                 pricing.PRICES["opus"].output, model_names.MODELS["opus"].display,
-                model_catalog.default_model("claude"), model_catalog.default_model("codex"))
+                model_catalog.normalize("sonnet"), model_catalog.newer_versions("gpt-6.1-sol")[0])
 
     shipped, before = seen(), dict(model_catalog.CATALOG)
     keep(brindle_home, row(), row("claude-sonnet-5-10", display="Claude Sonnet 5.10", aliases=["sonnet"]),
          row("claude-sonnet-5-9", aliases=["sonnet"]),
          row("gpt-6.3-sol", provider="codex", family="GPT", maker="OpenAI", display="GPT‑6.3 Sol", aliases=[]))
-    assert seen() == ("claude-opus-5-7", "Claude Opus 5.7", 15, "Claude Opus 5.7", ("heavy", "advanced"),
+    assert seen() == ("claude-opus-5-7", "Claude Opus 5.7", 15, "Claude Opus 5.7",
                       "claude-opus-5-7", 15, "Claude Opus 5.7", "claude-sonnet-5-10", "gpt-6.3-sol")
     order = list(model_catalog.CATALOG)
     assert order.index("claude-opus-5-7") + 1 == order.index("claude-opus-5-6")
@@ -208,6 +209,18 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     assert model_catalog.normalize("opus") == "claude-opus-5-7"
 
 
+@pytest.mark.variant("a listed version's own task sizes must not decide what a saved pick may do")
+def test_a_saved_medium_pick_survives_a_version_listed_for_bigger_tasks(brindle_home, repo, monkeypatch):
+    monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["claude"])
+    monkeypatch.setattr(worker_models, "_signed_in", None)
+    config.set_user("routing_medium", "claude-opus")
+    keep(brindle_home, row(tiers=["heavy", "advanced"]))
+    assert model_catalog.lookup("opus").tiers == model_catalog.BUILTIN["claude-opus-5-6"].tiers
+    cfg = config.load_repo_config(str(repo))
+    assert cfg.routing["medium"] == ["dev.claude-opus"]
+    assert cfg.routing_sources["medium"] == str(config.user_config_path())
+
+
 @pytest.mark.parametrize("bad", [
     row("claude-opus-5-6", price=dict.fromkeys(("input", "output", "cache_write", "cache_read"), 0)),
     row("claude-opus-5-5-1"),
@@ -215,14 +228,13 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     row("claude-opus-5-8", provider="codex"),
     row("claude-opus-5-8-high"),
     row("claude-opus-5-8", maker="Someone"),
-    row("claude-opus-5-8", tiers=["heavy", "huge"]),
     row("claude-opus-5-8", price={"input": 3, "output": 15}),
     row("claude-opus-5-8", price={"input": float("nan"), "output": 1, "cache_write": 1, "cache_read": 1}),
     row("claude-opus-5-8", price={"input": True, "output": 1, "cache_write": 1, "cache_read": 1}),
     row("claude-opus-5-8", display="#(touch /tmp/x)"),
     row("claude-opus-5-8", efforts="high"),
     "claude-opus-5-8",
-], ids=["built-in", "older", "new line", "other provider", "effort", "maker", "tier", "no price", "nan", "bool price",
+], ids=["built-in", "older", "new line", "other provider", "effort", "maker", "no price", "nan", "bool price",
         "display", "efforts", "not a row"])
 @pytest.mark.variant("each row breaks a different rule, and must be dropped without the good row beside it")
 def test_a_row_that_breaks_a_rule_is_dropped_alone(brindle_home, bad):

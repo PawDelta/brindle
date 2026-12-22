@@ -1405,20 +1405,6 @@ def claude_opus_model(repo_root: str, model: str) -> str | None:
     return resolve_opus_model(org.allowed_models, model, pin)
 
 
-def permitted_version(repo_root: str, model: str) -> str:
-    """The newest version the published model list can move built-in ``model``
-    to that the org here allows, or ``model`` itself when it allows none."""
-    from brindle.model_catalog import listed_versions
-
-    newer = listed_versions(model)
-    if not newer:
-        return model
-    org = ProPolicy(repo_root).policy()
-    if isinstance(org, Decision):
-        return newer[0] if org.allowed else model
-    return next((version for version in newer if model_allowed(org.allowed_models, version)), model)
-
-
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:
     """Whether ``allowed`` (an org's allowed_models; None: any) lets a worker
     run ``model``. Concrete models use catalog normalization, by the built-in

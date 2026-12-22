@@ -9,7 +9,9 @@ has for that provider, and move that line's own alias forward to it. Every row
 is checked again at each read, against the catalog of the brindle that reads
 it: a copy kept across an app update never overrides what the update shipped.
 What an organization allows is decided by the built-in aliases alone
-(``model_catalog.builtin_normalize``).
+(``model_catalog.builtin_normalize``), the task sizes a version suits are its
+line's built-in ones, and a launch takes a listed version only when the
+account's own CLI lists it too (``agents._with_newest_model``).
 """
 
 from __future__ import annotations
@@ -39,7 +41,6 @@ FILE = "model-list.json"
 DAY = 24 * 60 * 60
 MAX_BYTES = 256 * 1024
 MAX_PRICE = 10_000      # USD/MTok: far past any real rate
-TIERS = ("light", "medium", "heavy", "advanced")
 # These reach command lines, tmux and the app, so only plain characters.
 _ID = re.compile(r"(?:opencode/)?[a-z0-9][a-z0-9.-]{0,79}")
 _DISPLAY = re.compile(r"[\w .()+:‑-]{1,80}")
@@ -218,14 +219,11 @@ def _row(row: dict) -> tuple[str, Model, tuple[int, ...]]:
     builtin = model_catalog.BUILTIN[known.newest]
     if (row["family"], row["maker"]) != (builtin.name.family, builtin.name.maker):
         raise ValueError("not the built-in line's family")
-    tiers = tuple(tier for tier in TIERS if tier in _list(row["tiers"]))
-    if not tiers or len(tiers) != len(row["tiers"]):
-        raise ValueError("unknown or repeated tiers")
     price = row["price"]
     return key, Model(
         ModelName(builtin.name.family, _text(row["display"], _DISPLAY), builtin.name.maker),
         Price(*(_rate(price[kind]) for kind in ("input", "output", "cache_write", "cache_read"))),
-        tiers, builtin.provider,
+        builtin.tiers, builtin.provider,    # the row's own "tiers" are not read: no saved pick loses a task size
         aliases=tuple(a for a in _list(row.get("aliases", [])) if _moves(a, builtin.provider, line)),
         efforts=tuple(_text(effort, _EFFORT) for effort in _list(row.get("efforts", []))),
     ), version

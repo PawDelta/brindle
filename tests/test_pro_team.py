@@ -160,7 +160,29 @@ def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, 
     from test_model_feed import keep, row
 
     keep(brindle_home, row(), row("claude-sonnet-5-6", display="Claude Sonnet 5.6", aliases=["sonnet"]))
-    org_launch(db, repo, team, monkeypatch, launches, profile, allowed, {"claude-opus-5-6", "claude-opus-5-7"},
+    org_launch(db, repo, team, monkeypatch, launches, profile, allowed,
+               {"claude-opus-5-6", "claude-opus-5-7", "claude-sonnet-5-5", "claude-sonnet-5-6"}, launched_model)
+
+
+@pytest.mark.parametrize("configured, listed, launched_model", [
+    pytest.param(None, {"claude-sonnet-5-5"}, "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "the default must stay on the shipped version until the account has the listed one")),
+    pytest.param("haiku", {"claude-haiku-5-5"}, "claude-haiku-5-5", marks=pytest.mark.variant(
+        "so must an alias in the person's Claude settings")),
+    pytest.param("haiku", {"claude-haiku-5-5", "claude-haiku-5-6"}, "claude-haiku-5-6", marks=pytest.mark.variant(
+        "a configured alias moves on once the account has the listed version")),
+])
+def test_an_unpinned_worker_runs_a_listed_version_only_when_the_account_has_it(
+        brindle_home, db, repo, team, monkeypatch, launches, detached, configured, listed, launched_model):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row("claude-sonnet-5-6", aliases=["sonnet"]), row("claude-haiku-5-6", aliases=["haiku"]))
+    if configured:
+        settings = repo / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"model": configured}))
+    org_launch(db, repo, team, monkeypatch, launches, "developer",
+               ("claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-haiku-5-6"), listed,
                launched_model)
 
 
@@ -176,8 +198,8 @@ def test_an_org_keeps_the_listed_version_it_allows_when_a_later_one_is_listed(
 
     keep(brindle_home, row("claude-opus-5-8"), row(aliases=[]),
          row("claude-sonnet-5-7", aliases=["sonnet"]), row("claude-sonnet-5-6", aliases=[]))
-    org_launch(db, repo, team, monkeypatch, launches, profile, (granted,), {"claude-opus-5-7", "claude-opus-5-8"},
-               granted)
+    org_launch(db, repo, team, monkeypatch, launches, profile, (granted,),
+               {"claude-opus-5-7", "claude-opus-5-8", "claude-sonnet-5-6", "claude-sonnet-5-7"}, granted)
 
 
 def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, launched_model):

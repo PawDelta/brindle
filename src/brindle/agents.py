@@ -1584,8 +1584,9 @@ def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 
 def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                       effective: dict[str, str] | None = None, claude_opus: bool = False):
-    """Resolve a pin using the same CLI account and credentials as provisioning."""
+                       effective: dict[str, str] | None = None, floating: bool = False):
+    """Resolve a pin using the same CLI account and credentials as provisioning. ``floating``: the
+    version came from an alias or a default (_version_upgrade); a Claude pin stays as it is."""
     from dataclasses import replace
 
     from brindle import model_catalog, policy, preflight
@@ -1593,7 +1594,7 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     from brindle.pro import team_policy
 
     provider = agent.provider if agent else profile.provider
-    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_opus and provider == "claude")
+    discover = provider in VERSION_DISCOVERY_PROVIDERS or (floating and provider == "claude")
     if provider != profile.provider or not discover or not profile.model:
         return profile
     candidates = model_catalog.newer_versions(profile.model)
@@ -1625,27 +1626,48 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     return replace(profile, model=model) if model else profile
 
 
-def routing_model(profile, repo_root: str, *, cwd: str | None = None,
-                  env: dict[str, str] | None = None) -> str | None:
-    """The model a routing preview sees before the target workspace exists."""
-    ws = Workspace("preflight", repo_root, "preflight", "root", "", None,
-                   cwd or repo_root, None, "", 0.0)
-    if profile.provider == "claude":
-        return _claude_launch_model(profile, ws, effective=env)
-    return _with_newest_model(profile, ws, effective=env).model
-
-
-def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                         effective: dict[str, str] | None = None) -> str | None:
+def _version_upgrade(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                     effective: dict[str, str] | None = None) -> Callable[[str], str]:
+    """What moves the version an alias or a default stands for as ``_with_newest_model`` moves a pin:
+    to a newer one the org allows and this account's own CLI lists, else nowhere."""
     from dataclasses import replace
 
     def upgrade(model: str) -> str:
         base = model.removesuffix("[1m]")
         selected = _with_newest_model(replace(profile, model=base), ws, agent=agent, m=m,
-                                      effective=effective, claude_opus=True)
+                                      effective=effective, floating=True)
         return selected.model + model[len(base):]
 
-    return providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root, upgrade=upgrade)
+    return upgrade
+
+
+def _preview_workspace(repo_root: str, cwd: str | None) -> Workspace:
+    return Workspace("preflight", repo_root, "preflight", "root", "", None,
+                     cwd or repo_root, None, "", 0.0)
+
+
+def routing_model(profile, repo_root: str, *, cwd: str | None = None,
+                  env: dict[str, str] | None = None) -> str | None:
+    """The model a routing preview sees before the target workspace exists."""
+    ws = _preview_workspace(repo_root, cwd)
+    if profile.provider == "claude":
+        return _claude_launch_model(profile, ws, effective=env)
+    return _with_newest_model(profile, ws, effective=env).model
+
+
+def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
+                          env: dict[str, str] | None = None) -> str | None:
+    """``routing_model`` for a profile that leaves its model unset."""
+    ws = _preview_workspace(repo_root, cwd)
+    return providers.default_launch_model(profile, ws.path, env=env,
+                                          upgrade=_version_upgrade(profile, ws, effective=env))
+
+
+def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                         effective: dict[str, str] | None = None) -> str | None:
+    return providers.claude_launch_model(
+        profile.model, ws.path, repo_root=ws.repo_root,
+        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
 
 
 def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
@@ -1658,7 +1680,9 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     profile = replace(profile, provider=agent.provider)
     with _launch_step("profile_env_s"):
         effective = _effective_window_env(agent, ws, m)
-    model = providers.default_launch_model(profile, ws.path, env=effective)
+    model = providers.default_launch_model(
+        profile, ws.path, env=effective,
+        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
     return replace(profile, model=model)
 
 

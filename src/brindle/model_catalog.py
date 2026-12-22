@@ -322,25 +322,10 @@ PREFER_CLI_DEFAULTS = False
 
 
 def default_model(provider: str) -> str | None:
-    """Catalog default to pass explicitly when a profile leaves its model unset."""
-    model = builtin_default(provider)
-    return next(iter(listed_versions(model)), model) if model else None
-
-
-def builtin_default(provider: str) -> str | None:
-    """:func:`default_model` before the published list."""
+    """Catalog default to pass explicitly when a profile leaves its model unset: the
+    version brindle shipped with, which a launch can move on (agents._with_newest_model)."""
     key = _PROVIDER_DEFAULTS.get(provider)
     return BUILTIN_ALIASES.get(key, key) if key else None
-
-
-def listed_versions(model: str) -> list[str]:
-    """The versions the published list can move built-in ``model`` to, newest
-    first: from where its alias points now, or for a line with no alias from its
-    newest version, down to the oldest one listed."""
-    listed = _listed()
-    aliases = [a for a in BUILTIN[model].aliases if not split_version(a)] if model in BUILTIN else []
-    newest = listed.aliases.get(aliases[0]) if aliases else next(iter(listed.ahead.get(model, ())), None)
-    return next((line[line.index(newest):] for line in listed.ahead.values() if newest in line), [])
 
 
 @one_list()
