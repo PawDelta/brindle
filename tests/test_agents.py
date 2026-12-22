@@ -38,6 +38,11 @@ def test_peer_supervisor_messages_are_read_whole(db, ws):
     assert body in rendered[0]
     assert all("\n" not in item for item in rendered[1:])
     assert "send_message(to_agent_id=peer)" in rendered[0]
+    # Pushed whole instead (a peer handoff, message_delivery "push"): the same act-or-reply header.
+    header = agents.peer_header("peer")
+    assert header in rendered[0]
+    assert header in agents._message_text(db, recipient, body, peer.id, condensed=False)
+    assert header not in agents._message_text(db, recipient, body, worker.id, condensed=False)
 
 
 @pytest.fixture(autouse=True)
