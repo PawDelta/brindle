@@ -2,6 +2,7 @@
 become suggested rules, accepted into .brindle/rules/learned.md or rejected
 for good. The grouping step's model call is faked throughout."""
 import json
+import multiprocessing
 from itertools import product
 
 import conftest
@@ -130,6 +131,52 @@ def test_accept_writes_a_rule_pack_every_profile_gets_and_checks(db, tmp_path, p
     assert learned_rules.suggestions(db, root) == []
     with pytest.raises(learned_rules.LearnedRulesError):
         learned_rules.accept(db, root, s.key)
+
+
+def _team_writer(root, ready):
+    from brindle import filelock
+
+    acquire = filelock.acquire
+
+    def observe(file, **kwargs):
+        try:
+            acquire(file, **{**kwargs, "blocking": False})
+        except BlockingIOError:
+            ready.set()  # The CLI must finish its replacement before we can read.
+            acquire(file, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(filelock, "acquire", observe)
+        patch.setattr(learned_rules, "push_index_quietly", lambda *_: False)
+        learned_rules.write_team_rule(None, root, "sg_team", "Check inputs.")
+    ready.set()  # Without a shared lock the team write finishes first.
+
+
+@pytest.mark.variant("a separate daemon process writes while CLI accept holds an old pack")
+def test_concurrent_cli_and_team_writers_keep_both_rules(db, tmp_path, pro, monkeypatch):
+    root = str(tmp_path)
+    suggestion = suggest_one(db, root)
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    writer = ctx.Process(target=_team_writer, args=(root, ready))
+    replace = learned_rules._replace_file
+
+    def overlap(path, data):
+        writer.start()
+        assert ready.wait(5)
+        replace(path, data)
+
+    monkeypatch.setattr(learned_rules, "_replace_file", overlap)
+    try:
+        learned_rules.accept(db, root, suggestion.key)
+    finally:
+        if writer.pid is not None:
+            writer.join(5)
+            if writer.is_alive():
+                writer.terminate()
+                writer.join()
+    assert writer.exitcode == 0
+    assert {r["id"] for r in learned_rules.rules_index(root, "repo")["rules"]} == {suggestion.key, "sg_team"}
 
 
 PACK_HEAD = ("---\nname: learned\n# why this pack exists\n"
