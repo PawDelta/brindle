@@ -205,8 +205,18 @@ def test_first_graph_is_built_at_repo_root(repo, monkeypatch):
     codemap._run_refresh(*runners.pop())
     assert builds[0][-4:] == ["graphify", "extract", ".", "--code-only"]
     assert codemap.store_path(repo).is_file()
+    # Its output stays out of the next `git add -A`.
+    assert not [f for f in git.dirty_files(str(repo)) if f.startswith(codemap.GRAPH.parent.as_posix())]
     (repo / codemap.GRAPH).unlink()
     codemap.store_path(repo).unlink()
+    # A first build that makes no graph isn't started again for the same commit.
+    monkeypatch.setattr(codemap.spawn, "start",
+                        lambda argv, **kw: runners.append((argv[-3], argv[-2], -1)) if "_graphify-refresh" in argv
+                        else builds.append(argv) or SimpleNamespace(stdin=None))
+    assert codemap.seed_session(repo, str(repo))
+    codemap._run_refresh(*runners.pop())
+    assert len(builds) == 2 and not codemap.seed_session(repo, str(repo)) and not runners
+    codemap._failed_marker(repo).unlink()
     monkeypatch.setattr(codemap.shutil, "which", lambda cmd: None)
     assert not codemap.seed_session(repo, str(repo))
     monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")

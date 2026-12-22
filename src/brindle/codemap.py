@@ -243,10 +243,7 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
 
     stored = store_path(repo_root)
     if not stored.is_file():
-        if (Path(repo_root) / GRAPH).is_file() or not _automatic_rebuild_allowed(repo_root):
-            return False
-        refresh_later(repo_root, repo_root)
-        return True
+        return _first_build(repo_root)
     with _refresh_lock:
         if path.is_file():
             return False
@@ -275,6 +272,43 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
                 except git.GitError:
                     pass
         refresh_later(checkout_str, repo_root)
+    return True
+
+
+def _failed_marker(repo_root: str | Path) -> Path:
+    """Records the commit a first build at ``repo_root`` produced no graph for."""
+    return _refresh_files(str(Path(repo_root).resolve()))[0].with_suffix(".failed")
+
+
+def _first_build(repo_root: str) -> bool:
+    """Request the repo's first graph, built at its root. Not again for a commit that
+    already produced none (a repo with no code graphify reads, a graphify without
+    ``extract``), nor while one is building, nor if its output can't be kept out of git."""
+    from brindle import git
+
+    if (Path(repo_root) / GRAPH).is_file() or not _automatic_rebuild_allowed(repo_root):
+        return False
+    try:
+        head = git.head(repo_root)
+    except git.GitError:
+        return False
+    marker = _failed_marker(repo_root)
+    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == head:
+        return False
+    lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
+    with lock_path.open("a") as lock:
+        try:
+            filelock.acquire(lock, blocking=False)
+        except BlockingIOError:
+            return False   # the first build is running: a follow-up would only redo it
+        filelock.release(lock)
+    try:
+        # Untracked, graphify-out/ would go into the next `git add -A` (a scratch session's
+        # transfer does one), and once committed it stops every automatic refresh.
+        git.exclude_name(repo_root, GRAPH.parent.as_posix())
+    except git.GitError:
+        return False
+    refresh_later(repo_root, repo_root)
     return True
 
 
@@ -541,6 +575,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
             repo_root = checkout
 
     target_graph = Path(checkout) / GRAPH
+    first = not target_graph.is_file()
     old_graph = None
     if target_graph.is_file():
         try:
@@ -552,8 +587,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
     log.parent.mkdir(parents=True, exist_ok=True)
     proc = spawn.start(
         [*(() if pidctl.WINDOWS else ("nice", "-n", "10")),     # Windows has no nice
-         "graphify", *(["update", checkout, "--force"] if target_graph.is_file()
-                        else ["extract", ".", "--code-only"])],
+         "graphify", *(["extract", ".", "--code-only"] if first else ["update", checkout, "--force"])],
         cwd=checkout,
         start_new_session=True,
         pass_fds=(lock_fd,) if _HANDS_LOCK_OVER else (),
@@ -569,6 +603,14 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
         if target_graph.is_file():
             carry_community_names(old_graph, target_graph)
             copy_to_store(target_graph, repo_root)
+            _failed_marker(checkout).unlink(missing_ok=True)
+        elif first:
+            from brindle import git
+
+            try:
+                _failed_marker(checkout).write_text(git.head(checkout), encoding="utf-8")
+            except (git.GitError, OSError):
+                pass
 
     return _post
 
