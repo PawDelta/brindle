@@ -7892,16 +7892,35 @@ def under_session_preset(db: DB, agent_id: str) -> bool:
 def preset_required(db: DB, agent_id: str) -> bool:
     """Whether ``agent_id``'s session was started under a session preset (its work request's mark says
     so): the policy then rules every call whatever the repo says, and decide gets ``preset_required``
-    so a preset entry gone at the decision's own lookup denies (spec 5.12). A lookup that fails reads
-    as yes."""
+    so a preset entry gone at the decision's own lookup denies (spec 5.12). On a lookup fault only
+    a verified ordinary session is exempt."""
     try:
         from brindle import autopilot
         from brindle.pro import session_log
 
         made = session_log.request_of(db, autopilot.root_of(db, agent_id))
         return bool(made and made.get("preset"))
-    except Exception:  # noqa: BLE001 - unknown is not safe: the caller denies
+    except Exception:  # noqa: BLE001 - check the durable identity independently below
         log.exception("brindle: couldn't check the session's preset")
+
+    try:
+        from brindle import permissions
+        from brindle.pro import session_log
+
+        # Read the entire chain and its mark in one snapshot of this DB. UNION stops a
+        # cycle, and neither a cycle nor a missing parent yields a parentless root.
+        root = db.conn.execute(
+            """WITH RECURSIVE lineage(id, parent_id) AS (
+                   SELECT id, parent_id FROM agents WHERE id=?
+                   UNION
+                   SELECT a.id, a.parent_id FROM agents a JOIN lineage l ON a.id=l.parent_id
+               )
+               SELECT id FROM lineage WHERE parent_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM agent_marks WHERE agent_id=lineage.id AND kind=?)""",
+            (agent_id, session_log.REQUEST_MARK)).fetchone()
+        return root is None or permissions.session_preset(root["id"]) is not None
+    except Exception:  # noqa: BLE001 - unknown is not safe: the caller denies
+        log.exception("brindle: couldn't verify an ordinary session")
         return True
 
 
