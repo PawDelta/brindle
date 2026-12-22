@@ -553,6 +553,7 @@ def test_a_hub_change_runs_at_most_max_tests_most_specific_to_it(repo, monkeypat
                               (base, ["pkg/hub.py", "tests/test_own.py"]), max_files=40, max_tests=40)
     ran = shlex.split(run.rsplit(NOTE_END + PYTEST, 1)[-1])
     assert run.startswith(PRINTS) and len(ran) == 40 - 5 + 1
+    assert run.tests == 40     # the own file's five cases among them
     assert {"tests/test_hub.py", "tests/test_own.py", *specific} <= set(ran)
     assert all("::" in t for t in set(ran) - {"tests/test_hub.py", "tests/test_own.py"})
 
@@ -722,6 +723,7 @@ def test_coverage_reach_tokenises_each_file_once_and_caches_scope(repo, brindle_
     second = check_scope.command(ws, PYTEST, scope, diff, sha=sha)
     assert first == second and first == run(["tests/test_use.py"])
     assert target_calls[0] == 1
+    assert first.tests == second.tests == 1
 
     # A new commit invalidates the scope cache.
     (repo / "pkg/m0.py").write_text("VAL = 3\n\n\nclass Box:\n    tag = VAL\n")

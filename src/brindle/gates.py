@@ -722,7 +722,7 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
               session_id: str | None = None, lock_key: str | None = None,
               timeout_rerun: bool = False) -> tuple[bool, str]:
     from brindle import spawn
-    from brindle.config import brindle_home, check_utilization
+    from brindle.config import _memory_gb, brindle_home, check_utilization
 
     run_cancel = cancel
     slot_cancel, cancel = _wait_cancels(cancel, kind, session_id, slots, lock_key)
@@ -733,8 +733,10 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
         with ExitStack() as held, ExitStack() as budget_wait:
             # The width-0 ticket is written under the admission lock as the slot
             # is granted, so the next ranking and budget decision sees this holder.
-            publish_width = held.enter_context(_check_slot(slots, slot_cancel, width=0, kind=kind,
-                                                           session_id=session_id))
+            publish = held.enter_context(_check_slot(slots, slot_cancel, width=0, kind=kind, session_id=session_id))
+            mine = publish(0)
+            total_memory = int(_memory_gb() * check_share.GIB)
+            recorded = db.check_memory(ws.repo_root, cmd)
             acquired = time.monotonic()
             lock_dir = brindle_home() / "locks"
             held.enter_context(_room_for_check(ws, cancel))
@@ -748,8 +750,8 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                 measured = spawn._check_load()
                 if cancel is not None and cancel():
                     raise Abandoned("room")
-                # Take the snapshot and reserve its width together so two slot
-                # holders cannot both claim the same free budget.
+                # Take the snapshot and reserve its width and memory together so
+                # two slot holders cannot both claim the same free budget.
                 with filelock.locked(lock_dir / "check-budget.lock"):
                     now = time.monotonic()
                     if idle_since is not None:
@@ -762,16 +764,26 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                     loaded = check_share.loaded_width(tickets, time.time())
                     free, width = check_share.worker_width(cores, capacity, measured, reserved, running, waiting,
                                                            loaded)
-                    if width >= 1 or now >= give_up:
-                        width = max(1, width)
-                        publish_width(width)
+                    waited_out = now >= give_up
+                    cpu_fits = width >= 1 or waited_out
+                    width = check_share.workers_for(getattr(cmd, "tests", None), max(1, width))
+                    memory = check_share.memory_size(width, recorded)
+                    if cpu_fits and check_share.memory_fits(memory, spawn.available_memory(), total_memory,
+                                                            tickets, mine):
+                        publish(width, memory)
                         budget_wait.close()
                         break
+                    if waited_out:
+                        # Too little CPU only makes a run slow, so that wait ends here. Too
+                        # little memory takes the machine down: go on waiting, but reserve
+                        # the memory so that no later run is let past this one.
+                        mine = publish(0, memory)
                     idle_since = now if free > 0 else None
                 if not marked_wait:
                     budget_wait.enter_context(marker("checks-room", ws.id))
                     marked_wait = True
-                pause.wait(min(SLOT_POLL, max(0.0, give_up - time.monotonic())))
+                left = give_up - time.monotonic()
+                pause.wait(min(SLOT_POLL, left) if left > 0 else SLOT_POLL)
             cpus = str(width)
             env = {**env, "BRINDLE_CHECK_CPUS": cpus, "PYTEST_XDIST_AUTO_NUM_WORKERS": cpus,
                    "VITEST_MAX_WORKERS": cpus}
@@ -783,12 +795,17 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             queue_wait = acquired - waiting_since
             try:
                 extra = {} if run_cancel is None else {"cancel": run_cancel}
-                ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
+                with check_share.MemoryWatch(lambda used: publish(width, memory, used)) as held_memory:
+                    ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
             finally:
                 if watch:
                     watch.cancel()
-            if ok and not did_no_work(out):
+            passed = ok and not did_no_work(out)
+            if passed:
                 db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
+            peak = check_share.memory_record(held_memory.peak, width, memory, recorded, passed)
+            if peak is not None:
+                db.set_check_memory(ws.repo_root, cmd, peak, width)
             return ok, out
     finally:
         if queue_wait is not None:
@@ -830,7 +847,9 @@ def checks_state(ws: Workspace) -> str:
     if marked("checks-running", ws.id):
         return "checks running"
     if marked("checks-room", ws.id):
-        return f"checks waiting for room: {spawn.check_no_room(ws.repo_root) or spawn.why()}"
+        available = spawn.available_memory()
+        memory = "" if available is None else f"; {available / check_share.GIB:.1f} GB of memory available"
+        return f"checks waiting for room: {spawn.check_no_room(ws.repo_root) or spawn.why()}{memory}"
     return "waiting for checks"
 
 

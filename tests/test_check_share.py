@@ -3,11 +3,12 @@ import os
 import threading
 import time
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from brindle import autopilot, check_share, config, filelock, gates, spawn, workspaces
+from brindle import autopilot, check_scope, check_share, config, filelock, gates, spawn, workspaces
 from brindle.db import DB, Workspace
 
 
@@ -462,3 +463,209 @@ def test_two_sessions_share_checks_end_to_end(db, check_workspace, brindle_home,
     assert order == ["a1", "a2", "b1", "a3"]
     assert widths == {"a1": 6, "a2": 6, "b1": 3, "a3": 6}
     assert check_share.running_tickets() == []
+
+
+GIB = 2**30
+
+
+class MemoryMachine:
+    """Check runs on their own threads, on a 10 GB machine (so 1 GB of margin)
+    with ``free`` GB available. A run ends when it is released."""
+
+    def __init__(self, db, ws, monkeypatch):
+        self.db, self.ws = db, ws
+        self.free: float | None = 10
+        self.looks, self.started, self.released, self.threads, self.errors = {}, {}, {}, [], []
+        monkeypatch.setattr(config, "host_check_concurrency", lambda: 4)
+        monkeypatch.setattr(gates, "_concurrency", lambda ws: 4)
+        monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
+        monkeypatch.setattr(config, "_memory_gb", lambda: 10)
+        monkeypatch.setattr(spawn.os, "cpu_count", lambda: 64)
+        monkeypatch.setattr(spawn, "available_memory", self.available)
+        monkeypatch.setattr(autopilot, "run_check", self.check)
+
+    def available(self):
+        name = threading.current_thread().name
+        self.looks[name] = self.looks.get(name, 0) + 1
+        return None if self.free is None else int(self.free * GIB)
+
+    def check(self, cmd, *args, **kwargs):
+        self.started[cmd].set()
+        self.released[cmd].wait(10)
+        return True, "ok"
+
+    def start(self, name, size):
+        self.started[name], self.released[name] = threading.Event(), threading.Event()
+        self.db.set_check_memory(self.ws.repo_root, name, size * GIB, 64)
+
+        def run():
+            own = DB(self.db.path)
+            try:
+                gates._run_queued(own, self.ws, name, {}, 30, session_id=name)
+            except Exception as exc:  # noqa: BLE001 - surfaced when the test ends
+                self.errors.append(exc)
+            finally:
+                own.conn.close()
+
+        self.threads.append(threading.Thread(target=run, name=name, daemon=True))
+        self.threads[-1].start()
+
+    def runs(self, name):
+        return self.started[name].wait(10)
+
+    def waits(self, name):
+        """Whether ``name`` was refused: it looks at the memory again only after that."""
+        seen, pause, deadline = self.looks.get(name, 0), threading.Event(), time.monotonic() + 10
+        while self.looks.get(name, 0) < seen + 2 and time.monotonic() < deadline:
+            pause.wait(0.01)
+        return self.looks.get(name, 0) >= seen + 2 and not self.started[name].is_set()
+
+    def finish(self):
+        for event in self.released.values():
+            event.set()
+        for thread in self.threads:
+            thread.join(10)
+        assert self.errors == [] and not any(thread.is_alive() for thread in self.threads)
+
+
+@pytest.fixture
+def memory_machine(db, check_workspace, monkeypatch):
+    machine = MemoryMachine(db, check_workspace, monkeypatch)
+    yield machine
+    machine.finish()
+
+
+@pytest.mark.variant("each run is held to its own recorded size: a big one's wait must not hold a small one")
+def test_memory_run_too_big_for_free_memory_waits_while_a_smaller_one_starts(memory_machine):
+    memory_machine.start("running", 2)
+    assert memory_machine.runs("running")
+    memory_machine.free = 5     # 1 is margin and 2 is the running check's, which it doesn't hold yet
+    memory_machine.start("big", 4)
+    assert memory_machine.waits("big")
+    memory_machine.start("small", 1)
+    assert memory_machine.runs("small")
+    assert memory_machine.waits("big")
+    memory_machine.free = 8     # with both others still running
+    assert memory_machine.runs("big")
+
+
+@pytest.mark.parametrize("free", [
+    pytest.param(0, marks=pytest.mark.variant("a check bigger than the free memory must still run, alone")),
+    pytest.param(None, marks=pytest.mark.variant("memory that can't be read must not read as plenty")),
+])
+def test_memory_too_short_for_any_check_runs_them_one_at_a_time(memory_machine, free):
+    memory_machine.free = free
+    memory_machine.start("first", 1)
+    assert memory_machine.runs("first")
+    memory_machine.start("second", 1)
+    assert memory_machine.waits("second")
+    memory_machine.released["first"].set()
+    assert memory_machine.runs("second")
+
+
+@pytest.mark.variant("small runs must not go on taking the memory that a big one has waited its longest for")
+def test_memory_wait_past_its_limit_is_not_passed_by_a_later_run(memory_machine, monkeypatch):
+    monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 0.0)
+    memory_machine.start("running", 2)
+    assert memory_machine.runs("running")
+    memory_machine.free = 5
+    memory_machine.start("big", 4)
+    assert memory_machine.waits("big")
+    memory_machine.start("small", 1)     # fits beside the running check, as above
+    assert memory_machine.waits("small")
+    memory_machine.released["running"].set()
+    assert memory_machine.runs("big")
+    assert memory_machine.waits("small")
+    memory_machine.released["big"].set()
+    assert memory_machine.runs("small")
+
+
+@contextmanager
+def older_brindle_ticket(name, width):
+    """A live ticket as a brindle from before the memory budget writes it."""
+    path = config.brindle_home() / "locks" / f"check-running-{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a") as held:
+        filelock.acquire(held, blocking=False)
+        path.write_text(json.dumps({"pid": os.getpid(), "width": width, "started_at": time.time(),
+                                    "session_id": name, "kind": "review", "sized_at": time.time()}), encoding="utf-8")
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
+
+
+@pytest.mark.variant("during an upgrade, runs of the old version must neither go uncounted nor stall one for good")
+def test_memory_wait_beside_an_older_brindles_runs_ends(memory_machine, monkeypatch):
+    memory_machine.free = 4     # 1 is margin; the old run's 6 workers count 2.8
+    with older_brindle_ticket("waiting", 0):
+        with older_brindle_ticket("running", 6):
+            memory_machine.start("new", 1)
+            assert memory_machine.waits("new")
+            monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 0.0)
+            memory_machine.start("waited out", 1)
+            assert memory_machine.runs("waited out")     # though the old run never ends
+            memory_machine.released["waited out"].set()
+            assert memory_machine.waits("new")
+        assert memory_machine.runs("new")     # an old run that itself waits holds up nothing
+
+
+@pytest.mark.variant("cancelling a wait for memory, not CPU, must leave neither a slot nor a reservation behind")
+def test_memory_wait_cancelled_frees_its_slot_and_ticket(memory_machine, monkeypatch):
+    monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 0.0)     # so it has reserved its memory when it is cancelled
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 2)
+    memory_machine.start("running", 2)
+    assert memory_machine.runs("running")
+    memory_machine.free = 0
+    here = threading.current_thread().name
+    with pytest.raises(gates.Abandoned):
+        gates._run_queued(memory_machine.db, memory_machine.ws, "cancelled", {}, 30, session_id="cancelled",
+                          cancel=lambda: memory_machine.looks.get(here, 0) > 0)
+    assert [ticket.session_id for ticket in check_share.running_tickets()] == ["running"]
+    with gates._check_slot(2, cancel=lambda: True):
+        pass
+
+
+@pytest.mark.variant("what a check holds is already gone from the available memory; only its unused part comes off")
+def test_memory_a_running_check_holds_is_not_reserved_twice():
+    def ticket(**changes):
+        return check_share.RunningTicket(1, started_at=1.0, session_id="s", kind="review", **changes)
+
+    running, mine = ticket(width=6, memory=3 * GIB, used=GIB), ticket(width=0)
+    # 6 GB available, 1 of margin, and 2 the running check may still grow by.
+    assert check_share.memory_fits(3 * GIB, 6 * GIB, 10 * GIB, [running, mine], mine)
+    assert not check_share.memory_fits(3 * GIB + 1, 6 * GIB, 10 * GIB, [running, mine], mine)
+
+
+@pytest.mark.variant("the gate must take the count from the scoped command to the workers it starts")
+def test_memory_scoped_run_starts_workers_for_its_tests(db, repo, check_workspace, monkeypatch):
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    monkeypatch.setattr(check_scope, "pytest_targets", lambda *args: ["tests/test_new.py"])
+    widths = []
+    monkeypatch.setattr(autopilot, "run_check", lambda cmd, cwd, env, cap: (
+        widths.append(int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])), (True, "ok"))[1])
+    (Path(ws.path) / "tests").mkdir()
+    for tests in (40, 120):
+        (Path(ws.path) / "tests/test_new.py").write_text(
+            "".join(f"def test_{i}():\n    pass\n" for i in range(tests)), encoding="utf-8")
+        assert gates.run_checked(db, ws, "pytest -n auto", {}, 30, against=("main", ["tests/test_new.py"]))[0]
+    gates.run_checked(db, ws, "pytest -n auto", {}, 30, full=True)
+    assert widths[:2] == [1, 3] and widths[2] > 3     # a full run keeps its share of the cores
+
+
+@pytest.mark.variant("a wider run must be sized above its record, a narrower one never below it")
+def test_memory_size_follows_the_workers_a_run_gets():
+    assert check_share.memory_size(9, None) > check_share.memory_size(1, None)
+    measured = (2 * GIB, 4)
+    assert check_share.memory_size(2, measured) == check_share.memory_size(4, measured) == 2 * GIB
+    assert check_share.memory_size(8, measured) > 2 * GIB
+
+
+@pytest.mark.parametrize("peak, width, passed, expected", [
+    pytest.param(3, 4, False, None, marks=pytest.mark.variant("a run that failed early must not shrink the record")),
+    pytest.param(12, 4, False, 12, marks=pytest.mark.variant("a failed run that outgrew its size must raise it")),
+    pytest.param(3, 4, True, 9, marks=pytest.mark.variant("one low reading must not undo the measured peak")),
+    pytest.param(3, 2, True, 3, marks=pytest.mark.variant("a peak with fewer workers is another measurement")),
+])
+def test_memory_record_after_a_run(peak, width, passed, expected):
+    assert check_share.memory_record(peak, width, 10, (10, 4), passed) == expected
