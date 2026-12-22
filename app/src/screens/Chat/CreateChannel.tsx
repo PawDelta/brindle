@@ -52,16 +52,22 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
     setBusy(true);
     setError(null);
     try {
-      let conv = await client.chatCreate(direct ? { type: "dm", members } : { type: "channel", name: clean, visibility, members }, account);
+      const conv = await client.chatCreate(direct ? { type: "dm", members } : { type: "channel", name: clean, visibility, members }, account);
       if (!current(conv.conv)) return;
-      if (suggested) {
-        try {
-          conv = { ...conv, ...await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined, account) };
-        } catch {
-          // The channel exists; its project can be linked from Members.
-        }
+      if (!suggested) return onCreated(conv);
+
+      let linked: ChatConvDTO | undefined;
+      try {
+        linked = await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined, account);
+      } catch {
+        // The channel exists; its project can be linked from Members.
       }
-      if (current(conv.conv)) onCreated(conv);
+      if (!current(conv.conv)) return;
+      // A refresh during the PUT can bring both channel edits and independent unread marks.
+      const row = store.getState().chat.convs[conv.conv] ?? conv;
+      onCreated(linked && row.version === conv.version
+        ? { ...row, links: linked.links, version: linked.version }
+        : row);
     } catch (e) {
       if (currentAccount()) setError(said(e));
     } finally {
