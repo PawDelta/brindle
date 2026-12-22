@@ -201,8 +201,10 @@ def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo
     assert db.pop_pending(worker.id) is None
 
 
-@pytest.mark.parametrize("windows", [False, pytest.param(True, marks=pytest.mark.variant(
-    "Codex worker replay must leave room for Windows command-line quoting"))])
+@pytest.mark.parametrize("windows", [
+    pytest.param(False, marks=pytest.mark.variant("Unix workers keep whole follow-ups that fit its larger budget")),
+    pytest.param(True, marks=pytest.mark.variant("Codex worker replay leaves room for Windows command-line quoting")),
+])
 def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, world, monkeypatch, windows):
     import re
     from dataclasses import replace
@@ -212,7 +214,7 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
     _session(db, repo)
     worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign",
                      profile="developer-sonnet", tmux_window="@worker",
-                     task="Update the guide" + ('"' * 6500 if windows else ""))
+                     task="Update the guide" + '"' * 6500)
     db.add_agent(worker)
     older = "Original follow-up\n" + "界" * 90_000 + "\nKeep this final condition."
     oldest = db.enqueue(worker.id, older, "root")
@@ -222,18 +224,17 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
         db.mark_delivered(db.enqueue(worker.id, f"Earlier instruction {i}", "root"))
     another = db.enqueue(worker.id, "Review these sample strings\n" + "é" * 4200, "root")
     db.mark_delivered(another)
-    if windows:
-        quoted = "Check the quoted sample\n" + '"' * 5000
-        quoted_id = db.enqueue(worker.id, quoted, "root")
-        db.mark_delivered(quoted_id)
-        worker_instructions = session_switch.worker_instructions
+    quoted = "Check the quoted sample\n" + '"' * 5000
+    quoted_id = db.enqueue(worker.id, quoted, "root")
+    db.mark_delivered(quoted_id)
+    worker_instructions = session_switch.worker_instructions
 
-        def windows_instructions(db, agent, prompt):
-            with monkeypatch.context() as m:
-                m.setattr(pidctl, "WINDOWS", True)
-                return worker_instructions(db, agent, prompt)
+    def platform_instructions(db, agent, prompt):
+        with monkeypatch.context() as m:
+            m.setattr(pidctl, "WINDOWS", windows)
+            return worker_instructions(db, agent, prompt)
 
-        monkeypatch.setattr(session_switch, "worker_instructions", windows_instructions)
+    monkeypatch.setattr(session_switch, "worker_instructions", platform_instructions)
     latest = "Cover the rewritten example.\n" + "é" * 300
     db.mark_delivered(db.enqueue(worker.id, latest, "person"))
     prompts = {}
@@ -247,12 +248,10 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
     session_switch.switch(db, "root", "codex", NOW)
 
     prompt = prompts[worker.id]
-    assert len(prompt.encode()) < 24_000
-    if windows:
-        with monkeypatch.context() as m:
-            m.setattr(pidctl, "WINDOWS", True)
-            assert len(prompt.encode()) <= provider_switch._prompt_budget()
-        assert quoted not in prompt
+    with monkeypatch.context() as m:
+        m.setattr(pidctl, "WINDOWS", windows)
+        assert len(prompt.encode()) <= min(session_switch.WORKER_PROMPT_BYTES, provider_switch._prompt_budget())
+    assert (quoted in prompt) is not windows
     assert latest in prompt
     guide = re.search(r"read_messages\(history_through=(\d+)\)", prompt)
     assert guide is not None
@@ -265,8 +264,7 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
     assert next_page is not None
     later = mcp_server.read_messages(history_through=int(next_page[1]), history_after=int(next_page[2]))
     assert f"read_messages(message_id={another}, history_through={through})" in later
-    if windows:
-        assert f"read_messages(message_id={quoted_id}, history_through={through})" in later
+    assert (f"read_messages(message_id={quoted_id}, history_through={through})" in later) is windows
     assert not re.search(rf"message_id={pending}\b", listing + later)
     parts = []
     offset = 0
