@@ -7,14 +7,44 @@ its foreground job (cli._person_at_keyboard).
 from __future__ import annotations
 
 import os
-import re
 import sys
 from typing import Callable
 
-# One key can send several bytes (an arrow, Alt-n, a keypad key: ESC O n):
-# its letters are no answer, so each sequence is dropped whole.
-_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)?", re.DOTALL)
-_CTRL_C, _CTRL_D, _CTRL_Z = "\x03", "\x04", "\x1a"
+_CTRL_C, _CTRL_D, _CTRL_Z, _ESC = "\x03", "\x04", "\x1a", "\x1b"
+_PASTE, _PASTE_END = "\x1b[200~", "\x1b[201~"
+
+
+class _PlainKeys:
+    """Tells the keys pressed on their own from the bytes of a longer input:
+    an arrow, Alt-n, a keypad key (ESC O n), a bracketed paste, the terminal's
+    own reply. Their letters are no answer. An input can be split anywhere
+    between two reads, so what has begun is kept until it ends: after Escape
+    alone, the next key counts as part of it."""
+
+    def __init__(self) -> None:
+        self._begun = ""
+
+    def plain(self, char: str) -> bool:
+        if not self._begun:
+            self._begun = _ESC if char == _ESC else ""
+            return not self._begun
+        if char == _ESC and not self._begun.startswith(_PASTE):
+            self._begun = _ESC      # starts over
+            return False
+        self._begun += char
+        if self._ended(char):
+            self._begun = ""
+        return False
+
+    def _ended(self, char: str) -> bool:
+        if self._begun.startswith(_PASTE):
+            return self._begun.endswith(_PASTE_END)
+        kind = self._begun[1]
+        if len(self._begun) == 2:
+            return kind not in "[O]PX^_"
+        if char < " ":      # Enter and the like: in none of these
+            return True
+        return kind in "[O" and "@" <= char <= "~"      # a reply (]PX^_) ends at a control character
 
 
 def yes_no(ask: Callable[[], object]) -> bool | None:
@@ -37,10 +67,11 @@ def yes_no(ask: Callable[[], object]) -> bool | None:
     try:
         termios.tcsetattr(fd, termios.TCSAFLUSH, single)    # drops the type-ahead as it switches
         ask()
+        keys = _PlainKeys()
         while typed := os.read(fd, 1024):
-            for key in _ESCAPE.sub("", typed.decode("latin-1")).lower():
-                if key in "yn":
-                    return key == "y"
+            for key in filter(keys.plain, typed.decode("latin-1")):
+                if key in "yYnN":
+                    return key in "yY"
                 if key == _CTRL_D:
                     return None
         return None

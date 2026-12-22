@@ -202,6 +202,93 @@ def test_an_opt_out_made_as_the_yes_is_recorded_stands(person, monkeypatch):
     assert config.active_ping_setting() is False
 
 
+@pytest.mark.parametrize("failing", [
+    pytest.param("state", marks=pytest.mark.variant("the notice was shared as seen though the state wasn't written")),
+    pytest.param("settings", marks=pytest.mark.variant("... though the switch wasn't written")),
+    pytest.param("app", marks=pytest.mark.variant("... by the app's turn-on, whose state wasn't written")),
+])
+def test_an_answer_that_could_not_be_saved_is_asked_for_again(person, monkeypatch, failing):
+    replace = config._replace_json
+    unwritable = config.user_config_path() if failing == "settings" else active_ping._state_path()
+
+    def full_disk(path, data):
+        if path == unwritable:
+            raise OSError("no space left")
+        replace(path, data)
+
+    def yes_as_the_disk_fills():
+        monkeypatch.setattr(config, "_replace_json", full_disk)
+        return True
+
+    if failing == "app":
+        yes_as_the_disk_fills()
+        with pytest.raises(OSError):
+            active_ping.update(notice_seen=True, enabled=True, caller_checked=True)
+    else:
+        person.answer = yes_as_the_disk_fills
+        _command()
+    assert _seen_and_granted() == (False, False)
+
+    monkeypatch.setattr(config, "_replace_json", replace)
+    person.answer, asked = True, person.asked
+    _command()
+    assert (person.asked, _seen_and_granted()) == (asked + 1, (True, True))
+
+
+@pytest.fixture
+def terminal():  # posix-only: only tests skipped on Windows use it
+    """This process's stdin is a real terminal; yields the end a person types into."""
+    import pty
+
+    master, slave = pty.openpty()
+    stdin = os.dup(0)
+    os.dup2(slave, 0)
+    os.close(slave)
+    yield master
+    os.dup2(stdin, 0)
+    os.close(stdin)
+    os.close(master)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
+@pytest.mark.parametrize("reads, answer", [
+    pytest.param([b"\x1bO", b"y", b"n"], False, id="keypad-y", marks=pytest.mark.variant(
+        "a keypad key whose last byte came in a read of its own gave consent")),
+    pytest.param([b"\x1b", b"[", b"1;2", b"n", b"y"], True, id="csi-n", marks=pytest.mark.variant(
+        "a sequence split at every byte counted as no")),
+    pytest.param([b"\x1b[200~yes y", b"\x1b[A y\x1b[20", b"1~", b"n"], False, id="paste", marks=pytest.mark.variant(
+        "a y in pasted text gave consent")),
+    pytest.param([b"\x1bP>|kitty", b"y\x1b", b"\\", b"n"], False, id="reply", marks=pytest.mark.variant(
+        "the terminal's own late reply, naming itself, gave consent")),
+])
+def test_only_a_key_of_its_own_answers_however_the_input_is_split(monkeypatch, terminal, reads, answer):
+    read = os.read
+
+    def next_read(fd, size):
+        os.write(terminal, reads.pop(0))    # out of input: fails, never waits
+        return read(fd, size)
+
+    monkeypatch.setattr(os, "read", next_read)
+    assert keypress.yes_no(lambda: None) is answer
+    assert reads == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
+@pytest.mark.variant("an error while the question was up left the terminal without echo")
+def test_an_error_at_the_question_restores_the_terminal(terminal):
+    import termios
+
+    before = termios.tcgetattr(0)
+
+    def broken_question():
+        assert termios.tcgetattr(0) != before     # one key at a time by now
+        raise RuntimeError("stderr is gone")
+
+    with pytest.raises(RuntimeError):
+        keypress.yes_no(broken_question)
+    assert termios.tcgetattr(0) == before
+
+
 # Runs one command as a terminal's foreground job, and reports the terminal's mode before and after it.
 IN_A_TERMINAL = """
 import fcntl, json, sys, termios

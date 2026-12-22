@@ -1904,6 +1904,8 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(CONSENT_AT, None)
     if changed != state:
         config._replace_json(path, changed)
+    if acknowledged:
+        _note_person_seen()     # no other install of theirs shows it again (_notice_current)
     for key, marks in seen.items():     # the turn-on and its consent are written
         config.clear_opt_out(key, marks)
     if enabled is False or usage_stats is False:
@@ -2223,6 +2225,7 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
                             config.update_user("active_ping", lambda _: True)
                             state = _with_consent(state)
                         config._replace_json(path, state)
+                        _note_person_seen()     # no other install of theirs shows it again (_notice_current)
                         # A send waiting elsewhere (the daemon's, another
                         # command's helper) goes by the notice's while now.
                         _wake_waiting_sends()
@@ -3334,13 +3337,13 @@ def _acknowledge(state: dict) -> None:
     command's, CLI_DELAY, for its own), whichever recorded it and whatever
     was waiting or triggers it; and each unsent funnel step becomes eligible
     a random while (APP_DELAY) from now, its own, never earlier, whenever it
-    was recorded."""
+    was recorded. Once ``state`` is written, and never before (a write that
+    fails leaves the notice to show again), the caller gives it to the
+    person's record too: _note_person_seen."""
     now = _now()
     state["notice_seen"] = POLICY_VERSION
     state[NOTICE_KIND] = _notice_kind(state)
     state[NOTICE_AT] = now
-    # Seen by the person: no other install of theirs shows it again (_notice_current).
-    _note_person_seen()
     # Told to the account signed in now (as last read), and to no other.
     account = _current_account(state)
     if account is not None:
