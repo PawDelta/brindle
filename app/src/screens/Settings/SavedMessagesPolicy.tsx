@@ -21,6 +21,6 @@ export function SavedMessagesPolicy({ mode, names }: SavedMessagesPolicyProps) {
     {state !== "blocked" && <p className="text-xs text-ink-3">
       Each person's agents can read saved messages in every chat that person can see, including direct messages, and no other chats.
     </p>}
-    <p className="text-xs text-ink-3">Only organization owners and admins can change this setting.</p>
+    <p className="text-xs text-ink-3">Organization owners, admins, and people with an Enterprise custom role granted control of this setting can change it.</p>
   </div>;
 }
