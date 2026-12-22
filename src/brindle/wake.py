@@ -48,7 +48,7 @@ from pathlib import Path
 
 from brindle import pidctl
 from brindle.config import brindle_home
-from brindle.db import ARGV_PENDING, CLAUDE_LAUNCH, DB, PERSON_SENDER, WAITER_CLAIM, Agent
+from brindle.db import ARGV_HOOK_SEEN, ARGV_PENDING, CLAUDE_LAUNCH, DB, PERSON_SENDER, WAITER_CLAIM, Agent
 
 EVENT = "await-mail"
 # Claude Code kills a hook at its timeout (seconds), asyncRewake ones
@@ -183,14 +183,25 @@ def current_launch(db: DB, agent_id: str, token: str | None) -> bool:
         "WHERE a.id=? AND a.provider='claude' AND COALESCE(a.headless,0)=0",
         (CLAUDE_LAUNCH, agent_id),
     ).fetchone()
-    return row is not None and (row["value"].removeprefix(ARGV_PENDING) if row["value"] else None) == token
+    return row is not None and (row["value"].rsplit(":", 1)[-1] if row["value"] else None) == token
+
+
+def note_hook(db: DB, agent_id: str, token: str) -> bool:
+    """Remember that this launch runs hooks without releasing its queue."""
+    if not current_launch(db, agent_id, token):
+        return False
+    pending = ARGV_PENDING + token
+    if db.mark(agent_id, CLAUDE_LAUNCH) == pending:
+        db.replace_mark(agent_id, CLAUDE_LAUNCH, pending, ARGV_HOOK_SEEN + token)
+    return True
 
 
 def release_startup(db: DB, agent_id: str, token: str) -> None:
     """Release only this launch's hold, even if another launch has since begun."""
-    pending = ARGV_PENDING + token
-    if db.mark(agent_id, CLAUDE_LAUNCH) == pending:
-        db.replace_mark(agent_id, CLAUDE_LAUNCH, pending, token)
+    pending = (ARGV_PENDING + token, ARGV_HOOK_SEEN + token)
+    if db.mark(agent_id, CLAUDE_LAUNCH) in pending:
+        db.conn.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=? AND value IN (?, ?)",
+                        (token, agent_id, CLAUDE_LAUNCH, *pending))
 
 
 TAG = "brindle-msg"
@@ -367,7 +378,9 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
 
     alive = alive or agents.is_alive
     with agents.delivery_lock(agent_id):
-        if not current_launch(db, agent_id, launch_token):
+        current = (note_hook(db, agent_id, launch_token) if launch_token is not None
+                   else current_launch(db, agent_id, None))
+        if not current:
             return None
         token = _register(agent_id)
     end = time.time() + limit

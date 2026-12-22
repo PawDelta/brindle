@@ -3801,7 +3801,8 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         # A permission request's failure means no output: the person is asked as
         # usual. Before a call, no output (or a failed hook) runs it: a deny.
         try:
-            out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+            out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None,
+                                   **({"launch_token": launch_token} if launch_token else {}))
         except Exception as e:  # noqa: BLE001
             if event in agents.PRE_TOOL_EVENTS:
                 typer.echo(agents.pre_tool_failure(event, e))

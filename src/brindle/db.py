@@ -2565,6 +2565,7 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 RESTART_HOLD = "supervisor-restart"
 CLAUDE_LAUNCH = "claude-launch"
 ARGV_PENDING = "pending:"
+ARGV_HOOK_SEEN = ARGV_PENDING + "hook:"
 NATIVE_RECOVERY = "native-credential-recovery"
 NATIVE_STOP_EVENT = "native-stop-event"
 RESULT_EVENT_CHARS = 2000   # of a result carried in its "agent.result" event

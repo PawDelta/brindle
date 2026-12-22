@@ -115,6 +115,7 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
             return agent.tmux_window
 
         started, waiting = hooks["SessionStart"][0]["hooks"]
+        prompt_answer.launched(db, agent)
         if previous_hooks:
             # An idle pane read before the new hooks run cannot use the old
             # launch's missing-hooks diagnosis to deliver the waiting mail.
@@ -123,6 +124,11 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
             # The fallback delivery paths can run before either hook starts.
             assert not agents.flush(db, agent.id) and not peer_inbox
         assert run(started, source="startup").exit_code == 0
+        if previous_hooks:
+            # A ready-looking composer after a real hook must still leave mail
+            # queued while the startup turn has yet to run.
+            monkeypatch.setattr(agents, "HOOKS_GRACE", 0)
+            agents.screen_status(db, db.get_agent(agent.id), samples=2, gap=0)
         if previous_hooks:
             [old_tool] = previous_hooks["PostToolUse"][0]["hooks"]
             assert run(old_tool, session="old-session", tool_name="Read").exit_code == 0
@@ -168,6 +174,7 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
     ("w1", "before"),
     pytest.param("boss", "after", marks=pytest.mark.variant("Disabling hooks after launch releases the active hold and stops routing through the waiter")),
     pytest.param("w1", "missing", marks=pytest.mark.variant("An idle worker classified as missing hooks can deliver via its fallback")),
+    pytest.param("w1", "missing-queued", marks=pytest.mark.variant("The daemon discovers missing hooks with mail queued even if the worker still appears busy")),
 ])
 def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeypatch, tmp_path,
                                                    agent_id, disable):
@@ -185,7 +192,11 @@ def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeyp
     monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
     monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: True)
-    monkeypatch.setattr(agents, "_open_window", lambda db, agent, *a, **k: agent.tmux_window)
+    def open_window(db, agent, *a, **k):
+        prompt_answer.launched(db, agent)
+        return agent.tmux_window
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
     agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
                    watch_pane=False, model_checked=True)
 
@@ -197,10 +208,17 @@ def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeyp
         if disable == "after":
             settings.write_text(json.dumps({"disableAllHooks": True}))
         else:
-            db.set_status(agent_id, "starting")
             monkeypatch.setattr(agents, "HOOKS_GRACE", 0)
         monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "❯\n? for shortcuts")
-        assert agents.screen_status(db, db.get_agent(agent_id), samples=2, gap=0) == "idle"
+        if disable == "missing-queued":
+            from brindle import cull
+
+            panes = agents.tmux.PaneSnapshot(agents.tmux.current_server())
+            panes.update({"@0": True, "@1": True})
+            monkeypatch.setattr(agents.tmux, "list_panes", lambda: panes)
+            cull.sweep(db, now=time.time() + cull.FLUSH_RETRY_AFTER + 1)
+        else:
+            assert agents.screen_status(db, db.get_agent(agent_id), samples=2, gap=0) == "idle"
         if disable == "missing":
             db.enqueue(agent_id, "waiting mail", None)
             assert agents.flush(db, agent_id)

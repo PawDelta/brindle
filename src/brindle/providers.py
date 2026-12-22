@@ -2136,9 +2136,9 @@ class ClaudeCode(Provider):
         settings = {
             "hooks": {
                 "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter, **launch),
-                "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id),
+                "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id, **launch),
                 "Stop": self._hook("stop", ctx.agent_id, waiter=waiter, **launch),
-                "Notification": self._hook("notification", ctx.agent_id),
+                "Notification": self._hook("notification", ctx.agent_id, **launch),
                 # After a permission prompt is answered, the tool runs; flip
                 # 'waiting' back to 'processing'.
                 "PostToolUse": self._hook("tool-done", ctx.agent_id, **launch),
@@ -2147,8 +2147,8 @@ class ClaudeCode(Provider):
                 "StopFailure": self._hook("stop-failure", ctx.agent_id, **launch),
                 # The agent's own built-in subagents (its Agent tool), so the
                 # sidebar can nest them under it.
-                "SubagentStart": self._hook("subagent-start", ctx.agent_id),
-                "SubagentStop": self._hook("subagent-stop", ctx.agent_id),
+                "SubagentStart": self._hook("subagent-start", ctx.agent_id, **launch),
+                "SubagentStop": self._hook("subagent-stop", ctx.agent_id, **launch),
                 # A shell command whose every part matches the profile's
                 # allowed_tools is approved here, so `cd sub && pytest`
                 # doesn't prompt (Claude Code's own rules match a compound
@@ -2160,7 +2160,7 @@ class ClaudeCode(Provider):
                 # puts the file tools it covers under the hook too.
                 "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
                                 **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)))[0]}],
+                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]}],
                 # When a tool would prompt, brindle's permission policy (off
                 # unless permission_policy is "on"; see brindle.permissions)
                 # may answer allow or deny from the structured request; no
@@ -2168,7 +2168,7 @@ class ClaudeCode(Provider):
                 # open it holds the request for the app's answer for the
                 # repo's permission_hold_seconds: Claude Code must let it.
                 "PermissionRequest": self._hook("permission-request", ctx.agent_id,
-                                                timeout=_permission_hook_timeout(ctx.cwd)),
+                                                timeout=_permission_hook_timeout(ctx.cwd), **launch),
                 # A person's chat: brindle writes its poke file (watched
                 # through the SessionStart hook's watchPaths) to start a
                 # waiter when none is live, instead of typing (wake.poke).
