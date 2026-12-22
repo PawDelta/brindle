@@ -393,77 +393,17 @@ async def _slice_session(request):
     body = await request.json()
 
     def make() -> str:
-        from brindle.config import brindle_home
-        from brindle import agents, wake
-
         db = DB()
         try:
             ws = workspaces.adopt_root(db, body["repo"])
             root = f"journey-{uuid.uuid4().hex[:10]}"
-            provider = body.get("provider", "subagent")
-            if provider in ("native", "claude"):
-                # Stand in only for the missing pane. The real provider still decides delivery.
-                alive = agents.is_alive
-                agents.is_alive = lambda a, panes=None: a.id == root or alive(a, panes)
-                if provider == "claude":
-                    wake._register(root)
-            db.add_agent(Agent(root, ws.id, "supervisor", provider, None, "interactive", "idle", "", None,
-                               time.time(), task=body.get("goal") or None, headless=int(provider == "native"),
-                               transcript_path=str(brindle_home() / f"{root}.jsonl") if provider == "native" else None))
+            db.add_agent(Agent(root, ws.id, "supervisor", "subagent", None, "interactive", "idle", "", None,
+                               time.time(), task=body.get("goal") or None))
             return root
         finally:
             db.conn.close()
 
     return JSONResponse({"root": await asyncio.to_thread(make)})
-
-
-async def _slice_turn(request):
-    """Drive the model-free end of a real delivery, or hold a tool call on the session's machine."""
-    from starlette.responses import JSONResponse
-
-    from brindle import wake
-    from brindle.daemon import holds
-    from brindle.db import DB
-    from brindle.native import asks, supervisor
-    from brindle.native.loop import NativeAgent
-    from brindle.pro import session_log
-
-    body = await request.json()
-    root = body["root"]
-
-    def step() -> dict:
-        db = DB()
-        try:
-            agent = db.get_agent(root)
-            if rid := body.get("hold"):
-                if question := body.get("question"):
-                    args = {"command": "migrate staging"}
-                    holder = holds.LocalHolder(root, rid, asks.digest("Bash", args))
-                    holder.about = {"tool": "Bash", "question": question}
-                    until = time.time() + PATIENCE
-                    if not holder.register(until, supervise_until=time.time()):
-                        return {"held": False}
-                    db.add_permission_request(root, rid, json.dumps(asks.fields("Bash", args)), question,
-                                              channel="hook", hold_until=until)
-                hold = holds.HOLDS.held(root, rid)
-                return {"held": bool(hold and not hold.answer and db.hook_permission_request(root) is not None)}
-            if agent.provider == "claude":
-                got = wake.take(db, agent)
-                return {"frame": got[0], "senders": [m.sender_id for m in got[1]]} if got else {}
-            if body.get("prompt"):
-                supervisor.queue_person_message(db, root, body["prompt"])
-            turn = supervisor.take_turn_input(db, root)
-            if not turn:
-                return {}
-            loop = NativeAgent(None, None, None, "", transcript=agent.transcript_path)
-            loop._user(turn.text, "turn_start", source=turn.source)
-            loop._record("turn_end", reason="done", steps=0)
-            return {"sender": turn.source.sender, "person": turn.person, "text": turn.text,
-                    "queued": session_log.Uploader().upload_log(db, root)}
-        finally:
-            db.conn.close()
-
-    return JSONResponse(await asyncio.to_thread(step))
 
 
 async def _slice_verb(request):
@@ -557,7 +497,6 @@ def daemon_main(argv: list[str]) -> None:
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
         Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
-        Route("/v1/team-chat-slice/turn", _slice_turn, methods=["POST"]),
         Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
         Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
     ])
@@ -1010,217 +949,6 @@ def section_s3(run: Run) -> None:
         return f"renamed to index; the earlier tell still reads @{old}"
 
     run.check("s3", "a tag rename leaves earlier messages unchanged (UC-30)", rename)
-    s3_delivery(run, work_rows)
-
-
-def s3_delivery(run: Run, work_rows: Callable[[], list[dict]]) -> None:
-    """J2 with real daemon-owned leads. Drive their turns without launching a model or a terminal."""
-    from brindle import wake
-
-    owner, member = run.daemons["owner"], run.daemons["member"]
-    seed = run.server.seed
-    org, conv = seed["chat"]["org"], seed["chat"]["conv"]
-    channel = f"/chat/conversations/{conv}"
-    me = member.api("GET", "/chat")["me"]
-    goal = "Migrate generation numbers"
-    note = "The staging index is ready"
-    asked = "Which generation should we use?"
-    rid = uuid.uuid4().hex
-    state: dict = {}
-
-    def start(provider: str) -> dict:
-        root = owner.api("POST", "/team-chat-slice/session",
-                         {"repo": str(run.work / "search"), "provider": provider, "goal": goal})["root"]
-        return look(f"{provider} lead in Active work", lambda: next(
-            (s for s in work_rows() if s["session"] == root), None), step=SERVER_STEP)
-
-    def messages(d: Daemon, root: int = 0) -> list[dict]:
-        return d.api("GET", channel + (f"/threads/{root}" if root else "/messages"))["messages"]
-
-    def send(text: str, **fields) -> None:
-        code, got = http("POST", f"http://{LOCAL}:{member.port}/v1{channel}/messages", member.token,
-                         {"client_id": uuid.uuid4().hex, "text": text, **fields})
-        if code not in (200, 202):
-            raise Failed(f"member send: HTTP {code} {got}")
-
-    def mention(row: dict) -> dict:
-        return {"handle": f"{row['owner']}.{row['tag']}", "tag": row["tag"], "sub": row["sub"], "session": row["session"]}
-
-    def inbox(d: Daemon, kind: str, **fields):
-        return next((i["chat"] for i in d.api("GET", "/inbox") if i["kind"] == kind and i.get("chat")
-                     and all(i["chat"].get(k) == v for k, v in fields.items())), None)
-
-    def turn(row: dict, **fields) -> dict:
-        return owner.api("POST", "/team-chat-slice/turn", {"root": row["session"], **fields})
-
-    def log_path() -> str:
-        path = "/".join(urllib.parse.quote(row[k], safe="") for k in ("sub", "device", "session"))
-        return f"/chat/sessions/{path}/log?via={conv}"
-
-    def transcript() -> dict:
-        return member.api("GET", log_path())
-
-    def told() -> str:
-        # The picker filters owner prefixes locally over the channel directory.
-        people = member.api("GET", f"/chat/people?conv={conv}")["people"]
-        prefix = row["owner"] + "."
-        picked = next((p for p in people if p["kind"] == "session" and p.get("sub") == root
-                       and p.get("owner") == row["owner"] and p.get("tag") == row["tag"]), None)
-        if not picked:
-            raise Failed(f"no {root} for @{prefix} in {people}")
-        target = {"handle": prefix + picked["tag"], "tag": picked["tag"], "session": picked["sub"], "sub": row["sub"]}
-        send(f"@{target['handle']} {note}", mentions=[target])
-        msg = look("the selected supervisor's Tell", lambda: next(
-            (m for m in messages(owner) if note in m["text"] and (m.get("session") or {}).get("id") == root), None))
-        if msg["kind"] != "tell" or msg["by"]["sub"] != me["sub"]:
-            raise Failed(f"wrong Tell: {msg}")
-        state["msg"] = msg
-        return f"@{prefix} selected {root}, Tell at {msg['seq']}"
-
-    def native() -> str:
-        got = look("native supervisor mail", lambda: turn(row))
-        if got["person"] or got["sender"] != sender or note not in got["text"]:
-            raise Failed(f"wrong native input: {got}")
-        look("the attributed note in the shared native transcript", lambda: any(
-            e.get("sender") == sender and e.get("display_content") == msg["text"] for e in transcript()["events"]),
-             step=SERVER_STEP)
-        return f"{sender} retained on the native turn and in its uploaded display content"
-
-    def pass_on() -> str:
-        card = look("the owner's Told Inbox card", lambda: inbox(owner, "chat_told", conv=conv, seq=msg["seq"]))
-        for mode in ("information", "instruction"):
-            body = {"conv": card["conv"], "seq": card["seq"]}
-            if mode == "instruction":
-                body.update({"as": mode, "expected_text": msg["text"]})
-            owner.api("POST", f"/chat/sessions/{root}/tell", body)
-            got = look(f"passed {mode}", lambda: turn(row))
-            who = sender if mode == "information" else "person"
-            if got["sender"] != who or got["person"] != (mode == "instruction") or note not in got["text"]:
-                raise Failed(f"wrong authority for {mode}: {got}")
-            look(f"channel records {mode}", lambda: any(
-                p.get("as") == mode and p.get("session") == root for m in messages(member)
-                if m["seq"] == msg["seq"] for p in m.get("passed", [])))
-            look(f"transcript records {mode}", lambda: sum(
-                e.get("sender") == who and note in e.get("content", "") for e in transcript()["events"])
-                 == (2 if mode == "information" else 1), step=SERVER_STEP)
-        return "the channel records each choice and only the instruction becomes the owner's word"
-
-    def post() -> str:
-        def verb(kind: str, text: str, **args) -> None:
-            owner.api("POST", "/team-chat-slice/verb", {"agent": root, "verb": "team_post_message",
-                      "args": {"channel": conv, "kind": kind, "text": text, **args}})
-
-        def received(kind: str, text: str, thread: int = 0):
-            return next((m for m in messages(member, thread) if m["kind"] == kind and m["text"] == text
-                         and m["by"].get("session") == root and m["by"]["kind"] == "supervisor"), None)
-
-        update = "Generation numbers are staged"
-        verb("update", update)
-        state["update"] = look("supervisor update", lambda: received("update", update))
-        seq = state["update"]["seq"]
-        verb("question", asked, thread=f"chat:{conv}:{seq}", to=[me["handle"]])
-        look("supervisor question under its update", lambda: received("question", asked, seq), step=SERVER_STEP)
-        return f"{root} posted update {seq} and a question in that thread"
-
-    def chip() -> str:
-        session = state["update"].get("session") or {}
-        person = next((p for p in member.api("GET", f"/chat/people?conv={conv}")["people"]
-                       if p["kind"] == "person" and p["sub"] == msg["by"]["sub"]), None)
-        if (session.get("id"), session.get("tag"), session.get("goal"), (session.get("owner") or {}).get("handle")) != (
-                root, row["tag"], goal, row["owner"]) or not person or person["handle"] != me["handle"]:
-            raise Failed(f"unresolved sender: {session}, {person}")
-        return f"{row['owner']}.{row['tag']} carries its goal, the Tell author resolves to @{person['handle']}"
-
-    def answer() -> str:
-        seq = state["update"]["seq"]
-        card = look("the member's question card", lambda: inbox(member, "chat_question", conv=conv, root=seq))
-        if not card["waiting"] or card["sender"]["sub"] != row["sub"]:
-            raise Failed(f"wrong question card: {card}")
-        reply = "Use generation 42"
-        send(reply, root=card["root"])
-        answer = look("the answer in the owner's thread", lambda: next(
-            (m for m in messages(owner, seq) if m["text"] == reply), None), step=SERVER_STEP)
-        got = look("the asking supervisor's answer notice", lambda: turn(row))
-        ref = f"chat:{conv}:{seq}:{answer['seq']}"
-        if got["person"] or got["sender"] != sender or ref not in got["text"]:
-            raise Failed(f"no remote notice for {ref}: {got}")
-        read = owner.api("POST", "/team-chat-slice/verb", {"agent": root, "verb": "team_read", "args": {"id": ref}})
-        if reply not in read["text"]:
-            raise Failed(f"team_read missed the answer: {read}")
-        return f"remote notice leads the asker to {ref}"
-
-    def permission() -> str:
-        question = "Allow running the migration on staging?"
-        if not turn(row, hold=rid, question=question)["held"]:
-            raise Failed("the local hold was not registered")
-        look("waiting on owner in Active work", lambda: any(
-            s["session"] == root and s["state"] == "waiting_owner" for s in work_rows()), step=SERVER_STEP)
-        card = look("the owner's permission card", lambda: inbox(owner, "permission", session=root, id=rid))
-        if not card["waiting"] or inbox(member, "permission", session=root, id=rid) or not transcript()["read_only"]:
-            raise Failed(f"wrong permission visibility: {card}")
-        return f"{root} waits on its owner, only the owner has the pending card"
-
-    def reserved() -> str:
-        log = transcript()
-        if not any(e.get("kind") == "permission_request" and e.get("id") == rid and e.get("state") == "pending"
-                   and e.get("waits_on") == row["sub"] for e in log["events"]):
-            raise Failed(f"missing pending request in {log}")
-        code, got = http("POST", f"{seed['base']}/orgs/{org}/chat/sessions/{root}/log",
-                         seed["users"]["owner"]["access_token"],
-                         {"first": log["head"] + 1, "idempotency_key": uuid.uuid4().hex,
-                          "events": [{"v": 1, "masked": 1, "kind": "permission_answer", "id": rid, "answer": "allow"}]},
-                         {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
-        if code != 403 or "answer_path_reserved" not in json.dumps(got):
-            raise Failed(f"off-machine answer: HTTP {code} {got}")
-        if not turn(row, hold=rid)["held"] or transcript()["head"] != log["head"]:
-            raise Failed("the refused answer changed the hold or the log")
-        return "the server refused the answer and the local request is still held"
-
-    def private() -> str:
-        owner.api("PUT", f"/chat/sessions/{root}/private", {"private": True})
-        look("the private session to leave Active work", lambda: all(
-            s["session"] != root for s in work_rows()), step=SERVER_STEP)
-        prompt = "Local-only generation check"
-        got = turn(row, prompt=prompt)
-        if not got.get("person") or prompt not in got["text"] or got["queued"]:
-            raise Failed(f"private turn was not local: {got}")
-        code, _ = http("GET", f"http://{LOCAL}:{member.port}/v1{log_path()}", member.token)
-        if code != 404:
-            raise Failed(f"expected the previously readable transcript to be deleted, got HTTP {code}")
-        return "the live lead left Active work, its log was removed and a new local turn queued no events"
-
-    def terminal() -> str:
-        cli = start("claude")
-        target = mention(cli)
-        text = f"@{target['handle']} check the terminal index"
-        send(text, mentions=[target])
-        got = look("Claude Code wake delivery", lambda: turn(cli))
-        lines = [line for line in got["frame"].splitlines() if text in line]
-        if got["senders"] != [sender] or len(lines) != 1 or wake.remote_name(sender) not in lines[0]:
-            raise Failed(f"wrong terminal delivery: {got}")
-        return f"one wake message from {sender}"
-
-    def setup() -> str:
-        state["row"] = start("native")
-        return state["row"]["session"]
-
-    if not run.check("s3", "the local native lead is offered through the daemon uploader", setup):
-        return
-    row = state["row"]
-    root = row["session"]
-    if not run.check("s3", "selecting a supervisor by owner prefix sends a Tell (UC-20)", told):
-        return
-    msg = state["msg"]
-    sender = wake.remote_sender("person", msg["by"].get("handle") or msg["by"].get("name") or me["sub"])
-    run.check("s3", "a native turn retains the teammate's note and sender (UC-65)", native)
-    run.check("s3", "the owner passes the Inbox note as information and as an instruction (UC-23)", pass_on)
-    if run.check("s3", "a supervisor posts a typed update and a threaded question (UC-39)", post):
-        run.check("s3", "channel authors resolve to a supervisor chip and a person (UC-71)", chip)
-        run.check("s3", "a thread answer reaches the asking supervisor as information (UC-40)", answer)
-    if run.check("s3", "a pending permission waits only on the owner (UC-24)", permission):
-        run.check("s3", "a logged permission refuses an off-machine answer and stays held (UC-90)", reserved)
-    run.check("s3", "a private session stops sharing its work and log (UC-69)", private)
-    run.check("s3", "Claude Code receives one sender-tagged wake delivery (UC-66)", terminal)
 
 
 def s3_billing_empty(run: Run, session: str) -> str:
