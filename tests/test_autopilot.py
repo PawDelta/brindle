@@ -751,6 +751,7 @@ def test_after_push_cleanly_undone_fix(repo, monkeypatch, two_landings):
     assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts) is False
 
 
+@pytest.mark.variant("An older landing whose lines a newer, later-edited landing removed must not read as undone")
 def test_after_push_older_landing_under_a_changed_one(repo, monkeypatch):
     """A newer landing took out an older one's lines and was then edited: the
     older one only looks undone, so both are put to the person."""
