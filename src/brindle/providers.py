@@ -3253,6 +3253,10 @@ class Codex(Provider):
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
     WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
+    # A narrow pane wraps model · path · title onto two-space rows, and the
+    # hint row under them loses "? for shortcuts" or changes altogether.
+    STATUS_WRAP = re.compile(r"^  \S")
+    AGENTS_HINT = re.compile(r"^  ← for agents(?=\s*(?:⚠|$))")
 
     def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
         prompts = [i for i, line in enumerate(lines) if self.INPUT_LINE.match(line)]
@@ -3274,8 +3278,14 @@ class Codex(Provider):
             # Model names are configurable. Without shortcuts, require a
             # nonempty prompt so a path-like draft can never look empty.
             has_input = start >= 0 and lines[start].strip() != "›"
-            if (footer_start > start + 1 and (end < len(lines) or has_input)
-                    and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])):
+            rows = lines[footer_start + 1:block_end]
+            warnings_only = all(self.WARNING_ROW.fullmatch(line) for line in rows)
+            # Wrapped rows look like draft text, so they always need a
+            # nonempty prompt: an empty box shows its placeholder there, and
+            # typed text there blocks a paste whatever follows it.
+            if (footer_start > start + 1 and (has_input or (warnings_only and end < len(lines)))
+                    and (warnings_only or all(self.WARNING_ROW.fullmatch(line) or self.STATUS_WRAP.match(line)
+                                              for line in rows))):
                 end = footer_start
         return start, end
 
@@ -3411,7 +3421,8 @@ class Codex(Provider):
         footer = "\n".join(lines[start:])
         return bool(re.search(r"\d+% context left|esc to interrupt", footer, re.I)
                     or (any(self.MODEL_PATH.match(line) for line in lines[start + 1:])
-                        and any(self.FOOTER.match(line) for line in lines[start + 1:])))
+                        and any(self.FOOTER.match(line) or self.AGENTS_HINT.match(line)
+                                for line in lines[start + 1:])))
 
     def after_launch(self, target: str) -> bool:
         # Same situation as Claude Code: a new worktree of the user's own repo.

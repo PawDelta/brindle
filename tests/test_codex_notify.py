@@ -120,6 +120,46 @@ def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, mo
     assert db.pending_count("c1") == 0
 
 
+# Real Codex 0.171 screens (capture-pane -p -J -e) at 80, 49 and 34 columns,
+# where the status line wraps; colours left only on the prompt row.
+EMPTY = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n"
+FOOTER_80 = (
+    "  GPT-6.3-Astra default · ~/Projects/brindle/.brindle/worktrees/fix/codex-\n"
+    "  wrapped-footer · Check long footer title wrapping\n"
+)
+FOOTER_49 = (
+    "  GPT-6.3-Astra default · ~/Projects/\n"
+    "  brindle/.brindle/worktrees/fix/codex-wrapped-\n"
+    "  footer · Check long footer title wrapping\n"
+)
+FOOTER_34 = (
+    "  GPT-6.3-Astra default · ~/\n"
+    "  Projects/brindle/.brindle/\n"
+    "  worktrees/fix/codex-wrapped-…\n"
+)
+
+
+@pytest.mark.parametrize("screen,blocked,draft", [
+    pytest.param(EMPTY + FOOTER_80 + "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view\n",
+                 None, "Ask Codex to do anything", id="wrapped_footer-empty-shortcuts"),
+    pytest.param(EMPTY + FOOTER_34 + "  ← for agents           ⚠ 1 · f2\n",
+                 None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
+                 marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
+    pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "                        ⚠ 1 warning · f2 to view\n",
+                 "typing", "half a request", id="wrapped_footer-draft",
+                 marks=pytest.mark.variant("delivery reads its own typed text back with the shortcuts row hidden")),
+    pytest.param("›\n\n  notes · /tmp/project\n  keep this draft\n  ? for shortcuts\n",
+                 "typing", "\n\n  notes · /tmp/project\n  keep this draft", id="wrapped_footer-lookalike-draft",
+                 marks=pytest.mark.variant("draft rows under an empty prompt are never taken for wrapped status rows")),
+])
+def test_codex_wrapped_footer_paste_guard(screen, blocked, draft):
+    codex = Codex()
+    assert codex.paste_blocked(screen, True) == blocked
+    assert codex.composer_text(screen) == draft
+    if blocked is None:
+        assert codex.launch_ready(screen)
+
+
 @pytest.mark.variant("Codex has no Stop hook, so an unreported completed turn must notify its parent")
 def test_codex_turn_complete_unreported_tells_parent(db, ws, monkeypatch):
     """No Stop hook can remind a Codex worker to report: a turn it ends
