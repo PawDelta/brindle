@@ -18,8 +18,9 @@ PYTEST = "uv run pytest -q"
 # A scoped command is written for the shell that runs checks: /bin/sh, or cmd.exe on native Windows.
 PRINTS = "echo " if pidctl.WINDOWS else "printf "
 NOTE_END = "& " if pidctl.WINDOWS else "; "
-NONE_PASSES = (" || (if errorlevel 6 (exit 1) else if errorlevel 5 (exit 0) else (exit 1))" if pidctl.WINDOWS
-               else " || [ $? -eq 5 ]")
+NONE_PASSES = (" || (if errorlevel 6 (exit 2) else if errorlevel 5 (exit 0) "
+               "else if errorlevel 2 (exit 2) else if errorlevel 1 (exit 1) else (exit 2))" if pidctl.WINDOWS
+               else " || exit $(( $? == 5 ? 0 : $? ))")
 
 
 def quoted(tests):
@@ -54,6 +55,21 @@ CAPPED = check_scope.CAP_NOTE.format(max=2, tests="tests/test_agents.py")
 
 def run(tests):
     return f"{PYTEST} {quoted(tests)}"
+
+
+@pytest.mark.parametrize("code, ok, reads_as_one", [
+    pytest.param(5, True, False, id="no test selected passes"),
+    pytest.param(1, False, True, id="pytest's failure stays exit 1"),
+    pytest.param(3, False, False, id="a crash never reads as exit 1"),
+])
+@pytest.mark.variant("each exit code runs the shell suffix differently; Python coverage can't see a shell line")
+def test_a_filtered_check_passes_only_on_no_tests_and_keeps_other_exits(tmp_path, code, ok, reads_as_one):
+    """``gates`` reruns a duration-only failure only on exit 1, so the filter's
+    "nothing selected" pass must not turn a crash's code into 1."""
+    exits = f"cmd /c exit {code}" if pidctl.WINDOWS else f"sh -c 'exit {code}'"
+    passed, out = autopilot.run_check(check_scope._or_none_collected(exits), str(tmp_path), {}, 60)
+    assert passed is ok
+    assert (out.rsplit("\n", 1)[-1] == "(exit 1)") is reads_as_one
 
 
 @pytest.mark.parametrize("changed,max_files,ran", [

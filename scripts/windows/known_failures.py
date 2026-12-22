@@ -25,7 +25,9 @@ reports (no account names; the words the repo's rules refuse spelled with a star
 `check` compares a run with the list and exits 1, naming the tests, when a test fails that is not
 listed, a listed test now passes (or is skipped) or is no longer in the suite (delete its line),
 or a test file under <root>/tests has no result (a part of the run did not finish). The ci.yml
-test-windows job ends with it.
+test-windows job ends with it. A results folder may hold one subfolder per artifact; of those named
+`<name>-attempt-<n>` (a re-run part job uploads its results again beside the old ones) only each
+name's highest n counts.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -63,11 +66,26 @@ HEADER = f"""\
 """
 
 
+ATTEMPT = re.compile(r"(.+)-attempt-(\d+)")
+
+
+def _superseded(results: Path) -> set[str]:
+    """The artifact folders a later attempt of the same part replaced."""
+    attempts: dict[str, list[tuple[int, str]]] = {}
+    for folder in Path(results).iterdir() if Path(results).is_dir() else ():
+        if folder.is_dir() and (match := ATTEMPT.fullmatch(folder.name)):
+            attempts.setdefault(match[1], []).append((int(match[2]), folder.name))
+    return {name for runs in attempts.values() for _, name in sorted(runs)[:-1]}
+
+
 def outcomes(results: Path) -> tuple[dict[str, str | None], set[str]]:
     """Each test of a run with its outcome (None: passed or skipped), and the test files run."""
     found: dict[str, str | None] = {}
     files: set[str] = set()
+    superseded = _superseded(results)
     for path in sorted(Path(results).rglob("*.json")):     # rglob: as `gh run download` lays artifacts out
+        if path.relative_to(results).parts[0] in superseded:
+            continue
         run = json.loads(path.read_text(encoding="utf-8"))
         files.add(run["file"])
         for test, result in run["tests"].items():

@@ -135,28 +135,28 @@ def renames(status: str) -> dict[str, str]:
     return {m[2]: m[1] for m in re.finditer(r"^R\d*\t([^\t\n]+)\t([^\t\n]+)$", status, re.M)}
 
 
-def renamed_tests(root: str | Path, base: str) -> dict[str, str]:
-    """Each test file renamed since ``base``, mapped to its path there: its tests
-    are compared with the file it was, not listed as all new."""
-    return renames(git.out([*RENAMES, f"{base}...HEAD", "--", "tests"], root))
-
-
 def added_tests(root: str | Path, base: str) -> list[str]:
     """One line per test function (and per row of a new function's tables) or
     parametrize row added since ``base``."""
-    root = Path(root)
-    names = git.out(["diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "tests"], root).split()
-    was = renamed_tests(root, base) if names else {}
+    # Pin both versions to the diff. Opening a PR-controlled path in the
+    # checkout could follow a symlink outside the repository.
+    raw = git.out(["diff", "--raw", "--no-abbrev", "-z", "-M", "--diff-filter=AMR",
+                   f"{base}...HEAD", "--", "tests"], root)
+    fields = iter(raw.split("\0"))
     lines: list[str] = []
-    for path in names:
-        if not re.search(r"(^|/)test_[^/]*\.py$", path):
+    while header := next(fields, ""):
+        _, mode, old, new, status = header.split()
+        path = next(fields)
+        if status.startswith("R"):
+            path = next(fields)  # destination, after the old name
+        if mode not in ("100644", "100755") or not re.search(r"(^|/)test_[^/]*\.py$", path):
             continue
         try:
-            head = scan((root / path).read_text(encoding="utf-8"))
-        except (OSError, SyntaxError):
+            head = scan(git.out(["cat-file", "blob", new], root))
+        except (git.GitError, SyntaxError):
             continue
         try:
-            before = scan(git.out(["show", f"{base}:{was.get(path, path)}"], root))
+            before = {} if status == "A" else scan(git.out(["cat-file", "blob", old], root))
         except (git.GitError, SyntaxError):
             before = {}
         for name, (tables, inputs) in head.items():

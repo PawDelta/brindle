@@ -27,7 +27,10 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from brindle import spawn
@@ -74,6 +77,73 @@ def repo_cache_dir(repo_root: str | Path) -> Path:
 
 def cargo_target_dir(repo_root: str | Path) -> Path:
     return repo_cache_dir(repo_root) / "cargo-target"
+
+
+IN_USE = ".in-use"   # leases on managed caches: shared while used, exclusive to the cache sweep
+
+
+def lease_path(cache: Path) -> Path:
+    """A managed cache's lease file. It lives beside the caches, not in one,
+    so removing a cache never removes (or, on Windows, is refused by) a lease
+    someone holds or waits on."""
+    return cache.parent / IN_USE / cache.name
+
+
+def managed_cache(target: str | None, cwd: str | Path | None = None) -> Path | None:
+    """The managed cache (``~/.brindle/cache/<repo>-<hash>``) a Cargo target
+    directory is in, wherever it came from (brindle's own, or an override
+    that points into one; a relative one is Cargo's, from ``cwd``); None
+    outside them."""
+    from brindle.config import brindle_home
+
+    if not target:
+        return None
+    top = (brindle_home() / CACHE_DIR).resolve()
+    where = Path(target).expanduser()
+    where = (Path(cwd or os.getcwd()) / where if not where.is_absolute() else where).resolve()
+
+    def same(a: Path, b: Path) -> bool:
+        # By identity, not spelling: a case-insensitive volume takes Cache for cache.
+        try:
+            return a == b or os.path.samefile(a, b)
+        except OSError:
+            return False
+
+    for child in (where, *where.parents):
+        if child.parent == child or not same(child.parent, top):
+            continue
+        # The managed cache as it is spelled on disk, so every user names it alike;
+        # never a link beside it that leads there, which the sweep doesn't follow.
+        name = next((e.name for e in top.iterdir() if not _link(e) and same(e, child)), child.name) \
+            if top.is_dir() else child.name
+        return None if name == IN_USE else top / name
+    return None
+
+
+def _link(path: Path) -> bool:
+    """A symlink, or on Windows a junction or other reparse point (which
+    Python 3.11's Path has no test for)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+@contextmanager
+def in_use(env: dict[str, str], cwd: str | Path) -> Iterator[None]:
+    """Hold a shared lease on the managed cache that ``env``'s CARGO_TARGET_DIR
+    is in, for a setup command or check run in ``cwd``. Cargo releases its own
+    lock while tests run, and between one command and the next; the cache
+    sweep takes the lease exclusively before it removes anything."""
+    from brindle import filelock
+
+    cache = managed_cache(env.get("CARGO_TARGET_DIR"), cwd)
+    if cache is None:
+        yield
+        return
+    with filelock.locked(lease_path(cache), shared=True):
+        yield
 
 
 def uv_cache_dir() -> str:
