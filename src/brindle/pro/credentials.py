@@ -65,6 +65,7 @@ class _RequestCredentials:
         self.lock = Lock()
         self.default = None
         self.pinned = None
+        self.signin = None
         self.records = {}
 
 
@@ -94,9 +95,18 @@ def request_store(*, pin: bool = False):
         if request.pinned is None:
             from brindle.pro import auth
 
+            request.signin = auth.signin_generation_or_none()
             pinned = auth.warm_pin(request.default)
             request.pinned = pinned[0] if pinned is not None else request.default
         return request.pinned
+
+
+def request_signin_generation() -> str | None:
+    """The generation pinned for this request, or the live one outside a request."""
+    from brindle.pro import auth
+
+    request = _request.get()
+    return request.signin if request is not None else auth.signin_generation_or_none()
 
 
 def request_load(store):

@@ -33,8 +33,6 @@ import json
 import logging
 import queue
 import threading
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -414,6 +412,10 @@ def require_entitlement(store=None):
     return ent
 
 
+ACCESS_REFUSALS = (401, 403, 404)
+_access_refusal_hooks: list[Callable[[str], None]] = []
+
+
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
           keys: dict | None = None) -> tuple[int, dict]:
     """Call a Bearer endpoint once entitled: ``(status, response)``. ``keys`` are fields added to
@@ -422,10 +424,13 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     from brindle.pro import auth
 
     client, store = _session(client, store)
-    require_entitlement(store)
+    ent = require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
     status, resp = auth.authed(client, store, method, path, sent)
+    if method == "GET" and status in ACCESS_REFUSALS:
+        for hook in _access_refusal_hooks:
+            hook(ent.sub)
     return status, resp if isinstance(resp, dict) else {}
 
 
@@ -491,20 +496,6 @@ class Refused(RuntimeError):
         return error
 
 
-ACCESS_REFUSALS = (401, 403, 404)
-_access_refusal: ContextVar[Callable[[], None] | None] = ContextVar("library_access_refusal", default=None)
-
-
-@contextmanager
-def observe_access_refusal(observe: Callable[[], None]):
-    """Report access refusals even when a Library caller can use a partial answer."""
-    token = _access_refusal.set(observe)
-    try:
-        yield
-    finally:
-        _access_refusal.reset(token)
-
-
 def api(method: str, path: str, body: dict | None = None, *, client=None, store=None) -> dict:
     """Call a Bearer endpoint; raises ``RuntimeError`` (a :class:`Refused`)
     with a readable reason on a non-200 answer, ``auth.AuthError`` when not
@@ -513,8 +504,6 @@ def api(method: str, path: str, body: dict | None = None, *, client=None, store=
 
     status, resp = _call(method, path, body, client=client, store=store)
     if status != 200:
-        if status in ACCESS_REFUSALS and (observe := _access_refusal.get()) is not None:
-            observe()
         raise Refused.from_response(status, resp, body)
     if isinstance(resp, dict) and auth.BINARY_KEY in resp:
         return resp

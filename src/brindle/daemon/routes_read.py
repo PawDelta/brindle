@@ -55,10 +55,11 @@ from brindle import (
 )
 from brindle.daemon import session_review
 from brindle.daemon.routes_actions import (
-    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, forget_docs_scopes,
-    library_on_this_mac, own_scope, read_edit_target,
+    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes,
+    forget_docs_scopes, library_on_this_mac, own_scope, read_edit_target,
 )
 from brindle.db import DB, READERS
+from brindle.pro import analysis_docs as library_api
 from brindle.pro import auth, license
 from brindle.service import inbox
 from brindle.service import sessions as svc_sessions
@@ -1404,32 +1405,39 @@ def _forget_library_reads() -> None:
     forget_docs_scopes()
 
 
+@dataclasses.dataclass
+class _ListingRead:
+    account: str
+    revision: int
+    access_refused: bool = False
+
+
+_listing_read: contextvars.ContextVar[_ListingRead | None] = contextvars.ContextVar("listing_read", default=None)
+
+
+def _library_access_refused(account: str) -> None:
+    with _listings_lock:
+        revision = _listings_revision
+        _forget_listings(account)
+        active = _listing_read.get()
+        if active is not None and active.account == account:
+            # A partial answer can still replace its own old entry. Any earlier
+            # invalidation by a different request still prevents that write.
+            if active.revision == revision:
+                active.revision = _listings_revision
+            active.access_refused = True
+
+
 auth._signin_hooks.append(_forget_library_reads)
-
-
-def _library_signin() -> str | None:
-    try:
-        return auth.signin_generation()
-    except OSError:
-        return None
-
-
-@contextlib.contextmanager
-def _guard_kept_scopes(signin: str | None) -> Iterator[None]:
-    """A scopes fetch already in flight can finish after the sign-in cleared its cache."""
-    try:
-        yield
-    finally:
-        if signin is not None and _library_signin() != signin:
-            forget_docs_scopes()
+library_api._access_refusal_hooks.append(_library_access_refused)
 
 
 def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
     """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
     from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
-    from brindle.pro import analysis_docs, credentials
+    from brindle.pro import credentials
 
-    signin = _library_signin()
+    signin = auth.signin_generation_or_none()
     with _listings_lock:
         revision = _listings_revision
     repo = _repo(request)
@@ -1441,19 +1449,10 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         return read()
     account = (ent.sub, ent.org_id)
     key = (*account, *key)
-    access_refused = False
-
-    def observe_refusal() -> None:
-        nonlocal access_refused, revision
-        with _listings_lock:
-            current = revision == _listings_revision
-            _forget_listings(ent.sub)
-            if current:
-                revision = _listings_revision
-            access_refused = True
+    active = _ListingRead(ent.sub, revision)
 
     def same_account() -> bool:
-        if signin is None or _library_signin() != signin:
+        if signin is None or auth.signin_generation_or_none() != signin:
             return False
         # The original request still holds the credentials used to read the list.
         with credentials.reading(), license.reading():
@@ -1463,17 +1462,19 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
                 return False
         return (live.sub, live.org_id) == account
 
+    token = _listing_read.set(active)
     try:
-        with _guard_kept_scopes(signin), analysis_docs.observe_access_refusal(observe_refusal):
-            got = read()
+        got = read()
     except (ServiceError, _RefusedForNow) as e:
         error = e.error if isinstance(e, _RefusedForNow) else e
-        if not access_refused and (error.http_status in analysis_docs.ACCESS_REFUSALS or error.code == "signed_out"):
-            observe_refusal()
-        if access_refused or not refused_for_now(error) or not same_account():
+        if not active.access_refused and (error.http_status in library_api.ACCESS_REFUSALS or error.code == "signed_out"):
+            _library_access_refused(ent.sub)
+        if active.access_refused or not refused_for_now(error) or not same_account():
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         with _listings_lock:
-            kept = _listings.get(key) if revision == _listings_revision and _library_signin() == signin else None
+            kept = _listings.get(key)
+            if active.revision != _listings_revision or auth.signin_generation_or_none() != signin:
+                kept = None
             if kept is not None and (kept[0] != signin or time.monotonic() - kept[1] >= LISTINGS_KEPT_SECONDS):
                 _listings.pop(key)
                 kept = None
@@ -1481,10 +1482,12 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         log.info("library listing refused for now (%s): answered with the last one", error.code)
         return copy.deepcopy(kept[2])
+    finally:
+        _listing_read.reset(token)
     if not same_account():
         return got
     with _listings_lock:
-        if revision == _listings_revision and _library_signin() == signin:
+        if active.revision == _listings_revision and auth.signin_generation_or_none() == signin:
             _listings.pop(key, None)
             _listings[key] = (signin, time.monotonic(), copy.deepcopy(got))
             if len(_listings) > LISTINGS_KEPT:
@@ -1771,8 +1774,7 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
 
 @_json
 def analysis_doc_scopes(db: DB, request: Request) -> Any:
-    with _guard_kept_scopes(_library_signin()):
-        return {"scopes": docs_scopes(_repo(request))}
+    return {"scopes": docs_scopes(_repo(request))}
 
 
 @_json
@@ -1783,10 +1785,8 @@ def library_folders(db: DB, request: Request) -> Any:
     from brindle.pro import library_folders as folders
 
     repo = _repo(request)
-    with _guard_kept_scopes(_library_signin()):
-        scopes = docs_scopes(repo)
     return {"scopes": folders.with_repos(db, folders.list_all(
-        scopes, api=lambda m, p, b=None: docs_api(m, p, b, repo=repo), refusals=(ServiceError,)))}
+        docs_scopes(repo), api=lambda m, p, b=None: docs_api(m, p, b, repo=repo), refusals=(ServiceError,)))}
 
 
 @_json

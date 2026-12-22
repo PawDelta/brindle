@@ -1337,6 +1337,14 @@ def signin_generation(marker: Path | None = None) -> str:
     return "\0".join(parts)
 
 
+def signin_generation_or_none() -> str | None:
+    """The sign-in generation, or None when its marker is unreadable."""
+    try:
+        return signin_generation()
+    except OSError:
+        return None
+
+
 def _bump_lock_generation() -> None:
     # The fallback when the marker can't be replaced (its folder can't be
     # written to): the refresh lock's own file, which every caller here holds

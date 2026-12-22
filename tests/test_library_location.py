@@ -140,7 +140,7 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
 
 
 @pytest.mark.parametrize("warm", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("cold reads must carry the original bearer into the fan-out")),
     pytest.param(True, marks=pytest.mark.variant("the warm daemon store must reject a replaced sign-in")),
 ])
 def test_org_switch_during_read(remote, monkeypatch, warm):
@@ -186,11 +186,12 @@ def test_org_switch_during_read(remote, monkeypatch, warm):
 
 
 @pytest.mark.parametrize("refusal", [
-    "listing",
+    pytest.param("listing", marks=pytest.mark.variant("a scoped list refusal clears topic and aggregate fallbacks")),
+    pytest.param("detail", marks=pytest.mark.variant("opening a refused document invalidates the listing cache")),
     pytest.param("topics", marks=pytest.mark.variant("topic refusals must also clear kept listings")),
     pytest.param("signed-out", marks=pytest.mark.variant("an upstream 401 is translated to a daemon 402")),
     pytest.param("fanout", marks=pytest.mark.variant("a refused team is skipped when the personal scope answers")),
-    pytest.param("in-flight", marks=pytest.mark.variant("an older successful request must not refill a revoked listing")),
+    pytest.param("in-flight", marks=pytest.mark.variant("a detail refusal invalidates an older listing still in flight")),
     pytest.param("expired", marks=pytest.mark.variant("access loss during an outage has no refusal to clear the cache")),
 ])
 def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refusal):
@@ -215,6 +216,9 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
     if refusal == "listing":
         remote.routes[team_docs] = [forbidden]
         assert _get(path, AUTH, query)[0] == 403
+    elif refusal == "detail":
+        remote.routes["GET /analysis-docs/team-secret"] = [forbidden]
+        assert _get(f"{path}/team-secret", AUTH)[0] == 403
     elif refusal == "topics":
         remote.routes[team_topics] = [(404, {"error": "not_found"})]
         assert _get(f"{path}/topics", AUTH, query)[0] == 404
@@ -228,10 +232,11 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
         remote.routes[team_docs] = [forbidden]
         assert _get(path, AUTH) == (200, {"docs": []})
     elif refusal == "in-flight":
+        remote.routes["GET /analysis-docs/team-secret"] = [forbidden]
+
         def read_before_removal(form, headers):
-            remote.routes[team_docs] = [forbidden]
             refusals = []
-            other = threading.Thread(target=lambda: refusals.append(_get(path, AUTH, query)[0]))
+            other = threading.Thread(target=lambda: refusals.append(_get(f"{path}/team-secret", AUTH)[0]))
             other.start()
             other.join()
             assert refusals == [403]
@@ -280,6 +285,20 @@ def test_library_reads_are_forgotten_on_account_change(remote, monkeypatch, acti
     remote.routes[scopes] = remote.routes[MINE] = [(429, {"error": "rate_limited"})]
     assert _get(f"{path}/scopes", AUTH)[0] == 429
     assert _get(path, AUTH)[0] == 429
+
+
+@pytest.mark.variant("a new sign-in generation can retain the same account and org without a daemon hook")
+def test_library_scopes_are_refetched_after_sign_in_in_another_process(remote):
+    path = "/v1/analysis-docs/scopes"
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED})]
+    assert _get(path, AUTH) == (200, {"scopes": SHARED})
+
+    # A CLI sign-in replaces the credentials and marker without running the daemon's hooks.
+    with auth.refresh_lock():
+        sign_in(remote)
+        auth._write_marker()
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
+    assert _get(path, AUTH) == (200, {"scopes": SHARED[:1]})
 
 
 @pytest.mark.variant("regression: with the library on this Mac, a refused server listing must list the docs kept here, not the refusal")
