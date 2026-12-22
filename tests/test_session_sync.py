@@ -3,6 +3,7 @@ into it, a session resuming and a merged session PR bring origin/main in when
 that's clean; a conflict blocks merges into it until a branch resolves it, and
 a branch behind origin/main gets no PR."""
 
+import os
 import shutil
 import time
 from contextlib import contextmanager, nullcontext
@@ -351,6 +352,49 @@ def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, ses
     session_sync.run_checks(db, *told[-1][1][-3:])
     watch.sweep_safely()
     assert checked == ["git status"] and len(told) == 2
+
+
+def test_idle_sync_checks_sweep_recovers_a_dead_helper(db, tmp_path, monkeypatch):
+    ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
+                    " VALUES (?, ?, ?, ?, ?, 1)", (ws.id, ws.branch, "old", "new", "old"))
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep", lambda *args, **kwargs: [])
+    monkeypatch.setattr(session_sync.spawn, "room", lambda: 1)
+    launched = []
+
+    def detach(argv, *, stdin=None, pass_fds=()):
+        # Keep the inherited descriptor open as a live helper would, without starting a process.
+        fd = pass_fds[0] if pass_fds else stdin
+        launched.append((argv[-1], os.dup(fd) if fd is not None else None))
+
+    monkeypatch.setattr(session_sync.spawn, "detach", detach)
+    watch = session_review.ReadinessWatch()
+    try:
+        watch.sweep_safely()
+        [(claim, fd)] = launched
+        watch.sweep_safely()  # Still starting, before run_checks enters its marker.
+        assert len(launched) == 1
+        assert session_sync._pending_check(db, ws)["claim"] == claim
+
+        with gates.marker("sync-check-job", claim):
+            watch.sweep_safely()
+            assert len(launched) == 1
+        if fd is not None:
+            os.close(fd)
+            launched[0] = (claim, None)
+
+        watch.sweep_safely()  # The helper exited without clearing its claim.
+        assert len(launched) == 2
+        new_claim, _ = launched[1]
+        assert new_claim != claim
+        pending = session_sync._pending_check(db, ws)
+        assert (pending["claim"], pending["old_sha"], pending["new_sha"], pending["milestone_base"]) == (
+            new_claim, "old", "new", "old")
+    finally:
+        for _, fd in launched:
+            if fd is not None:
+                os.close(fd)
 
 
 @pytest.mark.variant("the idle git storm measured live: 14 git calls per session every 5 s")
