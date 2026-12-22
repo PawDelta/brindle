@@ -197,18 +197,23 @@ def test_hosted_native_agent_shows_its_profile_model_before_any_reply(db, repo, 
     assert entry["model_display"] == "GPT‑5.4 Mini"
 
 
-@pytest.mark.variant("an effort-suffixed id must price as its base model and report the effort")
-def test_discovered_effort_variant_uses_canonical_price_and_reports_effort():
-    from brindle import pricing, worker_models
+@pytest.mark.parametrize("base, display, successor", [
+    ("gemini-4-argon", "Gemini 4 Argon", "gemini-4-neon"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen", "gemini-helium"),
+])
+@pytest.mark.variant("effort must survive a model rename even when the successor drops its version")
+def test_discovered_effort_variant_uses_canonical_price_and_reports_effort(base, display, successor):
+    from brindle import model_catalog, pricing, worker_models
     from brindle.usage import Usage, usage_cost
 
-    model = "gemini-4-argon-high"
+    model = f"{base}-high"
     p = profiles.Profile(name="discovered", description="", provider="antigravity", prompt="", model=model)
     shown = model_names.describe(p)
-    assert shown["display"] == "Gemini 4 Argon" and shown["effort"] == "high"
-    price = pricing.price_for("gemini-4-argon")
+    assert shown["display"] == display and shown["effort"] == "high"
+    price = pricing.price_for(base)
     assert usage_cost(Usage(input_tokens=1_000_000, model=model)) == price.input
-    assert worker_models.model_tiers(model) == worker_models.model_tiers("gemini-4-argon")
+    assert worker_models.model_tiers(model) == worker_models.model_tiers(base)
+    assert f"{successor}-high" in model_catalog.newer_versions(model)
 
 
 @pytest.mark.parametrize("name, reviewer", [

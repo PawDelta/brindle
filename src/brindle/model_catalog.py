@@ -5,6 +5,8 @@ of these rows. Discovery is advisory: an unlisted ID is still described, but
 never inherits another version's price or an assumed capability tier.
 
 Rates are USD/MTok, standard short-context text rates. Sources checked:
+2026-12-22 (GPT-6.3 Astra and Gemini Helium): developers.openai.com/api/docs/pricing,
+ai.google.dev/gemini-api/docs/pricing.
 2026-12-21 (Opus 5.6 and 5.5): platform.claude.com/docs/en/about-claude/pricing.
 2026-11-23: platform.claude.com/docs/en/about-claude/pricing (other Claude models),
 developers.openai.com/api/docs/pricing, ai.google.dev/gemini-api/docs/pricing.
@@ -165,6 +167,9 @@ CATALOG: dict[str, Model] = dict([
     _model("claude-haiku-5-5", _anthropic(0.10, 0.50), LIGHT, aliases=("haiku",)),  # <=100K input
     _model("claude-haiku-4-5", _anthropic(1, 5), LIGHT),
     _model("claude-3-5-haiku", _anthropic(0.80, 4), LIGHT),
+    # ID: Codex app-server model/list. Standard short-context rates include the 30m write.
+    # https://developers.openai.com/api/docs/pricing
+    _model("gpt-6.3-astra", _openai(8, 0.40, 40, 10), ("heavy",)),
     # IDs: https://developers.openai.com/api/docs/models/gpt-6.2-astra and /gpt-6.2-sol
     # Standard short-context rates: https://developers.openai.com/api/docs/pricing
     _model("gpt-6.2-astra", _openai(8, 0.40, 40, 10), ("heavy",)),
@@ -194,6 +199,8 @@ CATALOG: dict[str, Model] = dict([
     _model("gemini-4-carbon", Price(4, 20, 4, 0.2), ADVANCED, efforts=AGY_EFFORTS,
            promo=(dt.date(2026, 12, 1), Price(2, 10, 2, 0.1))),
     _model("gemini-4-neon", Price(3, 15, 3, 0.15), HEAVY, efforts=(*AGY_EFFORTS, "xhigh")),
+    # agy lists gemini-helium-low/medium/high/xhigh. Rates: https://ai.google.dev/gemini-api/docs/pricing
+    _model("gemini-helium", Price(1.5, 7.5, 1.5, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh")),
     _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.5, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh")),
     _model("gemini-3.8-flash", Price(1.5, 7.5, 1.5, 0.15), MEDIUM, efforts=AGY_EFFORTS,
            promo=(dt.date(2027, 1, 1), Price(0.75, 3.75, 0.75, 0.075))),
@@ -235,7 +242,11 @@ def lookup(model: str | None) -> Model | None:
 
 _VERSION = re.compile(r"(?<=-)v?(\d{1,4}(?:[.-]\d{1,4})*)(?=-|$)")
 # A successor whose change of model name cannot be inferred from the version number.
-_SUCCESSORS = {"gemini-4-argon": "gemini-4-neon"}
+_SUCCESSORS = {
+    "gemini-4-argon": "gemini-4-neon",
+    # Helium continues Hydrogen's medium line with the same efforts but drops the version.
+    "gemini-4-hydrogen": "gemini-helium",
+}
 
 
 def _versioned_line(model: str) -> tuple[tuple[str, str, str], tuple[int, ...]] | None:
@@ -257,18 +268,20 @@ def newer_versions(model: str) -> list[str]:
     canonical = ALIASES.get(key, key)
     successor = _SUCCESSORS.get(canonical)
     current = _versioned_line(successor or canonical)
-    if current is None or not _VERSION.search(key):
+    if not _VERSION.search(key):
         return []
-    line, version = current
     newer = []
-    for name in CATALOG:
-        candidate = _versioned_line(name)
-        if candidate is not None and candidate[0] == line and candidate[1] > version:
-            newer.append((candidate[1], name))
+    if current is not None:
+        line, version = current
+        for name in CATALOG:
+            candidate = _versioned_line(name)
+            if candidate is not None and candidate[0] == line and candidate[1] > version:
+                newer.append((candidate[1], name))
+    names = [name for _, name in sorted(newer, reverse=True)]
     if successor:
-        newer.append((version, successor))
+        names.append(successor)
     prefix = _PREFIXES.match(model.strip().lower())
     return [
         (prefix[0] if prefix else "") + name + (f"-{effort}" if effort else "")
-        for _, name in sorted(newer, reverse=True)
+        for name in names
     ]
