@@ -712,6 +712,9 @@ def test_check_milestone_rechecks_passed_only_before_pr(db, repo, monkeypatch):
     assert ran == checks[:5]
     assert json.loads(db.mark("boss", autopilot.RECHECK_DEFERRED)) == [m.id for m in db.milestones("boss")[5:7]]
     assert "deferred" in autopilot.progress(db, "boss")
+    session_sync.run_checks(db, ws.id, git.head(ws.path))
+    finish_background_checks()
+    assert ran == checks[:5]
 
     ran.clear()
     with gates.pr_checked(db, ws):

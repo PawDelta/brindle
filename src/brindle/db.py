@@ -1049,11 +1049,13 @@ CREATE TABLE IF NOT EXISTS session_sync (
 );
 -- The unchecked range of successful upstream syncs in a session checkout.
 -- Each newer sync keeps the start of the range and replaces its target.
+-- The milestone range advances independently when it is handed to autopilot.
 CREATE TABLE IF NOT EXISTS session_sync_checks (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
     old_sha TEXT NOT NULL,
     new_sha TEXT NOT NULL,
+    milestone_base TEXT,
     released INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace_id, branch)
 );

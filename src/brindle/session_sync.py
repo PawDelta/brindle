@@ -526,25 +526,26 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False,
     from brindle import pipeline
 
     try:
-        with ExitStack() as held:
-            held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
-            held.enter_context(git.checkout_lock(ws.path))
-            if git.current_branch(ws.path) != ws.branch:
-                return None
-            landed = _land_merged_prs(db, ws)
-            if require_landing and not landed:
-                return None
-            if _awaiting_landing(db, ws):
-                return Outcome("pending", f"waiting to learn how {ws.branch}'s merged PR landed on origin/{default}")
-            if git.current_branch(ws.path) != ws.branch:
-                return None
-            out = _sync_locked(db, ws, default, idle=True) if idle else _sync_locked(db, ws, default)
-            if out.state == "synced":
-                _record_checks(db, ws, out, checks=checks)
-            # Activity can arrive after the sweep's quietness check but before
-            # the range is saved, when the activity handler would find no work.
-            release = checks and (not idle or (out.state == "synced" and not out.same_tree
-                                               and not _quiet(db, ws)))
+        with pipeline.base_lock(ws.repo_root, ws.branch, wait=False):
+            with git.checkout_lock(ws.path):
+                if git.current_branch(ws.path) != ws.branch:
+                    return None
+                landed = _land_merged_prs(db, ws)
+                if require_landing and not landed:
+                    return None
+                if _awaiting_landing(db, ws):
+                    return Outcome("pending", f"waiting to learn how {ws.branch}'s merged PR landed on origin/{default}")
+                if git.current_branch(ws.path) != ws.branch:
+                    return None
+                out = _sync_locked(db, ws, default, idle=True) if idle else _sync_locked(db, ws, default)
+                if out.state == "synced":
+                    _record_checks(db, ws, out, checks=checks)
+                # Activity can arrive after the sweep's quietness check but before
+                # the range is saved, when the activity handler would find no work.
+                release = checks and (not idle or (out.state == "synced" and not out.same_tree
+                                                   and not _quiet(db, ws)))
+            if checks and not idle and out.state == "synced" and not out.same_tree and out.new_sha:
+                _schedule_milestone_rechecks(db, ws, out.new_sha)
     except BlockingIOError:
         return Outcome("busy", f"a merge into {ws.branch} is under way; brindle syncs it with "
                                f"origin/{default} at the next merge")
@@ -886,7 +887,8 @@ def _detach(args: list[str]) -> None:
 
 
 def _pending_check(db: DB, ws: Workspace):
-    return db.conn.execute("SELECT old_sha, new_sha, released FROM session_sync_checks WHERE workspace_id=? AND branch=?",
+    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, released FROM session_sync_checks"
+                           " WHERE workspace_id=? AND branch=?",
                            (ws.id, ws.branch)).fetchone()
 
 
@@ -896,9 +898,27 @@ def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool) -> None
         db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
     elif out.old_sha and out.new_sha and (checks or _pending_check(db, ws)):
         db.conn.execute(
-            "INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, released=0",
-            (ws.id, ws.branch, out.old_sha, out.new_sha))
+            "INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, released=0,"
+            " milestone_base=COALESCE(session_sync_checks.milestone_base, excluded.milestone_base)",
+            (ws.id, ws.branch, out.old_sha, out.new_sha, out.old_sha))
+
+
+def _schedule_milestone_rechecks(db: DB, ws: Workspace, new_sha: str) -> None:
+    """Under the branch lock, hand off the milestone range separately from the repo checks."""
+    from brindle import autopilot
+
+    job = _pending_check(db, ws)
+    if job is None or job["new_sha"] != new_sha or job["milestone_base"] is None:
+        return
+    try:
+        autopilot.recheck_after_merge(db, ws, job["milestone_base"], new_sha)
+    except Exception:
+        log.exception("couldn't schedule milestone rechecks after syncing %s", ws.branch)
+        return
+    db.conn.execute("UPDATE session_sync_checks SET milestone_base=NULL"
+                    " WHERE workspace_id=? AND branch=? AND new_sha=?", (ws.id, ws.branch, new_sha))
 
 
 def on_session_use(db: DB, root_id: str) -> None:
@@ -986,10 +1006,7 @@ def run_checks(db: DB, ws_id: str, new_sha: str) -> str | None:
         with pipeline.base_lock(ws.repo_root, ws.branch):
             if superseded() or git.current_branch(ws.path) != ws.branch:
                 return None
-            try:
-                autopilot.recheck_after_merge(db, ws, old_sha, new_sha)
-            except Exception:
-                log.exception("couldn't schedule milestone rechecks after syncing %s", ws.branch)
+            _schedule_milestone_rechecks(db, ws, new_sha)
             db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND new_sha=?",
                             (ws_id, ws.branch, new_sha))
     if not cfg.checks:
