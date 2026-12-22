@@ -1155,19 +1155,13 @@ def section_r2(run: Run) -> None:
               rule_reaches_member)
 
 
-def a3_daemon(name: str, server: Server, work: Path) -> Daemon:
-    """Only the member accepts requests. Run its real sessions with the scripted Claude CLI."""
-    from team_chat_scripted_owner import ScriptedOwner
-
-    return ScriptedOwner(name, server, work, "inbox-supervisors") if name == "member" else Daemon(name, server, work)
-
-
 def section_a3(run: Run) -> None:
     """J4, a3: an admin registers an outside agent through the owner's daemon (its token shown once);
     the agent, with that token, asks a member for work in a channel it may use; the request reaches the
     member's Inbox and the member's daemon lists it with Accept and Reject; rejecting it with a reason
-    settles it on the server; revoking the agent stops its token. The member accepts work from the
-    agent and a teammate's supervisor, with a scripted CLI in the new sessions."""
+    settles it on the server; revoking the agent stops its token. Accepting starts a real session under
+    the restricted preset, so it is covered by tests/test_work_requests.py rather than here: a run must
+    not launch a coding agent."""
     owner, member = run.daemons["owner"], run.daemons["member"]
     seed = run.server.seed
     org, conv = seed["chat"]["org"], seed["chat"]["conv"]
@@ -1265,109 +1259,6 @@ def section_a3(run: Run) -> None:
         return "rejected through the member's daemon; the server holds the state and the reason"
 
     run.check("a3", "rejecting a work request sends the reason (UC-42)", reject_settles)
-
-    def checkout(name: str) -> str:
-        from team_chat_scripted_owner import stand_in_origin
-
-        root = run.work / name
-        root.mkdir()
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True)
-        stand_in_origin(root, f"github.com/acme/{name.lower()}", run.work)
-        return str(root)
-
-    def act(d: Daemon, request: str, action: str, **fields) -> None:
-        status, got = http("POST", f"http://{LOCAL}:{d.port}/v1/chat/requests/{request}/act", d.token,
-                           {"action": action, "expect": "submitted", **fields})
-        if status not in (200, 202):
-            raise Failed(f"{d.name}'s {action}: HTTP {status} {got}")
-
-    def seen(d: Daemon, request: str, state: str) -> dict:
-        def read():
-            row = d.api("GET", f"/chat/requests/{request}")
-            if d is member and state == "working" and not row.get("session"):
-                return None
-            return row if row.get("state") == state else None
-
-        return look(f"{d.name} to see {request} {state}", read, step=SERVER_STEP)
-
-    def accept(request: str) -> str:
-        act(member, request, "accept", repo=checkout(request))
-        row = seen(member, request, "working")
-        root = row["session"]
-        store = json.loads((member.home / "permissions.json").read_text())
-        if store.get("session_presets", {}).get(root) != "restricted":
-            raise Failed(f"no restricted session launched for {request}: {row}")
-        window = member.api("GET", f"/agents/{root}")["window"]
-
-        def delivered():
-            pane = subprocess.run(["tmux", "-L", member.tmux, "capture-pane", "-p", "-J", "-S", "-200", "-t", window],
-                                  capture_output=True, text=True, check=False)
-            return pane.returncode == 0 and row["title"] in pane.stdout
-
-        look(f"the request to reach session {root}", delivered)
-        return root
-
-    def finish_exchange() -> str:
-        status, got = ask(found["handle"])
-        if status != 200:
-            raise Failed(f"the agent's send_work_request: HTTP {status} {got}")
-        request = got["request"]["id"].removeprefix("request:")
-        root = accept(request)
-        summary = "Added the 0.7 changelog entry"
-        member.api("POST", "/team-chat-slice/verb", {"agent": root, "verb": "team_request_status",
-                   "args": {"id": request, "action": "complete", "summary": summary}})
-        row = seen(member, request, "completed")
-        events = [(e["type"], e.get("text")) for e in row["exchange"]]
-        if "accepted" not in [kind for kind, _ in events] or ("summary", summary) not in events:
-            raise Failed(f"missing acceptance or completion in {events}")
-        status, task = agent_tool("request_status", {"id": f"request:{request}"})
-        if status != 200 or task.get("state") != "completed" or task.get("summary") != summary:
-            raise Failed(f"planner-bot did not receive the result: HTTP {status} {task}")
-        return f"restricted session {root} completed {request}; the exchange shows its summary"
-
-    run.check("a3", "planner-bot's request starts a restricted session and finishes in the exchange (UC-41)",
-              finish_exchange)
-
-    def teammate_requests() -> str:
-        repo = checkout("index")
-        owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [repo]})
-        settings = server("owner", "GET", "/settings")
-        server("owner", "PUT", "/settings", {"transcripts": True, "if_version": settings["version"]})
-        root = owner.api("POST", "/team-chat-slice/session", {"repo": repo})["root"]
-
-        def offered():
-            work = member.api("GET", f"/chat/conversations/{conv}/work")
-            return any(s.get("session") == root for p in work["people"] for s in p["sessions"])
-
-        look("the supervisor to appear in Active work", offered, step=SERVER_STEP)
-
-        def send(title: str) -> str:
-            owner.api("POST", "/team-chat-slice/verb", {"agent": root, "verb": "team_send_work_request",
-                      "args": {"channel": conv, "to": found["handle"], "title": title, "text": "Check the index"}})
-
-            def received():
-                rows = member.api("GET", "/chat/requests?role=assignee")["requests"]
-                return next((r["request"] for r in rows
-                             if r["title"] == title and r["from"].get("session") == root), None)
-
-            return look(f"the member to receive {title}", received, step=SERVER_STEP)
-
-        withdrawn = send("Check indexing")
-        act(owner, withdrawn, "delete")
-        if seen(member, withdrawn, "canceled").get("actions"):
-            raise Failed("the member can still act on the withdrawn request")
-        rejected = send("Review index size")
-        reason = "Waiting for the next dataset"
-        act(member, rejected, "reject", reason=reason)
-        if reason not in [e.get("text") for e in seen(owner, rejected, "rejected")["exchange"]]:
-            raise Failed("the sender did not receive the member's reason")
-        accepted = send("Review index performance")
-        session = accept(accepted)
-        seen(owner, accepted, "working")
-        return f"supervisor {root} withdrew one request, received a rejection reason and saw work start in {session}"
-
-    run.check("a3", "a supervisor sends work, the sender withdraws or the teammate rejects or accepts (UC-53)",
-              teammate_requests)
 
     def revoke_stops_token() -> str:
         owner.api("DELETE", f"/chat/agents/{found['agent']}")
@@ -2004,7 +1895,7 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
     results: list[tuple[str, str, str]] = []
     for card in cards:
         try:
-            with Run(keep, per_caller=card == "a3", make=a3_daemon if card == "a3" else Daemon) as run:
+            with Run(keep) as run:
                 SECTIONS[card](run)
                 results += run.results
         except Failed as e:
