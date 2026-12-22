@@ -118,6 +118,7 @@ it("keeps Add usable when Undo refreshes away the rule being edited", async () =
   await client.chatDeleteRule(name);
   fireEvent.click(undo);
   await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Discard my draft" }));
   fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 });
@@ -145,13 +146,16 @@ it.each(["replacement before the write response", "later revision with the rule 
   expect(screen.getByRole("alert")).toBeTruthy();
 });
 
-it.each(["Edit", "Remove"])("preserves a teammate's replacement during %s", async action => {
+it.each([
+  ["Edit", "replacement"], ["Remove", "replacement"], ["Edit", "deletion"],
+])("preserves a teammate's change during %s after %s", async (action, change) => {
   const { client, rules } = library();
   const scope = { kind: "org" } as const;
   await client.chatPutRule("first", { text: "Original", scope });
   openRules(client, ["team/repo"]);
   const button = await screen.findByRole("button", { name: `${action} first` });
-  await client.chatPutRule("first", { text: "Replacement", scope });
+  if (change === "deletion") await client.chatDeleteRule("first");
+  else await client.chatPutRule("first", { text: "Replacement", scope });
   await act(async () => {
     fireEvent.click(button);
   });
@@ -161,14 +165,21 @@ it.each(["Edit", "Remove"])("preserves a teammate's replacement during %s", asyn
     fireEvent.click(screen.getByRole("checkbox"));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save rule" })); });
   }
-  expect(rules.get("first")?.text).toBe("Replacement");
+  const latest = change === "deletion" ? undefined : "Replacement";
+  expect(rules.get("first")?.text).toBe(latest);
   expect(screen.getByRole("alert")).toBeTruthy();
   if (action === "Edit") {
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Local edit");
     expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
-    expect(screen.getByText("Replacement")).toBeTruthy();
     await act(async () => { fireEvent.submit(screen.getByRole("form")); });
-    expect(rules.get("first")?.text).toBe("Replacement");
+    expect(rules.get("first")?.text).toBe(latest);
+    if (change === "deletion") {
+      fireEvent.click(screen.getByRole("button", { name: "Discard my draft" }));
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(rules.has("first")).toBe(false);
+      return;
+    }
+    expect(screen.getByText("Replacement")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save rule" })); });
     expect(rules.get("first")).toMatchObject({ text: "Local edit", scope: { kind: "repos", repos: ["team/repo"] } });
