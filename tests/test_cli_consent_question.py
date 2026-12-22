@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -380,12 +381,9 @@ def test_an_answer_that_could_not_be_saved_is_asked_for_again(person, monkeypatc
 
 # Runs one command as a terminal's foreground job, and reports the terminal's mode before and after it.
 IN_A_TERMINAL = """
-import faulthandler, fcntl, json, os, signal, sys, termios
+import faulthandler, fcntl, json, signal, sys, termios
 from pathlib import Path
-# SIGUSR1 writes this process's stack to the file, which has its name once that is so.
-stacks = open(sys.argv[3] + ".new", "w")
-faulthandler.register(signal.SIGUSR1, stacks)
-os.rename(stacks.name, sys.argv[3])
+faulthandler.dump_traceback_later(45, file=open(sys.argv[3], "w"))     # where it is, should the test give up on it
 # As a person's shell starts it: tests run from a script's background job inherit an ignored Ctrl-C.
 signal.signal(signal.SIGINT, signal.default_int_handler)
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -405,6 +403,7 @@ Path(sys.argv[2]).write_text(json.dumps({"code": code, "same_mode": termios.tcge
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
+@pytest.mark.slow("starts the real command in a terminal: under a second, but waits up to a minute on a loaded machine")
 @pytest.mark.parametrize("typed, code, granted, on", [
     pytest.param([b"y\r"], 0, True, True, id="y", marks=pytest.mark.variant(
         "a no typed before the question was up was taken as its answer")),
@@ -422,26 +421,22 @@ def test_a_line_answers_in_a_real_terminal(monkeypatch, tmp_path, typed, code, g
 
     _persons_environment(monkeypatch)
     monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
-    report, stacks = tmp_path / "report.json", tmp_path / "stacks"
+    report, stack = tmp_path / "report.json", tmp_path / "stack"
     master, slave = pty.openpty()
     # Typed before the question: the opposite of an answer that would hide it, dropped.
     os.write(master, b"n\r" if granted else b"y\r")
     child = subprocess.Popen([sys.executable, "-c", IN_A_TERMINAL, str(tmp_path / "user-home"), str(report),
-                              str(stacks)], stdin=slave, stdout=slave, stderr=slave, cwd=tmp_path,
+                              str(stack)], stdin=slave, stdout=slave, stderr=slave, cwd=tmp_path,
                              start_new_session=True)
     os.close(slave)
     question = active_ping.OPT_IN_QUESTION.encode()
-    screen, asked = b"", 0
+    screen, asked, give_up = b"", 0, time.monotonic() + 60
     try:
         while True:
-            if not select.select([master], [], [], 3)[0]:
-                # Quiet: stuck if it is where it was the last time, else only slow (a busy machine).
-                if stacks.exists():
-                    *_, last, now = ["", "", *stacks.read_text().split("Current thread")[1:]]
-                    if now and now == last:
-                        pytest.fail(f"stuck after {screen!r}\n{now}")
-                    os.kill(child.pid, signal.SIGUSR1)  # posix-only: skipped on Windows
-                continue
+            left = give_up - time.monotonic()
+            if left <= 0 or not select.select([master], [], [], left)[0]:
+                where = stack.read_text() if stack.exists() else ""
+                pytest.fail(f"not over after a minute: {screen!r}\n{where or 'no stack: it had barely started'}")
             try:
                 read = os.read(master, 4096)
             except OSError:     # Linux: the child closed the terminal
