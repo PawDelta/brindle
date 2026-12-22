@@ -41,8 +41,11 @@ def queued(db, root, at, ws="w", depends_on=None):
     return db.get_task(t.id)
 
 
-@pytest.mark.parametrize("guard", [None, pytest.param("missing", marks=pytest.mark.variant(
-    "a guard row without its file or a worker must also release the claim"))])
+@pytest.mark.parametrize("guard", [
+    pytest.param(None, marks=pytest.mark.variant("an older launch reserves its slot until its claim ages out")),
+    pytest.param("missing", marks=pytest.mark.variant(
+        "a guard row without its file or a worker must also release the claim")),
+])
 def test_closed_session_slots_dead_launch_frees_slot(rows, guard, monkeypatch):
     config.set_user("machine_max_workers", 1)
     session(rows, "a")
@@ -67,6 +70,7 @@ def test_closed_session_slots_dead_launch_frees_slot(rows, guard, monkeypatch):
     assert rows.pending_count("a") == 1
 
 
+@pytest.mark.variant("a held guard protects a claim older than the legacy grace period")
 def test_closed_session_slots_live_launch_keeps_slot(rows):
     session(rows, "a")
     first = queued(rows, "a", at=1.0)
@@ -127,6 +131,7 @@ def test_closed_session_slots_rechecks_queue_ownership_before_cancelling(rows, m
     assert fair_share.order(rows) == [orphan.id]
 
 
+@pytest.mark.variant("a legacy registration with no pane counts only while its process lives")
 def test_closed_session_slots_legacy_registration_requires_a_process(rows, monkeypatch):
     session(rows, "a")
     first = queued(rows, "a", at=1.0)
@@ -146,7 +151,12 @@ def test_closed_session_slots_legacy_registration_requires_a_process(rows, monke
     assert rows.get_agent(worker.id) is not None
 
 
-@pytest.mark.parametrize("end", ["close", "delete", "workspace", "pause"], ids=str)
+@pytest.mark.parametrize("end", [
+    "close",
+    pytest.param("delete", marks=pytest.mark.variant("deleting the owner cancels its descendants' queued work")),
+    pytest.param("workspace", marks=pytest.mark.variant("workspace deletion also releases its running workers' slots")),
+    pytest.param("pause", marks=pytest.mark.variant("pausing preserves a fresh claim and defers queued work until resume")),
+], ids=str)
 def test_closed_session_slots_settles_unstarted_queue(rows, end):
     session(rows, "a", running=1)
     worker = next(a for a in rows.list_agents() if a.parent_id == "a")
