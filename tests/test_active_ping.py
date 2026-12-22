@@ -890,7 +890,7 @@ def test_new_policy_notice_holds_sends(ping, monkeypatch):
     ping.app.post(route + "/send")
     ping.drain()
     assert ping.requests == []
-    assert ping.command().stderr.strip() == active_ping.NOTICE
+    assert ping.command().stderr.strip() == active_ping.NOTICE_CHANGED
     ping.drain()
     assert len(ping.requests) == 1
 
@@ -993,7 +993,7 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
     _region(request, monkeypatch, zone, locales)
     # The app is told to show the notice though nothing may go yet.
     assert ping.app.get(route).json()["notice_due"] is True
-    ping.command()      # shows the notice: seen, and no consent
+    ping.app.post(route, json=seen())       # seen, and no consent
     status = ping.app.get(route).json()
     assert (status["notice_seen"], status["consent_required"], status["consent"]) == (True, True, None)
     assert (status["active_ping"], status["enabled"]) == (False, False)
@@ -1304,7 +1304,7 @@ def test_once_per_person_app_then_cli_on_one_machine_shows_it_once(ping, request
     else:
         _region(request, monkeypatch, US_ZONE, ["en_US.UTF-8"])
     result = ping.command()
-    assert active_ping.NOTICE not in result.stderr and active_ping.NOTICE_OPT_IN not in result.stderr
+    assert active_ping.POLICY_URL not in result.stderr
     ping.drain()
     # Outside the opt-in region, sending after the notice seen by the app is fine.
     assert len(_bodies(ping)) == (1 if cli == "other_region" else 0)
@@ -1318,7 +1318,7 @@ def test_once_per_person_a_new_policy_version_is_shown_once_more(ping, monkeypat
     accounts.install("second")
     assert active_ping.NOTICE not in ping.command().stderr
     monkeypatch.setattr(active_ping, "POLICY_VERSION", "2027-01-15")
-    monkeypatch.setattr(active_ping, "NOTICE", "the policy changed again")
+    monkeypatch.setattr(active_ping, "NOTICE_CHANGED", "the policy changed again")
     assert "the policy changed again" in ping.command().stderr
     accounts.install("first")
     assert "the policy changed again" not in ping.command().stderr
@@ -1337,7 +1337,7 @@ def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_noth
     accounts.install("desktop", machine="desktop")
     accounts.sign_in("ann")
     result = ping.command()
-    assert active_ping.NOTICE_OPT_IN not in result.stderr
+    assert active_ping.POLICY_URL not in result.stderr
     status = ping.app.get(route).json()
     assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, False, None)
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
