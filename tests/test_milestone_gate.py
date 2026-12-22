@@ -363,6 +363,7 @@ def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
     assert db.merged_sha(ws.id) is None
 
 
+@pytest.mark.variant("A refused squash merge must not leave a part that blocks the worker's later merge")
 def test_after_push_refused_squash_can_merge_after_base_commit(db, session, monkeypatch):
     _, part, _ = session
     boss = db.get_agent("boss")
