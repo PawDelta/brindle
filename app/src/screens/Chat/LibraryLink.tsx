@@ -7,25 +7,34 @@ import { useEffect, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { CloseIcon, FileIcon } from "../../components/icons";
 import { field } from "../../components/ui";
+import { useDirectoryAccount } from "./people";
 
 export interface LibraryLinkProps {
   client: DaemonClient;
+  conv: string;
   linked: AnalysisDoc | null;
   onLink(doc: AnalysisDoc | null): void;
   disabled?: boolean;
 }
 
-export function LibraryLink({ client, linked, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+export function LibraryLink({ client, conv, linked, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+  const currentAccount = useDirectoryAccount(conv);
   const [open, setOpen] = useState(false);
   const [docs, setDocs] = useState<AnalysisDoc[] | "loading" | "failed">("loading");
   useEffect(() => {
     if (!open) return;
+    const account = currentAccount();
+    if (!account) {
+      setDocs("failed");
+      return;
+    }
     let live = true;
     setDocs("loading");
-    client.docs().then((got) => { if (live) setDocs(got.docs.filter((d) => !d.draft && !d.local_only)); },
-      () => { if (live) setDocs("failed"); });
+    client.docs({ expected_org: account.org, expected_sub: account.sub }).then(
+      (got) => { if (live && currentAccount()) setDocs(got.docs.filter((d) => !d.draft && !d.local_only)); },
+      () => { if (live && currentAccount()) setDocs("failed"); });
     return () => { live = false; };
-  }, [client, open]);
+  }, [client, open, currentAccount]);
 
   if (linked) {
     return (
@@ -55,7 +64,7 @@ export function LibraryLink({ client, linked, onLink, disabled = false }: Librar
       onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
       onChange={(e) => {
         const doc = Array.isArray(docs) ? docs.find((d) => d.id === e.target.value) : undefined;
-        if (doc) onLink(doc);
+        if (doc && currentAccount()) onLink(doc);
         setOpen(false);
       }}>
       <option value="">{docs === "loading" ? "Loading the Library…" : docs === "failed" ? "The Library couldn't be read" : "Link a document…"}</option>

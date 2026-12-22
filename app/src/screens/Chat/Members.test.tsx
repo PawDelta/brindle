@@ -121,6 +121,29 @@ describe("stale_members", () => {
   const row = { conv: "c", type: "channel", version: 1, head: 3 };
   const account = (sub: string, conversation = row) => ({ on: true, org: "org", me: { sub, handle: sub }, conversations: [conversation] });
 
+  it("opening_roster keeps a successful add when the initial read arrives last", async () => {
+    const channel = { ...row, visibility: "private" as const };
+    const state = account("a", channel);
+    const original = [{ sub: "a", name: "Alice" }];
+    const daemon = new FakeDaemon({ chat: { state, members: { c: [...original] }, messages: { c: [] },
+      threads: {}, pending: [], people: [{ kind: "person", sub: "jon", name: "Jon" }] } });
+    const client = daemon.client();
+    let finish!: () => void;
+    client.chatMembers = () => new Promise((resolve) => { finish = () => resolve({ members: original }); });
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: structuredClone(state) });
+    render(<StoreContext.Provider value={store}>
+      <Members client={client} conv={channel} onClose={vi.fn()} />
+    </StoreContext.Provider>);
+    await screen.findByRole("option", { name: "Jon" });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "person:jon" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: /Add 1 to/ }));
+    await screen.findByRole("button", { name: "Remove Jon" });
+    await act(async () => { finish(); });
+    expect(screen.queryByRole("button", { name: "Remove Jon" })).toBeTruthy();
+  });
+
   it("does not open the previous person's group after an account switch", async () => {
     const store = createAppStore();
     const dm = { ...row, type: "dm" };

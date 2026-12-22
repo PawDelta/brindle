@@ -561,6 +561,16 @@ def _members(link: Any, sub: str, conv: str) -> dict:
                         for m in rows if isinstance(m, dict)]}
 
 
+def _is_member(link: Any, conv: str, person: str) -> bool:
+    """Whether ``person`` is in the conversation now, asked of the server: the kept directory can be older
+    than their removal. When they are not, it is dropped, so the next list read leaves them out too."""
+    rows = _server(link.api.members, conv).get("members") or []
+    if any(isinstance(m, dict) and m.get("sub") == person and not m.get("former") for m in rows):
+        return True
+    link.forget_directory()
+    return False
+
+
 def chat_members(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
     return _members(link, sub, _conv(db, org, params)["conv"])
@@ -1172,7 +1182,15 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client_id):
         raise ServiceError("invalid", "client_id is 8 to 64 letters, digits, _ or -")
     payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384], "about": {"plan": doc}}
+
+    def accepted() -> bool:
+        return plan_outbox.chat_row_in_doc(db, sub, f"{org}/{conv}", client_id) is not None
+
+    # A key already taken answers as before, whoever has left since; only a new request needs its recipient there.
+    present = not accepted() and _is_member(link, conv, to)
     with conversation_write(db, sub, link, conv, live):
+        if not present and not accepted():
+            raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
         plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id, "/requests", payload), kind="request")
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)

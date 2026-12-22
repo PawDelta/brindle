@@ -1500,26 +1500,31 @@ def analysis_docs(db: DB, request: Request) -> Any:
     a design marked ``kind: "design"``), filtered by ``scope`` (user,
     team:<id> or org:<id>; none: every scope the person reads, see
     docs_scopes), ``topic``, ``kind`` and ``session``.
-    The Library list can also request local plan drafts with ``drafts=true``."""
+    The Library list can also request local plan drafts with ``drafts=true``.
+    ``expected_org`` and ``expected_sub`` (both or neither) name the account
+    the caller is showing: signed in as another, the listing is refused."""
+    from brindle.daemon.library_listings import expected_account
     from brindle.daemon.routes_actions import refused_for_now
 
     q = request.query_params
+    expected = expected_account(q)
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
     scope = q.get("scope")
     listing = (scope or "", tuple(sorted(query.items())))
     if scope and scope != "user":
         got = _kept_listing(request, listing, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
-                                                                   scope=scope, query=query))
+                                                                   scope=scope, query=query), expected=expected)
         return dict(got, docs=_designs_marked(got["docs"])) if isinstance(got.get("docs"), list) else got
     include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
     error = None
     try:
         docs = _kept_listing(request, (*listing, include_drafts), lambda: (_own_docs if scope == "user" else _all_docs)(
-            request, query, plan_repos=include_drafts))
+            request, query, plan_repos=include_drafts), expected=expected)
     except ServiceError as e:
         # This Mac's plans stand in only where there is no Library to list them (not entitled, another
         # org's): a listing refused for now with none kept is an error, never shared plans as Drafts.
-        if not include_drafts or refused_for_now(e):
+        # Nor do they for a caller that named its account: the refusal may be that another is signed in.
+        if not include_drafts or expected or refused_for_now(e):
             raise
         error = e
         docs = []

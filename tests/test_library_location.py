@@ -511,6 +511,37 @@ def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(re
         routes_read._kept_listing(request, ("all",), offline)
 
 
+def test_picker_account_never_lists_another_accounts_library(db, session, remote):
+    """The chat's Library picker names the account it is drawn for: once the daemon is signed in as someone
+    else in the same org, it gets a refusal, never that person's docs or this Mac's drafts."""
+    path = "/v1/analysis-docs"
+    pin = "expected_org=org_1&expected_sub=user_1"
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.")
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
+    remote.routes[MINE] = [(200, {"docs": [{"doc_id": "mine"}]})]
+    code, body = _get(path, AUTH, pin)
+    assert code == 200 and [d["doc_id"] for d in body["docs"]] == ["mine"]
+
+    sign_in(remote, sub="user_2")
+    private = (200, {"docs": [{"doc_id": "private"}]})
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_2"}]})]
+    remote.routes["GET /analysis-docs?scope_kind=user&scope_id=user_2"] = [private]
+    remote.routes["GET /analysis-docs?scope_kind=group&scope_id=team_1"] = [private]
+    before = remote.paths()
+    for query in ("", "&scope=user", "&scope=team:team_1", "&drafts=true"):
+        code, body = _get(path, AUTH, pin + query)
+        assert (code, body["error"]["code"]) == (409, "account_changed"), query
+    assert remote.paths() == before         # refused before anything was asked of the Library
+
+    # No Library for the account signed in now: it can't be checked, so this Mac's drafts don't stand in.
+    sign_in(remote, sub="user_2", features=())
+    assert _get(path, AUTH, "drafts=true")[0] == 200
+    assert _get(path, AUTH, pin + "&drafts=true")[0] >= 400
+    assert _get(path, AUTH, "expected_org=org_1")[0] == 400     # half a pair pins nothing
+
+
 @pytest.mark.parametrize("cause", [
     pytest.param("denial", marks=pytest.mark.variant(
         "A direct team denial must invalidate a separate aggregate's cached and in-flight results")),
