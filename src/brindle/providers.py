@@ -1089,6 +1089,9 @@ class Provider:
 
         return bool(prompt_answer.TOOL_PERMISSION.search("\n".join(prompt_answer.plain(screen).splitlines()[-25:])))
 
+    # Whether input_ready needs ``screen``'s styling (capture-pane -e).
+    styled_input_ready = False
+
     def input_ready(self, screen: str) -> bool:
         """Whether ``screen`` shows the CLI's own input box, so its launch is
         past any startup prompt."""
@@ -3416,6 +3419,8 @@ class Codex(Provider):
     def tool_permission(self, screen: str) -> bool:
         return super().tool_permission(screen) or bool(self.APPROVAL.search(self.ANSI_SGR.sub("", screen)))
 
+    styled_input_ready = True  # a wrapped status line is proven by its colour
+
     def input_ready(self, screen: str) -> bool:
         return self.launch_ready(screen)
 
@@ -3431,8 +3436,11 @@ class Codex(Provider):
         footer = "\n".join(lines[start:])
         return bool(re.search(r"\d+% context left|esc to interrupt", footer, re.I)
                     or (any(self.MODEL_PATH.match(line) for line in lines[start + 1:])
-                        and any(self.FOOTER.match(line) or self.HINT_ROW.match(line)
-                                for line in lines[start + 1:])))
+                        and any(self.FOOTER.match(line) for line in lines[start + 1:]))
+                    # A narrow pane's hint row drops "? for shortcuts". A draft
+                    # can say the same, so it counts only under a proven footer.
+                    or (any(self.HINT_ROW.match(line) for line in lines[start + 1:])
+                        and self._draft_bounds(screen, lines)[1] < len(lines)))
 
     def after_launch(self, target: str) -> bool:
         # Same situation as Claude Code: a new worktree of the user's own repo.
@@ -3444,12 +3452,12 @@ class Codex(Provider):
         while time.time() < deadline:
             time.sleep(0.5)
             try:
-                screen = tmux.capture(target, lines=60)
+                screen = tmux.capture(target, lines=60, escapes=True)
             except tmux.TmuxError:
                 return False
-            screen = self.ANSI_SGR.sub("", screen)
             if self.launch_ready(screen):
                 return True
+            screen = self.ANSI_SGR.sub("", screen)
             if self.TRUST_DIALOG.search(screen):
                 if self.TRUST_SELECTED.search(screen):
                     tmux.send_keys(target, "Enter")

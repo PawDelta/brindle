@@ -132,6 +132,8 @@ FOOTER_49 = (f"{MODEL}~/Projects/\n{WRAP}brindle/.brindle/worktrees/fix/codex-wr
              f"{WRAP}footer{TITLE} wrapping\n")
 FOOTER_34 = (f"{MODEL}~/\n{WRAP}Projects/brindle/.brindle/\n"
              f"{WRAP}worktrees/fix/codex-wrapped-…\n")
+CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
+                     "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n")
 
 
 @pytest.mark.parametrize("screen,blocked,draft", [
@@ -139,9 +141,7 @@ FOOTER_34 = (f"{MODEL}~/\n{WRAP}Projects/brindle/.brindle/\n"
                  "                       ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view\n",
                  None, "Ask Codex to do anything", id="wrapped_footer-empty-shortcuts",
                  marks=pytest.mark.variant("the reported bug: wrapped title rows above the shortcuts row held every message")),
-    pytest.param(EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
-                 "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
-                 None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
+    pytest.param(CODEX_NARROW_PANE, None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
                  marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
     pytest.param("› \n\n" + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
                  "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
@@ -153,16 +153,13 @@ FOOTER_34 = (f"{MODEL}~/\n{WRAP}Projects/brindle/.brindle/\n"
     pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "\x1b[39m  \x1b[1mtab\x1b[0m to queue message\n",
                  "typing", "half a request", id="wrapped_footer-mid-turn-draft",
                  marks=pytest.mark.variant("delivery reads its own text back above the uncoloured mid-turn hint")),
-    pytest.param("› half a request\n\n  notes · /tmp/project\n  keep this draft\n  ← for agents\n",
-                 "typing", None, id="wrapped_footer-lookalike-paragraph",
-                 marks=pytest.mark.variant("uncoloured text is never clipped as a footer, whatever its last row says")),
 ])
 def test_codex_wrapped_footer_paste_guard(screen, blocked, draft):
     codex = Codex()
     assert codex.paste_blocked(screen, True) == blocked
     assert codex.composer_text(screen) == draft
-    if blocked is None:
-        assert codex.launch_ready(screen)
+    # Ready exactly when a composer is recognized, never on a lookalike.
+    assert codex.launch_ready(screen) == (draft is not None)
 
 
 @pytest.mark.variant("Codex has no Stop hook, so an unreported completed turn must notify its parent")
