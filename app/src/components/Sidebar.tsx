@@ -27,7 +27,7 @@
    where brindle's layer lives. The site's surfaces, purple (branch) only
    as the accent (styles.css .side-*). */
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
@@ -753,6 +753,11 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const convs = useAppState((s) => s.chat.convs);
   const settings = useAppState((s) => s.chat.settings);
   const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
+  const activeSheet = useRef(creating);
+  useLayoutEffect(() => {
+    activeSheet.current = creating;
+    return () => { activeSheet.current = null; };
+  }, [creating]);
   const [dismissed, setDismissed] = useState(readDismissed);
   // Each checkout's chat address (UC-70 suggests per root Git address): asked while chat is on, and again
   // when the projects change; an answer for an earlier list is dropped.
@@ -821,9 +826,11 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
           canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
           onClose={() => setCreating(null)}
           onCreated={(conv) => {
-            setCreating(null);
             store.dispatch({ type: "chat_conv", conv: conv.conv, row: conv });
-            if (currentAccount()) open(conv.conv);
+            // A dismissed sheet still created the conversation, but no longer owns navigation.
+            if (activeSheet.current !== creating || !currentAccount()) return;
+            setCreating(null);
+            open(conv.conv);
           }} />
       )}
     </div>
