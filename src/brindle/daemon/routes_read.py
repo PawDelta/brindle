@@ -198,10 +198,15 @@ def _still_a_repo(root: str, now: float) -> bool:
     return there
 
 
+# How many of the most recently used projects lead GET /repos, ahead of the A-Z rest.
+RECENT_REPOS = 3
+
+
 @_json
 def repos(db: DB, request: Request) -> Any:
-    """The person's projects, oldest first by when brindle first worked there: each repo brindle has
-    worked in that is still a git repo on disk. A repo in a system temp folder
+    """The person's projects: the RECENT_REPOS last used first (newest first),
+    then the rest A-Z by name, brindle's practice repos last. Each is a repo
+    brindle has worked in that is still a git repo on disk. A repo in a system temp folder
     and a scratch session are listed only while a session runs there: its
     chat's pane is up and still its own, as sessions.live judges it, from the
     tmux look GET /sessions shares (no git on this path, and tmux only when
@@ -212,8 +217,6 @@ def repos(db: DB, request: Request) -> Any:
     from brindle.demo import is_demo_repo
 
     now = time.monotonic()
-    opened = {root: float(created_at) for root, created_at in db.conn.execute(
-        "SELECT repo_root, MIN(created_at) FROM workspaces GROUP BY repo_root")}
     # Compared with forward slashes: on Windows a root may be stored either way.
     home = paths.slashed(str(brindle_home())).rstrip("/") + "/"
     scratch_root = paths.slashed(str(scratch.scratch_dir())).rstrip("/") + "/"
@@ -241,10 +244,14 @@ def repos(db: DB, request: Request) -> Any:
             keep = mine or not slashed.startswith(temp_roots) or running(chats)
         if keep:
             listed.append((used, root))
-    listed.sort(key=lambda u: (is_demo_repo(u[1]), opened.get(u[1], float("inf")), u[1]))
-    return [RepoDTO(repo_root=r, name=paths.slashed(r).rstrip("/").rsplit("/", 1)[-1],
-                    demo=is_demo_repo(r)).to_json()
-            for _, r in listed]
+    def name(root: str) -> str:
+        return paths.slashed(root).rstrip("/").rsplit("/", 1)[-1]
+
+    listed.sort(key=lambda u: (is_demo_repo(u[1]), -u[0], u[1]))      # newest use first
+    real = [r for _, r in listed if not is_demo_repo(r)]
+    ordered = (real[:RECENT_REPOS] + sorted(real[RECENT_REPOS:], key=lambda r: (name(r).casefold(), r))
+               + [r for _, r in listed if is_demo_repo(r)])
+    return [RepoDTO(repo_root=r, name=name(r), demo=is_demo_repo(r)).to_json() for r in ordered]
 
 
 # The app reads every repo's sessions at once (GET /sessions per repo, after
