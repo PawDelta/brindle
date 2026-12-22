@@ -1082,14 +1082,18 @@ def _in_ci() -> bool:
     return in_ci()
 
 
-def _show_privacy_notice(notice: str) -> bool:
+def _person_can_see() -> bool:
     # Both output streams must be terminals to acknowledge the notice.
     # Pagers, redirections and setup probes leave the first send waiting. Nor can
     # a CI job, whose log may well be a terminal, or a coding agent or
     # terminal wrapper that runs the command in a terminal of its own.
     from brindle.active_ping import agent_terminal
 
-    if _in_ci() or not (_stdout_is_terminal() and _stderr_is_terminal()) or agent_terminal():
+    return not _in_ci() and _stdout_is_terminal() and _stderr_is_terminal() and not agent_terminal()
+
+
+def _show_privacy_notice(notice: str) -> bool:
+    if not _person_can_see():
         return False
     typer.echo(notice, err=True)
     return True
@@ -1103,20 +1107,42 @@ def _read_answer() -> str:
         return ""
 
 
-def _show_privacy_notice_and_wait(notice: str) -> bool:
-    # A command about to take the screen over (tmux attaching, a dashboard)
-    # would hide the notice the moment it's written: it is shown only where
-    # the person can answer at the keyboard, and seen only once they press
-    # Enter. Only the foreground job can read from a POSIX terminal.
+def _person_at_keyboard() -> bool:
+    # Only the foreground job can read from a POSIX terminal.
     if not _stdin_is_terminal():
         return False
     if os.name == "posix":
         try:
-            if os.tcgetpgrp(0) != os.getpgrp():
-                return False
+            return os.tcgetpgrp(0) == os.getpgrp()
         except OSError:
             return False
-    if not _show_privacy_notice(notice):
+    return True
+
+
+def _ask_privacy_opt_in(notice: str) -> bool | None:
+    # Where the region requires an opt-in: any command asks for it, and only
+    # where the person can answer (never an agent that `brindle privacy on`
+    # would refuse). Unasked or unanswered (None), a later command asks.
+    from brindle import keypress
+
+    if not (_person_at_keyboard() and _person_can_see()) or _run_by_an_agent():
+        return None
+    typer.echo(notice, err=True)
+    try:
+        answer = keypress.yes_no(lambda: typer.echo("Share anonymous usage counts? (y/n)", err=True, nl=False))
+    except KeyboardInterrupt:
+        typer.echo("", err=True)
+        raise
+    typer.echo("" if answer is None else " y" if answer else " n", err=True)    # the key isn't echoed
+    return answer
+
+
+def _show_privacy_notice_and_wait(notice: str) -> bool:
+    # A command about to take the screen over (tmux attaching, a dashboard)
+    # would hide the notice the moment it's written: it is shown only where
+    # the person can answer at the keyboard, and seen only once they press
+    # Enter.
+    if not _person_at_keyboard() or not _show_privacy_notice(notice):
         return False
     if os.name == "posix":
         import termios
@@ -1179,12 +1205,11 @@ def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = F
 
     # A command that takes the screen over at once (tmux attaching, a live
     # dashboard) shows the notice before it does and waits for Enter
-    # (_show_privacy_notice_and_wait); the state isn't locked while it waits.
-    if takes_screen:
-        cli_trigger(_show_privacy_notice_and_wait, _launch_active_ping, count_activity=count_activity,
-                    waits=True)
-    else:
-        cli_trigger(_show_privacy_notice, _launch_active_ping, count_activity=count_activity)
+    # (_show_privacy_notice_and_wait). Where the region requires an opt-in, any
+    # command asks for it and waits (_ask_privacy_opt_in). The state isn't
+    # locked while either waits.
+    cli_trigger(_show_privacy_notice_and_wait if takes_screen else _show_privacy_notice, _ask_privacy_opt_in,
+                _launch_active_ping, count_activity=count_activity, waits=takes_screen)
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not

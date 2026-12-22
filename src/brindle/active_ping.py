@@ -34,14 +34,13 @@ from brindle import airgap, config, filelock, telemetry_region
 # server's and the app's together; a change shows the notice again.
 POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://getbrindle.io/privacy/"
-NOTICE = f"brindle's privacy policy has changed: {POLICY_URL}"
-# The notice where the region requires an opt-in (telemetry_region): nothing
-# is sent until the person turns it on.
-NOTICE_OPT_IN = (f"brindle's privacy policy has changed: {POLICY_URL} "
-                 "Anonymous counts are off unless you turn them on: brindle privacy on")
-# active-ping.json: an explicit opt-in (`brindle privacy on`, the app's
-# switch), "granted", and its local day (CONSENT_AT). Where the region
-# requires one, nothing is sent without it; seeing the notice isn't one.
+# The notice a command shows: to a person who saw no policy version yet, and
+# to one who saw an older one (notice_text).
+NOTICE = f"brindle's privacy policy: {POLICY_URL}"
+NOTICE_CHANGED = f"brindle's privacy policy has changed: {POLICY_URL}"
+# active-ping.json: an explicit opt-in (`brindle privacy on`, y at a command's
+# question, the app's switch), "granted", and its local day (CONSENT_AT). Where
+# the region requires one, nothing is sent without it; seeing the notice isn't one.
 CONSENT = "consent"
 CONSENT_AT = "consent_at"
 GRANTED = "granted"
@@ -163,7 +162,7 @@ _NOT_SET = frozenset({"", "0", "false", "no", "off"})
 # as seen: a send waiting for its while starts it again from then (send_later).
 NOTICE_AT = "notice_seen_at"
 # active-ping.json: which notice was seen ("default", or OPT_IN: the one
-# saying nothing is sent until the person turns it on), _notice_current.
+# that asks for the opt-in the region requires), _notice_current.
 NOTICE_KIND = "notice_kind"
 OPT_IN = "opt_in"
 # active-ping.json: the time (epoch seconds) before which no send for the
@@ -1281,17 +1280,20 @@ def _switched_on(*, app: bool = False) -> bool:
 
 
 def _notice_kind(state: dict | None = None) -> str:
-    """The notice that applies now: "opt_in" (NOTICE_OPT_IN, nothing is sent)
-    where the region requires an opt-in not yet given, else "default"
-    (NOTICE: what is sent). Once the person turned the count on, the opt-in
-    notice ("count is off...") would be untrue."""
+    """The notice that applies now: "opt_in" where the region requires an
+    opt-in not yet given (a command asks for it: cli_trigger), else
+    "default" (the policy alone)."""
     return OPT_IN if consent_required() and not consented(state) else "default"
 
 
-def notice_text(state: dict | None = None) -> str:
-    """The notice a command shows (_notice_kind): NOTICE_OPT_IN where the
-    region requires an opt-in still to give, else NOTICE."""
-    return NOTICE_OPT_IN if _notice_kind(state) == OPT_IN else NOTICE
+def notice_text(state: dict) -> str:
+    """The policy line a command shows: NOTICE_CHANGED to a person who saw
+    an older policy version, on this install or as _notice_current looks
+    for the current one elsewhere, else NOTICE."""
+    account = _current_account(state)
+    earlier = (_policy(state.get("notice_seen")) or _person_seen()
+               or (_account_seen(account) if account is not None else None))
+    return NOTICE_CHANGED if earlier else NOTICE
 
 
 def _notice_current(state: dict) -> bool:
@@ -1892,13 +1894,8 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(ENV_OPT_OUT, None)
         _queued_path().unlink(missing_ok=True)
     if enabled is True:
-        # An explicit turn-on (only the person's: update refuses an agent's)
-        # is the opt-in a region may require. There, first-use steps kept
-        # from before it are dropped, never sent.
-        if not _granted(changed):
-            if consent_required():
-                changed = _without_unsent_steps(changed)
-            changed.update({CONSENT: GRANTED, CONSENT_AT: _today()})
+        # Only the person's: update refuses an agent's.
+        changed = _with_consent(changed)
     if enabled is False:
         _discard_supervisor_prompts()
         changed = _without_unsent_steps(changed)
@@ -1907,6 +1904,8 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(CONSENT_AT, None)
     if changed != state:
         config._replace_json(path, changed)
+    if acknowledged:
+        _note_person_seen()     # no other install of theirs shows it again (_notice_current)
     for key, marks in seen.items():     # the turn-on and its consent are written
         config.clear_opt_out(key, marks)
     if enabled is False or usage_stats is False:
@@ -1915,6 +1914,16 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         # meanwhile can't drop the air gap kept for it (FORGET_VETO).
         _purge_usage(forget_follows=enabled is False)
     return acknowledged
+
+
+def _with_consent(state: dict) -> dict:
+    """``state`` with the person's explicit turn-on, the opt-in a region may
+    require. There, first-use steps kept from before it are dropped, never sent."""
+    if _granted(state):
+        return state
+    if consent_required():
+        state = _without_unsent_steps(state)
+    return {**state, CONSENT: GRANTED, CONSENT_AT: _today()}
 
 
 def _today() -> str:
@@ -2136,13 +2145,18 @@ def _kept_signed_in(state: dict) -> bool | None:
     return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
-def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = False) -> None:
+def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool = False) -> None:
     """Handle the privacy notice and pending forgets for a CLI command.
 
-    Work commands can also send the day's ping and usage batch. ``waits``:
-    ``show_notice`` waits for the person (a key press) before it says the
-    notice was seen, so it runs without the state's lock: the daemon, hooks
-    and other commands go on meanwhile.
+    Work commands can also send the day's ping and usage batch.
+    ``show_notice`` shows the policy line and says whether it was seen;
+    ``waits``: only once the person pressed a key. Where the region's opt-in
+    is still to give, ``ask`` shows the line and asks for it instead, whatever
+    the command: True (yes: the notice is seen and the opt-in given, as
+    `brindle privacy on` gives it), False (no: seen, nothing given) or None
+    (nobody to ask, or no answer: neither, so a later command asks). What
+    waits for the person runs without the state's lock: the daemon, hooks and
+    other commands go on meanwhile.
     """
     from brindle import usage_events
 
@@ -2161,8 +2175,8 @@ def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = Fals
         # With nothing to show or send, skip reading the repo config, which runs git.
         if _notice_current(state) and not activity_due(state) and not forget and not _account_due(state):
             return
-        # The notice is shown where the opt-in is still to give too: seeing
-        # it says what would be sent, and gives no consent.
+        # The notice is shown where the opt-in is still to give too, with the
+        # question: only a yes gives it, never seeing the notice.
         send = switched = _switched_on()
         if send and not _notice_current(state) and _account_due(state):
             # Signed in, the notice may have been seen on another machine
@@ -2174,9 +2188,14 @@ def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = Fals
         else:
             held = False
         if send and not held and not _notice_current(state):
+            kind = _notice_kind(state)
+            waits = waits or kind == OPT_IN
             shown, signin = notice_text(state), (_signin_mark() if waits else None)
+            granted = False
             if waits:
-                if show_notice(shown):
+                answer = ask(shown) if kind == OPT_IN else (show_notice(shown) or None)
+                if answer is not None:
+                    granted = kind == OPT_IN and answer
                     # The repo's config read again now, holding no lock: the
                     # check under the lock goes by this read, not the one made
                     # before the person started reading (a minute ago, maybe).
@@ -2186,18 +2205,27 @@ def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = Fals
             if shown is not None:
                 with _locked(path):
                     state = config._read_json(path)
+                    # Not seen elsewhere meanwhile, and the same kind of
+                    # notice: one that must ask is never recorded unasked.
+                    record = not _notice_current(state) and _notice_kind(state) == kind
                     if waits:
                         # The person took their time: what was shown is recorded
-                        # only while it still holds. Not seen elsewhere meanwhile,
-                        # not switched off, the same sign-in and the same notice.
+                        # only while it still holds. Not switched off, the
+                        # same sign-in and the same notice.
                         send = _switched_on()
-                        record = (send and not _notice_current(state) and _signin_mark() == signin
-                                  and notice_text(state) == shown)
+                        record = record and send and _signin_mark() == signin and notice_text(state) == shown
                     else:
-                        record = not _notice_current(state) and show_notice(notice_text(state))
+                        record = record and show_notice(notice_text(state))
                     if record:
                         _acknowledge(state)
+                        if granted:
+                            # As `brindle privacy on` (_update_locked), but no
+                            # opt-out is cleared: none was set as checked above,
+                            # and one made since stands.
+                            config.update_user("active_ping", lambda _: True)
+                            state = _with_consent(state)
                         config._replace_json(path, state)
+                        _note_person_seen()     # no other install of theirs shows it again (_notice_current)
                         # A send waiting elsewhere (the daemon's, another
                         # command's helper) goes by the notice's while now.
                         _wake_waiting_sends()
@@ -3309,13 +3337,13 @@ def _acknowledge(state: dict) -> None:
     command's, CLI_DELAY, for its own), whichever recorded it and whatever
     was waiting or triggers it; and each unsent funnel step becomes eligible
     a random while (APP_DELAY) from now, its own, never earlier, whenever it
-    was recorded."""
+    was recorded. Once ``state`` is written, and never before (a write that
+    fails leaves the notice to show again), the caller gives it to the
+    person's record too: _note_person_seen."""
     now = _now()
     state["notice_seen"] = POLICY_VERSION
     state[NOTICE_KIND] = _notice_kind(state)
     state[NOTICE_AT] = now
-    # Seen by the person: no other install of theirs shows it again (_notice_current).
-    _note_person_seen()
     # Told to the account signed in now (as last read), and to no other.
     account = _current_account(state)
     if account is not None:
