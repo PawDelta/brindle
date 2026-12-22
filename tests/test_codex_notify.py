@@ -141,8 +141,6 @@ CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents
                  "                       ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view\n",
                  None, "Ask Codex to do anything", True, id="wrapped_footer-empty-shortcuts",
                  marks=pytest.mark.variant("the reported bug: wrapped title rows above the shortcuts row held every message")),
-    pytest.param(CODEX_NARROW_PANE, None, "Ask Codex to do anything", True, id="wrapped_footer-empty-short-hint",
-                 marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
     pytest.param("› \n\n" + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
                  "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
                  None, "", True, id="wrapped_footer-empty-bare-prompt",

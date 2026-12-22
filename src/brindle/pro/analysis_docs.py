@@ -438,14 +438,10 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
         signin = getattr(store, "signin", None)
         if signin is None:
             signin = credentials.request_signin_generation()
-    reported_status = None
 
     def report_status(status: int) -> None:
-        nonlocal reported_status
-        if status != reported_status:
-            reported_status = status
-            for hook in _read_status_hooks:
-                hook(subject, signin, path, status)
+        for hook in _read_status_hooks:
+            hook(subject, signin, path, status)
 
     with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
         status, resp = auth.authed(client, store, method, path, sent)

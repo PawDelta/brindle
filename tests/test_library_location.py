@@ -289,10 +289,12 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
     pytest.param("listing", marks=pytest.mark.variant("a scoped list refusal clears topic and aggregate fallbacks")),
     pytest.param("detail", marks=pytest.mark.variant("opening a refused document invalidates the listing cache")),
     pytest.param("detail-401-busy", marks=pytest.mark.variant("a failed token refresh must not hide the first 401")),
+    pytest.param("detail-401-twice", marks=pytest.mark.variant("a listing kept between one read's two 401s")),
     pytest.param("warm-detail-401-busy", marks=pytest.mark.variant("a warm token's second response can hide the first 401")),
     pytest.param("topics", marks=pytest.mark.variant("topic refusals must also clear kept listings")),
     pytest.param("signed-out", marks=pytest.mark.variant("an upstream 401 is translated to a daemon 402")),
     pytest.param("fanout", marks=pytest.mark.variant("a refused team is skipped when the personal scope answers")),
+    pytest.param("fanout-401", marks=pytest.mark.variant("the team answers before the personal scope's sign-in is refused")),
     pytest.param("in-flight", marks=pytest.mark.variant("a detail refusal invalidates an older listing still in flight")),
     pytest.param("expired", marks=pytest.mark.variant("access loss during an outage has no refusal to clear the cache")),
 ])
@@ -321,10 +323,33 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
     elif refusal == "detail":
         remote.routes["GET /analysis-docs/team-secret"] = [forbidden]
         assert _get(f"{path}/team-secret", AUTH)[0] == 403
+        # Listed again since: the same refusal is new to that listing.
+        assert _get(path, AUTH, query) == (200, {"docs": [doc]})
+        assert _get(f"{path}/team-secret", AUTH)[0] == 403
     elif refusal == "detail-401-busy":
         remote.routes["GET /analysis-docs/team-secret"] = [(401, {"error": "invalid_token"})]
         remote.routes["POST /token/refresh"] = [(503, {"error": "unavailable"})]
         assert _get(f"{path}/team-secret", AUTH)[0] == 502
+        # Listed again since: the same document's next 401 is a new refusal.
+        assert _get(path, AUTH, query) == (200, {"docs": [doc]})
+        assert _get(f"{path}/team-secret", AUTH)[0] == 502
+    elif refusal == "detail-401-twice":
+        remote.routes["POST /token/refresh"] = lambda form, headers: (200, remote.issue())
+        remote.routes["GET /entitlement"] = [(200, {"entitlement": sign(
+            remote.key, claims(features=["analysis_docs"]))})]
+        refused, listed = [], []
+
+        def refused_twice(form, headers):
+            refused.append(headers["Authorization"])
+            if len(refused) == 2:       # another request lists the team before the second refusal
+                other = threading.Thread(target=lambda: listed.append(_get(path, AUTH, query)))
+                other.start()
+                other.join()
+            return 401, {"error": "invalid_token"}
+
+        remote.routes["GET /analysis-docs/team-secret"] = refused_twice
+        assert _get(f"{path}/team-secret", AUTH)[0] == 402
+        assert len(set(refused)) == 2 and listed == [(200, {"docs": [doc]})]
     elif refusal == "warm-detail-401-busy":
         holder = warm_token.WarmToken(credentials.default_store(), remote)
         monkeypatch.setattr(auth, "_warm", holder)
@@ -343,6 +368,9 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
         assert _get(f"{path}/team-secret", AUTH)[0] == 429
     elif refusal == "topics":
         remote.routes[team_topics] = [(404, {"error": "not_found"})]
+        assert _get(f"{path}/topics", AUTH, query)[0] == 404
+        # The team's listing answered since, by another address of the same scope.
+        assert _get(path, AUTH, query) == (200, {"docs": [doc]})
         assert _get(f"{path}/topics", AUTH, query)[0] == 404
     elif refusal == "signed-out":
         def rotated_elsewhere(form, headers):
@@ -372,6 +400,23 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
     elif refusal == "fanout":
         remote.routes[team_docs] = [forbidden]
         assert _get(path, AUTH) == (200, {"docs": []})
+    elif refusal == "fanout-401":
+        answered = threading.Event()
+
+        def team_first(form, headers):
+            answered.set()
+            return 200, {"docs": [doc]}
+
+        def then_refused(form, headers):
+            assert answered.wait(5)
+            return 401, {"error": "invalid_token"}
+
+        remote.routes[team_docs] = team_first
+        remote.routes[MINE] = then_refused
+        remote.routes["POST /token/refresh"] = lambda form, headers: (200, remote.issue())
+        remote.routes["GET /entitlement"] = [(200, {"entitlement": sign(
+            remote.key, claims(features=["analysis_docs"]))})]
+        assert _get(path, AUTH) == (200, {"docs": [doc]})
     elif refusal == "in-flight":
         remote.routes["GET /analysis-docs/team-secret"] = [forbidden]
 

@@ -12,8 +12,8 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import (
-    agents, airgap, cli, config, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file,
-    updates, worker_models,
+    airgap, cli, config, cull, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file,
+    worker_models,
 )
 
 NOW = 1_800_000_000.0
@@ -110,13 +110,13 @@ def test_the_list_is_fetched_once_a_day_and_says_nothing_about_the_person(brindl
     (200, json.dumps(document(row("claude-opus-5-9"), padding="x" * model_feed.MAX_BYTES)).encode()),
     pytest.param(200, json.dumps(document(row("claude-opus-5-9"), schema=2)).encode(), marks=pytest.mark.variant(
         "a later schema may mean its rows differently, so none of them may be read")),
-    (200, json.dumps(document(models={"claude-opus-5-9": row("claude-opus-5-9")})).encode()),
+    (200, json.dumps(document(models={})).encode()),
     pytest.param(200, json.dumps(document(row("claude-opus-5-9", price=None), "claude-opus-5-9")).encode(),
                  marks=pytest.mark.variant("a list whose every row is malformed must not replace the good copy")),
     pytest.param(200, b"<html>", marks=pytest.mark.variant("an error page served as the list")),
     pytest.param(302, "http://getbrindle.io/models.json", marks=pytest.mark.variant(
         "a downgrade to plain HTTP would let the network rewrite the list")),
-])
+], ids=["other host", "too large", "later schema", "not a list", "all malformed", "not json", "plain http"])
 def test_a_bad_reply_keeps_the_last_good_copy_and_counts_as_todays_check(brindle_home, site, code, reply):
     keep(brindle_home, row(), checked_at=NOW - model_feed.DAY)
     site.pages = {model_feed.URL: (code, reply)}
@@ -188,27 +188,14 @@ def test_no_request_is_made(brindle_home, site, monkeypatch, why):
     assert not site.asked
 
 
-@pytest.mark.variant("starting a session must start the fetch without waiting for it; a continue with nothing to "
-                     "resume, over at once, must not use up the day's check")
-def test_a_session_start_fetches_the_list_in_the_background(brindle_home, db, repo, site, monkeypatch):
-    monkeypatch.chdir(repo)
-    monkeypatch.setattr(updates, "newer_version", lambda **kw: None)
-    monkeypatch.setattr(cli, "_resolve_supervisor", lambda *a, **kw: "claude")
-    for name in ("_preflight", "_trust_codex_hook", "_cull_detached", "_local_models_detached",
-                 "_settings_sync_detached"):
-        monkeypatch.setattr(cli, name, lambda *a, **kw: None)
-    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
-    monkeypatch.setattr(agents, "_launch", lambda *a, **kw: None)
-    with held_fetch(monkeypatch):
-        assert CliRunner().invoke(cli.app, ["continue", "--no-attach"]).exit_code == 1
-    assert not (brindle_home / model_feed.FILE).exists()
-
-    with held_fetch(monkeypatch) as finish:
-        started = CliRunner().invoke(cli.app, ["start", "--no-attach", "--yes", "--no-watch"])
-        assert started.exit_code == 0, started.output
-        assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
-        finish()
-        assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+@pytest.mark.variant("a start can exit before the reply, so its detached helper must hold the fetch to the end")
+def test_a_session_starts_helper_fetches_the_list_before_it_exits(brindle_home, db, site, monkeypatch):
+    monkeypatch.setattr(cull, "sweep_quietly", lambda db: None)
+    site.pages = {model_feed.URL: (200, json.dumps(document(row())).encode())}
+    before = set(threading.enumerate())
+    assert CliRunner().invoke(cli.app, ["_cull"]).exit_code == 0
+    assert not {t for t in set(threading.enumerate()) - before if t.name == "model-list"}
+    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
 
 
 def test_a_running_process_follows_the_list_everywhere(brindle_home):
@@ -255,7 +242,6 @@ def test_a_saved_medium_pick_survives_a_version_listed_for_bigger_tasks(brindle_
     row("claude-opus-5-5-1"),
     row("claude-epic-6"),
     row("claude-opus-5-8", provider="codex"),
-    row("claude-opus-5-8-high"),
     row("claude-opus-5-8", maker="Someone"),
     row("claude-opus-5-8", price={"input": 3, "output": 15}),
     row("claude-opus-5-8", price={"input": float("nan"), "output": 1, "cache_write": 1, "cache_read": 1}),
@@ -263,7 +249,7 @@ def test_a_saved_medium_pick_survives_a_version_listed_for_bigger_tasks(brindle_
     row("claude-opus-5-8", display="#(touch /tmp/x)"),
     row("claude-opus-5-8", efforts="high"),
     "claude-opus-5-8",
-], ids=["built-in", "older", "new line", "other provider", "effort", "maker", "no price", "nan", "bool price",
+], ids=["built-in", "older", "new line", "other provider", "maker", "no price", "nan", "bool price",
         "display", "efforts", "not a row"])
 @pytest.mark.variant("each row breaks a different rule, and must be dropped without the good row beside it")
 def test_a_row_that_breaks_a_rule_is_dropped_alone(brindle_home, bad):

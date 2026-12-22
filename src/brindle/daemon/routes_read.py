@@ -1382,7 +1382,7 @@ LISTINGS_KEPT = 64
 LISTINGS_KEPT_SECONDS = 180
 READ_REFUSALS_KEPT = 256
 _listings: dict[tuple, tuple[str, float, Any]] = {}
-_read_refusals: dict[tuple[str, str, str, str, str], int] = {}
+_read_refusals: set[tuple[str, str, str, str]] = set()
 _listings_lock = threading.Lock()
 _listings_revision = 0
 
@@ -1419,15 +1419,16 @@ class _ListingRead:
 _listing_read: contextvars.ContextVar[_ListingRead | None] = contextvars.ContextVar("listing_read", default=None)
 
 
-def _invalidate_library_listings(account: str) -> None:
-    """Invalidate after a newly refused read, with _listings_lock held."""
+def _invalidate_library_listings(account: str, status: int) -> None:
+    """Invalidate after a read newly refused with ``status``, with _listings_lock held."""
     revision = _listings_revision
     _forget_listings(account)
     active = _listing_read.get()
     if active is not None and active.account == account:
         # A partial answer can still replace its own old entry. Any earlier
-        # invalidation by a different request still prevents that write.
-        if active.revision == revision:
+        # invalidation by a different request still prevents that write, and so
+        # does a 401: what its other scopes answered came before that refusal.
+        if status != 401 and active.revision == revision:
             active.revision = _listings_revision
         active.access_refused = True
 
@@ -1441,20 +1442,27 @@ def _library_read_status(account: str, signin: str | None, path: str | None, sta
         if signin is not None and path is not None:
             url = urlsplit(path)
             query = parse_qs(url.query)
-            key = (account, signin, url.path, query.get("scope_kind", [""])[0], query.get("scope_id", [""])[0])
+            scope = (query.get("scope_kind", [""])[0], query.get("scope_id", [""])[0])
+            if url.path == "/analysis-docs/scopes":
+                scope = ("scopes", "")
+            key = (account, signin, *scope)
             if status == 200:
-                _read_refusals.pop(key, None)
+                _read_refusals.discard(key)
                 return
             # Some scopes always refuse, for example teams without the feature.
-            # Their refusal can't invalidate a listing that was read without them.
-            if _read_refusals.get(key) == status:
-                return
-            _read_refusals[key] = status
-            if len(_read_refusals) > READ_REFUSALS_KEPT:
-                _read_refusals.pop(next(iter(_read_refusals)))
+            # Their refusal can't invalidate a listing that was read without them,
+            # so it counts once until any read of that scope answers. A refused
+            # document names no scope, and a 401 refuses the sign-in itself:
+            # either may concern what was listed since, so it always counts.
+            if status != 401 and scope[0]:
+                if key in _read_refusals:
+                    return
+                if len(_read_refusals) >= READ_REFUSALS_KEPT:
+                    _read_refusals.pop()
+                _read_refusals.add(key)
         elif status == 200:
             return
-        _invalidate_library_listings(account)
+        _invalidate_library_listings(account, status)
 
 
 auth._signin_hooks.append(_forget_library_reads)
