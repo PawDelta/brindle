@@ -28,7 +28,7 @@ agy's hooks, mapped onto brindle's:
   brindle's Stop hook would block with (the report reminder, autopilot): a
   ``{"decision": "continue"}`` turn would have no MCP tools to act on it.
 - ``PostToolUse``: a tool ran, so a permission prompt was answered.
-- ``PreToolUse`` (only with ``permission_policy: "on"``): brindle's permission
+- ``PreToolUse`` always protects Team chat storage. With ``permission_policy: "on"`` brindle's permission
   policy (brindle.permissions) answers deny, or what agy would do anyway (allow
   for a file inside the workspace, else ask), never nothing. Under
   agy_approvals "brindle" (unset, for workers and for an interactive agent on
@@ -204,9 +204,8 @@ def _hook_command(event: str) -> str:
 
 def install(workspace: str, permission_policy: bool = False, strict: bool = False,
             hidden: list[str] | None = None) -> None:
-    """Give the checkout brindle's MCP server, hooks and rule for agy (and,
-    with ``permission_policy``, the PreToolUse hook that applies it; with
-    ``strict``, the one for agy_approvals "brindle", on every tool).
+    """Give the checkout brindle's MCP server, hooks and rule for agy.
+    PreToolUse checks storage even with policy off. Strict launches gate every tool.
     ``hidden``: brindle tools a short-lived agent's role doesn't use
     (agents.short_lived_tools), left out of its context as the server's
     ``disabledTools``. The launch after it in this checkout writes its own."""
@@ -236,8 +235,12 @@ def install(workspace: str, permission_policy: bool = False, strict: bool = Fals
         timeout = load_repo_config(workspace).permission_hold_seconds + HOOK_SLACK
         hooks["PreToolUse"] = [{"matcher": "*", "hooks": [
             {"type": "command", "command": _hook_command(STRICT_EVENT), "timeout": timeout}]}]
-    elif permission_policy:
-        hooks["PreToolUse"] = [{"matcher": PRE_TOOL_MATCHER, "hooks": handler("PreToolUse")}]
+    else:
+        from brindle import permissions
+
+        matcher = PRE_TOOL_MATCHER if permission_policy else "|".join(
+            name for name, kind in permissions.AGY_KINDS.items() if kind in permissions.PATH_KINDS or kind == "bash")
+        hooks["PreToolUse"] = [{"matcher": matcher, "hooks": handler("PreToolUse")}]
     _merge_json(workspace, AGENTS_DIR / "hooks.json", "", "brindle", hooks)
     rule = Path(workspace) / AGENTS_DIR / "rules" / "brindle.md"
     if not rule.exists() or rule.read_text(encoding="utf-8") != RULE:
@@ -450,10 +453,12 @@ def pre_tool_decision(db, agent_id: str | None, payload: object, strict: bool = 
         req = permissions.from_agy(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         allowed = req is not None and doc_questions.tool_allowed(agent, req.tool)
         return {"decision": "allow" if allowed else "deny", "reason": "This session only answers its design question."}
+    req = asked_by(agent, permissions.from_agy(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id))
+    spaces = payload.get("workspacePaths")
+    spaces = [s for s in spaces if isinstance(s, str) and s] if isinstance(spaces, list) else []
     cfg = load_repo_config(ws.repo_root)
     if cfg.permission_policy != "on" and not strict:
-        return output(None)
-    req = asked_by(agent, permissions.from_agy(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id))
+        return output(permissions.chat_storage_denial(req), req, spaces)
     rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]
     escalate = False
     if strict:
@@ -483,8 +488,6 @@ def pre_tool_decision(db, agent_id: str | None, payload: object, strict: bool = 
         decision = ((req is not None and permissions.deny_in_parts(req, checks=cfg.checks, rules=rules))
                     or (decision.rule is None and permissions.allowlist_decision(req, rules, cfg.checks, cd_root=ws.path))
                     or decision)
-    spaces = payload.get("workspacePaths")
-    spaces = [s for s in spaces if isinstance(s, str) and s] if isinstance(spaces, list) else []
     if strict:
         # Only what brindle knows, not the payload's word: the worktree, and
         # agy's folder for this conversation's plans and task lists.
