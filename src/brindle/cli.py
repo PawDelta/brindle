@@ -3746,7 +3746,8 @@ def ci_init(
 
 @app.command("_hook", hidden=True)
 def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
-         payload: Optional[str] = typer.Argument(None)) -> None:
+         payload: Optional[str] = typer.Argument(None), *,
+         launch_token: Annotated[str | None, typer.Option(hidden=True)] = None) -> None:
     if event in ("agy-pre-tool", "agy-pre-tool-strict"):
         # agy reads no answer as deny, so this always prints one (ask on any
         # failure; deny under agy_approvals "brindle", where ask would run it).
@@ -3795,7 +3796,7 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
 
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
-        raise typer.Exit(wake.main(_helper_db(), agent_id))
+        raise typer.Exit(wake.main(_helper_db(), agent_id, launch_token=launch_token))
     if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
         # A permission request's failure means no output: the person is asked as
         # usual. Before a call, no output (or a failed hook) runs it: a deny.
@@ -3806,7 +3807,8 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
                 typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
-        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None,
+                               **({"launch_token": launch_token} if launch_token else {}))
     if out:
         typer.echo(out)
 

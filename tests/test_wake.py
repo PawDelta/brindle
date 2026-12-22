@@ -5,11 +5,13 @@ real CLIs)."""
 import io
 import json
 import re
+import shlex
 import sqlite3
 import sys
 import time
 
 import pytest
+from typer.testing import CliRunner
 
 from brindle import agents, inbox, wake, workspaces
 from brindle.db import Agent
@@ -68,6 +70,76 @@ def _line(hook):
 
 def _waiters(hooks):
     return [h for group in hooks for h in group["hooks"] if wake.EVENT in _line(h)]
+
+
+@pytest.mark.parametrize(("agent_id", "release"), [
+    ("w1", "submit"),
+    pytest.param("boss", "clear", marks=pytest.mark.variant("A supervisor who clears an unsubmitted prompt gets the waiting mail")),
+    pytest.param("boss", None, marks=pytest.mark.variant("A promptless launch can deliver on its first SessionStart")),
+])
+def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch, agent_id, release):
+    from brindle import cli, prompt_answer
+
+    task = "Finish the original task" if release else None
+    db.update_agent(agent_id, task=task)
+    monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
+    monkeypatch.setattr(agents.processes, "detach", lambda *a, **k: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: True)
+    monkeypatch.setattr(wake.signal, "signal", lambda *a: None)
+    # Observe one pass through the real waiter on each hook invocation.
+    monkeypatch.setattr(wake, "_heartbeat", lambda *a: False)
+    runner = CliRunner()
+    previous_hooks = None
+
+    def run(entry, session="new-session", **payload):
+        command = entry.get("args") or shlex.split(entry["command"])
+        return runner.invoke(cli.app, command[command.index("_hook"):],
+                             input=json.dumps({"session_id": session, **payload}))
+
+    def open_window(db, agent, ws, name, argv, watch_pane, **kwargs):
+        nonlocal previous_hooks
+        hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
+        if release == "submit" and not db.pending_count(agent.id):
+            previous_hooks = hooks
+            return agent.tmux_window
+
+        started, waiting = hooks["SessionStart"][0]["hooks"]
+        if release:
+            # The fallback delivery paths can run before either hook starts.
+            assert not agents.flush(db, agent.id) and not peer_inbox
+        assert run(started, source="startup").exit_code == 0
+        if previous_hooks:
+            [old_tool] = previous_hooks["PostToolUse"][0]["hooks"]
+            assert run(old_tool, session="old-session", tool_name="Read").exit_code == 0
+        if release:
+            early = run(waiting, hook_event_name="SessionStart", source="startup")
+            assert early.exit_code == 0, early.output
+            assert db.pending_count(agent.id) == 1
+        if release == "submit":
+            [submit] = hooks["UserPromptSubmit"][0]["hooks"]
+            assert run(submit, prompt=argv[-1]).exit_code == 0
+            assert run(waiting, hook_event_name="SessionStart", source="startup").exit_code == 0
+            [tool] = hooks["PostToolUse"][0]["hooks"]
+            assert run(tool, tool_name="Read").exit_code == 0
+        elif release == "clear":
+            assert run(started, source="clear").exit_code == 0
+        if previous_hooks:
+            [old_waiter] = _waiters(previous_hooks["SessionStart"])
+            assert run(old_waiter, session="old-session", source="startup").exit_code == 0
+            assert db.pending_count(agent.id) == 1
+        delivered = run(waiting, hook_event_name="SessionStart", source="startup")
+        assert delivered.exit_code == 2, delivered.output
+        assert "waiting mail" in delivered.stderr and db.pending_count(agent.id) == 0
+        return agent.tmux_window
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    if release == "submit":
+        agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
+                       watch_pane=False, model_checked=True)
+    db.enqueue(agent_id, "waiting mail", None)
+    agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume="saved" if previous_hooks else None,
+                   watch_pane=False, model_checked=True)
 
 
 def test_waiter_leaves_quietly(db, boss, monkeypatch):

@@ -134,6 +134,7 @@ class LaunchContext:
     mcp_recovery: bool = False  # a fresh reviewer after a failed MCP connection
     chrome_chosen: bool | None = None  # claude_chrome_chosen of the pane's environment, where it's known
     resolved_model: str | None = None  # Claude model already checked in the launch context
+    launch_token: str | None = None  # fences Claude's mail hooks to this process launch
 
 
 def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
@@ -2039,7 +2040,7 @@ class ClaudeCode(Provider):
 
     @staticmethod
     def _hook(event: str, agent_id: str, waiter: bool = False, timeout: int | None = None,
-              fail_closed: bool = False, waiter_only: bool = False) -> list[dict]:
+              fail_closed: bool = False, waiter_only: bool = False, launch_token: str | None = None) -> list[dict]:
         # The agent's id (and where brindle keeps its state) go in the command
         # itself, not just the pane's environment: Claude Code may run the
         # session in a process its background daemon started earlier, whose
@@ -2050,6 +2051,8 @@ class ClaudeCode(Provider):
 
         def command(name: str, block: bool = False) -> dict:
             hook = ["_hook", name, "--agent", agent_id]
+            if launch_token is not None:
+                hook += ["--launch-token", launch_token]
             if pidctl.WINDOWS:
                 # With ``args`` Claude Code starts the program itself: there the
                 # shell may be Git Bash or PowerShell, and neither reads the other.
@@ -2122,18 +2125,19 @@ class ClaudeCode(Provider):
             self._require_exec_hooks()
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
+        launch = {"launch_token": ctx.launch_token} if ctx.launch_token else {}
         settings = {
             "hooks": {
-                "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter),
+                "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter, **launch),
                 "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id),
-                "Stop": self._hook("stop", ctx.agent_id, waiter=waiter),
+                "Stop": self._hook("stop", ctx.agent_id, waiter=waiter, **launch),
                 "Notification": self._hook("notification", ctx.agent_id),
                 # After a permission prompt is answered, the tool runs; flip
                 # 'waiting' back to 'processing'.
-                "PostToolUse": self._hook("tool-done", ctx.agent_id),
+                "PostToolUse": self._hook("tool-done", ctx.agent_id, **launch),
                 # A turn that ends on an API error (e.g. the usage limit) runs
                 # this instead of Stop.
-                "StopFailure": self._hook("stop-failure", ctx.agent_id),
+                "StopFailure": self._hook("stop-failure", ctx.agent_id, **launch),
                 # The agent's own built-in subagents (its Agent tool), so the
                 # sidebar can nest them under it.
                 "SubagentStart": self._hook("subagent-start", ctx.agent_id),
@@ -2161,7 +2165,7 @@ class ClaudeCode(Provider):
                 # A person's chat: brindle writes its poke file (watched
                 # through the SessionStart hook's watchPaths) to start a
                 # waiter when none is live, instead of typing (wake.poke).
-                **({"FileChanged": self._hook(wake.EVENT, ctx.agent_id, waiter_only=True)}
+                **({"FileChanged": self._hook(wake.EVENT, ctx.agent_id, waiter_only=True, **launch)}
                    if wake.applies_poke(self.name, ctx.mode, bool(ctx.profile.headless)) else {}),
             },
             # Claude Code only tells status lines how much of the plan's usage

@@ -10,6 +10,9 @@ chat, or a worker: see applies) brindle uses a hook instead:
 - At SessionStart and at every Stop, Claude Code also runs
   ``brindle _hook await-mail`` as an ``asyncRewake`` hook: in the background,
   with no wait on it. That waiter watches the agent's queue in brindle's DB.
+- A launch with a command-line prompt holds the queue through SessionStart
+  until a tool runs or the first turn ends. Clearing the conversation or
+  relaunching without a prompt releases mail if that prompt never runs.
 - When a message is queued for the agent, the waiter takes everything queued,
   writes it to stderr and exits with code 2. Claude Code then wakes the
   model with that text (a turn starts if it was idle; a running turn gets it
@@ -45,7 +48,7 @@ from pathlib import Path
 
 from brindle import pidctl
 from brindle.config import brindle_home
-from brindle.db import DB, PERSON_SENDER, WAITER_CLAIM, Agent
+from brindle.db import ARGV_PENDING, CLAUDE_LAUNCH, DB, PERSON_SENDER, WAITER_CLAIM, Agent
 
 EVENT = "await-mail"
 # Claude Code kills a hook at its timeout (seconds), asyncRewake ones
@@ -172,6 +175,22 @@ def _register(agent_id: str) -> str:
 def _current(agent_id: str, token: str) -> bool:
     found = _read(agent_id)
     return found is not None and found[1] == token
+
+
+def current_launch(db: DB, agent_id: str, token: str | None) -> bool:
+    row = db.conn.execute(
+        "SELECT m.value FROM agents a LEFT JOIN agent_marks m ON m.agent_id=a.id AND m.kind=? "
+        "WHERE a.id=? AND a.provider='claude' AND COALESCE(a.headless,0)=0",
+        (CLAUDE_LAUNCH, agent_id),
+    ).fetchone()
+    return row is not None and (row["value"].removeprefix(ARGV_PENDING) if row["value"] else None) == token
+
+
+def release_startup(db: DB, agent_id: str, token: str) -> None:
+    """Release only this launch's hold, even if another launch has since begun."""
+    pending = ARGV_PENDING + token
+    if db.mark(agent_id, CLAUDE_LAUNCH) == pending:
+        db.replace_mark(agent_id, CLAUDE_LAUNCH, pending, token)
 
 
 TAG = "brindle-msg"
@@ -337,7 +356,7 @@ def _heartbeat(agent_id: str) -> bool:
 
 
 def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
-         alive=None) -> tuple[str, list] | None:
+         alive=None, *, launch_token: str | None = None) -> tuple[str, list] | None:
     """Watch ``agent_id``'s queue until something arrives (returned, as
     ``take`` returns it), a newer waiter takes over, the agent ends, or
     ``limit`` seconds pass (None). Nothing is taken while its session waits
@@ -347,14 +366,17 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
     from brindle import agents, login_pause
 
     alive = alive or agents.is_alive
-    token = _register(agent_id)
+    with agents.delivery_lock(agent_id):
+        if not current_launch(db, agent_id, launch_token):
+            return None
+        token = _register(agent_id)
     end = time.time() + limit
     checked = time.time()
     while time.time() < end:
-        if not _current(agent_id, token):
+        if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
             return None  # a newer waiter took over
         agent = db.get_agent(agent_id)
-        if agent is None or agent.status in ENDED:
+        if agent is None or not applies(agent.provider, agent.mode, bool(agent.headless)) or agent.status in ENDED:
             return None
         if time.time() - checked >= ALIVE_EVERY:
             checked = time.time()
@@ -362,10 +384,13 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
                 return None
         reclaim(db, agent_id)
         # A read first: taking is a write transaction, too much to hold every poll.
-        if db.pending_count(agent_id) and not login_pause.holding(db, agent_id):
-            got = take(db, agent)
-            if got:
-                return got
+        if (db.pending_count(agent_id) and not db.queue_held(agent_id)
+                and not login_pause.holding(db, agent_id)):
+            with agents.delivery_lock(agent_id):
+                if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
+                    return None
+                if got := take(db, agent):
+                    return got
         if not _heartbeat(agent_id):
             return None
         time.sleep(poll)
@@ -397,30 +422,38 @@ def prune(known: set[str]) -> None:
                 pass
 
 
-def main(db: DB, agent_id: str) -> int:
+def main(db: DB, agent_id: str, *, launch_token: str | None = None) -> int:
     """``brindle _hook await-mail``: the exit code Claude Code reads (2: wake
     the model with stderr). Mail taken but not handed over (the write fails,
     or Claude Code stops the hook first: SIGTERM) is queued again. On Windows
     Claude Code's stop ends this process at once and no handler runs: what it
     held goes back at the next reclaim, which finds its pid gone."""
+    from brindle import agents
+
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    got = wait(db, agent_id)
+    got = wait(db, agent_id, **({"launch_token": launch_token} if launch_token else {}))
     if not got:
         return 0
     text, taken = got
-    try:
-        sys.stderr.write(text + "\n")
-        sys.stderr.flush()
-    except BaseException:
-        give_back(db, agent_id, taken)
-        raise
-    # Handed over: from here only exit code 2 makes Claude Code read it, so
-    # neither a late stop signal nor a busy database may change that.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    for step in (lambda: _finish_claim(db, agent_id, taken),
-                 lambda: db.set_status(agent_id, "processing", only_if="idle")):  # it wakes with this
+    with agents.delivery_lock(agent_id):
+        agent = db.get_agent(agent_id)
+        if (not agent or not applies(agent.provider, agent.mode, bool(agent.headless)) or agent.status in ENDED
+                or not current_launch(db, agent_id, launch_token) or db.queue_held(agent_id)):
+            give_back(db, agent_id, taken)
+            return 0
         try:
-            step()
-        except Exception:  # noqa: BLE001 - the mail is written: nothing here may cost it its exit code
-            pass   # not logged: stderr is what the model reads, and reclaim reads the claim's record
+            sys.stderr.write(text + "\n")
+            sys.stderr.flush()
+        except BaseException:
+            give_back(db, agent_id, taken)
+            raise
+        # Handed over: from here only exit code 2 makes Claude Code read it, so
+        # neither a late stop signal nor a busy database may change that.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for step in (lambda: _finish_claim(db, agent_id, taken),
+                     lambda: db.set_status(agent_id, "processing", only_if="idle")):  # it wakes with this
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - the mail is written: nothing here may cost it its exit code
+                pass   # not logged: stderr is what the model reads, and reclaim reads the claim's record
     return 2
