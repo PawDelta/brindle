@@ -78,6 +78,7 @@ def test_finds_own_plan_by_title_when_library_is_unavailable(db, setup, monkeypa
     assert json.loads(mcp_server.find_plan("release ROAD"))["id"] == PLAN_ID
 
 
+@pytest.mark.variant("Adopting a closed plan must reopen it, leave the old session's other plans, and move its saved pages.")
 def test_adopts_closed_local_plan_and_moves_its_pages(db, setup):
     _, session, repo, other_repo = setup
     old = session("old", other_repo, status="done")
@@ -94,6 +95,7 @@ def test_adopts_closed_local_plan_and_moves_its_pages(db, setup):
     assert visuals.page_path(repo, "boss", PLAN_ID, 1).read_text() == "Saved page"
 
 
+@pytest.mark.variant("A plan only the Library holds must come back readable and revisable, and be found again by its doc id.")
 def test_adopts_library_only_plan_and_revises_it(db, setup, monkeypatch):
     boss, _, _, _ = setup
     monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: SimpleNamespace(sub="me"))
