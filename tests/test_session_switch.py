@@ -161,6 +161,7 @@ def launch(db, agent, ws, **kwargs):
     db.set_status(agent.id, "processing")
 
 
+@pytest.mark.variant("A transfer preserves the senders and delivery order, and pending mail stays queued once")
 def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo, world, monkeypatch):
     from dataclasses import replace
 
