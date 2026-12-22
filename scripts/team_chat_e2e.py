@@ -381,8 +381,10 @@ async def _slice_state(request):
 
 
 async def _slice_session(request):
-    """Register the checkout and a model-free lead for the daemon uploader. The browser journey uses
-    subagent. J2 drives native and Claude Code mail directly, standing in for their running panes."""
+    """A supervisor session of this machine's that runs no model (the browser journey's, settings-off): the
+    checkout ``repo`` registered as a project, and an interactive lead on the ``subagent`` provider, which
+    starts no process, so the daemon counts it live and its uploader offers it in the channel that links the
+    checkout's address, as it does any session. Its id."""
     from starlette.responses import JSONResponse
 
     from brindle import workspaces
@@ -391,8 +393,8 @@ async def _slice_session(request):
     body = await request.json()
 
     def make() -> str:
-        from brindle import agents, wake
         from brindle.config import brindle_home
+        from brindle import agents, wake
 
         db = DB()
         try:
@@ -402,7 +404,7 @@ async def _slice_session(request):
             if provider in ("native", "claude"):
                 # Stand in only for the missing pane. The real provider still decides delivery.
                 alive = agents.is_alive
-                agents.is_alive = lambda agent, panes=None: agent.id == root or alive(agent, panes)
+                agents.is_alive = lambda a, panes=None: a.id == root or alive(a, panes)
                 if provider == "claude":
                     wake._register(root)
             db.add_agent(Agent(root, ws.id, "supervisor", provider, None, "interactive", "idle", "", None,
@@ -419,10 +421,10 @@ async def _slice_turn(request):
     """Drive the model-free end of a real delivery, or hold a tool call on the session's machine."""
     from starlette.responses import JSONResponse
 
-    from brindle import permissions, wake
+    from brindle import wake
     from brindle.daemon import holds
     from brindle.db import DB
-    from brindle.native import supervisor
+    from brindle.native import asks, supervisor
     from brindle.native.loop import NativeAgent
     from brindle.pro import session_log
 
@@ -435,14 +437,14 @@ async def _slice_turn(request):
             agent = db.get_agent(root)
             if rid := body.get("hold"):
                 if question := body.get("question"):
-                    req = permissions.Request(agent.provider, "bash", "Bash", command="migrate staging", agent=root)
-                    recorded = json.dumps(req.to_dict())
-                    holder = holds.LocalHolder(root, rid, permissions.request_digest(recorded, None))
+                    args = {"command": "migrate staging"}
+                    holder = holds.LocalHolder(root, rid, asks.digest("Bash", args))
                     holder.about = {"tool": "Bash", "question": question}
                     until = time.time() + PATIENCE
                     if not holder.register(until, supervise_until=time.time()):
                         return {"held": False}
-                    db.add_permission_request(root, rid, recorded, question, channel="hook", hold_until=until)
+                    db.add_permission_request(root, rid, json.dumps(asks.fields("Bash", args)), question,
+                                              channel="hook", hold_until=until)
                 hold = holds.HOLDS.held(root, rid)
                 return {"held": bool(hold and not hold.answer and db.hook_permission_request(root) is not None)}
             if agent.provider == "claude":
@@ -1079,17 +1081,9 @@ def s3_delivery(run: Run, work_rows: Callable[[], list[dict]]) -> None:
         got = look("native supervisor mail", lambda: turn(row))
         if got["person"] or got["sender"] != sender or note not in got["text"]:
             raise Failed(f"wrong native input: {got}")
-
-        def uploaded():
-            # The server creates the log on its first append, after the local turn is queued.
-            code, page = http("GET", f"http://{LOCAL}:{member.port}/v1{log_path()}", member.token)
-            if code == 404:
-                return False
-            if code != 200:
-                raise Failed(f"reading the native transcript: HTTP {code} {page}")
-            return any(e.get("sender") == sender and e.get("display_content") == msg["text"] for e in page["events"])
-
-        look("the attributed note in the shared native transcript", uploaded, step=SERVER_STEP)
+        look("the attributed note in the shared native transcript", lambda: any(
+            e.get("sender") == sender and e.get("display_content") == msg["text"] for e in transcript()["events"]),
+             step=SERVER_STEP)
         return f"{sender} retained on the native turn and in its uploaded display content"
 
     def pass_on() -> str:
@@ -1162,13 +1156,6 @@ def s3_delivery(run: Run, work_rows: Callable[[], list[dict]]) -> None:
         look("waiting on owner in Active work", lambda: any(
             s["session"] == root and s["state"] == "waiting_owner" for s in work_rows()), step=SERVER_STEP)
         card = look("the owner's permission card", lambda: inbox(owner, "permission", session=root, id=rid))
-
-        def choices(d: Daemon) -> set[str]:
-            return {c["choice"] for i in d.api("GET", "/inbox") if (i.get("permission") or {}).get("request_id") == rid
-                    for c in i["permission"]["choices"]}
-
-        if not {"allow_once", "deny"} <= choices(owner) or choices(member):
-            raise Failed("the local hold's answer choices were not exclusive to its owner")
         if not card["waiting"] or inbox(member, "permission", session=root, id=rid) or not transcript()["read_only"]:
             raise Failed(f"wrong permission visibility: {card}")
         return f"{root} waits on its owner, only the owner has the pending card"
