@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -39,7 +40,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 
-from brindle import agents, bus, git, paths, spawn
+from brindle import agents, bus, filelock, git, paths, pidctl, spawn
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent, Task, Workspace
 
@@ -884,7 +885,23 @@ def on_session_start(db: DB, ws: Workspace) -> str | None:
 
 
 def _detach(args: list[str]) -> None:
-    spawn.detach(args)
+    from brindle import gates
+
+    claim = args[-1]
+    if pidctl.WINDOWS:
+        # LockFileEx locks do not transfer to a child. An empty delete-on-close
+        # file inherited as stdin stays present until the last handle closes.
+        path = gates._marker_file("sync-check-child", claim)
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_TEMPORARY, 0o600)
+        try:
+            spawn.detach(args, stdin=fd)
+        finally:
+            os.close(fd)
+    else:
+        # flock belongs to the open file description. Closing our descriptor
+        # leaves the lock with the child until it exits, even before Python starts.
+        with filelock.locked(gates._marker_file("sync-check-job", claim), shared=True) as fd:
+            spawn.detach(args, pass_fds=(fd,))
 
 
 def _pending_check(db: DB, ws: Workspace):
@@ -953,14 +970,29 @@ def on_session_use(db: DB, root_id: str) -> None:
             " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL", rows)
 
 
-def recover_dispatched_checks(db: DB) -> None:
-    """On daemon startup, release claims without a helper marker."""
+def _check_claim_alive(claim: str) -> bool:
     from brindle import gates
 
+    if gates.marked("sync-check-job", claim):
+        return True
+    if not pidctl.WINDOWS:
+        return False
+    try:
+        gates._marker_file("sync-check-child", claim).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # An open delete-on-close file can be inaccessible by name.
+        pass
+    return True
+
+
+def recover_dispatched_checks(db: DB) -> None:
+    """Release claims after both the dispatcher and its helper have gone."""
     rows = db.conn.execute("SELECT workspace_id, branch, claim FROM session_sync_checks"
                            " WHERE claim IS NOT NULL").fetchall()
     for row in rows:
-        if not gates.marked("sync-check-job", row["claim"]):
+        if not _check_claim_alive(row["claim"]):
             db.conn.execute("UPDATE session_sync_checks SET released=1, claim=NULL"
                             " WHERE workspace_id=? AND branch=? AND claim=?", row)
 
@@ -977,6 +1009,7 @@ def dispatch_released_checks(db: DB) -> None:
 
 
 def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> None:
+    from brindle import gates
     from brindle.providers import own_invocation
 
     try:
@@ -985,16 +1018,18 @@ def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> N
             if released_sha is not None and sha != released_sha:
                 return
             claim = secrets.token_hex(16)
-            changed = db.conn.execute(
-                "UPDATE session_sync_checks SET released=0, claim=?"
-                " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND (? OR released=1)",
-                (claim, ws.id, ws.branch, sha, released_sha is None)).rowcount
-            if changed:
-                try:
-                    _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
-                except Exception:
-                    _clear_check_claim(db, ws.id, claim)
-                    raise
+            # Cover the claim before it is visible to another sweep and until the child inherits coverage.
+            with gates.marker("sync-check-job", claim):
+                changed = db.conn.execute(
+                    "UPDATE session_sync_checks SET released=0, claim=?"
+                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND (? OR released=1)",
+                    (claim, ws.id, ws.branch, sha, released_sha is None)).rowcount
+                if changed:
+                    try:
+                        _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
+                    except Exception:
+                        _clear_check_claim(db, ws.id, claim)
+                        raise
     except Exception:
         log.exception("couldn't start sync checks for %s", ws.branch)
 
