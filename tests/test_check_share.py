@@ -3,11 +3,12 @@ import os
 import threading
 import time
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from brindle import autopilot, check_share, config, filelock, gates, spawn, workspaces
+from brindle import autopilot, check_scope, check_share, config, filelock, gates, spawn, workspaces
 from brindle.db import DB, Workspace
 
 
@@ -546,6 +547,22 @@ def test_memory_a_running_check_holds_is_not_reserved_twice():
     # 6 GB available, 1 of margin, and 2 the running check may still grow by.
     assert check_share.memory_fits(3 * GIB, 6 * GIB, 10 * GIB, [running, mine], mine)
     assert not check_share.memory_fits(3 * GIB + 1, 6 * GIB, 10 * GIB, [running, mine], mine)
+
+
+@pytest.mark.variant("the gate must take the count from the scoped command to the workers it starts")
+def test_memory_scoped_run_starts_workers_for_its_tests(db, repo, check_workspace, monkeypatch):
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    monkeypatch.setattr(check_scope, "pytest_targets", lambda *args: ["tests/test_new.py"])
+    widths = []
+    monkeypatch.setattr(autopilot, "run_check", lambda cmd, cwd, env, cap: (
+        widths.append(int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])), (True, "ok"))[1])
+    (Path(ws.path) / "tests").mkdir()
+    for tests in (40, 120):
+        (Path(ws.path) / "tests/test_new.py").write_text(
+            "".join(f"def test_{i}():\n    pass\n" for i in range(tests)), encoding="utf-8")
+        assert gates.run_checked(db, ws, "pytest -n auto", {}, 30, against=("main", ["tests/test_new.py"]))[0]
+    gates.run_checked(db, ws, "pytest -n auto", {}, 30, full=True)
+    assert widths[:2] == [1, 3] and widths[2] > 3     # a full run keeps its share of the cores
 
 
 @pytest.mark.variant("a wider run must be sized above its record, a narrower one never below it")

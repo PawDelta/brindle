@@ -671,7 +671,7 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                                                            loaded)
                     waited_out = now >= give_up
                     cpu_fits = width >= 1 or waited_out
-                    width = max(1, width)
+                    width = check_share.workers_for(getattr(cmd, "tests", None), max(1, width))
                     memory = check_share.memory_size(width, recorded)
                     if cpu_fits and check_share.memory_fits(memory, spawn.available_memory(), total_memory,
                                                             tickets, mine):

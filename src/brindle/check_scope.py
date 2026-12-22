@@ -303,6 +303,29 @@ def pr_diff(ws: Workspace) -> tuple[str, list[str]] | None:
         return None
 
 
+class ScopedRun(str):
+    """A narrowed command that knows about how many ``tests`` it selects (None:
+    can't tell), so its run starts no more workers than those need."""
+
+    tests: int | None
+
+    def __new__(cls, run: str, tests: int | None) -> ScopedRun:
+        self = super().__new__(cls, run)
+        self.tests = tests or None
+        return self
+
+
+_TEST_DEF = re.compile(r"^\s*(?:async\s+)?def test", re.M)
+
+
+def _tests_in(root: Path, file: str) -> int:
+    """The test functions written in ``file`` (a parametrized one counts once)."""
+    try:
+        return len(_TEST_DEF.findall((root / file).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return 0
+
+
 def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, list[str]] | None,
             max_files: int = 0, max_tests: int = 0, *, sha: str | None = None, worker: bool = False) -> str | None:
     """What to run for check ``cmd`` in ``ws`` given its ``changed_files``:
@@ -323,7 +346,7 @@ def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, 
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if isinstance(cached, dict) and "run" in cached:
-                return cached["run"]
+                return ScopedRun(cached["run"], cached["tests"]) if cached.get("tests") else cached["run"]
         except (OSError, ValueError):
             pass
     run = _compute_command(ws, cmd, scope, diff, max_files, max_tests, worker_coverage)
@@ -373,7 +396,8 @@ def _write_scope_cache(path: Path, run: str | None) -> None:
     from brindle import coverage_map
 
     try:
-        coverage_map._write_atomic(path, json.dumps({"run": run}, separators=(",", ":")))
+        coverage_map._write_atomic(path, json.dumps({"run": run, "tests": getattr(run, "tests", None)},
+                                                    separators=(",", ":")))
         cutoff = time.time() - SCOPE_CACHE_TTL
         for old in path.parent.glob("*.json"):
             if old != path:
@@ -437,7 +461,7 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
             return unscoped("the change reaches more tests than scoped_checks_max_files and none is its own or a namesake")
         pytest = _printing(note) + pytest
     run = f"{pytest} {_quoted(tests)}"
-    return _or_none_collected(run) if filtered else run
+    return ScopedRun(_or_none_collected(run) if filtered else run, sum(_tests_in(Path(ws.path), t) for t in tests))
 
 
 def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str], max_tests: int,
@@ -539,10 +563,16 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
         tests = _most_specific(tests, first, ranked, max_tests, keep={t for t in own if is_test_file(t)},
                                size=size, split=split)
         note = _printing(COVERAGE_CAP_NOTE.format(n=total, max=max_tests))
+
+    def selected(t: str) -> int:
+        if "[" in t.partition("::")[2]:
+            return 1
+        # The map may not have a file changed since it, or not all of its tests.
+        written = _tests_in(root, t) if "::" not in t and (t in since or t not in counts) else 0
+        return max(size(t), written)
+
     run = f"{note}{_without_tests_root(cmd)} {_quoted(tests)}"
-    if not _filters(cmd):
-        return run
-    return _or_none_collected(run)
+    return ScopedRun(_or_none_collected(run) if _filters(cmd) else run, sum(map(selected, tests)))
 
 
 def _collected(ws: Workspace, cmd: str, file: str) -> list[str] | None:

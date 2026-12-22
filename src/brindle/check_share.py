@@ -31,6 +31,7 @@ GIB = 2**30
 # What a run is taken to need (bytes). One pytest run with 9 xdist workers was
 # measured at 2.5 GB, 150-250 MB of it per worker before any test ran.
 MEMORY_PER_WORKER = 3 * GIB // 10
+TESTS_PER_WORKER = 50             # a scoped run starts one worker for each this many tests
 MEMORY_UNKNOWN_BASE = GIB         # a command never measured: this plus its workers
 MEMORY_LEAST = GIB // 2           # a measured one, however little a short run showed
 # Memory that checks leave to everything else: this share of the RAM, at least this much.
@@ -146,6 +147,12 @@ def _holder_alive(path: Path) -> bool:
     with contextlib.suppress(PermissionError):   # Windows: another reader has it open
         alive.unlink(missing_ok=True)
     return False
+
+
+def workers_for(tests: int | None, width: int) -> int:
+    """The workers to start, at most ``width``, for a run of ``tests`` tests
+    (None: unknown): each costs its memory before it runs any."""
+    return width if tests is None else min(width, max(1, math.ceil(tests / TESTS_PER_WORKER)))
 
 
 def memory_size(width: int, recorded: tuple[int, int] | None) -> int:
