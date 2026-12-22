@@ -24,8 +24,8 @@ manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in th
 
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
 ``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
-against a server of its own; then the tests of ELSEWHERE (the use cases no journey step reaches, the
-browser journey among them) run once. It only reads: docs/design/team-chat/e2e-report.md is written from
+against a server of its own, as do the real browser journeys. ELSEWHERE runs supplementary tests
+that cannot satisfy the server gate. It only reads: docs/design/team-chat/e2e-report.md is written from
 such a run only by ``--all --write-report``.
 It fails, never skips, when the server repository is missing or any step fails.
 """
@@ -53,6 +53,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 SERVER_REPO = Path.home() / "Github/pawdelta-web/.brindle/worktrees/brindle/session-4"
 LOCAL = "127.0.0.1"
@@ -351,23 +352,69 @@ async def _slice_send(request):
         reply = await asyncio.to_thread(link.api.send, SLICE["conv"],
                                         {"text": body["text"], "idempotency_key": body["key"]})
         return JSONResponse(reply)
+    if body.get("lose_reply"):
+        from brindle.pro import auth
+
+        # Only this key loses its reply, until the daemon restarts. The server still commits the send.
+        send = link.api.outbox_send
+
+        def lose_reply(conv, tail, payload):
+            reply = send(conv, tail, payload)
+            if payload.get("idempotency_key") == body["key"]:
+                raise auth.TransportError("reply lost", network=auth.NETWORK_OFFLINE)
+            return reply
+
+        link.api.outbox_send = lose_reply
     rows = await link.deliver(SLICE["conv"], (body["key"], "/messages", {"text": body["text"]}))
     return JSONResponse({"rows": rows})
 
 
-async def _slice_state(request):
+async def _slice_session_cache(request):
+    """Session logs have an owner membership but no sidebar row. Read one by its server-issued ID."""
     from starlette.responses import JSONResponse
 
     from brindle import chat_cache
     from brindle.db import DB
 
+    api = _link(request).api
+    org, conv = SLICE["org"], (await request.json())["conv"]
+
+    def cache() -> dict:
+        db = DB()
+        try:
+            schema = db.conn.execute("PRAGMA schema_version").fetchone()[0]
+            got = api.conversation(conv)
+            page = api.events(conv, 0)
+            chat_cache.keep_created(db, org, got["conversation"])
+            chat_cache.apply_events(db, org, conv, page["events"], head=page["head"])
+            row = chat_cache.conv_row(db, org, conv) or {}
+            return {"type": row.get("type"), "members": got["members"],
+                    "seqs": [m["seq"] for m in chat_cache.messages(db, org, conv)],
+                    "unchanged": schema == db.conn.execute("PRAGMA schema_version").fetchone()[0]}
+        finally:
+            db.conn.close()
+
+    return JSONResponse(await asyncio.to_thread(cache))
+
+
+async def _slice_state(request):
+    from starlette.responses import JSONResponse
+
+    from brindle import chat_cache, plan_outbox
+    from brindle.db import DB
+
     link = _link(request)
+    client = request.query_params.get("client")
 
     def read() -> dict:
         db = DB()
         try:
             rows = chat_cache.messages(db, SLICE["org"], SLICE["conv"])
+            receipt = None
+            if client and link:
+                receipt = plan_outbox.chat_row_in_doc(db, link.me.get("sub"), f"{SLICE['org']}/{SLICE['conv']}", client)
             return {"row": chat_cache.conv_row(db, SLICE["org"], SLICE["conv"]),
+                    "outbox_state": (receipt or {}).get("state"),
                     "messages": [{"seq": r["seq"], "id": r["id"], "text": (r["message"] or {}).get("text"),
                                   "by": (r["message"] or {}).get("by")} for r in rows]}
         finally:
@@ -496,6 +543,7 @@ def daemon_main(argv: list[str]) -> None:
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
+        Route("/v1/team-chat-slice/session-cache", _slice_session_cache, methods=["POST"]),
         Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
         Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
         Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
@@ -654,7 +702,29 @@ def section_f3(run: Run) -> None:
             raise Failed(f"the repeated send changed the member's cache or link: {seqs} {s['stats']} {before}")
         return "the repeated key was one row and one message; the server answered it as a duplicate"
 
-    if not run.check("f3", "a repeated send is applied once (UC-03)", once):
+    if not run.check("f3", "a repeated send is applied once", once):
+        return
+
+    def unconfirmed() -> str:
+        word, client = text + " unconfirmed", uuid.uuid4().hex
+        reply = owner.api("POST", "/team-chat-slice/send", {"text": word, "key": client, "lose_reply": True})
+        if not any(r["client_id"] == client and r["state"] == "waiting" for r in reply["rows"]):
+            raise Failed("the unconfirmed send did not remain waiting")
+        look("the server to deliver before confirmation", lambda: cached(member, word))
+        owner.stop()
+        owner.start()
+        owner.ready()
+        wait_settled(owner, "resume the outbox")
+        look("the restarted outbox to confirm the send",
+             lambda: owner.api("GET", f"/team-chat-slice/state?client={client}")["outbox_state"] == "sent")
+        marker = text + " after restart"
+        owner.api("POST", "/team-chat-slice/send", {"text": marker, "key": uuid.uuid4().hex})
+        after, _ = look("the next send after restart", lambda: cached(member, marker))
+        if sum(m["text"] == word for m in after["messages"]) != 1:
+            raise Failed("the unconfirmed send was not cached exactly once")
+        return "the pending row cleared after restart and the member received one copy"
+
+    if not run.check("f3", "a send whose reply was lost survives restart exactly once (UC-03)", unconfirmed):
         return
 
     def threads_return() -> str:
@@ -665,6 +735,42 @@ def section_f3(run: Run) -> None:
         return "no daemon thread is left inside a chat server call once the links settle"
 
     run.check("f3", "the daemons' worker threads return (real transport)", threads_return)
+
+    def resume() -> str:
+        before = wait_settled(member, "catch up before going offline")
+        member.stop()
+        words = [f"{text} offline {n}" for n in range(3)]
+        for word in words:
+            owner.api("POST", "/team-chat-slice/send", {"text": word, "key": uuid.uuid4().hex, "direct": True})
+        member.start()
+        member.ready()
+        look("the last offline message", lambda: cached(member, words[-1]))
+        after = wait_settled(member, "catch up after restart")
+        have = before["row"]["have"]
+        received = [(m["seq"], m["text"]) for m in after["messages"] if m["seq"] > have]
+        if received != list(enumerate(words, have + 1)) or after["messages"][:len(before["messages"])] != before["messages"]:
+            raise Failed(f"unexpected cache after resuming at {have}: {received}")
+        return f"three consecutive messages after {have}, each cached once"
+
+    if not run.check("f3", "a restarted member resumes in order after three offline sends (UC-02)", resume):
+        return
+
+    def removed() -> str:
+        seed = run.server.seed
+        conv = seed["chat"]["conv"]
+        sub = urllib.parse.quote(sub_of(seed, "member"), safe="")
+        owner.api("DELETE", f"/chat/conversations/{conv}/members/{sub}")
+        look("the member to drop the channel", lambda: state(member)["row"] is None)
+        before = state(member)["stats"]["fetches"]
+        word = text + " after removal"
+        owner.api("POST", "/team-chat-slice/send", {"text": word, "key": uuid.uuid4().hex, "direct": True})
+        look("the owner to receive the later message", lambda: cached(owner, word))
+        after = state(member)
+        if after["row"] or after["messages"] or conv in after["subscribed"] or after["stats"]["fetches"] != before:
+            raise Failed("the removed member retained the channel or fetched after removal")
+        return "no subscription, cached rows or further fetches"
+
+    run.check("f3", "removing a member clears the channel and stops fetches (UC-04)", removed)
 
 
 def section_c2(run: Run) -> None:
@@ -727,6 +833,7 @@ def section_c2(run: Run) -> None:
         if (chat.get("sender") or {}).get("sub") != found["owner"]["sub"] or row.get("inbox_group") != "from_team":
             raise Failed(f"the member's chat_mention row has the wrong sender or group: {row}")
         found["seq"] = int(chat["seq"])
+        found["mention"] = row
         return f"chat_mention for seq {found['seq']} in the member's Inbox, with org and conv, from the owner"
 
     if not run.check("c2", "a mention reaches the person's Inbox with its message's place (UC-26, UC-29)", mention_reaches_inbox):
@@ -738,7 +845,14 @@ def section_c2(run: Run) -> None:
         got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"), within=20.0)
         return f"the member's cached conversation counts {got} mention(s)"
 
-    run.check("c2", "the person's device counts the mention for the sidebar's mark (UC-60)", device_counts)
+    def notification() -> str:
+        row = found["mention"]
+        chat = row["chat"]
+        if row.get("read") or not chat.get("conv_name") or chat["sender"].get("handle") != found["owner"]["handle"]:
+            raise Failed("the notification lacks the unread mention's sender or conversation")
+        return device_counts()
+
+    run.check("c2", "the unread notification carries sender, conversation and badge count (UC-60, UC-80)", notification)
 
     def read_clears() -> str:
         # The app reads only what it shows: the message is in the member's cache first.
@@ -874,7 +988,7 @@ def section_s3(run: Run) -> None:
         settings = server("owner", "GET", "/settings")
         if not (settings.get("settings") or {}).get("transcripts"):
             server("owner", "PUT", "/settings", {"transcripts": True, "if_version": settings.get("version", 0)})
-        status("start")
+        found["session_conv"] = status("start")["session_conv"]
         row = look("the owner's session to show in the member's Active work", ours, step=SERVER_STEP)
         found["row"] = row
         if row.get("tag") != "cache" or row.get("state") != "working" or row.get("repo") != address or row.get("mine"):
@@ -926,7 +1040,32 @@ def section_s3(run: Run) -> None:
             raise Failed(f"the member's read of the log is not the session's turn, read-only: {log}")
         return f"milestone {row['milestone']!r}; the log read through #{conv[:6]}… gives the last turn, read_only"
 
-    run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32)", check_status)
+    def session_cache() -> str:
+        got = owner.api("POST", "/team-chat-slice/session-cache", {"conv": found["session_conv"]})
+        if got != {"type": "session", "members": 1, "seqs": [1, 2, 3], "unchanged": True}:
+            raise Failed(f"unexpected session cache: {got}")
+        return "the owner's cache holds all three session rows without a schema change"
+
+    def permission() -> str:
+        path = f"/sessions/{session}/log"
+        request = {"v": 1, "masked": 1, "kind": "permission_request", "id": uuid.uuid4().hex}
+        server("owner", "POST", path, {"first": 4, "events": [request], "idempotency_key": uuid.uuid4().hex})
+        code, got = http("POST", f"{seed['base']}/orgs/{org}/chat{path}", seed["users"]["owner"]["access_token"],
+                         {"first": 5, "events": [dict(request, kind="permission_answer")], "idempotency_key": uuid.uuid4().hex},
+                         {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
+        if code != 403 or got.get("error") != "answer_path_reserved":
+            raise Failed(f"unexpected permission answer response: HTTP {code} {got}")
+        row = found["row"]
+        parts = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
+        log = member.api("GET", f"/chat/sessions/{parts}/log?via={conv}")
+        if log.get("head") != 4 or log["events"][-1].get("id") != request["id"]:
+            raise Failed("the permission request was not the last published event")
+        return "the request reached the transcript and the server refused the answer"
+
+    if run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only "
+                 "(UC-18, UC-25, UC-32)", check_status):
+        run.check("s3", "the owner's session log uses the existing conversation cache (UC-06)", session_cache)
+        run.check("s3", "a published permission request refuses remote answers (UC-90)", permission)
 
     def picker() -> str:
         got = member.api("GET", f"/chat/people?q=search&conv={conv}")
@@ -1903,7 +2042,7 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
     return results
 
 
-# -- z1: the use cases no journey step reaches, and the report ------------------------------------------
+# -- z1: supplementary tests and the report ------------------------------------------------------------
 
 DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
 SPEC = DESIGN / "spec.md"
@@ -2205,16 +2344,20 @@ def _commit(repo: Path) -> str:
     return got.stdout.strip() or "unknown"
 
 
-def covering(journey: list[tuple[str, str]], elsewhere: dict[str, tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
-    """Each use case and the steps that cover it, ``(step, result)``: the journey steps (``(outcome, name)``)
-    whose name gives its id, then its tests in ELSEWHERE with their result in ``elsewhere``. The report's
-    table is built from this, and so is the final gate's coverage check (``uncovered``)."""
+def server_steps(journey: list[tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    """Only steps run against the server. Browser titles list their IDs before the screen names."""
     import re
 
     steps: dict[str, list[tuple[str, str]]] = {}
     for outcome, name in journey:
-        for uc in re.findall(r"UC-\d+", name):
+        for uc in re.findall(r"\bUC-\d+\b", name.split("[", 1)[0]):
             steps.setdefault(uc, []).append((f"journey: {name.split(' (UC-')[0]}", outcome))
+    return steps
+
+
+def covering(journey: list[tuple[str, str]], elsewhere: dict[str, tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    """The report also shows supplementary results, including tests over the fake daemon."""
+    steps = server_steps(journey)
     for uc, entries in ELSEWHERE.items():
         for entry in entries:
             steps.setdefault(uc, []).append((f"{'browser' if _kind(entry) == 'playwright' else 'test'}: `{entry}`",
@@ -2234,26 +2377,54 @@ def journey_steps() -> list[str]:
 
 
 def uncovered() -> list[str]:
-    """The use cases of section 1 with no journey step and no test: the report's "Not covered by any step",
-    known without a run. ``scripts/team_chat_check.py --final`` fails on each."""
-    steps = covering([("", name) for name in journey_steps()], {})
+    """Static check for --final. A plan entry alone does not prove its spec has a step."""
+    steps = set(server_steps([("", name) for name in journey_steps()]))
+    if (ROOT / "app/e2e/real/journeys.json").is_file():
+        import team_chat_browser_journey as browser
+
+        for entry in browser.load_plan()["journeys"].values():
+            spec = ROOT / entry["spec"]
+            assigned = set(entry["ucs"])
+            steps.difference_update(assigned)
+            if spec.is_file():
+                steps.update(assigned.intersection(browser.covering([spec])))
     return [uc for uc in USE_CASE_IDS if uc not in steps]
+
+
+def run_real_browser(keep: bool) -> list[tuple[str, str, str]]:
+    """Run the planned screen cases once, with real daemons and no accepted failures."""
+    import team_chat_browser_journey as browser
+
+    plan = browser.load_plan()
+    results = []
+    for entry in plan["journeys"].values():
+        rows = browser.journey("chromium", ROOT / entry["spec"], keep, False, plan)
+        results.extend(rows)
+        passed = server_steps([(o, n) for o, n, _ in rows if o == "PASS"])
+        for uc in entry["ucs"]:
+            if uc not in passed:
+                results.append(("FAIL", f"{entry['spec']}: {uc}", "missing passing screen step"))
+    return results
+
+
+def missing_passes(results: list[tuple[str, str, str]]) -> list[str]:
+    passed = server_steps([(o, n) for o, n, _ in results if o == "PASS"])
+    return [uc for uc in USE_CASE_IDS if uc not in passed]
 
 
 def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
     """docs/design/team-chat/e2e-report.md: each use case of section 1, the steps that cover it and their
-    results from this run, then every journey step. Returns the use cases no step covers."""
+    results from this run, then every journey step. Returns IDs with no passing server step."""
     import datetime
 
     steps = covering([(outcome, name) for outcome, name, _ in results], elsewhere)
-    rows, gaps = [], []
+    rows, gaps = [], missing_passes(results)
     for uc, title in use_cases():
         covered = steps.get(uc, [])
         if not covered:
-            gaps.append(uc)
             rows.append(f"| {uc} | {title} | none | not covered |")
             continue
-        verdict = "PASS" if all(o == "PASS" for _, o in covered) else "FAIL"
+        verdict = "PASS" if uc not in gaps and all(o == "PASS" for _, o in covered) else "FAIL"
         rows.append(f"| {uc} | {title} | {'<br>'.join(f'{s} ({o})' for s, o in covered)} | {verdict} |")
     passed = sum(1 for o, _, _ in results if o == "PASS") + sum(1 for o, _ in elsewhere.values() if o == "PASS")
     total = len(results) + len(elsewhere)
@@ -2264,13 +2435,13 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs "
         "(`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
         "the journey runs two brindle daemons from this checkout against the server repository's code, run "
-        "locally with its in-memory store, one server per section; the tests outside the journey run beside it, "
-        f"the browser journey (`{BROWSER}`) in WebKit and Chromium over the fake daemon.",
+        "locally with its in-memory store, one server per section. The planned screen journeys run in Chromium "
+        f"over real daemons. Supplementary tests include `{BROWSER}` in WebKit and Chromium over the fake daemon.",
         "",
         f"- Run on {datetime.date.today().isoformat()}; brindle at `{_commit(ROOT)}` (with this branch's changes), "
         f"the server at `{_commit(server_repo())}`.",
         f"- {passed} of {total} steps passed: {len(results)} journey steps and {len(elsewhere)} tests outside it.",
-        f"- {len(rows) - len(gaps)} of {len(rows)} use cases are covered by at least one step; {len(gaps)} are not "
+        f"- {len(USE_CASE_IDS) - len(gaps)} of {len(USE_CASE_IDS)} use cases have a passing real-server step; {len(gaps)} do not "
         "(listed at the end).",
         "- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all "
         "--write-report`.",
@@ -2291,7 +2462,7 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "|---|---|---|",
         *[f"| {o} | {n} | {d.replace('|', '/')} |" for o, n, d in results],
         "",
-        "## Not covered by any step",
+        "## No passing real-server step",
         "",
         ", ".join(gaps) if gaps else "None.",
         "",
@@ -2303,11 +2474,12 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
 def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str]]:
     """Every section, then the tests outside the journey; with ``write``, the report too (only on request:
     a check such as z1's test changes no tracked file). Returns every step's result."""
-    results = run_sections(list(SECTIONS), keep)
+    results = run_sections(list(SECTIONS), keep) + run_real_browser(keep)
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
     if write:
         write_report(results, elsewhere)
-    return results + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
+    gaps = [("FAIL", f"coverage: {uc}", "no passing real-server step") for uc in missing_passes(results)]
+    return results + gaps + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
 
 
 def report(results: list[tuple[str, str, str]]) -> int:
