@@ -2269,14 +2269,16 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
     got: dict[str, tuple[str, str]] = {e: ("FAIL", "no result: the test did not run") for e in wanted}
     nodes = [e for e in wanted if _kind(e) == "pytest"]
     if nodes:
-        out = subprocess.run([sys.executable, "-m", "pytest", *nodes, "-q", "-p", "no:cacheprovider", "-rA"],
-                             cwd=str(ROOT), env=_child_env(), capture_output=True, text=True, check=False).stdout
+        proc = subprocess.run([sys.executable, "-m", "pytest", *nodes, "-q", "-p", "no:cacheprovider", "-rA"],
+                              cwd=str(ROOT), env=_child_env(), capture_output=True, text=True, check=False)
         seen: dict[str, list[str]] = {}
-        for outcome, node in re.findall(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)", out, re.M):
+        for outcome, node in re.findall(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)", proc.stdout, re.M):
             seen.setdefault(node.split("[", 1)[0], []).append(outcome)
         for node in nodes:
             outcomes = seen.get(node, [])
-            if outcomes:
+            if proc.returncode != 0:
+                got[node] = ("FAIL", f"pytest exit {proc.returncode}")
+            elif outcomes:
                 got[node] = ("PASS", "pytest") if set(outcomes) == {"PASSED"} else ("FAIL", ", ".join(outcomes))
     app = ROOT / "app"
     with tempfile.TemporaryDirectory(prefix="team-chat-z1-") as tmp:
@@ -2285,13 +2287,19 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
             files = sorted({e.split("::", 1)[0].removeprefix("app/") for e in tests})
             report_file = Path(tmp) / "vitest.json"
             npx = shutil.which("npx") or "npx"
-            subprocess.run([npx, "vitest", "run", *files, "--reporter=json", f"--outputFile={report_file}"],
-                           cwd=str(app), env=_child_env(), capture_output=True, text=True, check=False)
+            proc = subprocess.run([npx, "vitest", "run", *files, "--reporter=json", f"--outputFile={report_file}"],
+                                  cwd=str(app), env=_child_env(), capture_output=True, text=True, check=False)
             try:
-                results = json.loads(report_file.read_text()).get("testResults", [])
+                report = json.loads(report_file.read_text())
             except (OSError, ValueError):
-                results = []
+                report = {}
+            results = report.get("testResults", [])
+            failed = (report.get("success") is False or report.get("errors") or report.get("numFailedTests")
+                      or report.get("numFailedTestSuites") or any(t.get("status") == "failed" for t in results))
             for entry in tests:
+                if proc.returncode != 0 or failed:
+                    got[entry] = ("FAIL", f"vitest failed (exit {proc.returncode})")
+                    continue
                 file, title = entry.split("::", 1)
                 hits = [a.get("status") for t in results if str(t.get("name", "")).endswith(file.removeprefix("app/"))
                         for a in t.get("assertionResults", []) if a.get("title") == title]
@@ -2301,13 +2309,19 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
         if journeys:
             report_file = Path(tmp) / "playwright.json"
             npx = shutil.which("npx") or "npx"
-            subprocess.run([npx, "playwright", "test", BROWSER.removeprefix("app/"), "--reporter=json"], cwd=str(app),
-                           env={**_child_env(), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(report_file)},
-                           capture_output=True, text=True, check=False)
+            proc = subprocess.run([npx, "playwright", "test", BROWSER.removeprefix("app/"), "--reporter=json"],
+                                  cwd=str(app), env={**_child_env(), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(report_file)},
+                                  capture_output=True, text=True, check=False)
             try:
-                suites = json.loads(report_file.read_text()).get("suites", [])
+                report = json.loads(report_file.read_text())
             except (OSError, ValueError):
-                suites = []
+                report = {}
+            stats = report.get("stats", {})
+            if (proc.returncode != 0 or report.get("errors") or stats.get("unexpected") or stats.get("skipped")
+                    or stats.get("flaky") or not stats.get("expected")):
+                for entry in journeys:
+                    got[entry] = ("FAIL", f"playwright failed (exit {proc.returncode})")
+                return got
             specs: dict[str, list[str]] = {}
 
             def walk(suite: dict) -> None:
@@ -2317,7 +2331,7 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
                 for inner in suite.get("suites", []):
                     walk(inner)
 
-            for suite in suites:
+            for suite in report.get("suites", []):
                 walk(suite)
             for entry in journeys:
                 runs = specs.get(entry.split("::", 1)[1], [])

@@ -90,3 +90,38 @@ def test_the_per_caller_limiter_passes_the_servers_keyword_arguments_on(monkeypa
 
     assert seen == [("chat_send", "k", {"chat_send": (1, 60)})]
     assert chat.LIMITS["chat_send"] == (150, 60)
+
+
+def test_supplementary_runner_rejects_passing_rows_after_failure(monkeypatch):
+    import json
+
+    node = "tests/test_chat.py::test_send"
+    unit = "app/chat.test.ts::send"
+    journey = f"{team_chat_e2e.BROWSER}::send"
+    suite = {"name": "chat.test.ts", "status": "passed",
+             "assertionResults": [{"title": "send", "status": "passed"}]}
+    vitest = {"success": True, "testResults": [suite]}
+    spec = {"title": "send", "tests": [{"projectName": "chromium", "status": "expected"}]}
+    browser = {"stats": {"expected": 1}, "suites": [{"specs": [spec]}]}
+
+    def run(args, *, env, **kwargs):
+        if "vitest" in args:
+            Path(args[-1].split("=", 1)[1]).write_text(json.dumps(vitest))
+        elif "playwright" in args:
+            Path(env["PLAYWRIGHT_JSON_OUTPUT_NAME"]).write_text(json.dumps(browser))
+        return types.SimpleNamespace(returncode=code, stdout=f"PASSED {node}\n")
+
+    monkeypatch.setattr(team_chat_e2e.subprocess, "run", run)
+
+    def statuses():
+        results = team_chat_e2e.run_elsewhere([node, unit, journey])
+        return [results[entry][0] for entry in (node, unit, journey)]
+
+    code = 0
+    assert statuses() == ["PASS", "PASS", "PASS"]
+    code = 1
+    assert statuses() == ["FAIL", "FAIL", "FAIL"]
+    code = 0
+    suite["status"] = "failed"
+    browser["errors"] = [{"message": "teardown failed"}]
+    assert statuses() == ["PASS", "FAIL", "FAIL"]
