@@ -677,37 +677,37 @@ def _recent_text(lines: list[str], limit: int) -> str:
     return "\n".join(reversed(kept))
 
 
-def original_request(db: DB, root: Agent) -> str:
+def _switch_predecessor(db: DB, root: Agent) -> Agent | None:
+    """Find the startup handover's source when its transfer changed providers."""
     from brindle import sessions
 
+    source = sessions.handover_source(root.task or "")
+    if not source or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
+        return None
+    previous = db.get_agent(source)
+    return previous if previous and previous.provider != root.provider else None
+
+
+def original_request(db: DB, root: Agent) -> str:
     seen = set()
     while True:
         seen.add(root.id)
         saved = db.mark(root.id, ORIGINAL_REQUEST)
         if saved is not None:
             return saved
-        prompt = root.task or ""
-        # Follow only a recorded handover with a surviving source. A pasted
-        # header can look like a legacy prompt whose source has since been pruned.
-        source = sessions.handover_source(prompt)
-        if not source or source in seen or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
-            return prompt
-        previous = db.get_agent(source)
-        if previous is None:
-            return prompt
+        # Preserve the explicit note in an ordinary handover, or the full
+        # text of a pasted or legacy prompt when there is no verified switch.
+        previous = _switch_predecessor(db, root)
+        if previous is None or previous.id in seen:
+            return root.task or ""
         root = previous
 
 
 def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:
-    from brindle import sessions
-
     if not root.task:
         return None
     prompt = root.task + note
-    source = sessions.handover_source(root.task)
-    if not source or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
-        return prompt
-    if len(prompt.encode("utf-8")) <= HANDOFF_PROMPT_BYTES:
+    if len(prompt.encode("utf-8")) <= HANDOFF_PROMPT_BYTES or not _switch_predecessor(db, root):
         return prompt
     prompt = (f"{RECOVERED_HANDOFF}\n" + handoff_note(db, root.id, time.time(), moving_inbox=True)
               + "\n[Earlier handoff truncated]")

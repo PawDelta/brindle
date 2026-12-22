@@ -444,6 +444,31 @@ def test_ordinary_fresh_supervisor_restart_preserves_long_request_and_resume_not
     assert prompts == [task + agents.RESUME_NOTE]
 
 
+@pytest.mark.variant("A fresh restart of a same-provider handover must keep its explicit note even when the source still runs")
+def test_ordinary_handover_resume_preserves_long_note(db, repo, world, monkeypatch):
+    from brindle import provider_switch, sessions
+
+    ws = _session(db, repo, provider="codex")
+    db.update_agent("root", task="Prepare the examples.")
+    monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: agent.id == "root")
+    instruction = "Review these examples:\n" + "🚲" * 8000 + "\nDocument why the last example needs a different flag."
+    prompts = []
+
+    def capture(db, agent, ws, **kwargs):
+        prompts.append(kwargs["prompt"])
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    successor = sessions.handover_to(db, "root", ws, instruction, pause_old=False).agent
+    saved = db.get_agent(successor.id).task
+    assert saved == prompts[0] and instruction in saved
+    assert agents.is_alive(db.get_agent("root"))
+    db.set_status(successor.id, "paused")
+    agents.resume(db, successor.id)
+    assert prompts[1] == saved + agents.RESUME_NOTE
+    assert provider_switch.original_request(db, db.get_agent(successor.id)) == saved
+
+
 def test_pause_after_admission_keeps_task_pending(db, repo, world, monkeypatch):
     from brindle import tasks
 

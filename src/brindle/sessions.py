@@ -403,11 +403,11 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
     prompt = handover_prompt(db, old, note)
-    save_request_at_launch = provider is not None and worker_routes is None
-    if provider is not None:
+    provider = old.provider if provider is None else provider
+    provider_changed = provider != old.provider
+    save_request_at_launch = provider_changed and worker_routes is None
+    if provider_changed:
         prompt = provider_switch.bounded_text(prompt, provider_switch.HANDOFF_PROMPT_BYTES)
-    else:
-        provider = old.provider
     # A live supervisor already in ``dest`` takes the session over: a second
     # one there would split the work. Only with none (or a dead or paused
     # one) is a new supervisor started -- or when that live one is busy with
@@ -564,7 +564,7 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (old_root_id, TRANSFERRED_TO, new.id))
         old = db.get_agent(old_root_id)
-        if old and (old.provider != new.provider or (new.task and handover_source(new.task) == old_root_id)):
+        if old and old.provider != new.provider:
             original = provider_switch.original_request(db, old)
             c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)",
                       (new.id, provider_switch.ORIGINAL_REQUEST, original))
