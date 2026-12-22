@@ -101,9 +101,9 @@ describe("settings screen", () => {
       reads.push(url.search);
       return new Promise(resolve => pending.push(resolve));
     };
-    const policy = (actor_sub: string) => Response.json({
+    const policy = (actor_sub: string, can_edit = false) => Response.json({
       org_id: "org", actor_sub, version: 1,
-      agent_disk_policy: { mode: "selected", authority: "control", can_edit: false,
+      agent_disk_policy: { mode: "selected", authority: "control", can_edit,
         principals: [{ kind: "person", id: "u", label: "Uma" }, { kind: "team", id: "t", label: "Ops" }] },
     });
     const switchTo = (subject: string) => act(() => store.dispatch({ type: "account", account: { ...account, subject } }));
@@ -122,6 +122,12 @@ describe("settings screen", () => {
     await act(async () => pending.shift()!(policy("second")));
     expect(panel.querySelector('[data-state="blocked"]')).toBeTruthy();
     expect(within(panel).queryByRole("list")).toBeNull();
+
+    switchTo("controller");
+    await act(async () => pending.shift()!(policy("controller", true)));
+    fireEvent.click(within(panel).getByRole("button"));
+    expect(within(panel).getByRole("group")).toBeTruthy();
+    expect(reads.every(query => query === "?disk=1")).toBe(true);
   });
 
   it("keeps the selected tab and panel in sync for a Notifications route with chat off", () => {

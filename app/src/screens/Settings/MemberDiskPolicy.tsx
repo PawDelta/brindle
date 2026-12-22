@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import type { DaemonClient, DiskPolicy } from "../../api/client";
+import type { DaemonClient } from "../../api/client";
+import { useAppState } from "../../store/useStore";
+import { MemberDiskPolicyEditor } from "./DiskPolicyRow";
 import { SavedMessagesPolicy } from "./SavedMessagesPolicy";
 
 export function MemberDiskPolicy({ client, org, subject }: {
@@ -7,22 +9,21 @@ export function MemberDiskPolicy({ client, org, subject }: {
   org: string;
   subject?: string;
 }) {
-  const [policy, setPolicy] = useState<DiskPolicy | null>(null);
+  const [response, setResponse] = useState<Awaited<ReturnType<DaemonClient["diskPolicy"]>> | null>(null);
+  const chatAvailable = useAppState(({ chat }) => chat.on && chat.org === org && chat.me?.sub === subject);
   useEffect(() => {
     let live = true;
-    setPolicy(null);
+    setResponse(null);
     if (!subject) return;
-    client.diskPolicy().then(({ org_id, actor_sub, agent_disk_policy: value }) => {
-      if (!live || org_id !== org || actor_sub !== subject) return;
-      if (value?.authority === "control" && Array.isArray(value.principals)
-        && value.principals.every(p => (p?.kind === "person" || p?.kind === "team")
-          && typeof p.id === "string" && p.id.trim() && typeof p.label === "string" && p.label.trim())) {
-        setPolicy(value);
-      }
-    }).catch(() => { if (live) setPolicy(null); });
+    client.diskPolicy().then(result => {
+      if (!live || result.org_id !== org || result.actor_sub !== subject) return;
+      if (Number.isInteger(result.version) && result.version >= 0) setResponse(result);
+    }).catch(() => { if (live) setResponse(null); });
     return () => { live = false; };
   }, [client, org, subject]);
 
-  return <SavedMessagesPolicy mode={policy?.mode === "selected" ? "except" : policy?.mode === "everyone" ? "everyone" : "blocked"}
-    names={policy?.principals.map(p => p.label) ?? []} />;
+  // The shared row validates the policy and only exposes controls for explicit can_edit.
+  return response
+    ? <MemberDiskPolicyEditor client={client} response={response} chatAvailable={chatAvailable} />
+    : <SavedMessagesPolicy mode="blocked" names={[]} />;
 }
