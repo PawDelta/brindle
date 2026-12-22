@@ -79,7 +79,9 @@ def protected(path: str | os.PathLike[str]) -> bool:
                     return True
         try:
             info = os.stat(name)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
+            # A missing component or a non-directory parent leaves no file
+            # to compare. Protected names were already denied above.
             return False
         return protected_link(info)
     except (OSError, ValueError):

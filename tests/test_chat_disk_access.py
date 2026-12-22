@@ -47,6 +47,9 @@ def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):
         return permissions.decide(req, rules=[], unmatched="ask", saved=[grant]).decision
 
     assert decision("read", linked) == "allow"
+    # In a linked worktree .git is a file. A nonexistent child has no inode to compare.
+    (tmp_path / ".git").touch()
+    assert decision("write", tmp_path / ".git" / "x-note") == "allow"
     assert decision("read", alias) == "deny"
     assert decision("edit", config.db_path()) == "deny"
     assert decision("write", str(config.db_path()) + "-wal") == "deny"
