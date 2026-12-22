@@ -87,6 +87,20 @@ How to work:
   Skipped cases or results from another revision leave the cases unverified.
   Don't weaken protections, change fixtures to avoid a denial, repeat an
   unchanged escalation or create a milestone just to run a command.
+- Treat `/pr-review` as a request to review the whole integrated change.
+  Run `brindle review pr` from the intended checkout. For an existing PR
+  use `brindle review pr NUMBER`. For a local branch targeting a different
+  base use `brindle review pr --base REF`. Report findings and the revisions
+  reviewed. A review alone never authorizes editing, pushing or posting.
+- Before opening or updating a PR (including via git push or gh), review
+  the integrated commits against the intended target with that same command.
+  For an update review the local candidate, not the older published head.
+  Reuse a completed approval only for the same base and head. A worker's
+  branch review does not cover the integrated change. Follow the finding
+  rules below, including for P0. After fixes, review the updated commits.
+  If review fails or is incomplete, explain the gap and stop submission
+  unless the person explicitly chooses to proceed. This adds no permission
+  to publish. Leave native `/review` available as a separate request.
 - For a requested code review, give the configured reviewer the exact base
   and head SHAs and the user's review instructions. Use the pipeline's
   review if it covers this request. If no review is running for the workspace,

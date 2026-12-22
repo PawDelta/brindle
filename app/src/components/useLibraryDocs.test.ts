@@ -1,6 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 import { expect, it } from "vitest";
-import type { DaemonClient } from "../api/client";
+import type { AccountInfo, DaemonClient } from "../api/client";
+import { createAppStore } from "../store/store";
+import { StoreContext } from "../store/useStore";
 import { useLibraryDocs } from "./useLibraryDocs";
 
 it("library sidebar designs: nothing is read while the Library is closed, then each design's record, and again when asked", async () => {
@@ -21,4 +24,29 @@ it("library sidebar designs: nothing is read while the Library is closed, then e
   rerender({ active: true, again: 1 });
   await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
   expect(reads).toBe(2);
+});
+
+it("an organization switch while the Library is read: the new organization's list is read for it, never the one asked for before", async () => {
+  const asked: ((docs: { id: string; title: string }[]) => void)[] = [];
+  const client = {
+    docs: () => new Promise((answer) => asked.push((docs) => answer({ docs }))),
+    doc: () => Promise.resolve({}),
+  } as unknown as DaemonClient;
+  const store = createAppStore();
+  const account = (org: string) => ({ signed_in: true, email: "me@example.com", orgs: [{ id: org, name: org, current: true }] }) as AccountInfo;
+  store.dispatch({ type: "account", account: account("org_a") });
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(StoreContext.Provider, { value: store }, children);
+  const { result } = renderHook(() => useLibraryDocs(client, true), { wrapper });
+  act(() => store.dispatch({ type: "account", account: account("org_b") }));
+  expect(asked).toHaveLength(2);
+  await act(async () => {
+    asked[0]([{ id: "a1", title: "Org A's plan" }]);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  });
+  expect(result.current.docs).toEqual([]);
+  await act(async () => {
+    asked[1]([{ id: "b1", title: "Org B's plan" }]);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  });
+  expect(result.current.docs.map((d) => d.id)).toEqual(["b1"]);
 });

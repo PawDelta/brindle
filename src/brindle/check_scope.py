@@ -640,10 +640,13 @@ def capped_targets(ws: Workspace, changed: list[str]) -> list[str]:
 
 def _or_none_collected(run: str) -> str:
     """``run``, passing when a marker or keyword filter leaves none of the selected tests (pytest's exit 5):
-    nothing of it to run."""
+    nothing of it to run. Any other failure keeps its exit code (cmd.exe: 1
+    stays 1, any other becomes 2), so a crash never reads as pytest's
+    ordinary exit 1 (``gates._rerun_over_limit`` reruns only that)."""
     if pidctl.WINDOWS:
-        return f"{run} || (if errorlevel 6 (exit 1) else if errorlevel 5 (exit 0) else (exit 1))"
-    return f"{run} || [ $? -eq 5 ]"
+        return (f"{run} || (if errorlevel 6 (exit 2) else if errorlevel 5 (exit 0) "
+                "else if errorlevel 2 (exit 2) else if errorlevel 1 (exit 1) else (exit 2))")
+    return f"{run} || exit $(( $? == 5 ? 0 : $? ))"
 
 
 def _printing(note: str) -> str:
