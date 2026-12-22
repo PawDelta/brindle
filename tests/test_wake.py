@@ -80,11 +80,12 @@ def _waiters(hooks):
     pytest.param("boss", "stop-failure", marks=pytest.mark.variant("An API failure releases mail when Claude fires StopFailure without Stop")),
     pytest.param("w1", "interrupted", marks=pytest.mark.variant("The startup turn returns to idle without a tool or Stop hook")),
     pytest.param("w1", "interrupted-no-waiter", marks=pytest.mark.variant("A supervisor send recovers an interrupted startup after the waiter exits")),
+    pytest.param("w1", "interrupted-sweep", marks=pytest.mark.variant("The sweep recovers an interrupted startup after the waiter exits with mail already queued")),
     pytest.param("boss", "clear", marks=pytest.mark.variant("A supervisor who clears an unsubmitted prompt gets the waiting mail")),
     pytest.param("boss", None, marks=pytest.mark.variant("A promptless launch can deliver on its first SessionStart")),
 ])
 def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch, tmp_path, agent_id, release):
-    from brindle import cli, prompt_answer
+    from brindle import cli, cull, prompt_answer
 
     task = "Finish the original task" if release else None
     db.update_agent(agent_id, task=task)
@@ -153,7 +154,7 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
         elif release == "stop-failure":
             [stop_failure] = hooks["StopFailure"][0]["hooks"]
             assert run(stop_failure, error_type="overloaded").exit_code == 0
-        elif release in ("interrupted", "interrupted-no-waiter"):
+        elif release in ("interrupted", "interrupted-no-waiter", "interrupted-sweep"):
             [submit] = hooks["UserPromptSubmit"][0]["hooks"]
             transcript = tmp_path / "first-turn.jsonl"
             idle = "❯\n? for shortcuts"
@@ -168,7 +169,7 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
             assert db.pending_count(agent.id) == 1
             with transcript.open("a") as f:
                 f.write(json.dumps({**user_entry, "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
-            screen = "❯\nesc to interrupt"
+            screen = "✻ Pondering… (2s)\n\n────\n❯\nesc to interrupt"
             assert run(waiting, hook_event_name="SessionStart", source="startup").exit_code == 0
             assert db.pending_count(agent.id) == 1
             screen = idle
@@ -177,6 +178,16 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
                 assert agents.send_message(db, agent.id, "mail after interruption", sender_id="boss") == "delivered"
                 assert db.pending_count(agent.id) == 0
                 assert len(peer_inbox) == 2 and "waiting mail" in peer_inbox[0] and "mail after interruption" in peer_inbox[1]
+                return agent.tmux_window
+            if release == "interrupted-sweep":
+                wake._path(agent.id).unlink()
+                panes = agents.tmux.PaneSnapshot(agents.tmux.current_server())
+                panes.update({"@0": True, "@1": True})
+                monkeypatch.setattr(agents.tmux, "list_panes", lambda: panes)
+                assert db.get_agent(agent.id).status == "processing"
+                cull.sweep(db, now=time.time() + cull.FLUSH_RETRY_AFTER + 1)
+                assert db.pending_count(agent.id) == 0
+                assert peer_inbox == ["waiting mail"]
                 return agent.tmux_window
         if previous_hooks:
             [old_waiter] = _waiters(previous_hooks["SessionStart"])
