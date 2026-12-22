@@ -897,21 +897,24 @@ class ChatLink:
         self._task = asyncio.get_running_loop().create_task(self.run())
         self._disk_monitor = asyncio.get_running_loop().create_task(self._monitor_disk_access())
 
-    def disk_access(self, org: str, sub: str) -> bool:
-        """Resolve this member's effective policy afresh, even at an unchanged settings version."""
+    def disk_access(self, org: str, sub: str) -> frozenset[str] | None:
+        """Resolve this member's effective policy afresh, even at an unchanged settings version: the
+        conversations their agents may read now (DMs included), or None when they may read none or it
+        can't be told."""
         try:
             policy = self.api.settings()
-            decision = policy.get("agent_disk_access")
+            decision, convs = policy.get("agent_disk_access"), policy.get("agent_disk_conversation_ids")
             if (type(policy.get("version")) is int and policy.get("available") is True
                     and policy["settings"].get("team_chat") is True
                     and decision.get("allowed") is True and decision.get("org_id") == org == self.org
-                    and decision.get("sub") == sub):
-                return True
+                    and decision.get("sub") == sub
+                    and isinstance(convs, list) and all(isinstance(c, str) for c in convs)):
+                return frozenset(convs)
         except Exception:
             # A failed or malformed settings response must not take ordinary chat offline.
             pass
         self.disk_epoch = object()
-        return False
+        return None
 
     async def _monitor_disk_access(self) -> None:
         while not self._stopping and self.expected_sub:
