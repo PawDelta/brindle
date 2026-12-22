@@ -122,6 +122,54 @@ def test_undeclared_model_is_denied_when_a_list_is_set(team):
     assert not d.allowed and "no declared model" in d.reason
 
 
+@pytest.mark.parametrize("allowed, listed, launched_model", [
+    (("claude-opus-5-5",), {"claude-opus-5-5", "claude-opus-5-6"}, "claude-opus-5-5"),
+    pytest.param(("opus",), set(), "opus", marks=pytest.mark.variant(
+        "an alias grant leaves Claude Code free to select an Opus available to the account")),
+    pytest.param(("claude-opus-5-6",), set(), "claude-opus-5-6", marks=pytest.mark.variant(
+        "an exact current-version grant must not launch an alias that can select the older version")),
+    pytest.param(("claude-opus-5-5", "claude-opus-5-6"), {"claude-opus-5-5"}, "claude-opus-5-5",
+                 marks=pytest.mark.variant(
+        "a version-restricted org with both grants must still work on a CLI that lacks 5.6")),
+    pytest.param(("claude-opus-5-5", "claude-opus-5-6"), {"claude-opus-5-5", "claude-opus-5-6"}, "claude-opus-5-6",
+                 marks=pytest.mark.variant("a CLI that lists the permitted newer version should launch it")),
+    pytest.param(("sonnet",), {"claude-opus-5-6"}, None, marks=pytest.mark.variant(
+        "Opus compatibility must not admit a worker when neither Opus version is allowed")),
+])
+def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, launches, detached,
+                                                 allowed, listed, launched_model):
+    from brindle import agents, config, model_availability, policy, workspaces
+    from brindle.service.routing import RoutingPolicy
+
+    ws = workspaces.adopt_root(db, str(repo))
+    profile = "dev.claude-opus"
+    team.policy_body["policy"]["allowed_models"] = list(allowed)
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: team)
+    monkeypatch.setattr(policy, "plugin", lambda cfg, root: plugin(team))
+    models = [{"value": "opus" if model == "claude-opus-5-6" else model, "resolvedModel": model} for model in listed]
+    account = {"email": "member@example.test", "organization": "Example",
+               "subscriptionType": "Claude Ultra", "apiProvider": "firstParty"}
+    response = {"type": "control_response", "response": {"request_id": "models", "subtype": "success",
+                "response": {"account": account, "models": models}}}
+    monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
+        discover=lambda request, limit: model_availability._parse_claude_catalog(json.dumps(response).encode(), "models")))
+
+    cfg = config.load_repo_config(ws.repo_root)
+    decision = policy.check_assign(cfg, ws.repo_root, profile, "task", "assign", running_workers=0)
+    routing = RoutingPolicy.load(ws.repo_root)
+    assert decision.allowed == (launched_model is not None)
+    if launched_model is None:
+        with pytest.raises(agents.AgentError):
+            agents.spawn(db, ws, profile, mode="assign", background_setup=True)
+        assert not launches
+    else:
+        assert routing.runs(profile) == ("claude", launched_model)
+        assert RoutingPolicy.load(ws.repo_root, workspace=ws).runs(profile) == ("claude", launched_model)
+        agents.spawn(db, ws, profile, mode="assign", background_setup=True)
+        [argv] = launches
+        assert flag(argv, "--model") == launched_model
+
+
 @pytest.mark.parametrize("provider, allowed, expected", [
     ("claude", ("claude-sonnet-5-5",), "developer"),
     pytest.param("claude", ("claude-sonnet-4",), None, marks=pytest.mark.variant(
