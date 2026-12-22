@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import anyio
 import anyio.lowlevel
@@ -1381,7 +1382,7 @@ LISTINGS_KEPT = 64
 LISTINGS_KEPT_SECONDS = 180
 READ_REFUSALS_KEPT = 256
 _listings: dict[tuple, tuple[str, float, Any]] = {}
-_read_refusals: dict[tuple[str, str, str], int] = {}
+_read_refusals: dict[tuple[str, str, str, str, str], int] = {}
 _listings_lock = threading.Lock()
 _listings_revision = 0
 
@@ -1438,7 +1439,9 @@ def _library_read_status(account: str, signin: str | None, path: str | None, sta
         if signin != auth.signin_generation_or_none():
             return
         if signin is not None and path is not None:
-            key = (account, signin, path)
+            url = urlsplit(path)
+            query = parse_qs(url.query)
+            key = (account, signin, url.path, query.get("scope_kind", [""])[0], query.get("scope_id", [""])[0])
             if status == 200:
                 _read_refusals.pop(key, None)
                 return

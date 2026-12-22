@@ -157,11 +157,14 @@ def test_repeated_scope_refusal_preserves_other_library_fallbacks(remote):
     assert _get(path, AUTH) == (200, mine)
     assert _get(path, AUTH, "scope=user") == (200, mine)
 
-    remote.routes[MINE] = [(200, mine)]
-    remote.routes[team] = [(200, {"docs": [{"doc_id": "team"}]})]
-    assert {doc["doc_id"] for doc in _get(path, AUTH)[1]["docs"]} == {"personal", "team"}
-    remote.routes[MINE] = [busy]
-    remote.routes[team] = [forbidden]
+    filtered_query = "scope=team:team_1&session=shared-session"
+    filtered_team = "GET /analysis-docs?session=shared-session&scope_kind=group&scope_id=team_1"
+    team_docs = {"docs": [{"doc_id": "team"}]}
+    remote.routes[filtered_team] = [(200, team_docs)]
+    assert _get(path, AUTH, filtered_query) == (200, team_docs)
+    assert _get(path, AUTH, "scope=team:team_1")[0] == 403
+    remote.routes[filtered_team] = [busy]
+    assert _get(path, AUTH, filtered_query)[0] == 429
     assert _get(path, AUTH)[0] == 429
 
 
