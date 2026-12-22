@@ -3,7 +3,8 @@
 Each sentence is one instruction. A negation withdraws every model named in
 that sentence, so "Use Sonnet, not Opus" withdraws both. An uncertain sentence
 grants nothing. A separate, affirmative sentence such as "Use Sonnet" can
-authorize the choice. This favors refusal over inferring permission.
+authorize the choice. "Fix the login bug with Opus" is too indirect to grant
+consent. The person can type "Use Opus" instead.
 """
 from __future__ import annotations
 
@@ -20,12 +21,17 @@ _WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn
                        r"aren|isn|wasn|weren|haven|hasn|hadn|ain)t|"
                        r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|forget|drop|ditch|cancel|remove|except|"
                        r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
-_DIRECTIVE = re.compile(r"\b(?:use|try|run|have|let|put|give|assign|pick|choose|switch|go\s+with|want|with)\b", re.I)
+_LEAD = r"(?:(?:please|ok|okay|yes|now|actually|and|also|then|let['’]s)[\s,]+)*"
+_POLITE = r"(?:can|could|would|will)\s+you"
+_PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)\s+"
+_DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
+                        r"(?:(?:" + _PREFERENCE + r"(?:(?:you\s+)?to\s+)?)?"
+                        r"(?:use|try|run|have|let|put|give|assign|pick|choose|switch\s+to|go\s+with)\b|"
+                        + _PREFERENCE + r"(?:the\s+)?$)", re.I)
 _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
                      r"suggested|quoted|heard)\b", re.I)
-_QUESTION_LEAD = r"(?:(?:please|so|ok|okay|and)[\s,]+)*"
-_QUESTION = re.compile(r"^(?!" + _QUESTION_LEAD + r"(?:can|could|would|will)\s+you\b)"
-                       r"(?:.*[?？]$|" + _QUESTION_LEAD + r"(?:(?:what|how|who|when|where)\b|"
+_QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
+                       r"(?:.*[?？]$|(?:so[\s,]+)?" + _LEAD + r"(?:(?:what|how|who|when|where)\b|"
                        r"(?:should|can|could|would|will|do|have|did|does|is|are)\s+(?:we|you|i|they|it)\b))", re.I)
 _DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|routing|let\s+brindle)\b", re.I)
 _QUOTE_ENDS = dict(zip("“«「『„‘", "”»」』“’"))
@@ -91,13 +97,15 @@ def _instructions(text: str) -> dict[str, list[str]]:
     labels = _model_labels()
     choices: dict[str, list[str]] = {}
     for sentence, original in _sentences(text):
-        named = {profile for mention in _model_mention().findall(sentence) for profile in labels[mention.casefold()]}
+        mentions = list(_model_mention().finditer(sentence))
+        named = {profile for mention in mentions for profile in labels[mention[0].casefold()]}
         if not named:
             if _DEFAULTS.search(sentence):
                 choices = {profile: [] for models in labels.values() for profile in models}
         elif _WITHDRAW.search(sentence):
             choices.update((profile, []) for profile in named)
-        elif (len({profile.split(".")[1] for profile in named}) == 1 and _DIRECTIVE.search(sentence)
+        elif (len({profile.split(".")[1] for profile in named}) == 1
+              and _DIRECTIVE.match(sentence[:mentions[0].start()].rstrip("`'\"“«「『„‘"))
               and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)
               and not visual_offers._CONDITIONAL.match(sentence)):
             for profile in named:
