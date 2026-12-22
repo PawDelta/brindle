@@ -1750,6 +1750,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
             raise ValueError(f"Task {task_id} was just started or cancelled.")
         try:
             worker = start_queued(db, t)
+        except _StartClaimLost as e:
+            raise ValueError(str(e)) from e
         except BaseException as e:
             _release_failed_start(db, t, forced=True)
             if isinstance(e, agents.AgentError):
@@ -2159,6 +2161,10 @@ class _SessionPaused(agents.AgentError):
     """The session paused between queue admission and launch."""
 
 
+class _StartClaimLost(agents.AgentError):
+    """Preflight's claim is no longer ours to update or release."""
+
+
 def start_queued(db: DB, task: Task) -> Agent | None:
     with session_queue_lock(db, task.caller_id):
         current = db.get_task(task.id)
@@ -2219,11 +2225,21 @@ def _start_owned_task(db: DB, task: Task, *, guard: str | None = None) -> Agent 
         if consent is None:
             raise
         with db.tx() as c:
+            if not db.task_owner_open(task.caller_id):
+                raise _StartClaimLost("Queued task's session is closed or gone")
+            queued = c.execute(
+                "UPDATE tasks SET state='pending', started_at=NULL, forced=NULL, waiting=?, waiting_since=NULL "
+                "WHERE id=? AND caller_id IS ? AND state='starting' AND agent_id IS NULL "
+                "AND id NOT IN (SELECT task_id FROM task_launches) "
+                "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
+                "AND id NOT IN (SELECT task_id FROM task_interruptions)",
+                (CLAUDE_CONSENT_WAIT, task.id, task.caller_id),
+            ).rowcount
+            if not queued:
+                raise _StartClaimLost("Queued task is no longer available to launch")
             c.execute("INSERT OR REPLACE INTO task_worker_consents (task_id, item) VALUES (?, ?)",
                       (task.id, json.dumps(consent.to_json())))
-            c.execute("UPDATE tasks SET state='pending', started_at=NULL, forced=NULL, waiting=?, waiting_since=NULL "
-                      "WHERE id=?", (CLAUDE_CONSENT_WAIT, task.id))
-        bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
+            bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
         return None
     db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
     if task.pipeline:
@@ -2504,7 +2520,7 @@ def _start_guard_active(db: DB, token: str | None) -> bool | None:
 
 
 def launch_in_progress(db: DB, t: Task) -> bool:
-    """A held start guard, or a legacy launch with a verifiably live worker."""
+    """A held guard, a live registration, or a legacy claim still in its preflight window."""
     if t.state != "starting":
         return False
     guard = db.conn.execute("SELECT token FROM task_start_guards WHERE task_id=?", (t.id,)).fetchone()
@@ -2512,8 +2528,12 @@ def launch_in_progress(db: DB, t: Task) -> bool:
     if active is not None:
         return active
     worker = db.conn.execute("SELECT agent_id FROM task_launches WHERE task_id=?", (t.id,)).fetchone()
-    agent = db.get_agent(worker[0]) if worker else None
-    return agent is not None and bool(workers_with_live_launches(db, [agent]))
+    if worker is not None:
+        agent = db.get_agent(worker[0])
+        return agent is not None and bool(workers_with_live_launches(db, [agent]))
+    # Older launchers share this database and may still be in preflight without a guard.
+    return (guard is None and t.agent_id is None and db.task_owner_open(t.caller_id)
+            and (t.started_at is None or time.time() - t.started_at <= 3600))
 
 
 def _queue_interrupted_notice(db: DB, t: Task) -> None:
@@ -2751,6 +2771,8 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             return False
         try:
             new_worker = start_queued(db, t)
+        except _StartClaimLost:
+            return False
         except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
             state = _release_failed_start(db, t)
             if isinstance(e, agents.Cancelled):
@@ -2984,6 +3006,8 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
             raise ValueError(f"Requeued {label} as {new.id}, but it didn't start: {reason}.")
         try:
             worker = start_queued(db, new)
+        except _StartClaimLost as e:
+            raise ValueError(str(e)) from e
         except BaseException as e:
             if _release_failed_start(db, new) == "pending" and not isinstance(e, _SessionPaused):
                 _cancel(db, new.id, f"it could not start: {e}")
