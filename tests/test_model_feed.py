@@ -12,8 +12,8 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import (
-    agents, airgap, cli, config, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file,
-    updates, worker_models,
+    airgap, cli, config, cull, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file,
+    worker_models,
 )
 
 NOW = 1_800_000_000.0
@@ -188,27 +188,14 @@ def test_no_request_is_made(brindle_home, site, monkeypatch, why):
     assert not site.asked
 
 
-@pytest.mark.variant("starting a session must start the fetch without waiting for it; a continue with nothing to "
-                     "resume, over at once, must not use up the day's check")
-def test_a_session_start_fetches_the_list_in_the_background(brindle_home, db, repo, site, monkeypatch):
-    monkeypatch.chdir(repo)
-    monkeypatch.setattr(updates, "newer_version", lambda **kw: None)
-    monkeypatch.setattr(cli, "_resolve_supervisor", lambda *a, **kw: "claude")
-    for name in ("_preflight", "_trust_codex_hook", "_cull_detached", "_local_models_detached",
-                 "_settings_sync_detached"):
-        monkeypatch.setattr(cli, name, lambda *a, **kw: None)
-    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
-    monkeypatch.setattr(agents, "_launch", lambda *a, **kw: None)
-    with held_fetch(monkeypatch):
-        assert CliRunner().invoke(cli.app, ["continue", "--no-attach"]).exit_code == 1
-    assert not (brindle_home / model_feed.FILE).exists()
-
-    with held_fetch(monkeypatch) as finish:
-        started = CliRunner().invoke(cli.app, ["start", "--no-attach", "--yes", "--no-watch"])
-        assert started.exit_code == 0, started.output
-        assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
-        finish()
-        assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+@pytest.mark.variant("a start can exit before the reply, so its detached helper must hold the fetch to the end")
+def test_a_session_starts_helper_fetches_the_list_before_it_exits(brindle_home, db, site, monkeypatch):
+    monkeypatch.setattr(cull, "sweep_quietly", lambda db: None)
+    site.pages = {model_feed.URL: (200, json.dumps(document(row())).encode())}
+    before = set(threading.enumerate())
+    assert CliRunner().invoke(cli.app, ["_cull"]).exit_code == 0
+    assert not {t for t in set(threading.enumerate()) - before if t.name == "model-list"}
+    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
 
 
 def test_a_running_process_follows_the_list_everywhere(brindle_home):
