@@ -3076,7 +3076,10 @@ _GIT_MESSAGES = frozenset({"commit", "tag", "merge", "notes", "stash"})
 def _git_message_args(sub: str, args: list[str]) -> Iterator[tuple[str, str | None]]:
     """Split options from their values. The first valued letter ends a short
     cluster and consumes its suffix or, if empty, the next word."""
-    valued = "mFsX" if sub == "merge" else "mF"
+    valued = {"commit": "mFtcCU", "merge": "mFsX"}.get(sub, "mF")
+    # Optional commit values are attached only. A bare -S or -u leaves the
+    # next option alone, but a letter in its suffix cannot start a message.
+    attached = "Su" if sub == "commit" else ""
     remaining = iter(args)
     for arg in remaining:
         if arg == "--":
@@ -3085,14 +3088,15 @@ def _git_message_args(sub: str, args: list[str]) -> Iterator[tuple[str, str | No
                 yield path, None
             return
         option, equals, value = arg.partition("=")
-        if option in ("--message", "--file"):
+        if option in ("--message", "--file") or (sub == "commit" and option == "--template"):
             yield option, value if equals else next(remaining, None)
         elif re.match(r"-[A-Za-z]", arg):
-            at = next((i for i, c in enumerate(arg[1:], 1) if c in valued), None)
+            at = next((i for i, c in enumerate(arg[1:], 1) if c in valued + attached), None)
             if at is None:
                 yield arg, None
             else:
-                yield arg[:at + 1], arg[at + 1:] or next(remaining, None)
+                suffix = arg[at + 1:]
+                yield arg[:at + 1], suffix if suffix or arg[at] in attached else next(remaining, None)
         else:
             yield arg, None
 
