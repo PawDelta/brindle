@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from brindle import duration_rerun
 from brindle.db import DB
 
 # Native Windows has no tmux, /bin/sh or user ids: the fixtures leave out what needs them.
@@ -349,6 +350,17 @@ def _fresh_google_token_cache():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_library_reads():
+    """The daemon's kept Library scopes and last listings are process-wide; a test never inherits them."""
+    from brindle.daemon import routes_actions, routes_read
+    routes_actions.forget_docs_scopes()
+    routes_read.forget_listings()
+    yield
+    routes_actions.forget_docs_scopes()
+    routes_read.forget_listings()
+
+
+@pytest.fixture(autouse=True)
 def install_as_the_test_found_it(monkeypatch):
     """brindle's install as it is when the test starts, not when its worker imported
     brindle. Its stamp (upgrade._stamp) takes in the source folder's ctime, which any
@@ -466,18 +478,51 @@ def pytest_collection_modifyitems(config, items):
         if (_BRINDLE_CI_FILES.search(item.nodeid.split("::", 1)[0])
                 and not item.get_closest_marker("brindle_ci_guard")):
             item.add_marker(pytest.mark.brindle_ci)
-    if os.environ.get("BRINDLE_CI_TESTS") == "1":
-        return
-    skipped = [item for item in items if item.get_closest_marker("brindle_ci")]
-    if skipped:
-        config.hook.pytest_deselected(items=skipped)
-        items[:] = [item for item in items if not item.get_closest_marker("brindle_ci")]
+    if os.environ.get("BRINDLE_CI_TESTS") != "1":
+        skipped = [item for item in items if item.get_closest_marker("brindle_ci")]
+        if skipped:
+            config.hook.pytest_deselected(items=skipped)
+            items[:] = [item for item in items if not item.get_closest_marker("brindle_ci")]
+    if _DURATION_RUN["rerun"] is not None:
+        # brindle's duration rerun: exactly the over-limit tests it named.
+        keep, rest = duration_rerun.split(items, duration_rerun.load_ids(_DURATION_RUN["rerun"]))
+        if rest:
+            config.hook.pytest_deselected(items=rest)
+        items[:] = keep
 
 
 # A test's call phase must finish within BRINDLE_TEST_DURATION_LIMIT seconds
 # (default 10; 0 turns the guard off) unless it is marked
 # @pytest.mark.slow("why"). Slow tests are what make the suite take hours.
+# brindle's own check runs (brindle.duration_rerun) name a report file and, for
+# its one rerun of a run that failed only on durations, the tests to run.
 _SLOW_TESTS: list[tuple[str, float]] = []
+_DURATION_RUN: dict[str, str | None] = {"report": None, "rerun": None}
+_RERUN_TESTS: dict[str, list] = {}
+
+
+@contextmanager
+def fresh_duration_state():
+    """Run a test's fake pytest session against its own duration state, and put
+    this real session's back before the test's own report is logged: else the
+    real session would lose its report and its over-limit tests."""
+    global _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN
+    saved = _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN
+    _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN = [], {}, {"report": None, "rerun": None}
+    try:
+        yield
+    finally:
+        _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN = saved
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """Take brindle's duration-rerun settings out of the environment, so the
+    suite's own pytest runs don't inherit them, and run a rerun without xdist."""
+    _DURATION_RUN["report"] = os.environ.pop(duration_rerun.REPORT_ENV, None)
+    _DURATION_RUN["rerun"] = os.environ.pop(duration_rerun.RERUN_ENV, None)
+    if _DURATION_RUN["rerun"] is not None and hasattr(config.option, "numprocesses"):
+        config.option.numprocesses = 0   # xdist then runs nothing in parallel
 
 
 def _duration_limit() -> float:
@@ -492,12 +537,20 @@ def _over_limit(report, limit: float) -> bool:
 def pytest_runtest_logreport(report):
     if _over_limit(report, _duration_limit()):
         _SLOW_TESTS.append((report.nodeid, report.duration))
+    if _DURATION_RUN["rerun"] is not None:
+        duration_rerun.record(_RERUN_TESTS, report)
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if hasattr(session.config, "workerinput") or not _SLOW_TESTS:
+    if hasattr(session.config, "workerinput"):
         return
     limit = _duration_limit()
+    if _DURATION_RUN["report"] is not None:
+        duration_rerun.write_session(
+            _DURATION_RUN["report"], limit=limit, status=int(session.exitstatus), over=_SLOW_TESTS,
+            tests=_RERUN_TESTS if _DURATION_RUN["rerun"] is not None else None)
+    if not _SLOW_TESTS:
+        return
     lines = [f"{nodeid}: {secs:.1f}s" for nodeid, secs in sorted(_SLOW_TESTS, key=lambda t: -t[1])]
     session.config.get_terminal_writer().line(
         f"\n{len(lines)} test(s) ran longer than {limit:g}s: make them faster "
