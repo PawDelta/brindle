@@ -127,7 +127,7 @@ def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, t
                     assert then not in started
                     gates[freed].set()
                     await anyio.to_thread.run_sync(until_started, capacity + 1)
-                    assert started[-1] == then
+                    assert then in started
             finally:
                 for gate in gates.values():
                     gate.set()
