@@ -363,10 +363,11 @@ stop_engines() {
 # wait_for_daemon HOME PID: daemon.json written and its socket listening, up
 # to 60 s (the first start compiles nothing, but imports a lot), while PID runs.
 wait_for_daemon() {
-  local home="$1" pid="$2" sock
+  local home="$1" pid="$2" sock info="$1/brindle/daemon.json"
   for _ in $(seq 1 120); do
-    sock="$(plutil -extract socket raw -o - "$home/brindle/daemon.json" 2>/dev/null || true)"
-    if [ -n "$sock" ] && [ -S "$sock" ]; then
+    # bind creates the socket before uvicorn starts accepting connections.
+    if [ "$(plutil -extract listening raw -o - "$info" 2>/dev/null)" = true ] &&
+       sock="$(plutil -extract socket raw -o - "$info" 2>/dev/null)" && [ -S "$sock" ]; then
       echo "$sock"
       return 0
     fi

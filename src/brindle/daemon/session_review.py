@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import disk, paths, sweep_timing
+from brindle import disk, identity_lock, paths, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -466,7 +466,8 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     ):
         out["conflicting"] = True
     marks = []      # per check: "pass", "fail" or "wait" (a check run not completed, a status still pending)
-    for check in payload.get("statusCheckRollup") or []:
+    runs = []       # each failed check and its run: a re-run on the same head is a new run (new URL, later finish)
+    for index, check in enumerate(payload.get("statusCheckRollup") or []):
         if "status" in check and check["status"] != "COMPLETED":
             marks.append("wait")
             continue
@@ -474,6 +475,11 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
         marks.append("fail" if verdict in _PR_FAILED else "pass" if verdict in _PR_PASSED else "wait")
         if marks[-1] == "fail" and (name := check.get("name") or check.get("context")):
             out.setdefault("failed_checks", []).append(name)
+        if marks[-1] == "fail":
+            runs.append([str(check.get("name") or check.get("context") or f"#{index}"), "|".join(
+                str(check.get(k) or "") for k in ("detailsUrl", "targetUrl", "completedAt", "startedAt"))])
+    if runs:
+        out["failed_runs"] = sorted(runs)
     out["total"] = len(marks)
     out["done"] = marks.count("pass") + marks.count("fail")
     if "fail" in marks:
@@ -816,6 +822,90 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
     return None
 
 
+def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent, cwd: str) -> None:
+    """Tell the session's supervisor that the PR's CI failed, so it fixes it
+    instead of the failure only showing in the sidebar: at the first failure on
+    a head, and again on that head only when a check it was told about failed
+    again as a new run (a re-run that failed, even one that started and failed
+    between two reads). Further checks of the same CI run failing later are
+    recorded without a message. A supervisor that can't take messages now
+    (paused, not running) is told on a later sweep: nothing is claimed until
+    the message is queued. The cached read can be up to ``PR_STATE_TTL`` old,
+    so GitHub is asked once more just before telling: a failure on a commit
+    the PR no longer carries (or when GitHub can't say) is left to the next
+    sweep, which reads the new head's checks."""
+    with _pr_lock:
+        cached = _pr_cache.get(url)
+    state = cached[1] if cached else None
+    head = state.get("head_sha") if state else None
+    if state and state["state"] in ("ci", "ready"):
+        # Checks re-ran (a re-run of a flaky job, or a new push): a failure after this is news again.
+        db.conn.execute("DELETE FROM session_pr_failed_runs WHERE url = ?", (url,))
+        return
+    if not state or state["state"] != "failed" or not head:
+        return
+    told: dict[str, set[str]] = {}
+    for r in db.conn.execute("SELECT check_name, run FROM session_pr_failed_runs WHERE url = ? AND head_sha = ?",
+                             (url, head)):
+        told.setdefault(r["check_name"], set()).add(r["run"])
+    current = [(name, run) for name, run in state.get("failed_runs") or [["", ""]]]
+    unseen = [(name, run) for name, run in current if run not in told.get(name, ())]
+    if not unseen:
+        return
+
+    def record() -> int:
+        return sum(db.conn.execute("INSERT OR IGNORE INTO session_pr_failed_runs (url, head_sha, check_name, run)"
+                                   " VALUES (?, ?, ?, ?)", (url, head, name, run)).rowcount for name, run in unseen)
+
+    if told and not any(name in told for name, _ in unseen):
+        record()        # more checks of the run it was told about: no news
+        return
+    if not agents.is_alive(root) or identity_lock.locked_by(root.id):
+        return      # the send would be refused: GitHub isn't asked for it every sweep
+    now = _set_pr_state(url, workspaces.pull_request_checks(url, cwd))    # a moved head is known at once
+    if not now or now["state"] != "failed" or now.get("head_sha") != head:
+        return
+    failed = ", ".join(state.get("failed_checks") or []) or "one or more checks"
+    body = (f"CI failed on your PR {url} (commit {head[:12]}): {failed}. Find the cause"
+            f" (`gh pr checks {url}`, then `gh run view <run id> --log-failed`), fix it on this"
+            " session's branch (delegate it if it's more than a small fix), and push the fix to the PR."
+            " If the failure isn't caused by this change (a flaky or broken runner), re-run the"
+            " failed job and tell the person. If the PR has moved past this commit since, skip this.")
+
+    try:
+        agents.send_system_message_once(db, root_id, body, lambda: record() > 0)
+    except agents.AgentError:
+        log.info("brindle: couldn't tell %s its PR's CI failed yet", root_id)
+
+
+def _notify_head_pr_ci_failures(db: DB) -> None:
+    """The same for a PR a supervisor opened itself with ``gh`` that brindle
+    hasn't recorded (only an autopilot goal read adopts one): found, as the
+    Inbox finds it, by the session's HEAD. Reads only the HEAD lookups the
+    Inbox already made (the ones behind its failed-CI card), never starts one,
+    and runs no git: a lookup is only made for a HEAD with session work."""
+    for row in db.conn.execute(
+            "SELECT id FROM agents WHERE parent_id IS NULL AND dismissed_at IS NULL"
+            " AND status NOT IN ('done', 'exited', 'failed', 'paused')"
+            " AND id NOT IN (SELECT root_id FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)").fetchall():
+        root = db.get_agent(row["id"])
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if ws is None:
+            continue
+        try:
+            head = status_cache.read_head(ws.path)    # a file read
+        except (git.GitError, OSError):
+            continue
+        if not head:
+            continue
+        with _pr_lock:
+            cached = _head_cache.get((head, ws.path))
+        found = _available_head_pr(db, root.id, cached[1] if cached else None)
+        if found:
+            _ask_pr_state(found["url"], ws.repo_root)
+            _notify_pr_ci_failure(db, root.id, found["url"], root, ws.repo_root)
+
+
 @sweep_timing.timed("refresh_pr_states")
 def refresh_pr_states(db: DB) -> None:
     """Daemon thread, every sweep: keep each open session PR's checks fresh
@@ -853,6 +943,8 @@ def refresh_pr_states(db: DB) -> None:
                     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=row["url"], closed=True)
                 continue
             _auto_merge_session_pr(db, row, ws)
+            _notify_pr_ci_failure(db, row["root_id"], row["url"], root, ws.repo_root)
+    _notify_head_pr_ci_failures(db)
     with _pr_lock:
         found = {_head_roots[k] for k in _head_changed if k in _head_roots}
         _head_changed.clear()
