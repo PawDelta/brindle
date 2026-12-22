@@ -381,13 +381,24 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Use Opus, this one is hard.", {"opus"}, set()),
     ("Have Opus do this one", {"opus"}, set()),
     ("Can you use Opus?", {"opus"}, set()),
+    ("Use `dev.claude-opus` for this", {"opus"}, set()),
+    ("Use “Opus” for this", {"opus"}, set()),
+    ("Use `opus.", set(), set()),
     ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
     ("Use Sonnet, not Opus", set(), {"sonnet", "opus"}),
     ("Use Opus and Sonnet.", set(), set()),
-    ("Why are we using Opus?", set(), set()),
+    ("Should we use Opus?", set(), set()),
+    ("So should we use Opus", set(), set()),
+    ("How do I use Opus", set(), set()),
+    ("After the tests pass, use Opus", set(), set()),
     ("Maybe use Opus.", set(), set()),
     ("Opus is expensive", set(), set()),
     ("Don't use Opus.", set(), {"opus"}),
+    ("Stop using `opus`.", set(), {"opus"}),
+    ("We arent going to use Opus.", set(), {"opus"}),
+    ("Opus isnt what I want", set(), {"opus"}),
+    ("Drop Opus and use the defaults.", set(), {"opus"}),
+    ("Use anything but Opus.", set(), {"opus"}),
     ("Go back to the defaults.", set(), {"opus", "sonnet", "haiku"}),
 ])
 @pytest.mark.variant("sentence-level directives accept clear choices and withdraw earlier grants")
@@ -395,17 +406,22 @@ def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, wit
     from brindle import model_choice
 
     root = db.get_agent("boss")
-    for family in sorted(withdrawn):
-        visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
+    families = ("opus", "sonnet", "haiku")
+    if withdrawn:
+        for family in families:
+            visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
     visual_offers.person_spoke(db, root, words, typed=True)
-    for family in ("opus", "sonnet", "haiku"):
+    for family in families:
         profile = f"dev.claude-{family}"
-        if family in granted:
-            assert model_choice.check(db, root.id, str(repo), profile, words)
-        else:
-            asked = f"Use {family}" if family in withdrawn else words
-            with pytest.raises(model_choice.ModelChoiceError):
-                model_choice.check(db, root.id, str(repo), profile, asked)
+        checks = [(words, family in granted)]
+        if withdrawn and family not in granted:
+            checks.append((f"Use {family}", family not in withdrawn))
+        for asked, allowed in checks:
+            if allowed:
+                assert model_choice.check(db, root.id, str(repo), profile, asked)
+            else:
+                with pytest.raises(model_choice.ModelChoiceError):
+                    model_choice.check(db, root.id, str(repo), profile, asked)
 
 
 @pytest.mark.parametrize(("message", "asked", "typed"), [

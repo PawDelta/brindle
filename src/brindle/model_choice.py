@@ -16,16 +16,19 @@ from brindle.db import DB, Milestone
 REQUESTED = "Requested by the person"
 
 _SENTENCE = re.compile(r"(?<=[.!?…？！。])\s+|\n+")
-_WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn)t|"
-                       r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|"
-                       r"instead\s+of|rather\s+than)\b", re.I)
+_WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn|"
+                       r"aren|isn|wasn|weren|haven|hasn|hadn|ain)t|"
+                       r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|forget|drop|ditch|cancel|remove|except|"
+                       r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
 _DIRECTIVE = re.compile(r"\b(?:use|try|run|have|let|put|give|assign|pick|choose|switch|go\s+with|want|with)\b", re.I)
 _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
                      r"suggested|quoted|heard)\b", re.I)
-_QUESTION = re.compile(r"^(?!(?:please\s+)?(?:can|could|would|will)\s+you\b)"
-                       r"(?:.*[?？]$|(?:should|can|could|would|will|do|have|did|does|is|are)\s+"
-                       r"(?:we|you|i|they|it)\b)", re.I)
+_QUESTION_LEAD = r"(?:(?:please|so|ok|okay|and)[\s,]+)*"
+_QUESTION = re.compile(r"^(?!" + _QUESTION_LEAD + r"(?:can|could|would|will)\s+you\b)"
+                       r"(?:.*[?？]$|" + _QUESTION_LEAD + r"(?:(?:what|how|who|when|where)\b|"
+                       r"(?:should|can|could|would|will|do|have|did|does|is|are)\s+(?:we|you|i|they|it)\b))", re.I)
 _DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|routing|let\s+brindle)\b", re.I)
+_QUOTE_ENDS = dict(zip("“«「『„‘", "”»」』“’"))
 
 
 class ModelChoiceError(ValueError):
@@ -65,9 +68,16 @@ def _model_mention() -> re.Pattern:
     return re.compile(r"(?<![\w.-])(" + "|".join(map(re.escape, names)) + r")(?![\w-]|\.\w)", re.I)
 
 
+def _mask_quote(match: re.Match[str]) -> str:
+    span = match[0]
+    if span[-1] == _QUOTE_ENDS.get(span[0], span[0]) and span[1:-1].casefold() in _model_labels():
+        return span       # a quoted model is a name, not a quoted directive
+    return "\0" * len(span)
+
+
 def _sentences(text: str):
-    """Yield each sentence's unquoted text and its exact original wording."""
-    unquoted = visual_offers._QUOTED.sub(lambda m: "\0" * len(m[0]), text)
+    """Yield each sentence's instruction text and its exact original wording."""
+    unquoted = visual_offers._QUOTED.sub(_mask_quote, text)
     start = 0
     for sentence in _SENTENCE.split(unquoted):
         start = unquoted.index(sentence, start)
@@ -88,7 +98,8 @@ def _instructions(text: str) -> dict[str, list[str]]:
         elif _WITHDRAW.search(sentence):
             choices.update((profile, []) for profile in named)
         elif (len({profile.split(".")[1] for profile in named}) == 1 and _DIRECTIVE.search(sentence)
-              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
+              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)
+              and not visual_offers._CONDITIONAL.match(sentence)):
             for profile in named:
                 choices.setdefault(profile, []).append(original)
     return choices
