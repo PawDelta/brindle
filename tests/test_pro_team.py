@@ -180,7 +180,7 @@ def test_an_org_keeps_the_listed_version_it_allows_when_a_later_one_is_listed(
                granted)
 
 
-def org_launch(db, repo, team,monkeypatch, launches, profile, allowed, listed, launched_model):
+def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, launched_model):
     """Assign, route and launch ``profile`` for an org that allows ``allowed``, on an account whose
     Claude Code lists ``listed``: each must come to ``launched_model`` (None: refused)."""
     from brindle import agents, config, model_availability, policy, workspaces

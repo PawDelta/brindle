@@ -90,7 +90,7 @@ def repo_overrides(repo_root: str | None) -> dict[str, Price]:
 
 
 @one_list()
-def price_for(model: str | None,extra: dict[str, Price] | None = None) -> Price | None:
+def price_for(model: str | None, extra: dict[str, Price] | None = None) -> Price | None:
     """``model``'s price (``extra`` first, then a launch rate still running
     today, then ``PRICES``), or None when brindle doesn't know it."""
     if not model:
@@ -190,7 +190,7 @@ def route_model(model: str, *, api: str | None = None) -> str:
 
 
 @one_list()
-def route_estimate(api:str | None, model: str | None, *, region: str | None = None, local: bool = False,
+def route_estimate(api: str | None, model: str | None, *, region: str | None = None, local: bool = False,
                    list_price: tuple[str, ...] = (), extra: dict[str, Price] | None = None) -> Estimate | None:
     """What ``model``'s tokens cost on route ``api`` (``region`` for Bedrock and
     Vertex), or None: for a model on this machine (nothing is billed) and for
