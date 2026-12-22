@@ -33,7 +33,7 @@ from brindle import engineering, model_names, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY,
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, PERSON_SENDER,
                         RELAUNCH_WAIT_NOTICE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
@@ -884,8 +884,6 @@ def spawn(
     prompt_sender = parent_id if provider.name == "native" and mode in REPORTING_MODES else None
     if person_prompt and raw_task and parent_id is None and mode == "interactive":
         if provider.name == "native":
-            from brindle.native.supervisor import PERSON_SENDER
-
             prompt_sender = PERSON_SENDER
         else:
             from brindle import visual_offers
@@ -1661,8 +1659,9 @@ def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 
 def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                       effective: dict[str, str] | None = None, claude_opus: bool = False):
-    """Resolve a pin using the same CLI account and credentials as provisioning."""
+                       effective: dict[str, str] | None = None, floating: bool = False):
+    """Resolve a pin using the same CLI account and credentials as provisioning. ``floating``: the
+    version came from an alias or a default (_version_upgrade); a Claude pin stays as it is."""
     from dataclasses import replace
 
     from brindle import model_catalog, policy, preflight
@@ -1670,7 +1669,7 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     from brindle.pro import team_policy
 
     provider = agent.provider if agent else profile.provider
-    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_opus and provider == "claude")
+    discover = provider in VERSION_DISCOVERY_PROVIDERS or (floating and provider == "claude")
     if provider != profile.provider or not discover or not profile.model:
         return profile
     candidates = model_catalog.newer_versions(profile.model)
@@ -1686,6 +1685,10 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
             return profile
     else:
         candidates = [model for model in candidates if team_policy.model_allowed(org.allowed_models, model)]
+        # An org that allows only versions the published list added has to wait for the update that ships one.
+        if not (team_policy.model_allowed(org.allowed_models, profile.model)
+                or any(model_catalog.builtin_normalize(model) in model_catalog.BUILTIN for model in candidates)):
+            return profile
     if not candidates:
         return profile
     if effective is None:
@@ -1702,27 +1705,48 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     return replace(profile, model=model) if model else profile
 
 
-def routing_model(profile, repo_root: str, *, cwd: str | None = None,
-                  env: dict[str, str] | None = None) -> str | None:
-    """The model a routing preview sees before the target workspace exists."""
-    ws = Workspace("preflight", repo_root, "preflight", "root", "", None,
-                   cwd or repo_root, None, "", 0.0)
-    if profile.provider == "claude":
-        return _claude_launch_model(profile, ws, effective=env)
-    return _with_newest_model(profile, ws, effective=env).model
-
-
-def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                         effective: dict[str, str] | None = None) -> str | None:
+def _version_upgrade(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                     effective: dict[str, str] | None = None) -> Callable[[str], str]:
+    """What moves the version an alias or a default stands for as ``_with_newest_model`` moves a pin:
+    to a newer one the org allows and this account's own CLI lists, else nowhere."""
     from dataclasses import replace
 
     def upgrade(model: str) -> str:
         base = model.removesuffix("[1m]")
         selected = _with_newest_model(replace(profile, model=base), ws, agent=agent, m=m,
-                                      effective=effective, claude_opus=True)
+                                      effective=effective, floating=True)
         return selected.model + model[len(base):]
 
-    return providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root, upgrade=upgrade)
+    return upgrade
+
+
+def _preview_workspace(repo_root: str, cwd: str | None) -> Workspace:
+    return Workspace("preflight", repo_root, "preflight", "root", "", None,
+                     cwd or repo_root, None, "", 0.0)
+
+
+def routing_model(profile, repo_root: str, *, cwd: str | None = None,
+                  env: dict[str, str] | None = None) -> str | None:
+    """The model a routing preview sees before the target workspace exists."""
+    ws = _preview_workspace(repo_root, cwd)
+    if profile.provider == "claude":
+        return _claude_launch_model(profile, ws, effective=env)
+    return _with_newest_model(profile, ws, effective=env).model
+
+
+def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
+                          env: dict[str, str] | None = None) -> str | None:
+    """``routing_model`` for a profile that leaves its model unset."""
+    ws = _preview_workspace(repo_root, cwd)
+    return providers.default_launch_model(profile, ws.path, env=env,
+                                          upgrade=_version_upgrade(profile, ws, effective=env))
+
+
+def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                         effective: dict[str, str] | None = None) -> str | None:
+    return providers.claude_launch_model(
+        profile.model, ws.path, repo_root=ws.repo_root,
+        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
 
 
 def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
@@ -1735,7 +1759,9 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     profile = replace(profile, provider=agent.provider)
     with _launch_step("profile_env_s"):
         effective = _effective_window_env(agent, ws, m)
-    model = providers.default_launch_model(profile, ws.path, env=effective)
+    model = providers.default_launch_model(
+        profile, ws.path, env=effective,
+        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
     return replace(profile, model=model)
 
 
@@ -2422,6 +2448,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
                      model_checked: bool = False, hold: ExitStack | None = None,
                      prompt_sender: str | None = None, locked_root: str | None = None) -> None:
+    replayed, worker_task = agent.__dict__.pop("_worker_replay", (None, None))
+    if prompt is not replayed:
+        worker_task = None
     with _launch_step("profile_s"):
         with _launch_step("profile_managed_s"):
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
@@ -2551,9 +2580,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         # agy connects its MCP servers only once a conversation has started,
         # so the task must arrive as a second turn (see brindle.antigravity).
         if warmup := provider.warmup(profile):
-            db.enqueue(agent.id, warmup, None)
+            db.enqueue(agent.id, warmup, None, generated_startup=True)
         if prompt:
-            db.enqueue(agent.id, prompt, None, relaunch_notice=wait_notice)
+            db.enqueue(agent.id, prompt, None, relaunch_notice=wait_notice, generated_startup=True)
         wait_notice = None
         prompt = None
     # Recorded before launching: the agent's hooks may fire within milliseconds.
@@ -2589,10 +2618,33 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                          if provider.name == "claude" else None)
     try:
         with _launch_step("command_s"):
-            argv = provider.command(LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
-                                                  mode=agent.mode, plan_first=bool(agent.plan_first),
-                                                  mcp_recovery=mcp_recovery, chrome_chosen=chrome_chosen,
-                                                  resolved_model=model))
+            from brindle import pidctl, provider_switch
+
+            context = LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
+                                    mode=agent.mode, plan_first=bool(agent.plan_first), mcp_recovery=mcp_recovery,
+                                    chrome_chosen=chrome_chosen, resolved_model=model)
+            argv = provider.command(context)
+            if pidctl.WINDOWS and prompt and not providers._fits_windows(agent.id, argv):
+                if agent.parent_id is None and agent.mode == "interactive":
+                    startup = prompt.removesuffix(RESUME_NOTE)
+                    archived = None
+                    if startup == agent.task or db.mark(agent.id, provider_switch.HANDOFF_STARTUP):
+                        archived = provider_switch._archive_legacy_handoff(db, agent, prompt[len(startup):])
+                    if archived is not None and startup in (agent.task, provider_switch.handoff_preview(archived)):
+                        context.initial_prompt = prompt = provider_switch.handoff_preview("")
+                        argv = provider.command(context)
+                        if not providers._fits_windows(agent.id, argv):
+                            raise AgentError("The provider's launch options exceed the Windows command-line budget.")
+                elif worker_task is not None:
+                    history = db.mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY)
+                    compact = worker_task + session_switch.worker_instructions(db, agent, worker_task, inline=False)
+                    compact += prompt[len(replayed):]  # Any wait notice added after the prompt was built.
+                    context.initial_prompt = compact
+                    compact_argv = provider.command(context)
+                    if providers._fits_windows(agent.id, compact_argv):
+                        prompt, argv = compact, compact_argv
+                    else:
+                        db.set_mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY, history)
     except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
@@ -2734,6 +2786,12 @@ HEADLESS_CONTINUE = (
     + INTERRUPTED_CALLS
 )
 
+CONFLICT_ROUND_NOTE = ("\n\nYour branch conflicts with its base branch: merge the base in, resolve the "
+                       "conflict, commit, and call report_result again.")
+FIX_ROUND_NOTE = ("\n\nYour branch is in a fix round: fix what the last review or check run asked for, "
+                  "commit, and call report_result again.")
+LAST_REVIEW_NOTE = "\n\nThe last review said:\n"
+
 # The same, for an agent whose process was kept through the pause: it was not restarted.
 KEPT_CONTINUE = (
     "brindle paused while you were working and is running again; you were not restarted. "
@@ -2749,13 +2807,13 @@ def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     from brindle.providers import brindle_invocation
 
     if prompt:
-        db.enqueue(agent.id, prompt, prompt_sender, relaunch_notice=wait_notice)
+        db.enqueue(agent.id, prompt, prompt_sender, relaunch_notice=wait_notice, generated_startup=True)
     elif (resume and agent.mode in REPORTING_MODES and agent.result is None
           and (agent.provider != "native"
                or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):
         # A headless worker needs a turn to pick its task back up.
         # A queued native turn already supplies its input.
-        db.enqueue(agent.id, HEADLESS_CONTINUE, None)
+        db.enqueue(agent.id, HEADLESS_CONTINUE, None, generated_startup=True)
     status = "processing" if db.pending_count(agent.id) else "idle"
     db.set_status(agent.id, status)
     agent.status = status
@@ -3835,12 +3893,10 @@ def _fix_round_note(db: DB, a: Agent) -> str:
     if a.pipeline not in BACK_AT_WORK or a.result is None:
         return ""
     if a.pipeline == "resolving":
-        return ("\n\nYour branch conflicts with its base branch: merge the base in, resolve the "
-                "conflict, commit, and call report_result again.")
+        return CONFLICT_ROUND_NOTE
     review = db.last_review(a.workspace_id)
-    findings = f"\n\nThe last review said:\n{review.summary}" if review and not review.approved and review.summary else ""
-    return ("\n\nYour branch is in a fix round: fix what the last review or check run asked for, "
-            "commit, and call report_result again." + findings)
+    findings = LAST_REVIEW_NOTE + review.summary if review and not review.approved and review.summary else ""
+    return FIX_ROUND_NOTE + findings
 
 
 def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) -> str | None:
@@ -3851,13 +3907,23 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
         # start needs the same decoration it got the first time. A row
         # from before this change stored the already-decorated text, so
         # it gets decorated a second time here; harmless, if redundant.
-        return decorate_worker_prompt(
+        prompt = decorate_worker_prompt(
             a.task, a.id, ws, a.done_when, provider, bool(a.headless),
             plan_first=bool(a.plan_first) and a.plan_state != "approved",
             supervisor_id=a.parent_id,
             report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
             chunks=knowledge.replay_chunks(db, a.id)) + note
+        replay = session_switch.worker_instructions(db, a, prompt)
+        if replay:
+            full = prompt + replay
+            a._worker_replay = (full, prompt)
+            return full
+        return prompt
+    if a.parent_id is None and a.mode == "interactive":
+        from brindle import provider_switch
+
+        return provider_switch.supervisor_resume_prompt(db, a, note)
     return (a.task + note) if a.task else None
 
 
@@ -4101,6 +4167,8 @@ def _is_peer(sender: Agent | None, to: Agent | None) -> bool:
 def format_message(db: DB, body: str, sender_id: str | None, to: Agent | None = None) -> str:
     if not sender_id:
         return body
+    if sender_id == PERSON_SENDER:
+        return f"<details><summary>Message from the person</summary>\n\n{body}\n</details>"
     from brindle import wake
 
     if wake.remote_name(sender_id) is not None:
@@ -4124,6 +4192,8 @@ def message_lead(db: DB, agent: Agent, sender_id: str | None) -> str | None:
     become part of the command."""
     if agent.provider == "shell":
         return None
+    if sender_id == PERSON_SENDER:
+        return "brindle delivered this message from the person running brindle:"
     if not sender_id:
         return "brindle delivered this message:"
     from brindle import wake
@@ -4275,7 +4345,6 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
     """Queue the session's and its asking workers' copies together before dispatch."""
     from brindle import antigravity, identity_lock
-    from brindle.native.supervisor import PERSON_SENDER
     from brindle.service.errors import ServiceError
 
     recipients = []
@@ -4297,7 +4366,7 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     with db.tx():
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
-            sender = PERSON_SENDER if recipient.headless and recipient.provider == "native" else None
+            sender = PERSON_SENDER if recipient.parent_id or (recipient.headless and recipient.provider == "native") else None
             message_id = db.enqueue(recipient.id, body, sender,
                                     fold_visuals=recipient.id == root_id and fold_visuals)
             queued.append((recipient, message_id, body, sender))
@@ -4412,16 +4481,14 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
     _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
+    if person and (agent.parent_id or (agent.headless and agent.provider == "native")):
+        sender_id = PERSON_SENDER
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
         # over if a turn is still running. A native runner tells the person's
-        # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
+        # words from brindle's by the sender (PERSON_SENDER);
         # the text, all its model reads, is the same either way. A native
         # supervisor reads ``fold_visuals`` back when it claims the message.
-        if person and agent.provider == "native":
-            from brindle.native.supervisor import PERSON_SENDER
-
-            sender_id = PERSON_SENDER
         with _receipted(db, receipt, dispatch):
             db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
                        fold_visuals=fold_visuals or not person)

@@ -72,7 +72,11 @@ const noSubscribe = () => () => {};
 function signInKey(store: AppStore | null) {
   const state = store?.getState();
   return JSON.stringify([state?.chat.gen, state?.account?.signed_in === false,
-    state?.chat.me?.sub || state?.chatAccount.sub, state?.chat.org || state?.chatAccount.org]);
+    state?.chat.me?.sub || state?.chatAccount.sub, state?.chat.org || state?.chatAccount.org,
+    // The account's organization too: org_id as well as the list's current row, since the list is
+    // empty when it can't be read.
+    state?.account?.email ?? null, state?.account?.org_id ?? null,
+    state?.account?.orgs?.find((o) => o.current)?.id ?? null]);
 }
 
 export function useLibrarySignIn() {

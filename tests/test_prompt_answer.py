@@ -302,9 +302,12 @@ def test_sweep_answers_a_prompt_after_after_launch_gave_up(db, launch, provider,
 
 
 def test_sweep_leaves_codex_to_its_inflight_startup_helper(db, launch, monkeypatch):
-    from test_codex_notify import CODEX_EMPTY_PANE
-    pane, _ = launch("loading", [], {}, provider="codex")
-    monkeypatch.setattr(pane, "render", lambda: CODEX_EMPTY_PANE)
+    from test_codex_notify import CODEX_NARROW_PANE
+
+    launch("loading", [], {}, provider="codex")
+    # A narrow pane: ready only to a reader that asks tmux for the colours.
+    monkeypatch.setattr(tmux, "capture", lambda target, **k:
+                        CODEX_NARROW_PANE if k.get("escapes") else prompt_answer.plain(CODEX_NARROW_PANE))
     assert cull.settle_startups(db, launch.clock[0] + 41, {}) == []
     assert prompt_answer.pending(db)
     assert len(cull.settle_startups(db, launch.clock[0] + 161, {})) == 1

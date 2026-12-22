@@ -1641,14 +1641,31 @@ def send_message(to_agent_id: str, message: str) -> str:
 
 
 @mcp.tool()
-def read_messages(message_id: int = 0) -> str:
+def read_messages(message_id: int = 0, history_through: int = 0, history_after: int = 0, history_offset: int = 0,
+                  handoff_offset: int | None = None) -> str:
     """Read your unread messages from agents and brindle (marks them read), one
     line each. Call it when a "brindle (HH:MM:SS): N new messages" notice arrives, or
-    when you're about to stop. message_id: return that message's full text instead."""
+    when you're about to stop. message_id: return that message's full text instead.
+    history_through and history_after: list earlier delivered instructions using the
+    values your provider-switch prompt and history pages give. For a long instruction,
+    use its message_id and history_through, then follow each history_offset to read it in full.
+    handoff_offset: read your full provider handoffs, newest first. Start at 0 and follow
+    the handoff_offset in each continuation."""
     db = DB()
     caller, _ = _caller(db)
     if not caller:
         return "Not running as a brindle agent; no messages."
+    if handoff_offset is not None:
+        from brindle import provider_switch
+
+        if caller.parent_id is not None or caller.mode != "interactive":
+            return "Handoff notes are available to the supervisor taking over the session."
+        return provider_switch.read_handoff(db, caller.id, handoff_offset)
+    if history_through:
+        from brindle import session_switch
+
+        return session_switch.worker_instruction_history(db, caller, history_through, history_after,
+                                                         message_id=message_id, offset=history_offset)
     if message_id:
         return agents.full_message(db, caller.id, message_id)
     found = db.read_held(caller.id)

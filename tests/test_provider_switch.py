@@ -816,16 +816,28 @@ def test_handoff_failed_start_is_consumed_and_route_scopes_the_offer(db, repo, w
     assert len(attempts) == 1
 
 
-def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, repo, world, tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, pytest.param(True, marks=pytest.mark.variant(
+    "An oversized legacy handoff resumes from its archive preview instead of its saved task"))])
+def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, repo, world, tmp_path, monkeypatch,
+                                                                       legacy):
     from datetime import datetime, timezone
     from pathlib import Path
 
-    from brindle import usage
+    from brindle import providers, sessions, usage
 
     _session(db, repo, provider="codex")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     source_home = tmp_path / "source-codex"
-    db.update_agent("root", session_ref="known-session", config_home=str(source_home))
+    task = "Start the review"
+    startup = task
+    if legacy:
+        task = f"{sessions.HANDOVER_PREFIX}old\n" + "🧰" * (provider_switch._prompt_budget() // 4 + 1000)
+        startup = provider_switch.handoff_preview(task)
+        entry = provider_switch.handoff_entry(startup + agents.RESUME_NOTE)
+        with db.tx() as c:
+            provider_switch.save_handoff(c, "root", entry, task, "Start the review")
+        db.set_mark("root", provider_switch.HANDOFF_STARTUP, entry)
+    db.update_agent("root", session_ref="known-session", config_home=str(source_home), task=task)
     monkeypatch.setattr(quota, "codex_home", lambda: source_home)
     monkeypatch.setattr(usage.time, "time", lambda: NOW)
     day = usage.time.strftime("%Y/%m/%d", usage.time.localtime(NOW))
@@ -833,17 +845,28 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
             "timestamp": datetime.fromtimestamp(NOW, timezone.utc).isoformat()}
     rollout = source_home / "sessions" / day / "rollout-test-known-session.jsonl"
     rollout.parent.mkdir(parents=True)
+    quoted = f"{sessions.HANDOVER_PREFIX}old, which ran on branch archive."
+    inbox_correction = f"Build from main instead.\nQuoted context: {quoted}"
+    transcript_correction = f"[brindle resumed provider handoff]\n{quoted}\nUse the new port for the preview."
+    db.enqueue("root", inbox_correction, None)
+    submitted = f"Supervisor brief\n\n{startup}{agents.RESUME_NOTE}\n\n{providers.NO_BROWSER_NOTE}"
     recorded = "\n".join(json.dumps(entry) for entry in [
         {"type": "session_meta", "payload": meta},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
-         "content": [{"type": "input_text", "text": "user handoff context"}]}},
+         "content": [{"type": "input_text", "text": submitted}]}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": 'user handoff context about "Start the review"'}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "assistant",
          "content": [{"type": "output_text", "text": "assistant handoff context"}]}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": transcript_correction}]}},
         {"type": "response_item", "payload": {"type": "function_call", "arguments": "private tool traffic"}},
     ]) + "\n{broken\n[]\n{\"unfinished\""
     rollout.write_text(recorded)
     note = provider_switch.handoff_note(db, "root", NOW)
-    assert "user handoff context" in note and "assistant handoff context" in note
+    assert 'user handoff context about "Start the review"' in note and "assistant handoff context" in note
+    assert inbox_correction in note and transcript_correction in note
+    assert "Supervisor brief" not in note
     assert "private tool traffic" not in note and "unfinished" not in note
 
     # Same checkout and start time cannot establish transcript ownership.
@@ -885,10 +908,20 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     assert usage.agent_transcripts(db, db.get_agent("root")) == [log]
     without_text = provider_switch.handoff_note(db, "root", NOW)
     assert "user handoff context" not in without_text
-    log.write_text(json.dumps({"type": "PLANNER_RESPONSE", "text": "recorded response"}) + "\n")
-    assert "recorded response" in provider_switch.handoff_note(db, "root", NOW)
+    entry = provider_switch.handoff_entry(transcript_correction)
+    db.set_mark("root", entry, transcript_correction)
+    db.set_mark("root", provider_switch.HANDOFF_STARTUP, entry)
+    db.mark_delivered(db.enqueue("root", transcript_correction, None, generated_startup=True))
+    db.mark_delivered(db.enqueue("root", transcript_correction, "person"))
+    log.write_text("\n".join(json.dumps(entry) for entry in (
+        {"type": "USER_MESSAGE", "text": f"brindle delivered this message: {transcript_correction}"},
+        {"type": "PLANNER_RESPONSE", "text": "recorded response"},
+        {"type": "USER_MESSAGE", "text": transcript_correction},
+    )) + "\n")
+    tail = provider_switch.handoff_note(db, "root", NOW)
+    assert "recorded response" in tail and tail.count(transcript_correction) == 2
     log.unlink()
-    assert provider_switch.handoff_note(db, "root", NOW) == without_text
+    assert provider_switch.handoff_note(db, "root", NOW).count(transcript_correction) == 1
 
 
 def test_switch_back_once_original_limit_resets(db, repo, world, spawned):

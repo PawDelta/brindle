@@ -861,7 +861,7 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     here = {p.name: p.provider not in doctor.CLI_INSTALL or p.provider in installed for p in every}
     # Each sign-in once per environment its profiles give it, all at once: a
     # probe runs the provider's CLI, and a signed-out answer isn't cached.
-    # (Without probes each answer is at hand, and a pool thread wouldn't see that mode.)
+    # Without probes each answer is already at hand.
     probes = list({(p.provider, tuple(sorted(p.env.items()))) for p in every if here[p.name]})
 
     def probe(k: tuple) -> bool:
@@ -1327,8 +1327,9 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     held = {r["server_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
-    except ServiceError:
-        if not library_on_this_mac(repo):
+    except ServiceError as e:
+        # A sign-in replaced mid-request is refused whole, never answered with another account's kept docs.
+        if e.code == "account_changed" or not library_on_this_mac(repo):
             raise
         got = []
     for d in got:

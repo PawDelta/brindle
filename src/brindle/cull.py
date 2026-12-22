@@ -617,9 +617,11 @@ def settle_startups(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
         if now - launched_at < getattr(provider, "STARTUP_SECONDS", 30) + 10:
             continue  # its original after-launch helper still owns startup
         try:
-            screen = tmux.capture(pane, lines=60, server=agents.server_of(a))
+            captured = tmux.capture(pane, lines=60, escapes=provider.styled_input_ready,
+                                    server=agents.server_of(a))
         except tmux.TmuxError:
             continue
+        screen = prompt_answer.plain(captured)
         if provider.tool_permission(screen):
             # The permission policy's, never a startup prompt to answer: its supervisor is told.
             if prompt_answer.tell(db, a, "\n".join(prompt_answer._tail(screen))):
@@ -627,8 +629,8 @@ def settle_startups(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             continue
         brief = db.conn.execute("SELECT submitted_prompt FROM launch_health WHERE agent_id=?", (a.id,)).fetchone()
         partial = brief and prompt_answer.brief_draft(screen, brief["submitted_prompt"])
-        if not partial and not provider.input_ready(screen) and (not prompt_answer.looks_like_prompt(screen)
-                                                 or prompt_answer.cached_kind(screen) == "not_a_prompt"):
+        if not partial and not provider.input_ready(captured) and (not prompt_answer.looks_like_prompt(screen)
+                                                   or prompt_answer.cached_kind(screen) == "not_a_prompt"):
             continue
         if prompt_answer.finish_launch(db, a):
             done.append(f"{a.id} past its startup prompts")

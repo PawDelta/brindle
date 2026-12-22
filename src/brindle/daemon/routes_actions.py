@@ -2813,7 +2813,7 @@ _LIBRARY_SIGN_IN_CODES = {"not_logged_in", "invalid_grant", "invalid_token", "re
 
 def upstream_error(e: BaseException) -> ServiceError:
     """Map Library failures to a safe message and a code the app can act on."""
-    from brindle.pro.analysis_docs import NotEntitled, Refused
+    from brindle.pro.analysis_docs import NotEntitled, Refused, temporary_refusal_status
     from brindle.pro.auth import AuthError, TransportError
 
     if busy := _library_busy(e):
@@ -2829,10 +2829,11 @@ def upstream_error(e: BaseException) -> ServiceError:
             facts = {"refusal": e.facts}
             if e.status == 401:
                 return ServiceError("signed_out", _LIBRARY_ERRORS["signed_out"][1], 402)
-            if code == "key_unavailable":
-                return ServiceError(code, _LIBRARY_ERRORS[code][1], 503)
-            if e.status == 403 and not code:
-                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", 502,
+            temporary = temporary_refusal_status(e.status, e.code)
+            if temporary == 503:
+                return ServiceError("key_unavailable", _LIBRARY_ERRORS["key_unavailable"][1], temporary)
+            if temporary == 502:
+                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", temporary,
                                     **facts)
             if 400 <= e.status < 500:
                 _, message = _LIBRARY_ERRORS.get(code, _LIBRARY_ERRORS.get(e.status, _LIBRARY_ERRORS["bad_request"]))
@@ -2985,27 +2986,31 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     :func:`docs_scopes`: the answers that came back. A scope that refuses
     (a team without the feature) is skipped if any scope succeeded and
     none failed transiently. A transient failure fails the whole list,
-    but a simultaneous denial takes precedence to prevent cached access."""
+    but a simultaneous denial takes precedence to prevent cached access.
+    A scope refused again without answering since (one that always refuses)
+    is no new denial: it is skipped whenever another scope answered or
+    failed transiently, so it neither masks nor outranks them."""
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
 
-    def ask(spec: str) -> tuple[Any, ServiceError | None]:
+    def ask(spec: str) -> tuple[Any, ServiceError | None, bool]:
         from brindle.daemon.library_listings import denied_scope
 
         try:
-            return docs_api("GET", path, repo=repo, query=query, scope=spec), None
+            return docs_api("GET", path, repo=repo, query=query, scope=spec), None, False
         except ServiceError as e:
-            if not refused_for_now(e):
-                denied_scope(spec, e)
-            return None, e
+            known = not refused_for_now(e) and not denied_scope(spec, e)
+            return None, e, known
 
     specs = list(dict.fromkeys(scope_spec(s) for s in docs_scopes(repo)))
     # One server round trip per scope: all at once, not one after another (answers kept in scope order).
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
         pending = [pool.submit(copy_context().run, ask, spec) for spec in specs]
         answers = [future.result() for future in pending]
-    got = [a for a, e in answers if e is None]
-    errors = [e for _, e in answers if e is not None]
+    got = [a for a, e, _ in answers if e is None]
+    errors = [e for _, e, known in answers if e is not None and not known]
+    if not got and not errors:
+        errors = [e for _, e, _ in answers if e is not None]   # every scope refuses, as known: still refused
     if errors and (not got or any(refused_for_now(e) for e in errors)):
         raise next((e for e in errors if not refused_for_now(e)), errors[0])
     return got

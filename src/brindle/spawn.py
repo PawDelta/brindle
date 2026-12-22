@@ -284,22 +284,26 @@ def _live() -> Deadline | None:
 
 
 def carry(fn: Callable[..., T]) -> Callable[..., T]:
-    """``fn``, to run on a thread pool's threads under the caller's deadline:
+    """Run each joined pool task in its own copy of the submitting context:
     ``ThreadPoolExecutor`` threads don't copy the context, so a request's
-    reads fanned out to a pool would otherwise have none. Every call shares
-    the one Deadline, so stopping the request stops them all.
-
-    Do this for every task submitted, and check any other pool a request
-    owns: whatever else the request carries in context is lost there too
-    (``contextvars.copy_context()``, a fresh copy per task)."""
-    dl = _deadline.get()
+    reads fanned out to a pool would otherwise have none (its deadline
+    included; every copy shares the one Deadline, so stopping the request
+    stops them all). Do this for every task submitted."""
+    context = contextvars.copy_context()
 
     def run(*args: Any, **kwargs: Any) -> T:
-        token = _deadline.set(dl)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _deadline.reset(token)
+        return context.copy().run(fn, *args, **kwargs)
+
+    return run
+
+
+def carry_deadline(fn: Callable[..., T]) -> Callable[..., T]:
+    """Carry the shared deadline to work that can outlive the request."""
+    context = contextvars.Context()
+    context.run(_deadline.set, current())
+
+    def run(*args: Any, **kwargs: Any) -> T:
+        return context.copy().run(fn, *args, **kwargs)
 
     return run
 
