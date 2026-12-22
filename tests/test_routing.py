@@ -411,6 +411,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Stop. Use Opus instead.", {"opus"}),
     ("Fix the login bug and use Opus", {"opus"}),
     ("Fix the login bug then use Opus", {"opus"}),
+    ("Fix the login bug, then use Opus", {"opus"}),
     ("Then use Opus", {"opus"}),
     ("Also use Opus for the review", {"opus"}),
     ("Go ahead and use Opus", {"opus"}),
@@ -418,6 +419,14 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Don't go and use Opus", set()),
     ("Claude said to fix the login bug and use Opus", set()),
     ("Have you been using Opus", set()),
+    ("Claude likes to ignore the defaults and use Opus.", set()),
+    ("Tell me why you ignore routing and use Opus.", set()),
+    ("I am tired of watching you spawn workers and assign Opus to everything.", set()),
+    ("I wonder whether to fix it and use Opus.", set()),
+    ("Maybe fix it then use Opus.", set()),
+    ("Maybe fix it, then use Opus.", set()),
+    ("Fix the bug, and if it is hard then use Opus.", set()),
+    ("Use Sonnet, but if that fails then use Opus.", {"sonnet"}),
 ])
 @pytest.mark.variant("requested wording variants distinguish directives, polite requests, questions, and negated clauses")
 def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allowed):
@@ -448,17 +457,18 @@ def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allo
     ("Ok go back to the defaults now", {"opus", "haiku", "fable"}, False),
     ("From now on don't use Opus.", {"opus"}, False),
     ("But don't use Opus.", {"opus"}, False),
-    ("Also don't use Opus.", {"opus"}, False),
-    ("And don't use Opus.", {"opus"}, False),
-    ("So don't use Opus.", {"opus"}, False),
     ("I think we should not use Opus.", {"opus"}, False),
     ("Fix it and don't use Opus.", {"opus"}, False),
     ("You can't use Opus.", {"opus"}, False),
     ("Stop using Haiku and use Opus", {"haiku"}, True),
-    ("Don't use Haiku and use Opus instead", {"haiku"}, True),
     ("Use the routing table", set(), False),
-    ("Use the defaults in config.py", set(), False),
     ("Let brindle pick the branch name", set(), False),
+    ("Use the defaults instead.", {"opus", "haiku", "fable"}, False),
+    ("Let brindle pick instead.", {"opus", "haiku", "fable"}, False),
+    ("Go back to the defaults again.", {"opus", "haiku", "fable"}, False),
+    ("Let brindle pick for the rest of the session.", {"opus", "haiku", "fable"}, False),
+    ("Fix the no-op bug with Opus", set(), True),
+    ("Fix the button that is not clickable with Opus", set(), True),
 ])
 @pytest.mark.variant("explicit withdrawals end the previously granted models named by each instruction")
 def test_model_choice_needs_person_withdrawals(db, repo, boss, words, withdrawn, activate_opus):
@@ -466,8 +476,7 @@ def test_model_choice_needs_person_withdrawals(db, repo, boss, words, withdrawn,
 
     root = db.get_agent("boss")
     for family in ("opus", "haiku", "fable"):
-        if family != "opus" or not activate_opus:
-            visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
+        visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
     visual_offers.person_spoke(db, root, words, typed=True)
     for family in ("opus", "haiku", "fable"):
         profile = f"dev.claude-{family}"

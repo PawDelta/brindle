@@ -17,26 +17,33 @@ _DIRECTIVE_VERB = r"(?:use|try|run|have|let|put|give|assign|pick|choose|select|s
 _TASK_VERB = r"(?:ask|build|check|code|debug|delegate|do|fix|handle|implement|review|solve|test|work|write)"
 _DIRECTIVE = re.compile(_REQUEST_LEAD + _DIRECTIVE_VERB + r"\b", re.I)
 _TASK_WITH = re.compile(_REQUEST_LEAD + _TASK_VERB + r"\b.*\bwith\s*$", re.I)
+_REQUEST_START = re.compile(_REQUEST_LEAD + "(?:" + _DIRECTIVE_VERB + "|" + _TASK_VERB + r")\b", re.I)
 _WANT = re.compile(_LEAD + r"(?:i|we) (?:want|would prefer)\s+(?:the\s+)?$", re.I)
 _NEGATION = r"(?:do not|should not|don['’]?t|shouldn['’]?t|never|no longer|under no circumstances)"
 _DANGLING = re.compile(_LEAD + r"(?:(?:i|we|you)\s+)?" + _NEGATION +
                        r"(?:\s+(?:ever|even|really|actually|under any circumstances))*", re.I)
-_WITHDRAW_WORDS = (r"(?:" + _NEGATION + r"|can['’]?t|cannot|not|no|avoid|skip|rather than|instead of|"
+_WITHDRAW_WORDS = (r"(?:" + _NEGATION + r"|(?:can|won|wouldn|couldn|mustn|needn)['’]?t|cannot|"
+                   r"(?:must|will|would|could|need) not|avoid|skip|rather than|instead of|"
                    r"(?:stop|quit) (?:using|running|assigning|choosing|picking))")
 _WITHDRAW = re.compile(r"\b" + _WITHDRAW_WORDS + r"\b", re.I)
+_WITHDRAW_START = re.compile(_REQUEST_LEAD + r"(?:(?:i|we|you)\s+(?:need to\s+|should\s+|must\s+)?)?" +
+                             _WITHDRAW_WORDS + r"\b", re.I)
+_BARE_WITHDRAW = re.compile(r"\b(?:not|no(?:\s+more)?|without)\s+(?:the\s+)?$", re.I)
 _DEFAULTS = re.compile(_REQUEST_LEAD + r"(?:let (?:brindle|routing) (?:pick|choose|decide)(?: (?:the )?models?)?|"
                        r"(?:use|go back to|switch back to) (?:brindle['’]s |the )?"
                        r"(?:defaults|default (?:model|models|settings)|routing))"
-                       r"(?:\s+(?:please|now|from now on|for everything))*\s*[.!…]*", re.I)
+                       r"(?:\s+(?:please|now|from now on|instead|again|thanks|"
+                       r"for (?:the rest of )?(?:this|the) (?:session|task)|"
+                       r"for (?:everything|(?:all|every)(?: (?:tasks?|reviews?|workers?|models?))?)))*\s*[.!…]*", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?…？])\s+|\n+")
-_CLAUSE = re.compile(r"[,;]\s*|\s+but\s+|\s+(?=\b(?:rather than|instead of)\b)"
-                     r"|(?P<coordinating>\s+(?:and(?: then)?|then)\s+)(?=" + _REQUEST_LEAD +
-                     "(?:" + _DIRECTIVE_VERB + "|" + _TASK_VERB + "|" + _WITHDRAW_WORDS + r")\b)", re.I)
+_CLAUSE = re.compile(r"(?P<coordinating>(?:[,;]\s*|\s+)(?:and(?: then)?|then)\s+)(?=" + _REQUEST_LEAD +
+                     "(?:" + _DIRECTIVE_VERB + "|" + _TASK_VERB + "|" + _WITHDRAW_WORDS + r"|not|no)\b)"
+                     r"|[,;]\s*|\s+but\s+|\s+(?=\b(?:rather than|instead of)\b)", re.I)
 _POLITE_QUESTION = re.compile(r"(?:no,\s*)?" + _LEAD + _POLITE + r"\b", re.I)
 _QUESTION = re.compile(_LEAD + r"(?:why|what|which|who|when|where|how|should (?:we|i|you)|"
                        r"(?:can|could|would|will) (?:we|i)|(?:do|have) (?:we|you|i|they)|is|are|does|did)\b", re.I)
-_REPORTED = r"\b(?:said|told|suggested|quoted)\b"
-_UNCLEAR = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|or)\b|" + _REPORTED, re.I)
+_UNCLEAR = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|or|said|told|suggested|quoted)\b", re.I)
+_UNCLEAR_JOIN = re.compile(_UNCLEAR.pattern + r"|\bwhy\b", re.I)
 _MENTION_ONLY = re.compile(r"\b(?:about|of)\s*$|\b(?:what|why|how|who|which|when|where)\b", re.I)
 
 
@@ -79,17 +86,23 @@ def _model_mention() -> re.Pattern:
 
 
 def _withdraws(text: str) -> bool:
-    return bool(_WITHDRAW.search(text) or visual_offers._NEGATES.search(text.casefold()))
+    return bool(_WITHDRAW.search(text) or _BARE_WITHDRAW.search(text))
+
+
+def _can_join_request(preceding: str) -> bool:
+    if _withdraws(preceding):
+        return bool(_WITHDRAW_START.match(preceding) and _model_mention().search(preceding))
+    return bool(_REQUEST_START.match(preceding))
 
 
 def _clause_spans(sentence: str):
-    """Keep a joined request under an unfinished negation or reported speech."""
+    """Split joined grants only when the preceding clause establishes a directive."""
     start = 0
     for split in _CLAUSE.finditer(sentence):
-        preceding = sentence[start:split.start()]
-        if split["coordinating"] and (re.search(_REPORTED, preceding, re.I)
-                or (_withdraws(preceding) and not _model_mention().search(preceding))):
-            continue
+        if split["coordinating"] and not _WITHDRAW_START.match(sentence, split.end()):
+            if (_UNCLEAR_JOIN.search(sentence, 0, split.start())
+                    or not _can_join_request(sentence[start:split.start()].strip())):
+                continue
         yield start, split.start()
         start = split.end()
     yield start, len(sentence)
@@ -140,7 +153,8 @@ def _instructions(text: str) -> dict[str, list[str]]:
         if dangling or not can_grant or len(mentions) != 1 or _UNCLEAR.search(clause):
             continue
         model = mentions[0]
-        if directive and not _MENTION_ONLY.search(before) and not visual_offers._NEGATES.search(clause.casefold()):
+        if (directive and not _MENTION_ONLY.search(before)
+                and not visual_offers._NEGATES.search(clause[model.end():].casefold())):
             for profile in _model_labels()[model["model"].casefold()]:
                 choices.setdefault(profile, []).append(original)
     return choices
