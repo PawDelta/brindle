@@ -657,7 +657,7 @@ CREATE TABLE IF NOT EXISTS task_requeues (
     original_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     replacement_id TEXT UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
 );
--- Only claims made under a launch lock are safe to recover. Older launchers
+-- A held launch lock proves a claim is still in progress. Older launchers
 -- can still share this database and leave unmarked starting rows. A token
 -- whose claim is over keeps its row, without the task, until its lock file
 -- is deleted: a launcher killed in between leaves the file to the next sweep.
@@ -3677,6 +3677,8 @@ class DB:
                 "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
             for root_id in roots:
                 self._close_root_plans(c, root_id)
+            for agent_id, in c.execute("SELECT id FROM agents WHERE workspace_id=?", (ws_id,)).fetchall():
+                self.cancel_unstarted_tasks(agent_id)
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
@@ -4047,10 +4049,13 @@ class DB:
                  a.tmux_server, a.config_home),
             )
             if task_id is not None:
+                if not self.task_owner_open(a.parent_id):
+                    raise ValueError("Task's session is closed or gone")
                 linked = c.execute(
                     "INSERT INTO task_launches (task_id, agent_id) "
-                    "SELECT id, ? FROM tasks WHERE id=? AND state='starting' AND agent_id IS NULL",
-                    (a.id, task_id),
+                    "SELECT id, ? FROM tasks WHERE id=? AND caller_id IS ? AND state='starting' AND agent_id IS NULL "
+                    "AND id NOT IN (SELECT task_id FROM task_interruptions)",
+                    (a.id, task_id, a.parent_id),
                 )
                 if not linked.rowcount:
                     raise ValueError("Task is no longer starting")
@@ -4610,6 +4615,7 @@ class DB:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
             self._close_root_plans(c, agent_id)
+            self.cancel_unstarted_tasks(agent_id)
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))
@@ -7430,6 +7436,34 @@ class DB:
         row = self.conn.execute(f"{_TASK_ROWS} WHERE t.id=?", (task_id,)).fetchone()
         return _load_task(row) if row else None
 
+    def task_owner_open(self, caller_id: str | None, *, include_dismissed: bool = False) -> bool:
+        """A standalone task has no caller. An owned task needs its caller and session."""
+        return caller_id is None or self.conn.execute(
+            "WITH RECURSIVE owners(id, parent_id, dismissed_at) AS ("
+            "SELECT id, parent_id, dismissed_at FROM agents WHERE id=? UNION "
+            "SELECT a.id, a.parent_id, a.dismissed_at FROM agents a JOIN owners o ON a.id=o.parent_id) "
+            "SELECT 1 FROM owners WHERE parent_id IS NULL AND (dismissed_at IS NULL OR ?)",
+            (caller_id, include_dismissed),
+        ).fetchone() is not None
+
+    def cancel_unstarted_tasks(self, agent_id: str, *, keep_plan_holds: bool = False) -> None:
+        """In the close/delete transaction, settle work that has no registered worker."""
+        cancelled = self.conn.execute(
+            "WITH RECURSIVE owners(id) AS (SELECT id FROM agents WHERE id=? UNION "
+            "SELECT a.id FROM agents a JOIN owners o ON a.parent_id=o.id) "
+            "UPDATE tasks SET state='cancelled' WHERE caller_id IN (SELECT id FROM owners) "
+            "AND state IN ('pending','held','unanswered','starting') AND agent_id IS NULL "
+            "AND id NOT IN (SELECT task_id FROM task_launches) "
+            "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
+            "AND id NOT IN (SELECT task_id FROM task_interruptions) "
+            "AND (NOT ? OR id NOT IN (SELECT task_id FROM plan_cancel_holds)) RETURNING id, repo_root",
+            (agent_id, keep_plan_holds),
+        ).fetchall()
+        for task_id, repo_root in cancelled:
+            self.conn.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task_id,))
+            bus.publish(self, "task.cancelled", repo_root=repo_root, task_id=task_id,
+                        reason="its session was closed or removed")
+
     def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
         if repo_root:
@@ -7491,7 +7525,7 @@ class DB:
         with self.tx() as c:
             c.execute("DELETE FROM task_start_guards WHERE token=? AND task_id IS NULL", (token,))
 
-    def _interrupt(self, c: sqlite3.Connection, task_id: str) -> None:
+    def interrupt_start(self, c: sqlite3.Connection, task_id: str) -> None:
         """Under the write lock: ``task_id``'s launch is over, and a worker may be running."""
         c.execute("INSERT INTO task_interruptions (task_id, forced) SELECT id, forced FROM tasks WHERE id=?",
                   (task_id,))
@@ -7499,7 +7533,7 @@ class DB:
         c.execute("UPDATE task_start_guards SET task_id=NULL WHERE task_id=?", (task_id,))
 
     def _recover_start(self, token: str, forced: bool) -> Task | None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             row = c.execute(
                 "SELECT t.id, t.agent_id FROM tasks t JOIN task_start_guards g ON g.task_id=t.id "
                 "WHERE g.token=? AND t.state='starting' AND COALESCE(t.forced,0)=?", (token, forced)
@@ -7509,7 +7543,7 @@ class DB:
             if row["agent_id"] is not None:
                 c.execute("UPDATE tasks SET state='started' WHERE id=?", (row["id"],))
                 return None
-            self._interrupt(c, row["id"])
+            self.interrupt_start(c, row["id"])
             return self.get_task(row["id"])
 
     def recover_guarded_start(self, token: str) -> Task | None:
@@ -7559,7 +7593,7 @@ class DB:
             # A worker deleted meanwhile was stopped on purpose: its task is settled, not started again.
             if c.execute("SELECT 1 FROM task_launches WHERE task_id=? UNION ALL "
                          "SELECT 1 FROM task_launch_ends WHERE task_id=?", (task_id, task_id)).fetchone():
-                self._interrupt(c, task_id)
+                self.interrupt_start(c, task_id)
                 return "interrupted"
             c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
             return "pending"

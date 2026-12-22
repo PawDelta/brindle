@@ -1630,6 +1630,25 @@ def test_dropping_a_session_spares_a_pane_that_now_belongs_to_a_launching_chat(d
     assert tmux.window_alive(pane) == survives
 
 
+def test_retention_drops_old_moved_sessions_without_using_paused_slots(db, root, monkeypatch):
+    from brindle import pool
+
+    now = 2_000_000.0
+    for i in range(sessions.KEEP):
+        add(db, root, f"paused{i}", since=now - 100 - i)
+    add(db, root, "recent", since=now - 10)
+    add(db, root, "old", since=now - (sessions.MAX_AGE_DAYS + 1) * 86_400)
+    db.set_mark("recent", sessions.TRANSFERRED_TO, "old")
+    db.set_mark("old", sessions.TRANSFERRED_TO, "paused0")
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
+
+    assert sessions.enforce(db, root.repo_root, now=now) == 1
+    assert db.get_agent("old") is None
+    assert sessions.transfer_destination(db, "recent") == "paused0"
+    assert [s.root.id for s in sessions.paused(db, root.repo_root)] == [f"paused{i}" for i in range(sessions.KEEP)]
+
+
 @pytest.mark.parametrize("elsewhere", [
     pytest.param(False, marks=pytest.mark.variant("Retention must not delete a live failed chat, its records, or its worktree")),
     True,
