@@ -8,7 +8,7 @@ import type { DaemonClient } from "../../api/client";
 import { button, field, main, quiet } from "../../components/ui";
 import { chatConvs, sendChatPending, type ChatConvDTO, type ChatMemberDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
-import { StoreContext, useStore } from "../../store/useStore";
+import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
 export type AskClient = Pick<DaemonClient, "chatMembers" | "chatAskTeammate">;
 
@@ -45,6 +45,8 @@ export function AskTeammate(props: AskTeammateProps): ReactElement {
 
 function AskForm({ client, docId, title, convs, account }: AskTeammateProps): ReactElement | null {
   const store = useStore();
+  // Membership changes arrive as chat.changed messages, even outside the open channel.
+  const reread = useAppState((s) => s.chat.reread);
   const { org, sub: me, gen } = account;
   const [open, setOpen] = useState(false);
   const [conv, setConv] = useState("");
@@ -53,42 +55,65 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
   const [state, setState] = useState<"idle" | "sending" | "queued">("idle");
   const attempt = useRef<{ conv: string; to: string; title: string; client_id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const active = convs.some((c) => c.conv === conv);
+  const refresh = useRef<(() => Promise<ChatMemberDTO[] | null>) | null>(null);
   useEffect(() => {
-    setTo("");
-    if (!conv) { setMembers(null); return; }
+    if (!open || !active) { setMembers(null); setTo(""); return; }
     let live = true;
     const actor = { org, sub: me, gen };
-    const current = () => live && chatAccountFresh(store.getState().chat, actor);
+    const current = () => {
+      const chat = store.getState().chat;
+      return live && chat.reread === reread && chatAccountFresh(chat, actor);
+    };
     if (!current()) return;
+    const read = async () => {
+      const got = await client.chatMembers(conv, actor);
+      if (!current()) return null;
+      const people = got.members.filter((m) =>
+        m.member !== false && (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me);
+      setMembers(people);
+      setTo((selected) => people.some((m) => m.sub === selected) ? selected : "");
+      return people;
+    };
+    refresh.current = read;
     setMembers("loading");
-    client.chatMembers(conv, actor).then((got) => {
-      if (current()) setMembers(got.members.filter((m) =>
-        m.member !== false && (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me));
-    },
-      (e: unknown) => { if (current()) { setMembers([]); setError(e instanceof Error ? e.message : String(e)); } });
-    return () => { live = false; };
-  }, [client, conv, org, me, gen, store]);
+    read().catch((e: unknown) => {
+      if (current()) { setMembers([]); setTo(""); setError(e instanceof Error ? e.message : String(e)); }
+    });
+    return () => { live = false; refresh.current = null; };
+  }, [client, conv, org, me, gen, store, open, active, reread]);
   if (!convs.length) return null;
   if (state === "queued") return <span className="text-xs text-ink-2" role="status" data-state="queued">Request queued. Check the conversation for updates.</span>;
   if (!open) {
     return <button type="button" data-action="ask-teammate" className={`${button} px-2 py-0.5 text-xs`} onClick={() => setOpen(true)}>Ask a teammate…</button>;
   }
-  const canSend = convs.some((c) => c.conv === conv) && Array.isArray(members) && members.some((m) => m.sub === to)
+  const canSend = active && Array.isArray(members) && members.some((m) => m.sub === to)
     && state !== "sending";
   const send = async () => {
     const fresh = () => chatAccountFresh(store.getState().chat, account);
     if (!canSend || !fresh()) return;
     setState("sending");
     setError(null);
-    const subject = `Take the plan: ${title}`.slice(0, 200);
-    const last = attempt.current;
-    const client_id = last && last.conv === conv && last.to === to && last.title === subject ? last.client_id : newKey();
-    attempt.current = { conv, to, title: subject, client_id };
-    const request = { to, doc: docId, title: subject, client_id };
     try {
+      const read = refresh.current;
+      const people = await read?.();
+      if (!fresh()) return;
+      const chat = store.getState().chat;
+      if (read !== refresh.current || chat.reread !== reread || !chat.convs[conv]
+        || (chat.convs[conv].state ?? "active") !== "active" || !people?.some((m) => m.sub === to)) {
+        setState("idle");
+        setError("The teammate list changed. Check your selection and ask again.");
+        return;
+      }
+      const subject = `Take the plan: ${title}`.slice(0, 200);
+      const last = attempt.current;
+      const client_id = last && last.conv === conv && last.to === to && last.title === subject ? last.client_id : newKey();
+      attempt.current = { conv, to, title: subject, client_id };
+      const request = { to, doc: docId, title: subject, client_id };
       await sendChatPending(store, { conv, client_id: request.client_id, operation: "request", text: request.title },
         () => client.chatAskTeammate(conv, request, account), fresh);
       if (!fresh()) return;
+      setOpen(false);
       setState("queued");
     } catch (e) {
       if (!fresh()) return;
@@ -98,7 +123,11 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
   };
   return (
     <span className="flex basis-full flex-wrap items-center gap-1.5 text-xs" data-field="ask-teammate-form">
-      <select aria-label="Conversation to ask in" className={field} value={conv} disabled={state === "sending"} onChange={(e) => setConv(e.target.value)}>
+      <select aria-label="Conversation to ask in" className={field} value={conv} disabled={state === "sending"} onChange={(e) => {
+        setConv(e.target.value);
+        setTo("");
+        setError(null);
+      }}>
         <option value="">Ask in…</option>
         {convs.map((c) => <option key={c.conv} value={c.conv}>{c.type === "channel" ? `#${c.name ?? c.conv}` : (c.name ?? c.conv)}</option>)}
       </select>
@@ -107,7 +136,7 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
         {Array.isArray(members) && members.map((m) => <option key={m.sub} value={m.sub!}>{m.name || (m.handle ? `@${m.handle}` : m.sub)}</option>)}
       </select>
       <button type="button" data-action="ask-teammate-send" className={main} disabled={!canSend} onClick={send}>Ask</button>
-      <button type="button" className={quiet} disabled={state === "sending"} onClick={() => setOpen(false)}>Cancel</button>
+      <button type="button" className={quiet} disabled={state === "sending"} onClick={() => { setOpen(false); setError(null); }}>Cancel</button>
       {error && <span role="alert" className="text-sap">{error}</span>}
     </span>
   );

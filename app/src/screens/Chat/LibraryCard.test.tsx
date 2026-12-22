@@ -170,12 +170,15 @@ describe("l2 Library in chat", () => {
     store.dispatch({ type: "chat_state", state: { on: true, org: "team", me: { sub: ME },
       conversations: [{ conv, type: "channel", name: "backlog" }, { conv: "c_other", type: "channel" }] } });
     store.dispatch({ type: "chat_open", conv });
+    store.dispatch({ type: "chat_open", conv: "c_other" });
+    let jonMember = true;
+    let anaMember = true;
     const client = {
       chatMembers: async (channel: string) => ({ members: [
-        { kind: "person", sub: "usr_jon", name: "Jon" }, { kind: "person", sub: ME, name: "Me" },
-        { kind: "person", sub: "usr_ana", member: channel !== conv },
+        { kind: "person", sub: "usr_jon", name: "Jon", member: jonMember }, { kind: "person", sub: ME, name: "Me" },
+        { kind: "person", sub: "usr_ana", member: channel !== conv && anaMember },
       ] }),
-      chatAskTeammate: async () => ({ client_id: "k", conv, state: "waiting" }),
+      chatAskTeammate: async (channel: string) => ({ client_id: "k", conv: channel, state: "waiting" }),
       chatSendAgain: async () => ({ client_id: "k", conv, state: "waiting", text: "" }),
       chatDiscard: async () => ({}),
     } as unknown as DaemonClient;
@@ -189,12 +192,38 @@ describe("l2 Library in chat", () => {
     }
     const { container } = render(<StoreContext.Provider value={store}><BoardAndChannel /></StoreContext.Provider>);
     fireEvent.click(screen.getByRole("button", { name: "Ask a teammate…" }));
-    const where = screen.getByLabelText("Conversation to ask in");
-    const who = screen.getByLabelText<HTMLSelectElement>("Teammate to ask");
+    let where = screen.getByLabelText("Conversation to ask in");
+    let who = screen.getByLabelText<HTMLSelectElement>("Teammate to ask");
     await act(async () => fireEvent.change(where, { target: { value: "c_other" } }));
-    fireEvent.change(who, { target: { value: "usr_ana" } });
+    fireEvent.change(who, { target: { value: "usr_jon" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    jonMember = false;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask a teammate…" })));
+    where = screen.getByLabelText("Conversation to ask in");
+    who = screen.getByLabelText<HTMLSelectElement>("Teammate to ask");
     const send = container.querySelector<HTMLButtonElement>("[data-action=ask-teammate-send]")!;
+    expect(send.disabled).toBe(true);
+    expect([...who.options].map((o) => o.value)).toEqual(["", "usr_ana"]);
+    fireEvent.change(who, { target: { value: "usr_ana" } });
     expect(send.disabled).toBe(false);
+    anaMember = false;
+    jonMember = true;
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id: 1, ts: 1, kind: "chat.changed", payload: { org: "team", what: "message", conv: "c_other", seq: 2 },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    expect(send.disabled).toBe(true);
+    expect([...who.options].map((o) => o.value)).toEqual(["", "usr_jon"]);
+    fireEvent.change(who, { target: { value: "usr_jon" } });
+    jonMember = false;
+    anaMember = true;
+    await act(async () => fireEvent.click(send));
+    expect(send.disabled).toBe(true);
+    expect(who.value).toBe("");
+    expect(store.getState().chat.open.c_other!.pending).toHaveLength(0);
+    fireEvent.change(who, { target: { value: "usr_ana" } });
+    expect(send.disabled).toBe(false);
+    jonMember = true;
     await act(async () => fireEvent.change(where, { target: { value: conv } }));
     expect(who.disabled).toBe(false);
     expect([...who.options].map((o) => o.value)).toEqual(["", "usr_jon"]);
