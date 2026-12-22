@@ -1033,6 +1033,30 @@ def section_l2(run: Run) -> None:
                      decision_reaches_library):
         return
 
+    def building_plan() -> str:
+        import importlib
+
+        # Reuse the Library journey's real share, sign-off, build claim and session uploader.
+        library = importlib.import_module("team_chat_journeys.library-rules")
+        driver = library.StandIns(run)
+        try:
+            plan = driver.lr_plan({"conv": conv, "stage": "building"})
+            row = driver.listed(conv, plan["root"])
+            tree = driver.in_owner("import sys; from brindle.db import DB; db = DB(); "
+                                   "print(db.get_workspace(db.get_agent(sys.argv[1]).workspace_id).path)", plan["root"])
+        except library.tc.Failed as e:
+            raise Failed(str(e)) from e
+        found.update(agent=plan["root"], tree=Path(tree))
+        if row.get("plan") != plan["doc"] or row.get("plan_title") != plan["title"]:
+            raise Failed(f"Active work did not name the shared plan: {row}")
+        card = member.api("GET", f"/analysis-docs/{row['plan']}")
+        if (card.get("source") or {}).get("ref") != plan["plan"] or not card["design"]["ownership"].get("build"):
+            raise Failed("the Active work link did not open the building plan")
+        return f"{row['session']} links to '{row['plan_title']}' ({row['plan']}) in the member's Library"
+
+    if not run.check("l2", "Active work names the plan being built and resolves to its Library card (UC-17)", building_plan):
+        return
+
     def attachment_masked() -> str:
         import base64
 
@@ -1060,14 +1084,23 @@ def section_l2(run: Run) -> None:
             raise Failed(f"{e}; the member's outbox: {pending}; the owner's last messages: {last}") from None
         found["message"] = message
         file = message["files"][0]["file"]
+        read = owner.api("POST", "/team-chat-slice/verb",
+                         {"agent": found["agent"], "verb": "team_read", "args": {"id": f"chat:{conv}:{message['seq']}"}})
+        if words not in read["text"] or "deploy with" in read["text"]:
+            raise Failed("the supervisor did not read the message separately from its file contents")
+        cached = owner.home / "chat" / "files" / org / conv / file
+        if cached.exists():
+            raise Failed("receiving the file reference downloaded its bytes before a fetch")
         status, body, _ = _raw("GET", f"http://{LOCAL}:{owner.port}/v1/chat/files/{file}", owner.token)
         if status != 200:
             raise Failed(f"the owner's download of {file}: HTTP {status} {body[:300]!r}")
         if secret.encode() in body or b"deploy with" not in body:
             raise Failed(f"the downloaded file is not the masked text: {body[:200]!r}")
+        if cached.resolve().is_relative_to(found["tree"].resolve()) or cached.read_bytes() != body:
+            raise Failed("the requested file was not kept in the daemon's conversation cache")
         return f"{file} downloaded on the owner's machine as {body.decode().strip()!r}"
 
-    if not run.check("l2", "a text attachment is masked before it is uploaded, and downloads as sent (UC-37)",
+    if not run.check("l2", "a supervisor reads a message before its masked file is fetched outside the worktree (UC-37, UC-82)",
                      attachment_masked):
         return
 
@@ -1104,6 +1137,40 @@ def section_l2(run: Run) -> None:
 
     run.check("l2", "a message's Library card shows title, kind and whether the reader may open it (UC-36)",
               library_card)
+
+    def supervisor_attachment() -> str:
+        c = C1(run)
+        words = f"supervisor notes {uuid.uuid4().hex[:8]}"
+        content = f"Cache settings for {words}\n"
+        (found["tree"] / "cache.md").write_text(content)
+        owner.api("POST", "/team-chat-slice/verb",
+                  {"agent": found["agent"], "verb": "team_post_message",
+                   "args": {"channel": conv, "kind": "update", "text": words, "files": ["cache.md"]}})
+
+        def pending():
+            return next((g for g in owner.api("GET", "/permissions/asks")
+                         if any(i["agent_id"] == found["agent"] and i["tool"].startswith(f"chat/attach-file:{conv}:")
+                                for i in g["items"])), None)
+
+        ask = look("the supervisor's file to await the owner", pending)
+        if any((owner.home / "chat" / "files" / org / conv).glob("*-cache.md")):
+            raise Failed("the supervisor's file was staged before approval")
+        status, texts = c.reads("member", conv)
+        if status != 200 or words in texts:
+            raise Failed(f"could not confirm the post was held before approval (HTTP {status})")
+        owner.api("POST", "/permissions/asks/decide",
+                  {"key": ask["key"], "scope": ask["scopes"][0]["value"], "mode": "once"})
+        message = look("the approved post to reach the member", lambda: c.cached(member, conv, words))
+        files = message.get("files") or []
+        if len(files) != 1 or files[0].get("name") != "cache.md":
+            raise Failed(f"the supervisor's attachment did not arrive: {message}")
+        status, data, _ = _raw("GET", f"http://{LOCAL}:{member.port}/v1/chat/files/{files[0]['file']}", member.token)
+        if status != 200 or data != content.encode():
+            raise Failed(f"the member did not receive the approved worktree bytes (HTTP {status})")
+        return f"{found['agent']}'s cache.md held for approval, then downloaded by the member"
+
+    run.check("l2", "a supervisor's worktree file reaches a teammate only after the owner allows it (UC-82)",
+              supervisor_attachment)
 
 
 def section_r2(run: Run) -> None:
