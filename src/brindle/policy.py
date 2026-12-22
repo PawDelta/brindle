@@ -139,9 +139,9 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
             model = routing_model(p, repo_root, cwd=cwd, env=env)
         if p.provider == "claude":
-            from brindle import company_login
+            from brindle.providers import claude_launch_model
 
-            model = company_login.claude_model(model, repo_root)
+            model = claude_launch_model(model, repo_root)
         if not model and default_model(p.provider):
             from brindle.providers import default_launch_model
 
@@ -151,6 +151,8 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
                 # Legacy managed routes can also supply the unpinned model.
                 model = effective_profile_model(p, repo_root, model) or None
+                if model in ("opus", "opus[1m]"):
+                    model = claude_launch_model(model, cwd or repo_root, repo_root=repo_root)
             return p.provider, model
         if not model:
             try:

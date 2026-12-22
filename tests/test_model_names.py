@@ -96,10 +96,10 @@ def test_gemini_worker_launch_selects_the_catalog_model(monkeypatch):
     ("review.gpt", "codex", "gpt-6.2-sol", "GPT‑6.2 Sol"),
     pytest.param("review.opencode", "opencode", "opencode/beam-free", "Beam Free", marks=pytest.mark.variant(
         "OpenCode must prefer its merged configured model to the catalog fallback")),
-    pytest.param("developer", "claude", "claude-opus-5-5", "Claude Opus 5.5", marks=pytest.mark.variant(
-        "Claude must prefer a configured model alias to its catalog default")),
+    pytest.param("developer", "claude", "opus", "Claude Opus 5.6", marks=pytest.mark.variant(
+        "a configured Opus alias must reach Claude Code so older accounts can still run it")),
 ])
-@pytest.mark.variant("each row is a provider whose unpinned profile must show the concrete model it launches, never the bare family")
+@pytest.mark.variant("each provider must show the chosen model for an unpinned profile")
 def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_default_model, launches, detached,
                                                   profile, provider, model, display):
     from types import SimpleNamespace

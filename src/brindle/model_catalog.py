@@ -4,8 +4,9 @@ Add a priced model here once. Pricing, display and worker metadata are views
 of these rows. Discovery is advisory: an unlisted ID is still described, but
 never inherits another version's price or an assumed capability tier.
 
-Rates are USD/MTok, standard short-context text rates. Sources checked
-2026-11-23: platform.claude.com/docs/en/about-claude/pricing,
+Rates are USD/MTok, standard short-context text rates. Sources checked:
+2026-12-21 (Opus 5.6 and 5.5): platform.claude.com/docs/en/about-claude/pricing.
+2026-11-23: platform.claude.com/docs/en/about-claude/pricing (other Claude models),
 developers.openai.com/api/docs/pricing, ai.google.dev/gemini-api/docs/pricing.
 OpenCode's free routes come from the installed CLI's ``models --verbose``.
 Legacy rates are retained for historical usage. Storage/tool fees are excluded.
@@ -147,7 +148,8 @@ CATALOG: dict[str, Model] = dict([
     _model("claude-mythos-5-1", _anthropic(10, 50, 0.25), ADVANCED),
     _model("claude-fable-5", _anthropic(10, 50), ADVANCED),
     _model("claude-mythos-5", _anthropic(10, 50), ADVANCED),
-    _model("claude-opus-5-5", _anthropic(4, 20, 0.20), HEAVY, aliases=("opus",), efforts=AGY_EFFORTS),
+    _model("claude-opus-5-6", _anthropic(4, 20, 0.20), HEAVY, aliases=("opus",), efforts=AGY_EFFORTS),
+    _model("claude-opus-5-5", _anthropic(4, 20, 0.20), HEAVY, efforts=AGY_EFFORTS),
     _model("claude-opus-5", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-8", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-7", _anthropic(5, 25), HEAVY),

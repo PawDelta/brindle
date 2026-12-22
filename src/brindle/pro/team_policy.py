@@ -1367,16 +1367,39 @@ def pinned_model(route: ClaudeSetup | None, model: str | None) -> str | None:
     return getattr(route.models, model, None)
 
 
+def claude_opus_model(repo_root: str, model: str) -> str:
+    """Resolve Opus for an org that grants specific versions of the alias."""
+    from brindle.model_catalog import normalize
+
+    org = ProPolicy(repo_root).policy()
+    if isinstance(org, Decision) or org.allowed_models is None:
+        return model
+    if (pinned_model(claude_route(org.org_id, org.agent_setup, "claude"), model)
+            or model_allowed(org.allowed_models, model)):
+        return model
+    for candidate in (normalize("opus"), "claude-opus-5-5"):
+        if model_allowed(org.allowed_models, candidate):
+            return candidate + model.removeprefix("opus")
+    return model
+
+
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:
     """Whether ``allowed`` (an org's allowed_models; None: any) lets a worker
     run ``model``: the model itself, matched as pricing normalizes it, or the
     route id its alias is ``pinned`` to, matched exactly."""
     if allowed is None:
         return True
-    from brindle import pricing
+    from brindle.model_catalog import normalize, split_effort
 
-    if model and (model in allowed or pricing.normalize(model) in {pricing.normalize(m) for m in allowed}):
-        return True
+    if model in ("opus", "opus[1m]"):
+        # Claude Code can choose a different version of the alias at launch.
+        return bool(pinned and pinned in allowed) or any(split_effort(m)[0] == "opus" for m in allowed)
+    if model:
+        canonical = normalize(model)
+        if model in allowed or canonical in {normalize(m) for m in allowed}:
+            return True
+        if canonical == "claude-opus-5-5" and any(split_effort(m)[0] == "opus" for m in allowed):
+            return True
     return bool(pinned) and pinned in allowed
 
 

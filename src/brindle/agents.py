@@ -1660,7 +1660,10 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
     with provider_homes.using(profile.provider, home), reading_launch_environment():
-        return _with_default_model(profile, ws, candidate, m).model
+        model = _with_default_model(profile, ws, candidate, m).model
+        if profile.provider == "claude" and model in ("opus", "opus[1m]"):
+            return providers.claude_launch_model(model, ws.path, repo_root=ws.repo_root)
+        return model
 
 
 def resolve_review_launch(profile, ws: Workspace, parent_id: str | None) -> ReviewLaunch | None:
@@ -2316,7 +2319,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
         _airgap_check(profile, ws.repo_root)
-        model = (company_login.claude_model(profile.model, ws.path)
+        model = (providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root)
                  if agent.provider == "claude" else profile.model)
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
             with _launch_step("profile_check_launch_model_s"):
@@ -2673,9 +2676,15 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         if not session:
             new_session = str(uuid.uuid4())
             db.update_agent(agent_id, session_ref=new_session)
-        ctx = LaunchContext(agent_id, _profile_for(db, agent, ws), msg.body, resume=session,
+        profile = _profile_for(db, agent, ws)
+        model = None
+        if agent.provider == "claude" and profile.model in ("opus", "opus[1m]"):
+            model = providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root)
+            if agent.mode in REPORTING_MODES:
+                _check_launch_model(ws.repo_root, agent.provider, model)
+        ctx = LaunchContext(agent_id, profile, msg.body, resume=session,
                             cwd=ws.path, session_id=new_session, mode=agent.mode,
-                            plan_first=bool(agent.plan_first))
+                            plan_first=bool(agent.plan_first), resolved_model=model)
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
         try:
             from brindle import launch_health
