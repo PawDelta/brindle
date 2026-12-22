@@ -28,20 +28,28 @@ def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeyp
     spec = tmp_path / "screen.real.ts"
     title = "UC-13 [thread] open a reply"
     spec.write_text(f'test("{title}", async () => {{}})')
-    plan = {"journeys": {"screen": {"spec": str(spec), "ucs": ["UC-13", "UC-14"]}}}
+    plan = {"journeys": {"screen": {"spec": str(spec), "ucs": ["UC-13", "UC-14", "UC-50", "UC-83"]}}}
     monkeypatch.setattr(browser, "load_plan", lambda: plan)
     rows = [("PASS", f"chromium: {title}", "")]
     monkeypatch.setattr(browser, "journey", lambda *args: rows)
 
-    assert e2e.uncovered() == ["UC-06", "UC-14"]
+    # Removing checkpoints from both the spec and its results leaves the component tests green.
+    assert e2e.uncovered() == ["UC-06", "UC-14", "UC-50", "UC-83"]
     second = "UC-14 [inbox] follow the thread"
     spec.write_text(f'test("{title}", async () => {{}})\ntest("{second}", async () => {{}})')
     journey.append(("SKIP", "session cache (UC-06)", ""))
-    assert e2e.uncovered() == []
-    assert e2e.missing_passes(journey + rows, supplementary) == ["UC-06"]
+    assert e2e.missing_passes(journey + rows, supplementary) == ["UC-06", "UC-50", "UC-83"]
     journey[-1] = ("PASS", "session cache (UC-06)", "")
-    assert e2e.report(e2e.run_all()) == 1
     rows.append(("PASS", f"chromium: {second}", ""))
+    assert e2e.report(e2e.run_all()) == 1
+    assert sum(outcome == "FAIL" for outcome, _, _ in e2e.run_real_browser(False)) == 2
+    thread = rows.pop()
+    screens = ["UC-50 [library] take a plan", "UC-83 [inbox] remember the filter"]
+    rows.extend(("PASS", f"chromium: {name}", "") for name in screens)
+    spec.write_text("\n".join(f'test("{name}", async () => {{}})' for name in [title, second, *screens]))
+    assert e2e.uncovered() == []
+    assert e2e.report(e2e.run_all()) == 1
+    rows.append(thread)
     assert e2e.report(e2e.run_all()) == 0
     journey.pop()
     assert e2e.report(e2e.run_all()) == 1
