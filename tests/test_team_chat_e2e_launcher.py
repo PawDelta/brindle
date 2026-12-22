@@ -12,33 +12,17 @@ import team_chat_e2e  # noqa: E402
 import team_chat_browser_journey as browser  # noqa: E402
 
 
-def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeypatch):
+def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeypatch, tmp_path):
     e2e = team_chat_e2e
-    monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-01", "UC-06", "UC-50", "UC-83"))
+    monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-06", "UC-13", "UC-14", "UC-50", "UC-83"))
     monkeypatch.setattr(e2e, "ELSEWHERE", {"UC-06": ["cache"], "UC-50": ["take"], "UC-83": ["filter"]})
     supplementary = {name: ("PASS", "") for name in ("cache", "take", "filter")}
     monkeypatch.setattr(e2e, "run_elsewhere", lambda entries: supplementary)
-    journey = [("PASS", "delivery (UC-01)", "")]
+    # A passing daemon check cannot stand in for the assigned screen checkpoint.
+    journey = [("PASS", "thread metadata (UC-14)", "")]
     monkeypatch.setattr(e2e, "run_sections", lambda cards, keep: journey)
-    monkeypatch.setattr(browser, "load_plan", lambda: {"journeys": {}})
     monkeypatch.setattr(e2e, "journey_steps", lambda: [name for _, name, _ in journey])
 
-    assert e2e.report(e2e.run_all()) == 1
-    assert e2e.uncovered() == ["UC-06"]
-    journey.append(("SKIP", "session cache (UC-06)", ""))
-    assert e2e.uncovered() == []
-    assert e2e.missing_passes(journey, supplementary) == ["UC-06"]
-    journey[-1] = ("PASS", "session cache (UC-06)", "")
-    assert e2e.report(e2e.run_all()) == 0
-    del supplementary["take"]
-    supplementary["filter"] = ("SKIP", "")
-    assert e2e.missing_passes(journey, supplementary) == ["UC-50", "UC-83"]
-    supplementary["filter"] = ("PASS", "")
-    assert e2e.report(e2e.run_all()) == 1
-
-
-def test_real_server_screen_gate_requires_the_assigned_step_to_run(monkeypatch, tmp_path):
-    e2e = team_chat_e2e
     spec = tmp_path / "screen.real.ts"
     title = "UC-13 [thread] open a reply"
     spec.write_text(f'test("{title}", async () => {{}})')
@@ -46,20 +30,25 @@ def test_real_server_screen_gate_requires_the_assigned_step_to_run(monkeypatch, 
     monkeypatch.setattr(browser, "load_plan", lambda: plan)
     rows = [("PASS", f"chromium: {title}", "")]
     monkeypatch.setattr(browser, "journey", lambda *args: rows)
-    monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-13", "UC-14"))
-    # Even a passing daemon check cannot stand in for the planned screen checkpoint.
-    daemon = "thread metadata (UC-14)"
-    monkeypatch.setattr(e2e, "journey_steps", lambda: [daemon])
-    monkeypatch.setattr(e2e, "run_sections", lambda cards, keep: [("PASS", daemon, "")])
-    monkeypatch.setattr(e2e, "run_elsewhere", lambda entries: {})
 
-    assert e2e.uncovered() == ["UC-14"]
+    assert e2e.uncovered() == ["UC-06", "UC-14"]
     second = "UC-14 [inbox] follow the thread"
     spec.write_text(f'test("{title}", async () => {{}})\ntest("{second}", async () => {{}})')
+    journey.append(("SKIP", "session cache (UC-06)", ""))
     assert e2e.uncovered() == []
+    assert e2e.missing_passes(journey + rows, supplementary) == ["UC-06"]
+    journey[-1] = ("PASS", "session cache (UC-06)", "")
     assert e2e.report(e2e.run_all()) == 1
     rows.append(("PASS", f"chromium: {second}", ""))
     assert e2e.report(e2e.run_all()) == 0
+    journey.pop()
+    assert e2e.report(e2e.run_all()) == 1
+    journey.append(("PASS", "session cache (UC-06)", ""))
+    del supplementary["take"]
+    supplementary["filter"] = ("SKIP", "")
+    assert e2e.missing_passes(journey + rows, supplementary) == ["UC-50", "UC-83"]
+    supplementary["filter"] = ("PASS", "")
+    assert e2e.report(e2e.run_all()) == 1
 
 
 @pytest.mark.variant("SERVER_LAUNCHER is a string the server's interpreter executes, so coverage can't see its lines; "
