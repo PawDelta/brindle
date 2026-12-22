@@ -1626,8 +1626,8 @@ def session_panes(session: str) -> list[tuple[int, str]]:
 @dataclass
 class PaneInfo:
     id: str
-    pid: int
-    path: str            # its current folder; '' when tmux can't say (deleted)
+    pid: int             # 0 for a dead pane tmux gives none: no process to check or signal
+    path: str            # its current folder; '' when tmux can't say (deleted, dead)
     command: str         # what runs in it now
     dead: bool
     start: str           # the command it was started with
@@ -1686,7 +1686,9 @@ def session_infos(prefix: str = "brindle_", fresh: bool = False, *, strict: bool
 
     for line in proc.stdout.splitlines():
         parts = line.split("\t", 10)
-        if strict and (len(parts) < 11 or not parts[0] or not parts[4] or not parts[5].isdigit()
+        # tmux gives a dead pane no pid (and no path).
+        if strict and (len(parts) < 11 or not parts[0] or not parts[4]
+                       or not (parts[5].isdigit() or (not parts[5] and parts[6] == "1"))
                        or parts[6] not in ("0", "1") or not parts[1].isdigit()):
             raise TmuxError("Incomplete tmux pane listing")
         if len(parts) < 11 or not parts[0].startswith(prefix):
@@ -1696,8 +1698,8 @@ def session_infos(prefix: str = "brindle_", fresh: bool = False, *, strict: bool
         if s is None:
             s = found[name] = SessionInfo(name, attached.strip() not in ("", "0"), num(created),
                                           num(activity), None, [])
-        if pid.isdigit():
-            s.panes.append(PaneInfo(pane, int(pid), path.strip(), cmd.strip(), dead == "1",
+        if pid.isdigit() or (not pid and dead == "1"):
+            s.panes.append(PaneInfo(pane, int(pid or 0), path.strip(), cmd.strip(), dead == "1",
                                     start, num(wact)))
     if isinstance(DIALECT, Psmux):
         DIALECT.settle_activity(found.values())
