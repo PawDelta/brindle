@@ -269,21 +269,35 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
     runs that one test again, alone and without xdist, and passes it when it
     finishes in time. Neither the limit nor the other tests' runs change, and
     the rerun's few tests leave no coverage map behind."""
-    from brindle import check_scope
+    from brindle import build_caches, check_scope, disk, filelock
 
     ws = branch(db, repo, "one")
     fake = FakePytest(monkeypatch, {FAST: ("passed", 0.2), SLOW: ("passed", 21.0), OTHER: ("passed", 3.0)},
                       {FAST: ("passed", 0.2), SLOW: ("passed", 1.2), OTHER: ("passed", 3.0)})
-    monkeypatch.setattr(autopilot, "run_check", fake)
+    cache = disk.cache_top() / "repo-0123456789ab"
+    (cache / "cargo-target").mkdir(parents=True)
+    leased = []
+
+    def run_check(*args, **kwargs):   # each run holds off the sweep's exclusive lease on its build cache
+        try:
+            with filelock.locked(build_caches.lease_path(cache), blocking=False):
+                leased.append(False)
+        except BlockingIOError:
+            leased.append(True)
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(autopilot, "run_check", run_check)
     saved = []
     rec = SimpleNamespace(command=PYTEST, env={}, save=lambda *a: saved.append(a), discard=lambda: None)
     monkeypatch.setattr(check_scope, "recording", lambda ws, run, cfg: rec)
     cancel = lambda: False   # noqa: E731
 
-    ok, out = gates._run_recorded(db, ws, PYTEST, {"KEEP": "1"}, 30, cancel, gates.head(ws))
+    env = {"KEEP": "1", "CARGO_TARGET_DIR": str(cache / "cargo-target")}
+    ok, out = gates._run_recorded(db, ws, PYTEST, env, 30, cancel, gates.head(ws))
 
     assert ok
     assert fake.ran == [[FAST, SLOW, OTHER], [SLOW]]
+    assert leased == [True, True]
     assert fake.workers == ["auto", 0]
     assert fake.envs[1]["KEEP"] == "1" and fake.calls[1] == (30, cancel)   # the check's env, timeout, cancel
     assert "21.0s" in out and "1.2s" in out   # both timings reported
