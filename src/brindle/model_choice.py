@@ -31,8 +31,7 @@ _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
 _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
                      r"suggested|quoted|heard)\b", re.I)
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
-                       r"(?:.*[?？]$|(?:so[\s,]+)?" + _LEAD + r"(?:(?:what|how|who|when|where)\b|"
-                       r"(?:should|can|could|would|will|do|have|did|does|is|are)\s+(?:we|you|i|they|it)\b))", re.I)
+                       r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
 _DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|routing|let\s+brindle)\b", re.I)
 _QUOTE_ENDS = dict(zip("“«「『„‘", "”»」』“’"))
 
@@ -106,8 +105,7 @@ def _instructions(text: str) -> dict[str, list[str]]:
             choices.update((profile, []) for profile in named)
         elif (len({profile.split(".")[1] for profile in named}) == 1
               and _DIRECTIVE.match(sentence[:mentions[0].start()].rstrip("`'\"“«「『„‘"))
-              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)
-              and not visual_offers._CONDITIONAL.match(sentence)):
+              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
             for profile in named:
                 choices.setdefault(profile, []).append(original)
     return choices
