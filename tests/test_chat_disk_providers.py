@@ -22,6 +22,7 @@ def launch(db, repo, provider, monkeypatch):
     cached.parent.mkdir(parents=True)
     cached.touch()
     (repo / "alias.txt").hardlink_to(cached)
+    (repo / "sub").mkdir()
     return providers.PROVIDERS[provider].command(ctx)
 
 
@@ -43,6 +44,8 @@ def test_opencode_storage_hook(db, repo, monkeypatch):
         ("read", {"filePath": "alias.txt"}),
         ("apply_patch", {"patchText": f"*** Begin Patch\n*** Add File: {config.db_path()}-journal\n+x\n*** End Patch"}),
         ("bash", {"command": f"cat {config.db_path().name}-wal", "workdir": str(config.db_path().parent)}),
+        ("bash", {"command": "bash -c 'cat ../alias.txt'", "workdir": "sub"}),
+        ("bash", {"command": "git commit -m " + "x" * 300}),
         ("read", {"filePath": "ordinary.txt"}),
         ("bash", {"command": "git push --force origin main"}),
     ]
@@ -70,7 +73,7 @@ console.log(JSON.stringify(results.map(r => r.status === "rejected")))
     result = spawn.read([node, "--input-type=module", "-e", program],
                         input=json.dumps(dict(source=source, calls=calls, answers=answers)))
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [True, True, True, False, False]
+    assert json.loads(result.stdout) == [True, True, True, True, False, False, False]
     db.add_agent(Agent("worker", db.get_agent("a1").workspace_id, "developer", "opencode",
                        "a1", "assign", "processing", "@2", None, 2))
     ask = {"permission": "bash", "metadata": {"command": "cat alias.txt"}}
@@ -93,6 +96,8 @@ def test_prompting_agy_storage_hook(db, repo, monkeypatch):
     assert decision("view_file", AbsolutePath=str(repo / "alias.txt")) == "deny"
     assert decision("write_to_file", TargetFile=str(config.db_path()) + "-wal") == "deny"
     assert decision("run_command", CommandLine="cat alias.txt") == "deny"
+    commands = ["bash -c 'cat alias.txt'", "git commit -m " + "x" * 300, "git commit -F alias.txt"]
+    assert [decision("run_command", CommandLine=c) for c in commands] == ["deny", "ask", "deny"]
     script = f"open('{config.db_path()}').read()"
     assert decision("run_command", CommandLine=f'python -c "{script}"') == "deny"
     assert decision("run_command", CommandLine="git push --force origin main") == "ask"
