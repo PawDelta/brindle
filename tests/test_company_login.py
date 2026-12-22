@@ -106,6 +106,8 @@ def test_route_model_is_used_by_launch_and_policy(repo, monkeypatch, model, ids,
         "a Bedrock pin may name a serving revision without the minor suffix")),
     pytest.param("opus[1m]", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5[1m]", True,
                  marks=pytest.mark.variant("a context-qualified alias must still reach the company's Opus pin")),
+    pytest.param("opus", "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456",
+                 "opus", True, marks=pytest.mark.variant("an alias grant covers its org's opaque pin")),
 ])
 def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pin, grant, without_route):
     from brindle import policy, providers
@@ -146,7 +148,7 @@ def test_application_profile_pin_needs_an_exact_grant():
     from brindle.pro.team_policy import model_allowed
 
     pin = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456"
-    assert not model_allowed(("opus", "claude-opus-5-5"), "opus", pin)
+    assert not model_allowed(("claude-opus-5-5",), "opus", pin)
     assert model_allowed((pin,), "opus", pin)
 
 

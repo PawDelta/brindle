@@ -1411,20 +1411,15 @@ def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: st
     route IDs match pins exactly."""
     if allowed is None:
         return True
-    from brindle.model_catalog import CATALOG, normalize, split_effort
+    from brindle.model_catalog import normalize, split_effort
 
     if model in ("opus", "opus[1m]"):
         # Claude Code can choose a different version of the alias at launch.
-        alias_grant = any(split_effort(m)[0] == "opus" for m in allowed)
-        if not pinned:
-            return alias_grant
-        if pinned in allowed:
+        if any(split_effort(m)[0] == "opus" for m in allowed) or (pinned and pinned in allowed):
             return True
-        pin = _OPUS_PIN.fullmatch(pinned)
-        if not pin or pin[1] not in CATALOG:
-            return False
-        return alias_grant or (pin[1] in (_OPUS_55, normalize("opus"))
-                               and any(m.removesuffix("[1m]") == pin[1] for m in allowed))
+        pin = _OPUS_PIN.fullmatch(pinned) if pinned else None
+        return bool(pin and pin[1] in (_OPUS_55, normalize("opus"))
+                    and any(m.removesuffix("[1m]") == pin[1] for m in allowed))
     if model:
         canonical = normalize(model)
         if model in allowed or canonical in {normalize(m) for m in allowed}:
