@@ -41,7 +41,7 @@ from brindle.model_availability import (
 from brindle.pro import route_health
 from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
+from brindle.profiles import agent_root, load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -255,9 +255,17 @@ PERMISSION_GUIDANCE = (
 )
 
 
-def is_review_profile(profile_name: str, repo_root: str) -> bool:
+def is_review_profile(profile_name: str, repo_root: str, agent: str | None = None) -> bool:
     """Whether ``profile_name`` is a reviewer (or extends one): it reads a
-    branch and reports, so it has nothing to commit, test or merge."""
+    branch and reports, so it has nothing to commit, test or merge. A
+    composed agent (``agent``, the role layer on that model) works in the
+    role it is composed on (profiles.compose), whatever role the model's own
+    profile has; an agent that can't be read falls back to the profile."""
+    if agent:
+        try:
+            return agent_root(agent, repo_root) == "reviewer"
+        except Exception:  # noqa: BLE001 - a deleted or broken agent file: judge by the profile as before
+            pass
     name: str | None = profile_name
     seen: set[str] = set()
     while name and name not in seen:
@@ -344,7 +352,7 @@ def review_brief(ws: Workspace, branch_review: bool) -> str:
 def short_lived_tools(agent: Agent, ws: Workspace) -> tuple[str, ...] | None:
     """The brindle tools a reviewer or light worker uses, or None for any
     other agent (it keeps them all)."""
-    if agent.mode == "review" or (agent.mode in _WORKER_MODES and is_review_profile(agent.profile, ws.repo_root)):
+    if agent.mode == "review" or (agent.mode in _WORKER_MODES and is_review_profile(agent.profile, ws.repo_root, agent.agent)):
         return REVIEWER_TOOLS
     if agent.mode in _WORKER_MODES and (agent.weight == "light" or agent.profile.endswith("-light")):
         return LIGHT_WORKER_TOOLS
@@ -764,7 +772,7 @@ def spawn(
         from brindle import codemap
         prompt = decorate_worker_prompt(prompt, agent_id, ws, done_when, provider, headless,
                                         plan_first=plan_first, supervisor_id=parent_id,
-                                        report_only=is_review_profile(profile.name, ws.repo_root),
+                                        report_only=is_review_profile(profile.name, ws.repo_root, agent_name),
                                         decisions=knowledge.brief_decisions(db, ws.repo_root, agent_id, files),
                                         chunks=knowledge.brief_chunks(db, ws.repo_root, agent_id, prompt, files,
                                                                       codemap.graph_path(ws)))
@@ -1276,7 +1284,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             # agent of this profile. decorate_worker_prompt, spawn and
             # _request_review leave it out of the task.
             brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
-                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
+                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root, agent.agent)))
             profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
         keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
         if keep is not None:
@@ -1402,6 +1410,10 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             db.update_agent(agent.id, tmux_window=target, tmux_server=server)
             agent.tmux_window, agent.tmux_server = target, server
             _retire_orphaned_delivery(db, agent)
+        if agent.parent_id is None and agent.mode == "interactive":
+            from brindle import sessions
+
+            sessions.refresh_window_title(db, agent.id)
         from brindle import procs
 
         try:
@@ -3669,7 +3681,7 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
             a.task, a.id, ws, a.done_when, provider, bool(a.headless),
             plan_first=bool(a.plan_first) and a.plan_state != "approved",
             supervisor_id=a.parent_id,
-            report_only=is_review_profile(a.profile, ws.repo_root),
+            report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
             chunks=knowledge.replay_chunks(db, a.id)) + note
     return (a.task + note) if a.task else None
@@ -5519,15 +5531,19 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
     # Acting on the verdict (finish_review) takes the lock, apart from the
     # reviewer, and finds whatever a merge in progress did: a second
     # reviewer's verdict for a branch that merged meanwhile is dropped there.
-    gone = "The branch is already merged or removed. You're done."
+    def gone() -> str:
+        from brindle import pr_review
+
+        if not pr_review.owns_teardown(ws.id):
+            close_later(caller_id)
+        return "The branch is already merged or removed. You're done."
+
     if db.get_workspace(ws.id) is None or not os.path.isdir(ws.path):
-        close_later(caller_id)
-        return gone
+        return gone()
     try:
         head = gates.head(ws)
     except git.GitError:   # removed just now
-        close_later(caller_id)
-        return gone
+        return gone()
     # For the commit it was started on: a branch that moved on since then
     # needs a review of its own, not this one carried over to its new head.
     sha = caller.review_sha or head
@@ -5572,7 +5588,7 @@ def finish_review_later(reviewer_id: str, ws_id: str) -> None:
 def finish_review(db: DB, reviewer_id: str, ws_id: str) -> None:
     """Hand a verdict submit_review recorded to the pipeline if the branch
     is piped, else to the supervisor, then close the reviewer."""
-    from brindle import pipeline
+    from brindle import pipeline, pr_review
 
     # Before a merge removes the workspace, and with it this reviewer's
     # record: the link to its root, whose sidebar close_removed may rescue.
@@ -5597,9 +5613,11 @@ def finish_review(db: DB, reviewer_id: str, ws_id: str) -> None:
     finally:
         # A merge removes the workspace but leaves the session this reviewer
         # runs in; once the reviewer is gone nobody else would end it.
-        if ws and db.get_workspace(ws_id) is None:
-            _closing_session(reviewer_id).write_text(f"{ws.tmux_session}\n{root_id}")
-        close_later(reviewer_id)
+        # Only the PR runner can check whether its checkout is still safe to tear down.
+        if not pr_review.owns_teardown(ws_id):
+            if ws and db.get_workspace(ws_id) is None:
+                _closing_session(reviewer_id).write_text(f"{ws.tmux_session}\n{root_id}")
+            close_later(reviewer_id)
 
 
 def _closing_session(agent_id: str):

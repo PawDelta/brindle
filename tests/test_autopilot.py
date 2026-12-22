@@ -610,6 +610,8 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
     base = git.head(ws.path)
+    pushed = base
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     landed = []
     for worker, follows in (("a", ["A", "B"]), ("b", ["B", "A"])):
         autopilot.set_goal(db, "boss", "Publish", [
@@ -631,7 +633,6 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     both = git.head(ws.path)
     git.run(["rm", "first.txt"], ws.path)
     git.run(["commit", "-qm", "omit first file"], ws.path)
-    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
@@ -1074,6 +1075,21 @@ def test_after_push_stale_audit(db, pushed_ci, monkeypatch):
     assert (ap.state, ap.auditor_id, ap.audit_ok) == ("auditing", replacement.id, None)
     assert not bus.tail(db, kinds=("autopilot.audit",))
 
+    monkeypatch.setattr(autopilot, "_commit", lambda *args, **kwargs: ap.audit_sha)
+    autopilot.need_user(db, "boss", "Credentials expired.")
+    agents.submit_review(db, replacement.id, False, "missing coverage")
+    assert db.get_autopilot("boss").state == "blocked"
+    assert not bus.tail(db, kinds=("autopilot.audit",))
+
+
+@pytest.mark.variant("A publication-ready milestone must preserve a user block at settlement")
+def test_after_push_settlement_keeps_user_block(db, pushed_ci):
+    ws, _ = pushed_ci()
+    assert autopilot.ready_to_publish(db, db.milestones("boss")[0])
+    autopilot.need_user(db, "boss", "Credentials expired.")
+    autopilot.settle_checked(db, "boss", RepoConfig(), git.head(ws.path), newly_passed=False)
+    assert db.get_autopilot("boss").state == "blocked"
+
 
 @pytest.mark.variant("A passing remote check at a cherry-picked SHA must not displace the local phase pin")
 def test_after_push_phase_pin(db, phase_landing_session, monkeypatch):
@@ -1095,8 +1111,9 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
     items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks 678", "after_push": "678"}])
-    autopilot.set_goal(db, "boss", "Publish", items)
     head = "old"
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    autopilot.set_goal(db, "boss", "Publish", items)
     green = False
     move = False
     move_during_lookup = False
@@ -1121,7 +1138,6 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
             head = "moved"
         return passed, "(exit 8)" if pending else "", True
 
-    monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
     monkeypatch.setattr(ci_client, "_gh", gh)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head, raising=False)
     monkeypatch.setattr(autopilot, "_push_contains_merges", lambda path, target, pushed, parts: pushed != "unrelated")
@@ -1178,10 +1194,12 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
 def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
+    head = "old"
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     milestone, = db.milestones("boss")
     autopilot.wait_for_push(db, milestone, "678", "merge", "old")
-    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "new")
+    head = "new"
     monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
     results = []
     for green, readings in [(False, ["old", "new"]), (True, ["new", "old"])]:
@@ -1594,6 +1612,7 @@ def test_audit_report_text_is_not_shown_to_the_person(db, root, repo):
     agent, ws = root
     with_goal(db)
     report = "Work not done: milestone 18 app/src/x.ts:95 never wired"
+    db.update_autopilot("boss", state="auditing")
     out = autopilot.record_audit(db, "boss", False, report)   # first failed audit: state stays running
     assert report in out   # the supervisor still gets the full report
     first = db.get_autopilot("boss")
@@ -1602,6 +1621,7 @@ def test_audit_report_text_is_not_shown_to_the_person(db, root, repo):
     assert autopilot.person_note(db.get_autopilot("boss")) == autopilot.AUDIT_GAPS_PERSON
     db.update_autopilot("boss", note="Which repo should this go in?")
     assert autopilot.person_note(db.get_autopilot("boss")) == "Which repo should this go in?"
+    db.update_autopilot("boss", state="auditing")
     out = autopilot.record_audit(db, "boss", False, report)
     assert report in out
     ap = db.get_autopilot("boss")
@@ -1825,18 +1845,19 @@ def test_stop_starts_missing_auditor_once(db, root, monkeypatch):
 
 
 def test_failed_audit_launch_keeps_a_block_raised_during_spawn(db, root, monkeypatch):
-    agent, ws = root
+    from brindle import cli
+
+    _, ws = root
     with_goal(db, checks=(exists("app.py"),))
-    autopilot.check_milestones(db, "boss", ws)
-    assert db.get_autopilot("boss").state == "auditing"
 
     def spawn(db_, ws_, profile, **kw):
         autopilot.need_user(db_, "boss", "Credentials expired.")
         raise RuntimeError("launch failed")
 
     monkeypatch.setattr(agents, "spawn", spawn)
-    with pytest.raises(RuntimeError):
-        autopilot.start_audit(db, "boss", ws)
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    monkeypatch.setattr(agents, "send_message", lambda *args: None)
+    cli.check_milestones_cmd("boss", ws.id, None)
     ap = db.get_autopilot("boss")
     assert ap.state == "blocked"
 

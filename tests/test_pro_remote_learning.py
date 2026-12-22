@@ -189,6 +189,14 @@ def test_the_legacy_install_secret_is_never_used(parts, remote, tmp_path):
 # -- fallbacks ----------------------------------------------------------------------------------------
 
 
+@pytest.fixture
+def waited(monkeypatch):
+    """suggest() waits for its request thread: these tests check what the
+    server's answer did, which a slow machine could otherwise deliver only
+    after suggest() stopped waiting and the test looked."""
+    monkeypatch.setattr(cloud, "SUGGEST_TIMEOUT", None)
+
+
 def fallback_case(parts, remote):
     lr = make(parts, remote)
     assert lr.suggest(task(), ["developer", "reviewer"]) is None   # brindle routes by weight
@@ -197,7 +205,7 @@ def fallback_case(parts, remote):
     return lr
 
 
-def test_offline_gives_no_suggestion(parts, remote):
+def test_offline_gives_no_suggestion(parts, remote, waited):
     remote.routes["POST /learning/suggest"] = [auth.TransportError("down")]
     lr = fallback_case(parts, remote)
     assert not lr.active()     # backs off instead of retrying every call
@@ -205,7 +213,7 @@ def test_offline_gives_no_suggestion(parts, remote):
 
 
 @pytest.mark.parametrize("status,error", [(429, "rate_limited"), (403, "entitlement_required")])
-def test_server_refusals_give_no_suggestion(parts, remote, status, error):
+def test_server_refusals_give_no_suggestion(parts, remote, waited, status, error):
     remote.routes["POST /learning/suggest"] = [(status, {"error": error})]
     assert not fallback_case(parts, remote).active()
 

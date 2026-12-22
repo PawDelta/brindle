@@ -2594,7 +2594,8 @@ async def check_milestone(milestone: int | None = None) -> str:
 async def pr_check(path: str) -> str:
     """Supervisors: run the pre-PR verification in the checkout at path (cut from
     origin/main): the full suite with per-test coverage, the serial pass, then
-    scripts/check_new_tests.py. The sidebar shows "checks" while it runs; the
+    scripts/check_new_tests.py (a docs-only branch skips the two pytest
+    steps). The sidebar shows "checks" while it runs; the
     reply gives each step's result and the gate verdict."""
     from brindle import pr_check as pr_check_mod
 

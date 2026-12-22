@@ -1008,6 +1008,11 @@ def set_goal(db: DB, root_id: str, goal: str,
     visuals.claim_approvals(db, root_id, goal.strip())   # a design approved before this goal is its plan
     bus.publish_agent(db, "autopilot.goal", root_id, goal=goal.strip(), milestones=len(milestones))
     write_goals_file(db, root_id)
+    from brindle import sessions
+
+    # Always, not only when the summary changed: ``ap`` was read before the write, and
+    # another set_goal may have titled the window since. The refresh reads the committed row.
+    sessions.refresh_window_title(db, root_id)
     knowledge.note(db, root_id, knowledge.INTENT,
                    {"summary": "\n".join([goal.strip(), *(m[0] for m in milestones)]), "paths": []})
     consider_plan_offer(db, root_id)
@@ -2173,9 +2178,16 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
         return order
 
 
-def remove_push_parts(db: DB, root_id: str, parent: str, worker: str, source: str, orders: set[int]) -> None:
+def remove_push_parts(db: DB, root_id: str, parent: str, worker: str, source: str, orders: set[int],
+                      prior_verdicts: list[tuple[Milestone, str]]) -> None:
     """Remove this merge's additions even if a goal edit carried them to new rows."""
     with db.tx() as c:
+        for m, target in prior_verdicts:
+            why = f"waiting for push of {worker} to {target}"
+            c.execute("UPDATE milestones SET status=?, output=?, checked_sha=?, checked_at=?, state=?, state_why=? "
+                      "WHERE id=? AND status='pending' AND checked_at IS NULL AND checked_sha IS NULL "
+                      "AND state IS NULL AND state_why=? AND output=?",
+                      (m.status, m.output, m.checked_sha, m.checked_at, m.state, m.state_why, m.id, why, why))
         snapshots = c.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
                               (root_id,)).fetchall()
         for key, snapshot in snapshots:
@@ -2422,9 +2434,10 @@ def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, n
         db.bump_progress(root_id)
     with db.tx():
         ms = db.milestones(root_id)
-        publishable = done is not False and bool(ms) and all(ready_to_publish(db, m) for m in ms)
-        done = publishable and all(m.status == "passed" for m in ms)
         ap = db.get_autopilot(root_id)
+        publishable = (done is not False and not (ap and ap.state == "blocked")
+                       and bool(ms) and all(ready_to_publish(db, m) for m in ms))
+        done = publishable and all(m.status == "passed" for m in ms)
         audit = audit_due(ap, cfg, head) if publishable and ap else None
         if done and audit is None:
             db.update_autopilot(root_id, state="done", note=None)
@@ -3001,7 +3014,7 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str, *, auditor_
         complete = bool(ms) and all(m.status == "passed" for m in ms)
         local_audit = (ap.auditor_id and ap.auditor_id == db.mark(root_id, "publication_auditor")
                        and ms and all(ready_to_publish(db, m) for m in ms))
-        if approved and (ap.state != "auditing" or not (complete or local_audit)):
+        if ap.state != "auditing" or (approved and not (complete or local_audit)):
             db.update_autopilot(root_id, auditor_id=None, audit_ok=None,
                                 state="running" if ap.state == "auditing" else ap.state)
             return "[brindle] The goal changed during the audit. Check the milestones again."

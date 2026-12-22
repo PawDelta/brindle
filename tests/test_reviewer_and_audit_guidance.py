@@ -174,6 +174,7 @@ def test_check_milestones_preserves_prior_audit_note_on_re_audit(db, ws, sup, mo
 
 
 def test_audit_history_persists_across_need_user_and_user_spoke(db, ws, sup):
+    db.update_autopilot(sup.id, state="auditing")
     autopilot.record_audit(db, sup.id, False, "Gap 1: Missing auth tests")
     assert "Gap 1: Missing auth tests" in db.get_autopilot(sup.id).audit_history
 

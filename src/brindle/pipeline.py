@@ -67,7 +67,7 @@ from brindle import (
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
-from brindle.db import DB, Agent, Review, Workspace
+from brindle.db import DB, Agent, Milestone, Review, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -550,7 +550,7 @@ def _review_slot(db: DB, reviewer: Agent) -> str | None:
 def _report_only(worker: Agent, ws: Workspace) -> bool:
     """A review profile's worker, or one whose branch finished with no commits
     and no tracked edits: there is nothing for the pipeline to review or merge."""
-    if agents.is_review_profile(worker.profile, ws.repo_root):
+    if agents.is_review_profile(worker.profile, ws.repo_root, worker.agent):
         return True
     try:
         if git.ahead_behind(ws.path, workspaces.require_base(ws))[1]:
@@ -798,14 +798,19 @@ def _report_fallback(db: DB, worker: Agent, ws: Workspace, result: str, row) -> 
         agents._notify_supervisor(db, parent)
 
 
-def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
+def _review_in_progress(ws_id: str) -> bool:
+    return review_running(ws_id) or gates.marked("checks-running", ws_id)
+
+
+def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool | None:
     """#186/#190: ``worker`` reported and its branch has waited in review
     since ``since`` with nothing at work on it: no check run (stopped with
     its worker, or crashed), no reviewer, no verdict. The caller has seen to
     the last two. Start the review again, once per such wait, unless a check
-    run for it is still at work. Returns whether it was started."""
-    if worker.review_restarted == since or review_running(ws.id):
-        return False
+    run for it is still at work. Return None while work is in progress,
+    otherwise whether the review was restarted."""
+    if _review_in_progress(ws.id):
+        return None
     try:
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
@@ -815,10 +820,15 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
         return False
     with agents.review_dispatch_lock(ws.id):
         current = db.get_agent(worker.id)
+        if _review_in_progress(ws.id):
+            return None
         if (current is None or current.pipeline != "reviewing"
-                or current.reviewing_since != worker.reviewing_since
-                or current.review_restarted == since or review_running(ws.id)):
-            return False
+                or current.reviewing_since != worker.reviewing_since):
+            return None
+        try:
+            sha = gates.head(ws)
+        except git.GitError:
+            return None   # The worktree may have disappeared since the sweep read it.
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
@@ -827,15 +837,16 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
             preferred = agents.default_review_profile(cfg, current, db, ws.repo_root, current.task,
                                                       parent_id=parent_id) if second else None
             first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id) if second else None
-            sha = gates.head(ws)
             request_key = first or ""
             if first is None and not agents._automatic_review_pool(cfg, first):
                 request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
             live = agents._live_reviewer(db, ws, sha, slot="")
             if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
-                return False
+                return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
+        if current.review_restarted == since:
+            return False
         db.update_agent(worker.id, review_restarted=since)
         _start_review(db, cfg, parent, current, ws, current.result or "", current.reviewing_since)
         return True
@@ -2324,6 +2335,60 @@ def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
     analysis_docs.publish_drafts(db, ws)
 
 
+def land_workspace(db: DB, ws: Workspace, squash: bool, gate: milestone_gate.Gate | None, *,
+                   track_base: bool, sha: str | None = None
+                   ) -> tuple[str, str | None, milestone_gate.Gate | None, list[tuple[Milestone, str]]]:
+    """Land under the caller's base lock, recording any followed ranges before Git merges."""
+    followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws) if gate else []
+    old_target = None
+    if followers or track_base:
+        try:
+            old_target = git.out(["rev-parse", f"refs/heads/{workspaces.require_base(ws)}"], ws.path)
+        except git.GitError:
+            if followers:
+                raise
+            log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
+    if followers:
+        sha = sha or gates.head(ws)
+        parent = git.out(["merge-base", sha, old_target], ws.path)
+        if parent == sha and not squash:
+            followers = []  # Git already contains this worker.
+    baselines = {}
+    for m, target in followers:
+        if (m.repo, target) not in baselines:
+            baselines[m.repo, target] = milestone_gate.push_baseline(db, m, target)
+    orders = set()
+    with milestone_gate.landing_owner_lock(gate.root_id) if followers else nullcontext():
+        if followers:
+            with db.tx() as c:
+                current = milestone_gate.for_branch(db, ws)
+                if current != gate and not (current and gate.after_push and current.after_push == gate.after_push
+                                            and current.root_id == gate.root_id
+                                            and current.milestone.title == gate.milestone.title):
+                    raise workspaces.WorkspaceError("the goal changed while reading the push baseline. Call merge_workspace again.")
+                gate = current
+                followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws)
+                if any((m.repo, target) not in baselines for m, target in followers):
+                    raise workspaces.WorkspaceError("a push target changed. Call merge_workspace again to read its baseline.")
+                for m, target in followers:
+                    order = autopilot.wait_for_push(db, m, target, sha, baselines[m.repo, target],
+                                                    parent=parent, source=gate.milestone.title)
+                    if order is not None:
+                        orders.add(order)
+                c.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
+                          (gate.root_id,))
+        try:
+            if sha is not None and gates.head(ws) != sha:
+                raise workspaces.WorkspaceError(f"{ws.branch} got new commits while the gates ran. "
+                                                "Call merge_workspace again to check the new commits.")
+            target = workspaces.merge_back(db, ws, squash=squash, commit=sha)
+        except Exception:
+            if followers:
+                autopilot.remove_push_parts(db, gate.root_id, parent, sha, gate.milestone.title, orders, followers)
+            raise
+    return target, old_target, gate, followers
+
+
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
            conflicts_out: list[str] | None = None, waiting_on_checks=None,
            early: milestone_gate.Early | None = None,
@@ -2378,8 +2443,6 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                     f"(new commit {sync_result.new_sha[:8]}); request_review again, then merge.")
 
     gate = outcome = None
-    followers = []
-    appended_orders = set()
     # A worktree removed while the gates ran in it (remove_workspace doesn't
     # wait for this lock) fails them for no reason of the branch's: that is
     # "gone", not a failed check.
@@ -2407,53 +2470,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                 return _settled(db, ws) or f"Not merged. {problem}"
             report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
         deliverables = _deliverables(db, ws)
-        old_target = None
-        if gate:
-            followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws)
-        if followers or home is not None:
-            try:
-                old_target = git.out(["rev-parse", f"refs/heads/{workspaces.require_base(ws)}"], ws.path)
-            except git.GitError:
-                if followers:
-                    raise
-                log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-        if followers:
-            parent = git.out(["merge-base", report.sha, old_target], ws.path)
-            if parent == report.sha and not squash:
-                followers = []  # Git already contains this worker.
-        baselines = {}
-        for m, target in followers:
-            if (m.repo, target) not in baselines:
-                baselines[m.repo, target] = milestone_gate.push_baseline(db, m, target)
-        if gates.head(ws) != report.sha:
-            return (f"Not merged: {ws.branch} got new commits while the gates ran. "
-                    "Call merge_workspace again to check the new commits.")
-        with milestone_gate.landing_owner_lock(gate.root_id) if followers else nullcontext():
-            if followers:
-                with db.tx() as c:
-                    current = milestone_gate.for_branch(db, ws)
-                    if current != gate and not (current and gate.after_push and current.after_push == gate.after_push
-                                                and current.root_id == gate.root_id
-                                                and current.milestone.title == gate.milestone.title):
-                        return "Not merged: the goal changed while reading the push baseline. Call merge_workspace again."
-                    gate = current
-                    followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws)
-                    if any((m.repo, target) not in baselines for m, target in followers):
-                        return "Not merged: a push target changed. Call merge_workspace again to read its baseline."
-                    for m, target in followers:
-                        order = autopilot.wait_for_push(db, m, target, report.sha, baselines[m.repo, target],
-                                                        parent=parent, source=gate.milestone.title)
-                        if order is not None:
-                            appended_orders.add(order)
-                    c.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
-                              (gate.root_id,))
-            # git.merge_into serializes merges into one checkout (checkout_lock).
-            try:
-                target = workspaces.merge_back(db, ws, squash=squash)
-            except Exception:
-                if appended_orders:
-                    autopilot.remove_push_parts(db, gate.root_id, parent, report.sha, gate.milestone.title, appended_orders)
-                raise
+        target, old_target, gate, followers = land_workspace(db, ws, squash, gate, sha=report.sha,
+                                                            track_base=home is not None)
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
     db.set_merged(ws.id, report.sha)

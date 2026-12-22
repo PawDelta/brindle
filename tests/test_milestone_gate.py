@@ -18,10 +18,11 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
-from brindle import agents, autopilot, ci_client, cli, gates, git, mcp_server, pipeline, repos, tasks, workspaces
+from brindle import agents, autopilot, ci_client, cli, escapes, gates, git, mcp_server, pipeline, repos, tasks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
+from brindle.service import sessions
 from test_merge_order import add, quiet_removal, worktree
 
 
@@ -267,7 +268,8 @@ def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
 
 
 @pytest.mark.variant("Expanding one CI row must keep A pending on a B-only push")
-def test_after_push_follows_expansion(db, repo, session, monkeypatch):
+@pytest.mark.parametrize("manual", [False, True], ids=["pipeline", "cli"])
+def test_after_push_follows_expansion(db, repo, session, monkeypatch, manual):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
@@ -283,7 +285,10 @@ def test_after_push_follows_expansion(db, repo, session, monkeypatch):
         autopilot.set_goal(db, "boss", "Publish", local + [
             ("CI", "gh pr checks 678", None, None, None, None, "678", scope)])
         ws = part(f"feature-{title}", {title: title}, title)
-        assert pipeline.merge(db, boss, ws).startswith("Merged")
+        if manual and title == "A":
+            assert sessions.merge(db, ws) == home.path
+        else:
+            assert pipeline.merge(db, boss, ws).startswith("Merged")
     git.run(["checkout", "-qb", "pr", base], repo)
     (repo / "B").write_text("B")
     git.run(["add", "B"], repo)
@@ -341,7 +346,8 @@ def test_after_push_baseline_before_landing(db, session, monkeypatch):
 
 
 @pytest.mark.variant("A worker commit during the baseline probe invalidates the merge gates")
-def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
+@pytest.mark.parametrize("during_lock", [False, True], ids=["baseline", "lock"])
+def test_after_push_worker_changes_during_baseline(db, session, monkeypatch, during_lock):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
@@ -355,7 +361,19 @@ def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
         git.run(["commit", "-qam", "Change worker after gates"], ws.path)
         return target
 
-    monkeypatch.setattr(autopilot, "remote_head", commit_during_probe)
+    if during_lock:
+        lock = pipeline.milestone_gate.landing_owner_lock
+
+        @contextmanager
+        def commit_at_lock(root_id):
+            with lock(root_id):
+                commit_during_probe()
+                yield
+
+        monkeypatch.setattr(pipeline.milestone_gate, "landing_owner_lock", commit_at_lock)
+        monkeypatch.setattr(autopilot, "remote_head", lambda *args: target)
+    else:
+        monkeypatch.setattr(autopilot, "remote_head", commit_during_probe)
     result = pipeline.merge(db, boss, ws)
     assert git.head(ws.path) != checked
     assert result.startswith("Not merged")
@@ -372,7 +390,13 @@ def test_after_push_refused_squash_can_merge_after_base_commit(db, session, monk
     ws = part("worker", {"a": "a"}, "CI")
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
     (Path(home.path) / "app.py").write_text("unrelated")
+    ci = milestone(db, "CI")
+    db.record_check(ci.id, False, "failed CI", "old")
+    before = milestone(db, "CI")
     assert pipeline.merge(db, boss, ws, squash=True).startswith("Not merged")
+    restored = milestone(db, "CI")
+    assert not autopilot.ready_to_publish(db, restored)
+    assert restored == before
     git.run(["commit", "-qam", "unrelated change"], home.path)
     base = git.head(home.path)
     assert pipeline.merge(db, boss, ws, squash=True).startswith("Merged")
@@ -514,6 +538,7 @@ def test_after_push_full_base_ref(db, landing_ci):
     ci = milestone(db, "CI")
     parts, *_ = json.loads(db.mark(boss.id, f"push_snapshot:{ci.id}"))
     assert parts[0][:2] == [pushed[0], git.head(ws.path)]
+    assert escapes.merged_between(home.path, pushed[0], git.head(home.path)) == [ws.branch]
 
 
 @pytest.mark.variant("The remote probe changes a deferred CI gate into a failing local check")

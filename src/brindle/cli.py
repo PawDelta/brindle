@@ -775,6 +775,22 @@ def sessions_cmd() -> None:
 
 
 @app.command()
+def rename(
+    session: str = typer.Argument(..., help="Session ID or unambiguous agent ID prefix."),
+    name: str = typer.Argument(..., help="New session name. Pass an empty string to clear it."),
+) -> None:
+    """Set the session's name in the sidebar."""
+    from brindle import sessions
+
+    if not session:
+        _fail("pass a session ID")
+    db = DB()
+    root = _run(agents.get, db, session)
+    saved = _run(sessions.rename, db, root.id, name)
+    typer.echo(f"Session {root.id} renamed." if saved else f"Session {root.id} name cleared.")
+
+
+@app.command()
 def prune() -> None:
     """Clean up now: old paused sessions, merged worktrees and leftover tmux sessions.
 
@@ -816,6 +832,12 @@ def clean(
     worktree: Optional[str] = typer.Option(None, "--worktree", help="Remove just this worktree, merged "
                                            "or abandoned, and its branch (asks first)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before removing."),
+    caches: bool = typer.Option(False, "--caches", help="Only prune the shared build caches "
+                                "(~/.brindle/cache): build copies no live checkout uses (found by a "
+                                "test build in each, which --dry-run runs too), caches of repos brindle "
+                                "no longer knows, then least recently used repos' cargo targets, down to --to."),
+    to: Optional[float] = typer.Option(None, "--to", min=0, max=1e9, help="GB to prune the shared caches "
+                                       "down to (default: retention.cache_gb)."),
 ) -> None:
     """Give disk space back: merged worktrees, old backups, aged archive, big logs.
 
@@ -829,11 +851,19 @@ def clean(
     the database itself never is."""
     from brindle import disk
 
+    if to is not None and not caches:
+        raise typer.BadParameter("--to only applies with --caches", param_hint="--to")
     db = DB()
     try:
         here = git.main_repo_root(os.getcwd())
     except git.GitError:
         here = None
+    if caches:
+        for r in disk.prune_caches(db, disk.cache_cap(to), here, dry_run=dry_run):
+            verb = (f"kept ({r['why']})" if r["why"] else "would remove" if dry_run else "removed")
+            typer.echo(f"{verb} {r['path']} ({disk.human(r['size'])})")
+        typer.echo(f"shared caches: {disk.human(disk.size_of(disk.cache_top()))}")
+        return
     if dry_run:
         for line in disk.report_lines(disk.storage_report(db, here)):
             typer.echo(line)
@@ -3225,6 +3255,33 @@ def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     typer.echo(f"✓ pushed {ws.branch}")
 
 
+review_app = typer.Typer(no_args_is_help=True, help="Review integrated changes without publishing.")
+app.add_typer(review_app, name="review")
+
+
+@review_app.command("pr")
+def review_pr(
+    number: Optional[int] = typer.Argument(None, min=1, help="Published PR number. Defaults to the current checkout."),
+    base: Optional[str] = typer.Option(None, "--base", help="Override the target branch or commit."),
+) -> None:
+    """Review the committed diff. Exit 0 for approval, 1 for findings, 2 for an incomplete review."""
+    from brindle import pr_review
+
+    try:
+        target = pr_review.resolve_target(os.getcwd(), number, base)
+        typer.echo(f"Reviewing {target.base_sha}...{target.head_sha}")
+        verdict = pr_review.run_reviewer(target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        from brindle.redact import mask
+        typer.echo(mask(str(exc)), err=True)
+        raise typer.Exit(2) from exc
+    typer.echo("Approved" if verdict.approved else "Changes requested")
+    if verdict.summary:
+        typer.echo(verdict.summary)
+    if not verdict.approved:
+        raise typer.Exit(1)
+
+
 @app.command(cls=_WorkCommand)
 def pr(
     workspace: Optional[str] = typer.Argument(None),
@@ -4170,7 +4227,6 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
     try:
         autopilot.start_audit(db, root_id, ws)
     except Exception as e:  # noqa: BLE001
-        db.update_autopilot(root_id, state="running")
         text += (f"\n\nThe completion audit couldn't start: {e}. Fix that and call check_milestone "
                  "again, or ask the user whether to turn it off (\"goal_audit\": false in "
                  ".brindle/config.json).")

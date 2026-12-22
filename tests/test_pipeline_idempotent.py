@@ -253,8 +253,8 @@ def test_a_merge_leaves_a_worker_still_at_work_and_its_worktree_alone(db, approv
     else:
         real_merge_back = workspaces.merge_back
 
-        def edits_meanwhile(db_, ws_, squash=False):
-            target = real_merge_back(db_, ws_, squash=squash)
+        def edits_meanwhile(db_, ws_, **kwargs):
+            target = real_merge_back(db_, ws_, **kwargs)
             (Path(ws_.path) / "wip.py").write_text("z = 3\n")
             return target
 
