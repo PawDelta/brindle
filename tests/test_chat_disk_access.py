@@ -10,7 +10,7 @@ from brindle.service.errors import ServiceError
 
 
 @pytest.mark.parametrize("policy", [
-    "on",
+    pytest.param("on", marks=pytest.mark.variant("the policy's own deny list must include chat storage, not only credentials")),
     pytest.param("off", marks=pytest.mark.variant("the permission switch must not remove the chat storage denies")),
     pytest.param("unreadable", marks=pytest.mark.variant("a failed policy lookup must not remove the chat storage denies")),
 ])
