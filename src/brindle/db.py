@@ -1063,6 +1063,18 @@ CREATE TABLE IF NOT EXISTS session_sync_checks (
     attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace_id, branch)
 );
+-- The Git ref and SQLite cannot commit together. Save the range before a merge
+-- moves HEAD so an interrupted sync can still publish its check obligation.
+-- Released is 0 until session use, then the earliest second for a recovery probe.
+CREATE TABLE IF NOT EXISTS session_sync_check_intents (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    old_sha TEXT NOT NULL,
+    upstream_sha TEXT NOT NULL,
+    checks INTEGER NOT NULL,
+    released INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, branch)
+);
 -- Completed failures awaiting the checkout's current supervisor.
 CREATE TABLE IF NOT EXISTS session_sync_check_notices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

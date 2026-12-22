@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import rewrite_git_paths, sh
-from brindle import (agents, autopilot, bus, config, gates, git, identity_lock, paths, pipeline, session_sync,
-                     status_cache, tasks, workspaces)
+from brindle import (agents, autopilot, bus, config, gates, git, identity_lock, paths, pipeline, providers,
+                     session_sync, status_cache, tasks, workspaces)
 from brindle.daemon import session_review
 from brindle.db import DB, Agent, Workspace
 from brindle.service import inbox
@@ -458,11 +458,61 @@ def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, ses
     assert checked == ["git status"] and len(told) == 2
 
 
-@pytest.mark.parametrize("direct", [
+@pytest.mark.parametrize("use_while_busy", [
     False,
-    pytest.param(True, marks=pytest.mark.variant("a direct release survives a failing launch")),
+    pytest.param(True, marks=pytest.mark.variant("a used session can recover the merge while too busy to sync")),
 ])
-def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypatch, direct):
+def test_idle_sync_keeps_check_range_when_the_daemon_exits_after_merge(db, sess, other, told, monkeypatch,
+                                                                    use_while_busy):
+    path = Path(sess.path)
+    before = commit(path, "own.py", "own\n")
+    upstream = commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    merged = []
+    merge = git.merge_local_base
+
+    def merge_then_exit(*args, **kwargs):
+        target, files = merge(*args, **kwargs)
+        assert not files
+        merged.append(target)
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git, "merge_local_base", merge_then_exit)
+        with pytest.raises(SystemExit):
+            session_sync.refresh_idle_sessions(db, {})
+    [target] = merged
+    assert contains(path, upstream)
+    commit(path, "later.py", "unrelated work after sync\n")
+
+    checked = []
+    monkeypatch.setattr(gates, "run_checked", lambda *args, against, **kw: (checked.append(against) or True, ""))
+    reopened = DB(db.path)
+    try:
+        if use_while_busy:
+            reopened.set_status("lead", "processing")
+        session_sync.refresh_idle_sessions(reopened, {})
+        session_sync.dispatch_released_checks(reopened)
+        assert not told
+        session_sync.on_session_use(reopened, "lead")
+        session_sync.dispatch_released_checks(reopened)
+        [(_, argv)] = told
+        assert argv[-2] == target
+        session_sync.run_checks(reopened, *argv[-3:])
+        session_sync.on_session_use(reopened, "lead")
+        session_sync.dispatch_released_checks(reopened)
+        assert checked == [(before, ["hot.py"])]
+        assert len([args for to, args in told if to == "detached"]) == 1
+    finally:
+        reopened.conn.close()
+
+
+@pytest.mark.parametrize("direct, fail_at", [
+    (False, "detach"),
+    pytest.param(True, "detach", marks=pytest.mark.variant("a direct release survives a failing launch")),
+    pytest.param(True, "invocation", marks=pytest.mark.variant("a direct release survives a failing invocation lookup")),
+])
+def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypatch, direct, fail_at):
     ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
@@ -471,14 +521,22 @@ def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypat
     monkeypatch.setattr(session_sync.spawn, "room", lambda: 1)
     failed = []
     launched = []
+    own_invocation = providers.own_invocation
+
+    def invocation():
+        if fail_at == "invocation" and not failed:
+            failed.append(None)
+            raise OSError("helper invocation unavailable")
+        return own_invocation()
 
     def detach(argv):
-        if not failed:
+        if fail_at == "detach" and not failed:
             failed.append(argv[-1])
             raise OSError("helper could not start")
         launched.append(argv[-1])
 
     monkeypatch.setattr(session_sync, "_detach", detach)
+    monkeypatch.setattr(providers, "own_invocation", invocation)
     watch = session_review.ReadinessWatch()
     if direct:
         session_sync.start_checks(db, ws)
