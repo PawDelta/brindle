@@ -9,29 +9,34 @@ from brindle.db import DB, Milestone
 
 REQUESTED = "Requested by the person"
 
-_LEAD = r"(?:(?:please|okay|ok|yes|now|just|actually|let['’]?s)\s+)*"
+_LEAD = (r"(?:(?:please|okay|ok|yes|now|just|actually|then|also|and|but|so|let['’]?s|go ahead and|from now on|"
+         r"for (?:this|the) (?:task|review|job|fix|bug))\s+)*")
 _POLITE = r"(?:can|could|would|will) you"
-_REQUEST_LEAD = _LEAD + r"(?:(?:" + _POLITE + "|" + visual_offers._ASK_YOU_TO + r")\s+)?" + _LEAD
-_DIRECTIVE = re.compile(_REQUEST_LEAD + r"(?:use|try|run|have|let|put|give|assign|pick|choose|select|switch to|go with)\b",
-                        re.I)
-_TASK_WITH = re.compile(_REQUEST_LEAD + r"(?:ask|build|check|code|debug|delegate|do|fix|handle|implement|review|solve|test|work|write)"
-                        r"\b.*\bwith\s*$", re.I)
+_REQUEST_LEAD = _LEAD + r"(?:(?:" + _POLITE + "|" + visual_offers._ASK_YOU_TO + r")\s+" + _LEAD + r")?"
+_DIRECTIVE_VERB = r"(?:use|try|run|have|let|put|give|assign|pick|choose|select|switch to|go with)"
+_TASK_VERB = r"(?:ask|build|check|code|debug|delegate|do|fix|handle|implement|review|solve|test|work|write)"
+_DIRECTIVE = re.compile(_REQUEST_LEAD + _DIRECTIVE_VERB + r"\b", re.I)
+_TASK_WITH = re.compile(_REQUEST_LEAD + _TASK_VERB + r"\b.*\bwith\s*$", re.I)
 _WANT = re.compile(_LEAD + r"(?:i|we) (?:want|would prefer)\s+(?:the\s+)?$", re.I)
 _NEGATION = r"(?:do not|should not|don['’]?t|shouldn['’]?t|never|no longer|under no circumstances)"
 _DANGLING = re.compile(_LEAD + r"(?:(?:i|we|you)\s+)?" + _NEGATION +
                        r"(?:\s+(?:ever|even|really|actually|under any circumstances))*", re.I)
-_WITHDRAW = re.compile(_REQUEST_LEAD + r"(?:(?:i|we|you)\s+(?:said\s+|need to\s+|should\s+|must\s+)?)?"
-                       r"(?:" + _NEGATION + r"|not|no|avoid|skip|rather than|instead of|"
-                       r"(?:stop|quit) (?:using|running|assigning|choosing|picking))\b", re.I)
-_DEFAULTS = re.compile(_REQUEST_LEAD + r"(?:let (?:brindle|routing) (?:pick|choose|decide)|"
+_WITHDRAW_WORDS = (r"(?:" + _NEGATION + r"|can['’]?t|cannot|not|no|avoid|skip|rather than|instead of|"
+                   r"(?:stop|quit) (?:using|running|assigning|choosing|picking))")
+_WITHDRAW = re.compile(r"\b" + _WITHDRAW_WORDS + r"\b", re.I)
+_DEFAULTS = re.compile(_REQUEST_LEAD + r"(?:let (?:brindle|routing) (?:pick|choose|decide)(?: (?:the )?models?)?|"
                        r"(?:use|go back to|switch back to) (?:brindle['’]s |the )?"
-                       r"(?:defaults|default (?:model|models|settings)|routing))\b", re.I)
+                       r"(?:defaults|default (?:model|models|settings)|routing))"
+                       r"(?:\s+(?:please|now|from now on|for everything))*\s*[.!…]*", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?…？])\s+|\n+")
-_CLAUSE = re.compile(r"[,;]\s*|\s+but\s+|\s+(?=\b(?:rather than|instead of)\b)", re.I)
+_CLAUSE = re.compile(r"[,;]\s*|\s+but\s+|\s+(?=\b(?:rather than|instead of)\b)"
+                     r"|(?P<coordinating>\s+(?:and(?: then)?|then)\s+)(?=" + _REQUEST_LEAD +
+                     "(?:" + _DIRECTIVE_VERB + "|" + _TASK_VERB + "|" + _WITHDRAW_WORDS + r")\b)", re.I)
 _POLITE_QUESTION = re.compile(r"(?:no,\s*)?" + _LEAD + _POLITE + r"\b", re.I)
 _QUESTION = re.compile(_LEAD + r"(?:why|what|which|who|when|where|how|should (?:we|i|you)|"
-                       r"(?:can|could|would|will) (?:we|i)|do (?:we|you|i|they)|is|are|does|did)\b", re.I)
-_UNCLEAR = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|said|suggested|quoted|or)\b", re.I)
+                       r"(?:can|could|would|will) (?:we|i)|(?:do|have) (?:we|you|i|they)|is|are|does|did)\b", re.I)
+_REPORTED = r"\b(?:said|told|suggested|quoted)\b"
+_UNCLEAR = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|or)\b|" + _REPORTED, re.I)
 _MENTION_ONLY = re.compile(r"\b(?:about|of)\s*$|\b(?:what|why|how|who|which|when|where)\b", re.I)
 
 
@@ -73,6 +78,23 @@ def _model_mention() -> re.Pattern:
                       r")(?P=quote)(?![\w-]|\.\w)", re.I)
 
 
+def _withdraws(text: str) -> bool:
+    return bool(_WITHDRAW.search(text) or visual_offers._NEGATES.search(text.casefold()))
+
+
+def _clause_spans(sentence: str):
+    """Keep a joined request under an unfinished negation or reported speech."""
+    start = 0
+    for split in _CLAUSE.finditer(sentence):
+        preceding = sentence[start:split.start()]
+        if split["coordinating"] and (re.search(_REPORTED, preceding, re.I)
+                or (_withdraws(preceding) and not _model_mention().search(preceding))):
+            continue
+        yield start, split.start()
+        start = split.end()
+    yield start, len(sentence)
+
+
 def _clauses(text: str):
     """Yield clauses outside mentions with their original spelling."""
     unquoted = visual_offers._QUOTED.sub(
@@ -88,25 +110,21 @@ def _clauses(text: str):
             continue
         can_grant = not visual_offers._CONDITIONAL.match(phrase)
         dangling = False
-        begin = 0
-        for part in _CLAUSE.split(sentence):
-            begin = sentence.index(part, begin)
-            end = begin + len(part)
-            clause = part.strip()
+        for begin, end in _clause_spans(sentence):
+            clause = sentence[begin:end].strip()
             if _DANGLING.fullmatch(clause):
                 dangling = True
             else:
                 yield clause, original[begin:end].strip(), dangling, can_grant
                 if _DIRECTIVE.match(clause) or _WITHDRAW.match(clause):
                     dangling = False
-            begin = end
 
 
 def _instructions(text: str) -> dict[str, list[str]]:
     """Each mentioned model gets its own directive. An empty list withdraws it."""
     choices: dict[str, list[str]] = {}
     for clause, original, dangling, can_grant in _clauses(text):
-        if not dangling and _DEFAULTS.match(clause):
+        if not dangling and _DEFAULTS.fullmatch(clause):
             choices = {profile: [] for models in _model_labels().values() for profile in models}
             continue
         mentions = list(_model_mention().finditer(clause))
@@ -114,7 +132,7 @@ def _instructions(text: str) -> dict[str, list[str]]:
             continue
         before = clause[:mentions[0].start()]
         directive = _DIRECTIVE.match(before) or _TASK_WITH.match(before) or _WANT.match(before)
-        if _WITHDRAW.match(clause) or (dangling and directive):
+        if _withdraws(before) or (dangling and directive):
             for match in mentions:
                 for profile in _model_labels()[match["model"].casefold()]:
                     choices[profile] = []

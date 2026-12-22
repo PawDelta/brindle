@@ -409,6 +409,15 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Don't make a chart. Use Opus for the bug.", {"opus"}),
     ("No need for a diagram, use Opus.", {"opus"}),
     ("Stop. Use Opus instead.", {"opus"}),
+    ("Fix the login bug and use Opus", {"opus"}),
+    ("Fix the login bug then use Opus", {"opus"}),
+    ("Then use Opus", {"opus"}),
+    ("Also use Opus for the review", {"opus"}),
+    ("Go ahead and use Opus", {"opus"}),
+    ("For this task use Opus", {"opus"}),
+    ("Don't go and use Opus", set()),
+    ("Claude said to fix the login bug and use Opus", set()),
+    ("Have you been using Opus", set()),
 ])
 @pytest.mark.variant("requested wording variants distinguish directives, polite requests, questions, and negated clauses")
 def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allowed):
@@ -424,31 +433,45 @@ def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allo
                 model_choice.check(db, "boss", str(repo), profile, words)
 
 
-@pytest.mark.parametrize(("words", "withdrawn"), [
-    ("Don't use Opus unless I ask.", {"opus"}),
-    ("Do not, under any circumstances, do this with Opus.", {"opus"}),
-    ("Don't use Opus if you can avoid it.", {"opus"}),
-    ("I said stop using Opus.", {"opus"}),
-    ("Don't use Opus or Haiku anymore.", {"opus", "haiku"}),
-    ("Stop using Opus and Fable.", {"opus", "fable"}),
-    ("We need to stop using Opus.", {"opus"}),
-    ("You should stop using Opus.", {"opus"}),
-    ("Can you stop using Opus?", {"opus"}),
-    ("Quit using Opus.", {"opus"}),
-    ("Go back to the defaults for everything.", {"opus", "haiku", "fable"}),
-    ("Ok go back to the defaults now", {"opus", "haiku", "fable"}),
+@pytest.mark.parametrize(("words", "withdrawn", "activate_opus"), [
+    ("Don't use Opus unless I ask.", {"opus"}, False),
+    ("Do not, under any circumstances, do this with Opus.", {"opus"}, False),
+    ("Don't use Opus if you can avoid it.", {"opus"}, False),
+    ("I said stop using Opus.", {"opus"}, False),
+    ("Don't use Opus or Haiku anymore.", {"opus", "haiku"}, False),
+    ("Stop using Opus and Fable.", {"opus", "fable"}, False),
+    ("We need to stop using Opus.", {"opus"}, False),
+    ("You should stop using Opus.", {"opus"}, False),
+    ("Can you stop using Opus?", {"opus"}, False),
+    ("Quit using Opus.", {"opus"}, False),
+    ("Go back to the defaults for everything.", {"opus", "haiku", "fable"}, False),
+    ("Ok go back to the defaults now", {"opus", "haiku", "fable"}, False),
+    ("From now on don't use Opus.", {"opus"}, False),
+    ("But don't use Opus.", {"opus"}, False),
+    ("Also don't use Opus.", {"opus"}, False),
+    ("And don't use Opus.", {"opus"}, False),
+    ("So don't use Opus.", {"opus"}, False),
+    ("I think we should not use Opus.", {"opus"}, False),
+    ("Fix it and don't use Opus.", {"opus"}, False),
+    ("You can't use Opus.", {"opus"}, False),
+    ("Stop using Haiku and use Opus", {"haiku"}, True),
+    ("Don't use Haiku and use Opus instead", {"haiku"}, True),
+    ("Use the routing table", set(), False),
+    ("Use the defaults in config.py", set(), False),
+    ("Let brindle pick the branch name", set(), False),
 ])
 @pytest.mark.variant("explicit withdrawals end the previously granted models named by each instruction")
-def test_model_choice_needs_person_withdrawals(db, repo, boss, words, withdrawn):
+def test_model_choice_needs_person_withdrawals(db, repo, boss, words, withdrawn, activate_opus):
     from brindle import model_choice
 
     root = db.get_agent("boss")
     for family in ("opus", "haiku", "fable"):
-        visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
+        if family != "opus" or not activate_opus:
+            visual_offers.person_spoke(db, root, f"Use {family}", typed=True)
     visual_offers.person_spoke(db, root, words, typed=True)
     for family in ("opus", "haiku", "fable"):
         profile = f"dev.claude-{family}"
-        asked = f"Use {family}"
+        asked = words if family == "opus" and activate_opus else f"Use {family}"
         if family in withdrawn:
             with pytest.raises(model_choice.ModelChoiceError):
                 model_choice.check(db, "boss", str(repo), profile, asked)
