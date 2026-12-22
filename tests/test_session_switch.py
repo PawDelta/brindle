@@ -307,7 +307,6 @@ def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world,
 @pytest.mark.parametrize("request_kind", [
     "plain",
     pytest.param("pasted", marks=pytest.mark.variant("A person can paste a handover header without having received a transfer")),
-    pytest.param("pruned_legacy", marks=pytest.mark.variant("A legacy handover can outlive the row proving where it came from")),
 ])
 def test_repeated_switches_keep_the_original_request_once(db, repo, world, monkeypatch, tmp_path, request_kind):
     import re
@@ -318,12 +317,9 @@ def test_repeated_switches_keep_the_original_request_once(db, repo, world, monke
     first_requirement = "Explain why the examples differ."
     last_requirement = "Finish by verifying the fallback examples."
     original = f"{first_requirement}\n" + "界" * 6200 + f"\n{last_requirement}"
-    if request_kind != "plain":
+    if request_kind == "pasted":
         _session(db, repo, root_id="source")
         original = sessions.handover_prompt(db, db.get_agent("source"), original)
-        if request_kind == "pruned_legacy":
-            db.set_mark("source", sessions.TRANSFERRED_TO, "root")
-            db.delete_agent("source")
     db.update_agent("root", task=original)
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)

@@ -820,7 +820,7 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     from datetime import datetime, timezone
     from pathlib import Path
 
-    from brindle import usage
+    from brindle import providers, sessions, usage
 
     _session(db, repo, provider="codex")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -833,19 +833,26 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
             "timestamp": datetime.fromtimestamp(NOW, timezone.utc).isoformat()}
     rollout = source_home / "sessions" / day / "rollout-test-known-session.jsonl"
     rollout.parent.mkdir(parents=True)
+    quoted = f"{sessions.HANDOVER_PREFIX}old, which ran on branch archive."
+    inbox_correction = f"Build from main instead.\nQuoted context: {quoted}"
+    transcript_correction = f"{provider_switch.RECOVERED_HANDOFF}\n{quoted}\nUse the new port for the preview."
+    db.enqueue("root", inbox_correction, None)
     recorded = "\n".join(json.dumps(entry) for entry in [
         {"type": "session_meta", "payload": meta},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
-         "content": [{"type": "input_text", "text": "Supervisor brief\n\nStart the review"}]}},
+         "content": [{"type": "input_text", "text": f"Supervisor brief\n\nStart the review\n\n{providers.NO_BROWSER_NOTE}"}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
          "content": [{"type": "input_text", "text": 'user handoff context about "Start the review"'}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "assistant",
          "content": [{"type": "output_text", "text": "assistant handoff context"}]}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": transcript_correction}]}},
         {"type": "response_item", "payload": {"type": "function_call", "arguments": "private tool traffic"}},
     ]) + "\n{broken\n[]\n{\"unfinished\""
     rollout.write_text(recorded)
     note = provider_switch.handoff_note(db, "root", NOW)
     assert 'user handoff context about "Start the review"' in note and "assistant handoff context" in note
+    assert inbox_correction in note and transcript_correction in note
     assert "Supervisor brief" not in note
     assert "private tool traffic" not in note and "unfinished" not in note
 

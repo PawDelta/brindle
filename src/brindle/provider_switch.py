@@ -722,7 +722,7 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     TRANSCRIPT_TAIL_ENTRIES turns of its transcript when brindle knows the
     file (Claude's JSONL: user/assistant text blocks). Passed to
     ``sessions.handover_to`` as its ``note``."""
-    from brindle import agents, sessions
+    from brindle import agents
 
     root = db.get_agent(root_id)
     if root is None:
@@ -758,8 +758,7 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
                                "ORDER BY created_at DESC, id DESC LIMIT ?",
                                (root_id, root_id, moving_inbox, root_id, RECENT_MESSAGES + 1)).fetchall()
     inbox = [bounded_text(f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}", 512)
-             for msg in reversed(messages[:RECENT_MESSAGES]) if sessions.HANDOVER_PREFIX not in msg['body']
-             and RECOVERED_HANDOFF not in msg['body']]
+             for msg in reversed(messages[:RECENT_MESSAGES])]
     if len(messages) > RECENT_MESSAGES:
         inbox.insert(0, "[Older inbox messages omitted]")
     lines.extend(("\nRecent inbox messages:", _recent_text(inbox, 2048)))
@@ -769,7 +768,8 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
 
 def _transcript_tail(db: DB, root: Agent) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
-    from brindle import provider_homes, sessions, usage
+    from brindle import provider_homes, usage
+    from brindle.providers import NO_BROWSER_NOTE
     from brindle.web.chat import _claude_message
 
     tail: deque[str] = deque(maxlen=TRANSCRIPT_TAIL_ENTRIES)
@@ -831,12 +831,13 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                             message = {"role": role, "text": entry["text"].strip()}
                     if message:
                         text = message["text"]
-                        startup = first_user and message["role"] == "user"
-                        if startup:
+                        if first_user and message["role"] == "user":
                             first_user = False
-                        if sessions.HANDOVER_PREFIX in text or RECOVERED_HANDOFF in text or (
-                                startup and starting_prompt and starting_prompt in text):
-                            continue
+                            # Codex puts the profile before the startup prompt and the sandbox note after it.
+                            submitted = text.removesuffix(f"\n\n{NO_BROWSER_NOTE}") if root.provider == "codex" else text
+                            if starting_prompt and (submitted == starting_prompt or (
+                                    submitted != text and submitted.endswith(f"\n\n{starting_prompt}"))):
+                                continue
                         truncated |= len(tail) == TRANSCRIPT_TAIL_ENTRIES
                         tail.append(bounded_text(f"{message['role']}: {text}", 1024))
     except OSError:

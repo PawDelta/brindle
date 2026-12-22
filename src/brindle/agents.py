@@ -4085,6 +4085,8 @@ def _is_peer(sender: Agent | None, to: Agent | None) -> bool:
 def format_message(db: DB, body: str, sender_id: str | None, to: Agent | None = None) -> str:
     if not sender_id:
         return body
+    if sender_id == "person":
+        return f"<details><summary>Message from the person</summary>\n\n{body}\n</details>"
     sender = db.get_agent(sender_id)
     if _is_peer(sender, to):
         return f"{peer_header(sender_id)}\n{body}"
