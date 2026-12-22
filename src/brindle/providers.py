@@ -1996,28 +1996,35 @@ class ClaudeCode(Provider):
         return prompt_answer.next_key(menu, prompt_answer.Decision("decline", option))
 
     def hooks_disabled(self, cwd: str | None, setting_sources: list[str] | None = None) -> str | None:
-        # brindle's hooks come in through --settings, which disableAllHooks
-        # (also what /hooks writes) turns off from any settings file Claude
-        # Code loads, as does a managed allowManagedHooksOnly. --setting-sources
-        # limits which of the person's own files it loads; managed ones always count.
+        # Claude takes the highest-precedence disableAllHooks value. The
+        # flags file adds brindle's hooks without setting that key, and
+        # managed allowManagedHooksOnly can also suppress them.
         config = claude_config_dir()
-        files = [(p, ("disableAllHooks", "allowManagedHooksOnly")) for p in managed_settings_paths()]
-        sources = {"user": [os.path.join(config, "settings.json")]}
+        files = [(p, True) for p in managed_settings_paths()]
+        sources = {"user": os.path.join(config, "settings.json")}
         if cwd:
-            sources["project"] = [os.path.join(cwd, ".claude", "settings.json")]
-            sources["local"] = [os.path.join(cwd, ".claude", "settings.local.json")]
-        for source in setting_sources or ("user", "project", "local"):
-            files += [(p, ("disableAllHooks",)) for p in sources.get(source, [])]
-        for path, keys in files:
+            sources["project"] = os.path.join(cwd, ".claude", "settings.json")
+            sources["local"] = os.path.join(cwd, ".claude", "settings.local.json")
+        files += [(sources[source], False) for source in ("local", "project", "user")
+                  if source in sources and (not setting_sources or source in setting_sources)]
+        for path, managed in files:
             try:
                 data = _read_json(path)
             except (OSError, ValueError):
                 continue
-            key = next((k for k in keys if isinstance(data, dict) and data.get(k) is True), None)
-            if key:
-                home = os.path.expanduser("~")
-                shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
-                return f"{key} in {shown}"
+            if not isinstance(data, dict):
+                continue
+            if managed and data.get("allowManagedHooksOnly") is True:
+                key = "allowManagedHooksOnly"
+            elif data.get("disableAllHooks") is True:
+                key = "disableAllHooks"
+            elif data.get("disableAllHooks") is False:
+                return None
+            else:
+                continue
+            home = os.path.expanduser("~")
+            shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
+            return f"{key} in {shown}"
         return None
 
     @classmethod

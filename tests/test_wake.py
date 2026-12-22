@@ -74,16 +74,24 @@ def _waiters(hooks):
 
 @pytest.mark.parametrize(("agent_id", "release"), [
     ("w1", "submit"),
+    pytest.param("w1", "project-hooks", marks=pytest.mark.variant("A project that re-enables hooks still holds mail until the startup turn runs")),
     pytest.param("boss", "stop", marks=pytest.mark.variant("A tool-free first turn releases mail when it ends")),
     pytest.param("boss", "stop-failure", marks=pytest.mark.variant("An API failure releases mail when Claude fires StopFailure without Stop")),
     pytest.param("boss", "clear", marks=pytest.mark.variant("A supervisor who clears an unsubmitted prompt gets the waiting mail")),
     pytest.param("boss", None, marks=pytest.mark.variant("A promptless launch can deliver on its first SessionStart")),
 ])
-def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch, agent_id, release):
+def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch, tmp_path, agent_id, release):
     from brindle import cli, prompt_answer
 
     task = "Finish the original task" if release else None
     db.update_agent(agent_id, task=task)
+    if release == "project-hooks":
+        user_settings = tmp_path / "claude-config" / "settings.json"
+        project_settings = tmp_path / "proj" / ".claude" / "settings.json"
+        user_settings.parent.mkdir(exist_ok=True)
+        project_settings.parent.mkdir(exist_ok=True)
+        user_settings.write_text(json.dumps({"disableAllHooks": True}))
+        project_settings.write_text(json.dumps({"disableAllHooks": False}))
     monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
     monkeypatch.setattr(agents.processes, "detach", lambda *a, **k: None)
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
@@ -107,6 +115,10 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
             return agent.tmux_window
 
         started, waiting = hooks["SessionStart"][0]["hooks"]
+        if previous_hooks:
+            # An idle pane read before the new hooks run cannot use the old
+            # launch's missing-hooks diagnosis to deliver the waiting mail.
+            agents.screen_status(db, db.get_agent(agent.id), samples=2, gap=0)
         if release:
             # The fallback delivery paths can run before either hook starts.
             assert not agents.flush(db, agent.id) and not peer_inbox
@@ -118,7 +130,7 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
             early = run(waiting, hook_event_name="SessionStart", source="startup")
             assert early.exit_code == 0, early.output
             assert db.pending_count(agent.id) == 1
-        if release == "submit":
+        if release in ("submit", "project-hooks"):
             [submit] = hooks["UserPromptSubmit"][0]["hooks"]
             assert run(submit, prompt=argv[-1]).exit_code == 0
             assert run(waiting, hook_event_name="SessionStart", source="startup").exit_code == 0
@@ -145,25 +157,29 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
     if release == "submit":
         agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
                        watch_pane=False, model_checked=True)
+        db.update_agent(agent_id, hooks_off=agents.NO_HOOK_EVENTS)
+        monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "❯\n? for shortcuts")
     db.enqueue(agent_id, "waiting mail", None)
     agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume="saved" if previous_hooks else None,
                    watch_pane=False, model_checked=True)
 
 
-@pytest.mark.parametrize(("agent_id", "disable_before_launch"), [
-    ("w1", True),
-    pytest.param("boss", False, marks=pytest.mark.variant("Disabling hooks after launch releases the active hold and stops routing through the waiter")),
+@pytest.mark.parametrize(("agent_id", "disable"), [
+    ("w1", "before"),
+    pytest.param("boss", "after", marks=pytest.mark.variant("Disabling hooks after launch releases the active hold and stops routing through the waiter")),
+    pytest.param("w1", "missing", marks=pytest.mark.variant("An idle worker classified as missing hooks can deliver via its fallback")),
 ])
 def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeypatch, tmp_path,
-                                                   agent_id, disable_before_launch):
+                                                   agent_id, disable):
     from brindle import prompt_answer
 
     task = "Finish the original task"
     db.update_agent(agent_id, task=task)
-    db.enqueue(agent_id, "waiting mail", None)
+    if disable != "missing":
+        db.enqueue(agent_id, "waiting mail", None)
     settings = tmp_path / "claude-config" / "settings.json"
     settings.parent.mkdir(exist_ok=True)
-    if disable_before_launch:
+    if disable == "before":
         settings.write_text(json.dumps({"disableAllHooks": True}))
 
     monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
@@ -173,16 +189,30 @@ def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeyp
     agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
                    watch_pane=False, model_checked=True)
 
-    if disable_before_launch:
+    if disable == "before":
         db.set_status(agent_id, "idle")
         assert agents.flush(db, agent_id)
     else:
         assert not agents.flush(db, agent_id) and not peer_inbox
-        settings.write_text(json.dumps({"disableAllHooks": True}))
+        if disable == "after":
+            settings.write_text(json.dumps({"disableAllHooks": True}))
+        else:
+            db.set_status(agent_id, "starting")
+            monkeypatch.setattr(agents, "HOOKS_GRACE", 0)
         monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "❯\n? for shortcuts")
         assert agents.screen_status(db, db.get_agent(agent_id), samples=2, gap=0) == "idle"
+        if disable == "missing":
+            db.enqueue(agent_id, "waiting mail", None)
+            assert agents.flush(db, agent_id)
     assert peer_inbox == ["waiting mail"]
     assert db.pending_count(agent_id) == 0
+
+
+def test_session_start_watches_poke_file_when_hooks_return(db, boss):
+    db.update_agent("boss", hooks_off=agents.NO_HOOK_EVENTS)
+    wake.arm_poke("boss")
+    out = agents.hook_main(db, "boss", "session-start", json.dumps({"session_id": "ready"}))
+    assert json.loads(out)["hookSpecificOutput"]["watchPaths"] == [str(wake.poke_path("boss"))]
 
 
 def test_waiter_leaves_quietly(db, boss, monkeypatch):

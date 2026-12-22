@@ -2674,6 +2674,10 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             launch = ARGV_PENDING + launch_token if prompt and not hooks_disabled else launch_token
             with delivery_lock(agent.id):
                 previous_launch = db.mark(agent.id, CLAUDE_LAUNCH)
+                previous_hooks_off = agent.hooks_off if not hooks_disabled else None
+                if previous_hooks_off:
+                    db.update_agent(agent.id, hooks_off=None)
+                    agent.hooks_off = None
                 db.set_mark(agent.id, CLAUDE_LAUNCH, launch)
         try:
             target = _open_window(db, agent, ws, f"{profile.name}-{agent.id[:4]}", argv, watch_pane,
@@ -2684,6 +2688,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     with delivery_lock(agent.id):
                         if db.mark(agent.id, CLAUDE_LAUNCH) == launch:
                             db.set_mark(agent.id, CLAUDE_LAUNCH, previous_launch)
+                            if previous_hooks_off:
+                                db.update_agent(agent.id, hooks_off=previous_hooks_off)
+                                agent.hooks_off = previous_hooks_off
                 if record_model:
                     db.record_agent_launch_model(agent.id, previous_model)
             raise
@@ -4511,8 +4518,7 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
                                       or agent_state(db, agent) == "waiting"):
         return None  # its hook holds a request or an active background/declared wait: the pane doesn't override it
     launch = db.mark(agent.id, CLAUDE_LAUNCH) if provider.name == "claude" and samples >= 2 else None
-    hooks_disabled = provider.hooks_disabled(*_settings_scope(db, agent))
-    _sync_hooks_off(db, agent, hooks_disabled)
+    _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
     if (agent.status == "idle" and samples < 2 and not agent.hooks_off) or (agent.status == "unknown" and samples < 2):
         return None
     kept = kept_turn(agent) if agent.status == "unknown" else None
@@ -4565,16 +4571,19 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     if changed:
         db.set_status(agent.id, new, only_if=agent.status)
         agent.status = new
-    if (new == "idle" and samples >= 2 and (changed or agent.hooks_off)
-            and db.pending_count(agent.id)):
-        if hooks_disabled and launch and launch.startswith(ARGV_PENDING):
-            # /hooks can turn off the events that release the launch hold.
-            # A concurrent launch must keep its own hold.
-            db.replace_mark(agent.id, CLAUDE_LAUNCH, launch, launch.removeprefix(ARGV_PENDING))
-        try:
-            flush(db, agent.id)
-        except tmux.TmuxError:
-            pass  # stays queued; its Stop hook hands it over
+    if new == "idle" and samples >= 2 and (changed or agent.hooks_off):
+        if agent.hooks_off and launch and launch.startswith(ARGV_PENDING):
+            # The expected hook may never run. Keep the hold if a hook or a
+            # new launch superseded this screen read.
+            with delivery_lock(agent.id):
+                fresh = db.get_agent(agent.id)
+                if fresh and fresh.hooks_off and fresh.tmux_window == agent.tmux_window:
+                    db.replace_mark(agent.id, CLAUDE_LAUNCH, launch, launch.removeprefix(ARGV_PENDING))
+        if db.pending_count(agent.id):
+            try:
+                flush(db, agent.id)
+            except tmux.TmuxError:
+                pass  # stays queued; its Stop hook hands it over
     if kept is not None and new == "idle":
         _kept_turn_ended(db, agent.id, kept)
     return new
@@ -8716,6 +8725,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         return None
     if agent.hooks_off:
         db.update_agent(agent_id, hooks_off=None)  # its hooks run after all: turned back on
+        agent.hooks_off = None
     # A hook runs only once the session is going, so its launch is past any
     # startup prompt: a menu on its pane from now on is the agent's own (a
     # question for the user), which no sweep may answer.
