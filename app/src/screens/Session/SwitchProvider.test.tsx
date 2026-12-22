@@ -56,6 +56,63 @@ it("opens the replacement session after confirming an available provider", async
   expect(screen.getByTestId("provider-switched")).toBeTruthy();
 });
 
+it("keeps the switch form and action dialog within the session pane on narrow windows", async () => {
+  const client = new FakeDaemon().client();
+  vi.spyOn(client, "switchProviderTargets").mockResolvedValue({
+    targets: [{ provider: "codex", workers: 0, installed: true, signed_in: true, percent_left: 62, per_token: false, current: false, available: true }],
+    workers: 0,
+  });
+  const agent = root.agents![0];
+  vi.stubGlobal("innerWidth", 720);
+  vi.stubGlobal("innerHeight", 480);
+  try {
+    render(inTestStore(
+      <header>
+        <AgentMenu client={client} root={agent.id} agent={agent} workspace={root} repo={REPO} refresh={async () => {}}
+          closeSession={{ label: "Close session", close() {} }} />
+      </header>,
+      createAppStore(),
+    ));
+    const trigger = screen.getByRole("button", { name: "More actions" });
+    vi.spyOn(screen.getByRole("banner"), "getBoundingClientRect").mockReturnValue(new DOMRect(352, 40, 368, 80));
+    const expectInsidePane = ({ style }: HTMLElement) => {
+      expect(style.position).toBe("fixed");
+      const right = window.innerWidth - Number.parseFloat(style.right);
+      const width = Number.parseFloat(style.maxWidth);
+      expect(width).toBeGreaterThan(0);
+      expect(right).toBeLessThanOrEqual(720);
+      expect(right - width).toBeGreaterThanOrEqual(352);
+      const top = Number.parseFloat(style.top);
+      const height = Number.parseFloat(style.maxHeight);
+      expect(height).toBeGreaterThan(0);
+      expect(top).toBeGreaterThanOrEqual(120);
+      expect(top + height).toBeLessThanOrEqual(480);
+      expect(style.overflowY).toBe("auto");
+    };
+    fireEvent.click(trigger);
+    await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: /switch provider/i })); });
+
+    const menu = screen.getByRole("menu");
+    expectInsidePane(menu);
+
+    vi.stubGlobal("innerWidth", 820);
+    fireEvent(window, new Event("resize"));
+    expect(menu.style.position).toBe("");
+    expect(menu.style.maxHeight).toBe("");
+    expect(screen.getByRole("button", { name: /^switch$/i })).toBeTruthy();
+
+    vi.stubGlobal("innerWidth", 720);
+    fireEvent(window, new Event("resize"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /hand over/i }));
+    expectInsidePane(screen.getByRole("dialog"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("close-session").classList.contains("whitespace-nowrap")).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps the blocking agent visible when refreshing a paused session fails", async () => {
   const client = new FakeDaemon().client();
   const blocker = "external-agent-42";

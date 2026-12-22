@@ -5,11 +5,13 @@ real CLIs)."""
 import io
 import json
 import re
+import shlex
 import sqlite3
 import sys
 import time
 
 import pytest
+from typer.testing import CliRunner
 
 from brindle import agents, inbox, wake, workspaces
 from brindle.db import Agent
@@ -68,6 +70,167 @@ def _line(hook):
 
 def _waiters(hooks):
     return [h for group in hooks for h in group["hooks"] if wake.EVENT in _line(h)]
+
+
+@pytest.mark.parametrize(("agent_id", "release"), [
+    ("w1", "submit"),
+    pytest.param("w1", "project-hooks", marks=pytest.mark.variant("A project that re-enables hooks still holds mail until the startup turn runs")),
+    pytest.param("boss", "stop", marks=pytest.mark.variant("A tool-free first turn releases mail when it ends")),
+    pytest.param("boss", "stop-failure", marks=pytest.mark.variant("An API failure releases mail when Claude fires StopFailure without Stop")),
+    pytest.param("boss", "clear", marks=pytest.mark.variant("A supervisor who clears an unsubmitted prompt gets the waiting mail")),
+    pytest.param("boss", None, marks=pytest.mark.variant("A promptless launch can deliver on its first SessionStart")),
+])
+def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch, tmp_path, agent_id, release):
+    from brindle import cli, prompt_answer
+
+    task = "Finish the original task" if release else None
+    db.update_agent(agent_id, task=task)
+    if release == "project-hooks":
+        user_settings = tmp_path / "claude-config" / "settings.json"
+        project_settings = tmp_path / "proj" / ".claude" / "settings.json"
+        user_settings.parent.mkdir(exist_ok=True)
+        project_settings.parent.mkdir(exist_ok=True)
+        user_settings.write_text(json.dumps({"disableAllHooks": True}))
+        project_settings.write_text(json.dumps({"disableAllHooks": False}))
+    monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
+    monkeypatch.setattr(agents.processes, "detach", lambda *a, **k: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: True)
+    monkeypatch.setattr(wake.signal, "signal", lambda *a: None)
+    # Observe one pass through the real waiter on each hook invocation.
+    monkeypatch.setattr(wake, "_heartbeat", lambda *a: False)
+    runner = CliRunner()
+    previous_hooks = None
+
+    def run(entry, session="new-session", **payload):
+        command = entry.get("args") or shlex.split(entry["command"])
+        return runner.invoke(cli.app, command[command.index("_hook"):],
+                             input=json.dumps({"session_id": session, **payload}))
+
+    def open_window(db, agent, ws, name, argv, watch_pane, **kwargs):
+        nonlocal previous_hooks
+        hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
+        if release == "submit" and not db.pending_count(agent.id):
+            previous_hooks = hooks
+            return agent.tmux_window
+
+        started, waiting = hooks["SessionStart"][0]["hooks"]
+        prompt_answer.launched(db, agent)
+        if previous_hooks:
+            # An idle pane read before the new hooks run cannot use the old
+            # launch's missing-hooks diagnosis to deliver the waiting mail.
+            agents.screen_status(db, db.get_agent(agent.id), samples=2, gap=0)
+        if release:
+            # The fallback delivery paths can run before either hook starts.
+            assert not agents.flush(db, agent.id) and not peer_inbox
+        assert run(started, source="startup").exit_code == 0
+        if previous_hooks:
+            # A ready-looking composer after a real hook must still leave mail
+            # queued while the startup turn has yet to run.
+            monkeypatch.setattr(agents, "HOOKS_GRACE", 0)
+            agents.screen_status(db, db.get_agent(agent.id), samples=2, gap=0)
+        if previous_hooks:
+            [old_tool] = previous_hooks["PostToolUse"][0]["hooks"]
+            assert run(old_tool, session="old-session", tool_name="Read").exit_code == 0
+        if release:
+            early = run(waiting, hook_event_name="SessionStart", source="startup")
+            assert early.exit_code == 0, early.output
+            assert db.pending_count(agent.id) == 1
+        if release in ("submit", "project-hooks"):
+            [submit] = hooks["UserPromptSubmit"][0]["hooks"]
+            assert run(submit, prompt=argv[-1]).exit_code == 0
+            assert run(waiting, hook_event_name="SessionStart", source="startup").exit_code == 0
+            [tool] = hooks["PostToolUse"][0]["hooks"]
+            assert run(tool, tool_name="Read").exit_code == 0
+        elif release == "clear":
+            assert run(started, source="clear").exit_code == 0
+        elif release == "stop":
+            stop, _ = hooks["Stop"][0]["hooks"]
+            assert run(stop).exit_code == 0
+        elif release == "stop-failure":
+            [stop_failure] = hooks["StopFailure"][0]["hooks"]
+            assert run(stop_failure, error_type="overloaded").exit_code == 0
+        if previous_hooks:
+            [old_waiter] = _waiters(previous_hooks["SessionStart"])
+            assert run(old_waiter, session="old-session", source="startup").exit_code == 0
+            assert db.pending_count(agent.id) == 1
+        delivered = run(waiting, hook_event_name="SessionStart", source="startup")
+        assert delivered.exit_code == 2, delivered.output
+        assert "waiting mail" in delivered.stderr and db.pending_count(agent.id) == 0
+        return agent.tmux_window
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    if release == "submit":
+        agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
+                       watch_pane=False, model_checked=True)
+        db.update_agent(agent_id, hooks_off=agents.NO_HOOK_EVENTS)
+        monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "❯\n? for shortcuts")
+    db.enqueue(agent_id, "waiting mail", None)
+    agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume="saved" if previous_hooks else None,
+                   watch_pane=False, model_checked=True)
+
+
+@pytest.mark.parametrize(("agent_id", "disable"), [
+    ("w1", "before"),
+    pytest.param("boss", "after", marks=pytest.mark.variant("Disabling hooks after launch releases the active hold and stops routing through the waiter")),
+    pytest.param("w1", "missing", marks=pytest.mark.variant("An idle worker classified as missing hooks can deliver via its fallback")),
+    pytest.param("w1", "missing-queued", marks=pytest.mark.variant("The daemon discovers missing hooks with mail queued even if the worker still appears busy")),
+])
+def test_startup_mail_delivers_with_hooks_disabled(db, boss, peer_inbox, monkeypatch, tmp_path,
+                                                   agent_id, disable):
+    from brindle import prompt_answer
+
+    task = "Finish the original task"
+    db.update_agent(agent_id, task=task)
+    if disable != "missing":
+        db.enqueue(agent_id, "waiting mail", None)
+    settings = tmp_path / "claude-config" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    if disable == "before":
+        settings.write_text(json.dumps({"disableAllHooks": True}))
+
+    monkeypatch.setattr(agents, "_detach", lambda *a, **k: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: True)
+    def open_window(db, agent, *a, **k):
+        prompt_answer.launched(db, agent)
+        return agent.tmux_window
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    agents._launch(db, db.get_agent(agent_id), boss, prompt=task, resume=None,
+                   watch_pane=False, model_checked=True)
+
+    if disable == "before":
+        db.set_status(agent_id, "idle")
+        assert agents.flush(db, agent_id)
+    else:
+        assert not agents.flush(db, agent_id) and not peer_inbox
+        if disable == "after":
+            settings.write_text(json.dumps({"disableAllHooks": True}))
+        else:
+            monkeypatch.setattr(agents, "HOOKS_GRACE", 0)
+        monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "❯\n? for shortcuts")
+        if disable == "missing-queued":
+            from brindle import cull
+
+            panes = agents.tmux.PaneSnapshot(agents.tmux.current_server())
+            panes.update({"@0": True, "@1": True})
+            monkeypatch.setattr(agents.tmux, "list_panes", lambda: panes)
+            cull.sweep(db, now=time.time() + cull.FLUSH_RETRY_AFTER + 1)
+        else:
+            assert agents.screen_status(db, db.get_agent(agent_id), samples=2, gap=0) == "idle"
+        if disable == "missing":
+            db.enqueue(agent_id, "waiting mail", None)
+            assert agents.flush(db, agent_id)
+    assert peer_inbox == ["waiting mail"]
+    assert db.pending_count(agent_id) == 0
+
+
+def test_session_start_watches_poke_file_when_hooks_return(db, boss):
+    db.update_agent("boss", hooks_off=agents.NO_HOOK_EVENTS)
+    wake.arm_poke("boss")
+    out = agents.hook_main(db, "boss", "session-start", json.dumps({"session_id": "ready"}))
+    assert json.loads(out)["hookSpecificOutput"]["watchPaths"] == [str(wake.poke_path("boss"))]
 
 
 def test_waiter_leaves_quietly(db, boss, monkeypatch):
@@ -216,7 +379,11 @@ def test_mail_not_handed_over_is_queued_again(db, boss, monkeypatch):
 
 
 @pytest.mark.variant("Returned mail stays ahead of newer mail and a status-write failure after handover must still exit with code 2")
-def test_taken_mail_keeps_its_place_and_its_hand_over_survives_a_busy_db(db, boss, monkeypatch):
+@pytest.mark.parametrize("failure_stage", [
+    "status",
+    pytest.param("acquire", marks=pytest.mark.variant("A delivery lock failure returns the claim before the waiter exits")),
+])
+def test_taken_mail_keeps_its_place_and_its_hand_over_survives_a_busy_db(db, boss, monkeypatch, failure_stage):
     for body in ("one", "two"):
         db.enqueue("boss", body, None)
     _, taken = wake.take(db, db.get_agent("boss"))
@@ -230,6 +397,12 @@ def test_taken_mail_keeps_its_place_and_its_hand_over_survives_a_busy_db(db, bos
     monkeypatch.setattr(wake, "wait", lambda db, agent_id: wake.take(db, db.get_agent(agent_id)))
     monkeypatch.setattr(wake.signal, "signal", lambda *a: None)
     monkeypatch.setattr(sys, "stderr", out)
+    if failure_stage == "acquire":
+        monkeypatch.setattr(agents, "delivery_lock", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            wake.main(db, "boss")
+        assert db.pending_count("boss") == 3 and not db.waiter_claims("boss")
+        return
     monkeypatch.setattr(db, "set_status", locked)
     assert wake.main(db, "boss") == 2   # any other exit code and Claude Code never reads it
     assert [b for _, b in _framed(out.getvalue(), _nonce(out.getvalue()))] == ["one", "two", "newer"]

@@ -33,8 +33,9 @@ from brindle import engineering, model_names, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, PERSON_SENDER,
-                        RELAUNCH_WAIT_NOTICE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent)
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, ARGV_HOOK_SEEN, ARGV_PENDING, CLAUDE_LAUNCH,
+                        NATIVE_RECOVERY, PERSON_SENDER, RELAUNCH_WAIT_NOTICE, DB, Agent, GoalArchiveError,
+                        Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -2601,13 +2602,14 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("window_env_s"):
         chrome_chosen = (providers.claude_chrome_chosen(_window_environment(agent, ws, m)[0])
                          if provider.name == "claude" else None)
+    launch_token = f"{int(time.time() * 1000)}-{uuid.uuid4().hex}" if provider.name == "claude" else None
     try:
         with _launch_step("command_s"):
             from brindle import pidctl, provider_switch
 
             context = LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
                                     mode=agent.mode, plan_first=bool(agent.plan_first), mcp_recovery=mcp_recovery,
-                                    chrome_chosen=chrome_chosen, resolved_model=model)
+                                    chrome_chosen=chrome_chosen, resolved_model=model, launch_token=launch_token)
             argv = provider.command(context)
             if pidctl.WINDOWS and prompt and not providers._fits_windows(agent.id, argv):
                 if agent.parent_id is None and agent.mode == "interactive":
@@ -2634,7 +2636,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         raise AgentError(str(e)) from e
     from brindle import wake
 
-    if wake.applies_poke(provider.name, agent.mode, bool(agent.headless)):
+    hooks_disabled = provider.hooks_disabled(ws.path, profile.setting_sources) if launch_token is not None else None
+    if not hooks_disabled and wake.applies_poke(provider.name, agent.mode, bool(agent.headless)):
         try:
             with _launch_step("arm_poke_s"):
                 wake.arm_poke(agent.id)   # this session runs the FileChanged waiter (wake.poke)
@@ -2666,12 +2669,30 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         previous_model = db.agent_launch_model(agent.id) if record_model else None
         if record_model:
             db.record_agent_launch_model(agent.id, model)
+        previous_launch = None
+        if launch_token is not None:
+            launch = ARGV_PENDING + launch_token if prompt and not hooks_disabled else launch_token
+            with delivery_lock(agent.id):
+                previous_launch = db.mark(agent.id, CLAUDE_LAUNCH)
+                previous_hooks_off = agent.hooks_off if not hooks_disabled else None
+                if previous_hooks_off:
+                    db.update_agent(agent.id, hooks_off=None)
+                    agent.hooks_off = None
+                db.set_mark(agent.id, CLAUDE_LAUNCH, launch)
         try:
             target = _open_window(db, agent, ws, f"{profile.name}-{agent.id[:4]}", argv, watch_pane,
                                   **({"m": m} if m is not None else {}))
         except BaseException:
-            if record_model and not getattr(agent, "_opening_pane", None):
-                db.record_agent_launch_model(agent.id, previous_model)
+            if not getattr(agent, "_opening_pane", None):
+                if launch_token is not None:
+                    with delivery_lock(agent.id):
+                        if db.mark(agent.id, CLAUDE_LAUNCH) == launch:
+                            db.set_mark(agent.id, CLAUDE_LAUNCH, previous_launch)
+                            if previous_hooks_off:
+                                db.update_agent(agent.id, hooks_off=previous_hooks_off)
+                                agent.hooks_off = previous_hooks_off
+                if record_model:
+                    db.record_agent_launch_model(agent.id, previous_model)
             raise
         finally:
             agent.__dict__.pop("_opening_pane", None)
@@ -4463,6 +4484,23 @@ def permission_pane_digest(screen: str) -> str:
     return hashlib.sha256("\n".join(screen.splitlines()[-40:]).encode()).hexdigest()
 
 
+def unreported_claude_launch(db: DB, agent: Agent, now: float) -> str | None:
+    """A published argv launch past the existing grace, with no hook evidence."""
+    if agent.provider != "claude" or agent.headless or agent.hooks_off or agent.status not in ("processing", "idle"):
+        return None
+    launch = db.mark(agent.id, CLAUDE_LAUNCH)
+    if not launch or not launch.startswith(ARGV_PENDING) or launch.startswith(ARGV_HOOK_SEEN):
+        return None
+    stamp, _, _ = launch.removeprefix(ARGV_PENDING).partition("-")
+    if not stamp.isdecimal():
+        return None
+    row = db.conn.execute("SELECT launched_at FROM startup_prompts WHERE agent_id=? AND pane=?",
+                          (agent.id, agent.tmux_window)).fetchone()
+    if row and int(stamp) / 1000 <= row["launched_at"] <= now - HOOKS_GRACE:
+        return launch
+    return None
+
+
 def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> str | None:
     """``reconcile``, returning the status the screen showed consistently
     ('idle', 'processing' or 'waiting'), or None when it can't be read or
@@ -4499,7 +4537,10 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     if agent.status == "waiting" and (db.hook_permission_request(agent.id) is not None
                                       or agent_state(db, agent) == "waiting"):
         return None  # its hook holds a request or an active background/declared wait: the pane doesn't override it
-    _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
+    launch = db.mark(agent.id, CLAUDE_LAUNCH) if provider.name == "claude" and samples >= 2 else None
+    unreported = unreported_claude_launch(db, agent, time.time()) if launch else None
+    hooks_disabled = provider.hooks_disabled(*_settings_scope(db, agent))
+    _sync_hooks_off(db, agent, hooks_disabled)
     if (agent.status == "idle" and samples < 2 and not agent.hooks_off) or (agent.status == "unknown" and samples < 2):
         return None
     kept = kept_turn(agent) if agent.status == "unknown" else None
@@ -4544,6 +4585,16 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
         return None
     state = seen.pop()
     new = {"idle": "idle", "busy": "processing", "waiting": "waiting"}.get(state or "")
+    if new == "idle" and ready and unreported and launch == unreported and not agent.hooks_off:
+        why = f"{NO_HOOK_EVENTS} from {provider.name}"
+        # A hook reporting during capture changes the mark and defeats this write.
+        if db.conn.execute(
+            "UPDATE agents SET hooks_off=? WHERE id=? AND tmux_window IS ? AND tmux_server IS ? "
+            "AND hooks_off IS NULL AND status IN ('processing','idle') "
+            "AND EXISTS (SELECT 1 FROM agent_marks WHERE agent_id=agents.id AND kind=? AND value=?)",
+            (why, agent.id, agent.tmux_window, agent.tmux_server, CLAUDE_LAUNCH, unreported),
+        ).rowcount:
+            agent.hooks_off = why
     if agent.status == "starting" and new != "waiting" and not agent.hooks_off:
         # Its hooks say when it's ready; the screen only adds that it's
         # stuck on a dialog before they could (e.g. folder trust).
@@ -4552,12 +4603,20 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     if changed:
         db.set_status(agent.id, new, only_if=agent.status)
         agent.status = new
-    if (new == "idle" and samples >= 2 and (changed or agent.hooks_off)
-            and db.pending_count(agent.id)):
-        try:
-            flush(db, agent.id)
-        except tmux.TmuxError:
-            pass  # stays queued; its Stop hook hands it over
+    if new == "idle" and samples >= 2 and (changed or agent.hooks_off):
+        if (agent.hooks_off and launch and launch.startswith(ARGV_PENDING)
+                and (hooks_disabled or not launch.startswith(ARGV_HOOK_SEEN))):
+            # The expected hook may never run. Keep the hold if a hook or a
+            # new launch superseded this screen read.
+            with delivery_lock(agent.id):
+                fresh = db.get_agent(agent.id)
+                if fresh and fresh.hooks_off and fresh.tmux_window == agent.tmux_window:
+                    db.replace_mark(agent.id, CLAUDE_LAUNCH, launch, launch.rsplit(":", 1)[-1])
+        if db.pending_count(agent.id):
+            try:
+                flush(db, agent.id)
+            except tmux.TmuxError:
+                pass  # stays queued; its Stop hook hands it over
     if kept is not None and new == "idle":
         _kept_turn_ended(db, agent.id, kept)
     return new
@@ -8702,6 +8761,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         return None
     if agent.hooks_off:
         db.update_agent(agent_id, hooks_off=None)  # its hooks run after all: turned back on
+        agent.hooks_off = None
     # A hook runs only once the session is going, so its launch is past any
     # startup prompt: a menu on its pane from now on is the agent's own (a
     # question for the user), which no sweep may answer.
@@ -8788,7 +8848,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
 
                 processes.detach([*brindle_invocation(), "_flush", agent_id, "--delay",
                                   str(STARTUP_FLUSH_AFTER)])
-        elif db.pending_count(agent_id) and not agent.headless:
+        elif db.pending_count(agent_id) and not agent.headless and not db.queue_held(agent_id):
             # Claude Code hasn't drawn its input box yet; deliver shortly after,
             # from a detached process so this hook returns immediately.
             from brindle.providers import brindle_invocation
@@ -9803,7 +9863,8 @@ def pre_tool_failure(event: str, error: BaseException | None = None) -> str:
     }})
 
 
-def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True) -> str:
+def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True, *,
+              launch_token: str | None = None) -> str:
     """``trusted`` is False when ``agent_id`` came from the environment,
     which can be stale (see ClaudeCode._hook): then an agent already known
     by the payload's session id wins over it."""
@@ -9815,6 +9876,11 @@ def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool 
         # Nothing says what the call or the mode is. Fail the hook: its caller
         # (entry's fast path, cli.hook) refuses the call (pre_tool_failure).
         raise ValueError("brindle: unreadable PreToolUse input")
+    current = True
+    if launch_token is not None:
+        from brindle import wake
+
+        current = wake.note_hook(db, agent_id, launch_token)
     if event in PERMISSION_EVENTS:
         # Never let a failure turn into an allow: anything wrong means no
         # output, so the CLI prompts the person as usual; except Codex's
@@ -9832,5 +9898,15 @@ def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool 
         return json.dumps(out) if out else ""
     if not trusted:
         agent_id = agent_for_session(db, payload.get("session_id")) or agent_id
+    if launch_token is not None:
+        if not current and event not in ("pre-tool", "subagent-stop"):
+            return ""
+        # UserPromptSubmit runs before Claude accepts the prompt and can still
+        # be blocked. Tool use or a completed turn proves Claude is working.
+        # Clearing the conversation explicitly abandons the startup input.
+        if event in ("tool-done", "stop") or (event == "session-start" and payload.get("source") == "clear"):
+            wake.release_startup(db, agent_id, launch_token)
     out = handle_hook(db, agent_id, event, payload)
+    if launch_token is not None and event == "stop-failure":
+        wake.release_startup(db, agent_id, launch_token)
     return json.dumps(out) if out else ""
