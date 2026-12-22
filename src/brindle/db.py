@@ -1047,14 +1047,14 @@ CREATE TABLE IF NOT EXISTS session_sync (
     updated_at REAL NOT NULL,
     PRIMARY KEY (repo_root, branch)
 );
--- The unchecked range of successful upstream syncs in a session checkout.
--- Each newer sync keeps the start of the range and replaces its target.
+-- The pending work from successful upstream syncs in a session checkout.
+-- A null old_sha leaves only the milestone handoff to finish.
 -- The milestone range advances independently when it is handed to autopilot.
 -- A launch consumes the release and keeps a claim until its helper exits.
 CREATE TABLE IF NOT EXISTS session_sync_checks (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
-    old_sha TEXT NOT NULL,
+    old_sha TEXT,
     new_sha TEXT NOT NULL,
     milestone_base TEXT,
     released INTEGER NOT NULL DEFAULT 0,

@@ -895,31 +895,44 @@ def _pending_check(db: DB, ws: Workspace):
 
 def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool) -> None:
     """Under the sync's branch lock, replace the target while preserving the unchecked base."""
-    if out.same_tree:
+    if not out.old_sha or not out.new_sha:
+        return
+    job = _pending_check(db, ws)
+    if job and not git.is_ancestor(ws.path, job["new_sha"], out.new_sha):
         db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
-    elif out.old_sha and out.new_sha and (checks or _pending_check(db, ws)):
+        job = None
+    if out.same_tree:
+        # The new tree needs no repo checks. An earlier milestone range can still be owed.
+        if job and job["milestone_base"] is not None:
+            db.conn.execute("UPDATE session_sync_checks SET old_sha=NULL, released=0, claim=NULL"
+                            " WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
+        elif job:
+            db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
+    elif checks or job:
         db.conn.execute(
             "INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base)"
             " VALUES (?, ?, ?, ?, ?)"
             " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, released=0, claim=NULL,"
+            " old_sha=COALESCE(session_sync_checks.old_sha, excluded.old_sha),"
             " milestone_base=COALESCE(session_sync_checks.milestone_base, excluded.milestone_base)",
             (ws.id, ws.branch, out.old_sha, out.new_sha, out.old_sha))
 
 
-def _schedule_milestone_rechecks(db: DB, ws: Workspace, new_sha: str) -> None:
-    """Under the branch lock, hand off the milestone range separately from the repo checks."""
+def _schedule_milestone_rechecks(db: DB, ws: Workspace, new_sha: str) -> bool:
+    """Under the branch lock, return true once this target's milestone handoff is settled."""
     from brindle import autopilot
 
     job = _pending_check(db, ws)
     if job is None or job["new_sha"] != new_sha or job["milestone_base"] is None:
-        return
+        return True
     try:
         autopilot.recheck_after_merge(db, ws, job["milestone_base"], new_sha)
     except Exception:
         log.exception("couldn't schedule milestone rechecks after syncing %s", ws.branch)
-        return
+        return False
     db.conn.execute("UPDATE session_sync_checks SET milestone_base=NULL"
                     " WHERE workspace_id=? AND branch=? AND new_sha=?", (ws.id, ws.branch, new_sha))
+    return True
 
 
 def on_session_use(db: DB, root_id: str) -> None:
@@ -1003,7 +1016,12 @@ def run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
 
 
 def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
-    """Check the current sync range. A superseded helper gives up its own check."""
+    """Scope repo checks to the saved sync diff and run them on the live checkout.
+
+    A pass covers that diff as exercised on the checkout during the run. Later
+    commits that retain the sync target can coexist with the run and are outside
+    its saved scope. A rewrite that removes the target invalidates the result.
+    """
     from brindle import autopilot, check_share, gates, pipeline, workspaces
 
     ws = db.get_workspace(ws_id)
@@ -1011,42 +1029,56 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
         return None
     owner = check_share.owning_session(db, ws)
 
-    def superseded() -> bool:
-        # Re-read the checkout and its current job before gates stops this command.
-        current = db.get_workspace(ws_id)
+    def current_checkout() -> bool:
         pending = _pending_check(db, ws)
-        return current != ws or pending is None or (pending["new_sha"], pending["claim"]) != (new_sha, claim)
+        return (db.get_workspace(ws_id) == ws and pending is not None
+                and (pending["new_sha"], pending["claim"]) == (new_sha, claim)
+                and git.current_branch(ws.path) == ws.branch)
+
+    def superseded() -> bool:
+        return not current_checkout() or not git.is_ancestor(ws.path, new_sha, "HEAD")
 
     old_sha = job["old_sha"]
+    failed: list[str] = []
+    files: list[str] = []
+    cfg = None
     with ExitStack() as held:
         held.enter_context(gates.marker("sync-check", ws_id, shared=False))
         if owner:
             held.enter_context(gates.marker("sync-check-session", owner, shared=False))
-        if (superseded() or check_share.owning_session(db, ws) != owner
-                or git.current_branch(ws.path) != ws.branch):
+        if check_share.owning_session(db, ws) != owner:
             return None
-        cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
-        failed: list[str] = []
-        if cfg.checks:
-            files = _changed(ws, old_sha, new_sha)
-            env = workspaces.workspace_env(ws)
-            try:
-                for cmd in cfg.checks:
-                    if superseded():
-                        return None
-                    ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=superseded,
-                                                   against=(old_sha, files), kind="warm")
-                    if not ok:
-                        failed.append(f"{cmd}\n{autopilot.tail(output)}")
-            except gates.Abandoned:
-                return None
+        abandoned = superseded()
+        try:
+            if not abandoned and old_sha is not None:
+                cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+                if cfg.checks:
+                    files = _changed(ws, old_sha, new_sha)
+                    env = workspaces.workspace_env(ws)
+                    for cmd in cfg.checks:
+                        if superseded():
+                            raise gates.Abandoned(cmd)
+                        ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=superseded,
+                                                       against=(old_sha, files), kind="warm")
+                        if not ok:
+                            failed.append(f"{cmd}\n{autopilot.tail(output)}")
+        except gates.Abandoned:
+            abandoned = True
         with pipeline.base_lock(ws.repo_root, ws.branch):
-            if superseded() or git.current_branch(ws.path) != ws.branch:
+            if not current_checkout():
                 return None
-            _schedule_milestone_rechecks(db, ws, new_sha)
-            db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND claim=?",
-                            (ws_id, ws.branch, claim))
-    if not cfg.checks:
+            obsolete = not git.is_ancestor(ws.path, new_sha, "HEAD")
+            if not obsolete and abandoned:
+                return None
+            if obsolete or _schedule_milestone_rechecks(db, ws, new_sha):
+                db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND claim=?",
+                                (ws_id, ws.branch, claim))
+            else:
+                db.conn.execute("UPDATE session_sync_checks SET old_sha=NULL"
+                                " WHERE workspace_id=? AND branch=? AND claim=?", (ws_id, ws.branch, claim))
+            if obsolete:
+                return None
+    if cfg is None or not cfg.checks:
         return None
     if failed:
         text = (f"The checks failed after brindle merged origin into {ws.branch}:\n\n" + "\n\n".join(failed)

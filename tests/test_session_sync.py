@@ -268,6 +268,68 @@ def test_idle_sync_checks_changed_checkout_waits_for_another_use(db, sess, other
     assert len(told) == 2
 
 
+def test_idle_sync_checks_drop_a_reset_range(db, sess, other, told, monkeypatch):
+    before = commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    checked = []
+    rechecked = []
+    monkeypatch.setattr(gates, "run_checked", lambda *a, **kw: (checked.append(git.head(sess.path)) or True, ""))
+    monkeypatch.setattr(autopilot, "recheck_after_merge", lambda db, ws, old, new: rechecked.append((old, new)))
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [(_, argv)] = told
+    sh(f"git reset --hard {before}", Path(sess.path))
+
+    assert session_sync.run_checks(db, *argv[-3:]) is None
+    assert not checked and not rechecked
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 1
+
+
+def test_idle_sync_checks_keep_a_failed_milestone_handoff(db, sess, other, told, monkeypatch):
+    before = commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    checked = []
+    rechecked = []
+
+    def check(db, ws, cmd, env, limit, *, cancel, **kwargs):
+        checked.append(git.head(ws.path))
+        if len(checked) == 1:
+            commit(Path(ws.path), "later.py", "later\n")
+        assert not cancel()
+        return True, ""
+
+    def hand_off(db, ws, old, new):
+        rechecked.append((old, new))
+        if len(rechecked) == 1:
+            raise RuntimeError("milestone handoff failed")
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    monkeypatch.setattr(autopilot, "recheck_after_merge", hand_off)
+    session_sync.refresh_idle_sessions(db, {})
+    target = git.head(sess.path)
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [(_, argv)] = told
+    session_sync.run_checks(db, *argv[-3:])
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 1
+
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
+    session_sync.run_checks(db, *told[-1][1][-3:])
+    assert rechecked == [(before, target), (before, target)]
+    assert checked == [target]
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
+
+
 def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, sess, other, told, monkeypatch):
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
