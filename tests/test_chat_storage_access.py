@@ -48,6 +48,7 @@ def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path,
         assert chat_storage.protected(outside)
 
 
+@pytest.mark.variant("a caller that omits the policy resolver entirely must be denied before reading the cache")
 def test_mediated_read_requires_live_member_policy(db, monkeypatch):
     me = {"sub": "member"}
     link = SimpleNamespace(org="org", expected_sub="member", me=me, off=False,

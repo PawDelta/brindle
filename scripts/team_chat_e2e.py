@@ -2061,7 +2061,8 @@ TOLD = ("app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card
 BOARD = ("app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after "
          "reload and a drop on another column is refused")
 BOARD_LINKS = "app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways"
-ASK = f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate queues a plan request and exposes a refusal in the channel"
+ASK = (f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate excludes former members, queues a plan request "
+       "and exposes a refusal in the channel")
 TAKE = ("app/src/screens/Library/LibraryBoard.take.test.tsx::taking a card keeps it in Approved under the taker and "
         "Build moves it to Building")
 SUGGESTION = "app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope"
