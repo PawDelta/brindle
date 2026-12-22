@@ -288,6 +288,7 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
   switch (m.type) {
     case "event": {
       const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published" || m.kind === "library.plan_filed"
+        || m.kind === "library.plan_archive_changed"
         || (m.kind === "visual.answered" && m.payload.option === "approved");
       return applyEvent(
         { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),

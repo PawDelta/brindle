@@ -384,7 +384,6 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     vid, now = "v_" + secrets.token_hex(6), time.time()
     decision = {"approved": True, "picks": picks, "comments": [], "note": None, "at": now, "rev": 1,
                 "attachments": [], "answers": {}, "by": me, "via": VIA_BOARD}
-    answer = {"option": "approve", "note": None, "at": now, "rev": 1}
     path = visuals.page_path(ws.repo_root, root_id, vid, 1)
     visuals._private_dir(visuals.store_root(ws.repo_root))
     with db.tx() as c:
@@ -393,16 +392,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             return again            # another Build imported it meanwhile
         visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
         try:
-            c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, answer, read_rev,"
-                      " created_at, updated_at) VALUES (?,?,?,?,'plan',?,1,?,1,?,?)",
-                      (vid, root_id, ws.repo_root, root_id, title, json.dumps(answer), now, now))
-            c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, decision,"
-                      " created_at, updated_at, library_doc_id, origin, owner) VALUES (?,?,1,?,?,?,?,'approved',?,?,?,?,?,?)",
-                      (vid, root_id, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]),
-                       new["ask"], json.dumps(decision), now, now, doc_id, json.dumps(origin), me))
-            plan_docs.insert_revision(c, vid, 1, plan_docs.TEAMMATE + author, IMPORT, new["lede"], new["sections"],
-                                      new["markdown"], new["decisions"], new["split"], new["ask"],
-                                      [s["id"] for s in new["sections"]], now, title=title)
+            _insert_import(c, vid, doc_id, new, title, root_id, ws.repo_root, me, plan_docs.TEAMMATE + author, now,
+                           decision=decision, origin=origin)
             c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
                       " built_at, library_rev) VALUES (?,1,1,'building',?,?,?,?,?)",
                       (vid, plan_docs.TEAMMATE + author, now, now, now, view["rev"]))
@@ -425,6 +416,70 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             raise
     bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root_id, agent_id=root_id, visual=vid,
                 rev=1)
+    bus.publish_agent(db, "visual.plan_changed", root_id, visual=vid, rev=1)
+    return vid
+
+
+def _insert_import(c, vid: str, doc_id: str, content: dict, title: str, root_id: str, repo_root: str, owner: str,
+                   author: str, now: float, *, decision: dict | None = None, origin: Origin | None = None) -> None:
+    from brindle import plan_docs
+
+    answer = json.dumps({"option": "approve", "note": None, "at": now, "rev": 1}) if decision else None
+    c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, answer, read_rev,"
+              " created_at, updated_at) VALUES (?,?,?,?,'plan',?,1,?,?,?,?)",
+              (vid, root_id, repo_root, root_id, title, answer, int(decision is not None), now, now))
+    c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, decision,"
+              " created_at, updated_at, library_doc_id, origin, owner) VALUES (?,?,1,?,?,?,?,?,?,?,?,?,?,?)",
+              (vid, root_id, content["markdown"], json.dumps(content["decisions"]), json.dumps(content["split"]),
+               content["ask"], "approved" if decision else "open", json.dumps(decision) if decision else None,
+               now, now, doc_id, json.dumps(origin) if origin else None, owner))
+    plan_docs.insert_revision(c, vid, 1, author, IMPORT, content["lede"], content["sections"], content["markdown"],
+                              content["decisions"], content["split"], content["ask"],
+                              [s["id"] for s in content["sections"]], now, title=title)
+
+
+def recover_draft(db, doc_id: str, view: dict, *, root_id: str, owner: str,
+                  source_id: str | None = None, server_id: str | None = None, local: bool = False) -> str:
+    """Restore Library text for a supervisor, without a Build or approval."""
+    import secrets
+
+    from brindle import bus, plan_docs, plans, visuals
+    from brindle.redact import mask
+
+    new = _content({"decisions": [], "split": [], **view})
+    named = view.get("title")
+    title = mask((named.strip() if isinstance(named, str) else "") or plans._title(new["markdown"]) or "Plan")
+    title = title[:visuals.MAX_TITLE]
+    vid, now = "v_" + secrets.token_hex(6), time.time()
+    path = None
+    try:
+        with db.tx() as c:
+            # Another find or a Library sync may have linked the original while we read its text.
+            found = c.execute(
+                "SELECT p.id FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id "
+                "WHERE p.id=? OR p.library_doc_id IN (?,?) OR s.doc_id IN (?,?) "
+                "ORDER BY p.root_id=? DESC, p.created_at DESC",
+                (source_id, doc_id, server_id, doc_id, server_id, root_id)).fetchone()
+            if found:
+                return found["id"]
+            if current := plans.open_plan(db, root_id):
+                raise ServiceError("open_plan", f"Session {root_id} already has an open plan {current['id']}.", 409)
+            root = db.get_agent(root_id)
+            ws = db.get_workspace(root.workspace_id) if root else None
+            if ws is None:
+                raise ServiceError("not_found", "the session to recover this plan in is gone", 404)
+            path = visuals.page_path(ws.repo_root, root_id, vid, 1)
+            visuals._private_dir(visuals.store_root(ws.repo_root))
+            visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
+            _insert_import(c, vid, doc_id, new, title, root_id, ws.repo_root, owner, plan_docs.PERSON, now)
+            if not local:
+                c.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev) VALUES (?,?,1,?)",
+                          (vid, owner, view["rev"]))
+    except BaseException:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
+    bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root_id, agent_id=root_id, visual=vid, rev=1)
     bus.publish_agent(db, "visual.plan_changed", root_id, visual=vid, rev=1)
     return vid
 
@@ -922,13 +977,17 @@ def follow_work(db, plan_id: str, ids: Any, split: list[dict]) -> set[str]:
 
 
 def card_tasks(db, doc_id: str) -> list[dict] | None:
+    progress = card_progress(db, doc_id)
+    return progress["tasks"] if progress is not None else None
+
+
+def card_progress(db, doc_id: str) -> dict | None:
     """The tasks the Library card of doc ``doc_id`` shows from this machine (``plans.doc_tasks``),
     or None, so the card follows the Library's ownership block, for a copy that has changed hands
     (``TAKEN``): a build released from here goes back to Approved for the person who released it,
     as for everyone else. The copy keeps its own record of what merged (its board, its reader)."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
-    from brindle.service.dto import DesignTaskDTO
 
     share = shared_docs.plan_share_for_doc(db.conn, doc_id, shared_docs.account())
     if share is None:
@@ -936,8 +995,7 @@ def card_tasks(db, doc_id: str) -> list[dict] | None:
     p = plans._row(db, share["plan_id"])
     if identity_lock.locked_by(p["root_id"]):
         return None
-    return [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
-            for w in plans._board(db, p)]
+    return plans.library_progress(db, p)
 
 
 def with_handover(db, p: dict, board: list[dict]) -> list[dict]:

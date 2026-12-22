@@ -668,9 +668,9 @@ it("design doc reader", async () => {
   let plan: Plan = atPhase({ id: visual.id, session: "boss", title: "Cloud workers", rev: 1, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [], reference: "DES-0042",
     teammate_names: { [voter]: "David Chen" },
     sections: [{ id: "summary", title: "Summary", markdown: summary }, { id: "api", title: "API sketch", markdown: 'POST 🚀 with a "token" in the body.' }],
-    decisions: [{ id: "where", title: "Where cloud workers run", mine: "own", votes: { own: [`teammate:${voter}`, "teammate:unknown"] }, options: [{ id: "own", label: "A · Your own server" }, { id: "hosted", label: "B · PawDelta-hosted" }] }],
+    decisions: [{ id: "where", title: "Where cloud workers run", votes: { own: [`teammate:${voter}`, "teammate:unknown"] }, options: [{ id: "own", label: "A · Your own server" }, { id: "hosted", label: "B · PawDelta-hosted" }] }],
     threads: [{ id: 1, kind: "suggestion", rev: 1, author: "supervisor", text: "Tokens end up in logs.", status: "open", at: 1, before: '"token"', after: '"lease"',
-      anchor: { kind: "text", section: "api", start: 14, end: 21, quote: '"token"', state: "current" } }] }, "draft");
+      anchor: { kind: "text", section: "api", start: 14, end: 21, quote: '"token"', state: "current" } }], needs_approvers: true }, "draft");
   const calls: unknown[][] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => plan),
@@ -745,8 +745,8 @@ it("design doc reader", async () => {
   // The column collapses to a strip that keeps both counts; the choice outlives the reader.
   fireEvent.click(screen.getByTestId("plan-review-collapse"));
   expect(screen.queryByTestId("plan-review")).toBeNull();
-  // Asked for approval (elsewhere): reopened, the version is out, its text frozen.
-  plan = atPhase(plan, "asking");
+  // Asked for approval (elsewhere), the comment sent: reopened, the version is out, its text frozen.
+  plan = atPhase({ ...plan, threads: plan.threads!.map((t) => ({ ...t, sent: true })) }, "asking");
   view.unmount();
   open();
   const strip = await screen.findByTestId("plan-review-strip");
@@ -756,30 +756,31 @@ it("design doc reader", async () => {
   expect(screen.queryByTestId("plan-review-strip")).toBeNull();
   expect(localStorage.getItem(REVIEW_COLLAPSED_KEY)).toBe("0");
 
-  // A supervisor's recommendation does not count as the person's selection.
+  // Nothing is picked until the person picks one.
   const section = () => within(screen.getByTestId("plan-doc")).getByRole("region", { name: /Where cloud workers run/ });
   expect(within(section()).getByTitle("David Chen").textContent).toBe("DC");
   expect(within(section()).getByTitle("A teammate").textContent).toBe("AT");
   expect(section().innerHTML).not.toContain(voter);
   expect(decision.getAttribute("data-next")).toBe("true");
   const approve = () => within(screen.getByTestId("plan-verdict")).getByTestId("plan-approve") as HTMLButtonElement;
-  expect(approve().disabled).toBe(true);
+  expect(approve().dataset.state).toBe("pick");
   expect(section().getAttribute("data-state")).toBe("undecided");
   fireEvent.click(screen.getByRole("tab", { name: /Decisions/ }));
   expect(within(screen.getByTestId("plan-todo")).getByRole("button").getAttribute("data-state")).toBe("current");
   await act(async () => fireEvent.click(within(section()).getByRole("radio", { name: "B · PawDelta-hosted" })));
   expect(calls.pop()).toEqual(["confirm", 3, "where", "hosted"]);
-  expect(approve().disabled).toBe(false);
+  expect(approve().dataset.state).toBe("ready");
   expect(section().getAttribute("data-state")).toBeNull();
   // The picks went with each press; Approve approves the version out for approval, and only that.
   await act(async () => fireEvent.click(approve()));
   expect(calls.pop()).toEqual(["approve", 1]);
 });
 
-/* A plan whose latest version is out for approval (phase asking), unless `more` says otherwise. */
+/* A plan whose latest version is out for approval (phase asking), unless `more` says otherwise.
+   Others must approve it, so Approve and Build stay their own presses (PlanSolo.test.tsx). */
 const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => {
   const plan: Plan = { id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
-    sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more };
+    sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], needs_approvers: true, ...more };
   return more.phase ? plan : atPhase(plan, "asking");
 };
 

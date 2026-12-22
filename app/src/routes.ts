@@ -62,7 +62,7 @@ export type Route =
      repo picked there (its root), its folders' designs; `design`: `doc` is a design, opened in
      the design reader (PlanReader's) before the list loads; `designRepo`: the project it opens
      on (a review card's: a question to the supervisor stays there). */
-  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string }
+  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string; archived?: boolean }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
   | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string }

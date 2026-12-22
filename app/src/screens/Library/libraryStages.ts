@@ -17,7 +17,7 @@ import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
-  & Partial<Pick<AnalysisDocDetail, "shared_with">>;
+  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase">>;
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
 export const BOARD_STAGES: { id: DesignStage; label: string }[] = [
@@ -121,10 +121,14 @@ export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecor
   });
 }
 
-export function stageOf(id: string, queue: Queue, record?: DesignRecord | null): DesignStage {
+export function stageOf(id: string, queue: Queue, record?: DesignRecord | null): DesignStage;
+export function stageOf(doc: AnalysisDoc, queue: Queue, record?: DesignRecord | null): DesignStage | null;
+export function stageOf(doc: string | AnalysisDoc, queue: Queue, record?: DesignRecord | null): DesignStage | null {
+  if (typeof doc !== "string" && doc.archived) return null;
+  const id = typeof doc === "string" ? doc : doc.id;
   // A shared plan's build, as the Library says: taking it leaves it Approved, Build moves it on.
   const build = record?.design?.ownership?.build;
-  if (build?.state === "shipped") return "shipped";
+  if (record?.plan_phase === "shipped" || build?.state === "shipped") return "shipped";
   if (build) return "building";
   const tasks = live(record?.tasks);
   if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
@@ -138,14 +142,14 @@ export function stageOf(id: string, queue: Queue, record?: DesignRecord | null):
 }
 
 /* Whether a design is at the stage the sidebar picked ("needs-you" being the person's queue). */
-export function atStage(stage: LibraryStage, id: string, queue: Queue, record?: DesignRecord | null): boolean {
-  return stage === "needs-you" ? needsYou(id, queue) !== null : stageOf(id, queue, record) === stage;
+export function atStage(stage: LibraryStage, doc: AnalysisDoc, queue: Queue, record?: DesignRecord | null): boolean {
+  return stage === "needs-you" ? !doc.archived && needsYou(doc.id, queue) !== null : stageOf(doc, queue, record) === stage;
 }
 
 /* The count of designs at each stage (and waiting on the person), over the documents given. */
 export function stageCounts(docs: AnalysisDoc[], queue: Queue, records: Map<string, DesignRecord>): Record<LibraryStage, number> {
   const counts: Record<LibraryStage, number> = { "needs-you": 0, drafting: 0, "in-review": 0, approved: 0, building: 0, shipped: 0 };
-  for (const d of latestRows(docs, records)) {
+  for (const d of latestRows(docs.filter((doc) => !doc.archived), records)) {
     counts[stageOf(d.id, queue, records.get(d.id))]++;
     if (needsYou(d.id, queue)) counts["needs-you"]++;
   }
@@ -176,7 +180,7 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
     readWork ? loadWorkItems(readWork, saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
@@ -433,7 +437,7 @@ export interface DocGroup {
    group says how many of its designs are above. */
 export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, records: Map<string, DesignRecord>, folders: PlacedFolder[], repos?: Pick<RepoDTO, "name" | "repo_root">[] | null): DocGroup[] {
   const sorted = newestFirst(latestRows(docs, records));
-  const need = sorted.filter((d) => needsYou(d.id, queue));
+  const need = sorted.filter((d) => !d.archived && needsYou(d.id, queue));
   const out: DocGroup[] = need.length ? [{ key: "needs-you", label: "Needs you", kind: "need", docs: need, above: 0 }] : [];
   const pinned = new Set(need.map((d) => d.id));
   if (by === "none") {
@@ -450,7 +454,8 @@ export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, record
     let folder: PlacedFolder | undefined;
     let kind: DocGroup["kind"] = "other";
     if (by === "stage") {
-      const stage = stageOf(d.id, queue, record);
+      const stage = stageOf(d, queue, record);
+      if (!stage) continue;
       key = stage;
       label = BOARD_STAGES.find((s) => s.id === stage)!.label;
     } else {

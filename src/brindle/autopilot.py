@@ -2615,8 +2615,11 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
                 "it started, so the goal isn't reached yet. Commit any changes and call "
                 f"check_milestone to audit the current commit.\n\n{summary}")
     if approved:
-        db.update_autopilot(root_id, state="done", note=None, audit_ok=1, auditor_id=None,
-                            audit_history=new_history)
+        with db.tx() as c:
+            db.update_autopilot(root_id, state="done", note=None, audit_ok=1, auditor_id=None,
+                                audit_history=new_history)
+            c.execute("UPDATE plan_versions SET state='shipped' WHERE state='building' AND "
+                      "plan_id IN (SELECT id FROM plans WHERE root_id=?)", (root_id,))
         db.bump_progress(root_id)
         return (f"[brindle] Completion audit of {sha}: APPROVED. Every milestone passes and the "
                 f"auditor found the goal fully delivered: the goal is reached. Tell the user."

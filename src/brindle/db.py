@@ -736,6 +736,13 @@ CREATE TABLE IF NOT EXISTS plan_tasks (
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     PRIMARY KEY (plan_id, worker_id)
 );
+CREATE TABLE IF NOT EXISTS plan_milestone_tasks (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    worker_id TEXT NOT NULL,
+    milestone_id INTEGER REFERENCES milestones(id) ON DELETE SET NULL,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    PRIMARY KEY (plan_id, worker_id, task_id)
+);
 -- Completed worker checks are outcomes, not reusable passing-cache entries.
 -- Task ownership keeps their evidence after the worker workspace is removed.
 CREATE TABLE IF NOT EXISTS task_check_outcomes (
@@ -1437,6 +1444,10 @@ CREATE TABLE IF NOT EXISTS plans (
     owner TEXT                     -- Brindle account, empty if signed out, NULL for unknown legacy owners
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
+CREATE TABLE IF NOT EXISTS plan_archives (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    archived_at REAL NOT NULL
+);
 -- A plan-first answer can precede the plan itself. Keep the association
 -- with the original inbox row so recovery never guesses from message text.
 CREATE TABLE IF NOT EXISTS plan_messages (
@@ -1493,7 +1504,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     version INTEGER NOT NULL,      -- 1, 2, ...: the person's numbering
     rev INTEGER NOT NULL,          -- the plan_revisions row frozen as this version
-    state TEXT NOT NULL,           -- asking | approved | building | paused | archived
+    state TEXT NOT NULL,           -- asking | approved | building | paused | shipped | archived
     asked_by TEXT NOT NULL,        -- person | teammate:<sub>
     asked_at REAL NOT NULL,
     approved_at REAL,
@@ -1502,6 +1513,11 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     archived_at REAL,
     library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
     PRIMARY KEY (plan_id, version)
+);
+-- Keep deleted request numbers reserved so an old reader cannot act on a replacement request.
+CREATE TABLE IF NOT EXISTS plan_version_watermarks (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL
 );
 -- A plan's private save to its one Library document (plans.library_doc_id; shared_docs.save_private):
 -- which revision the document holds. A plan whose latest version (its draft before the first) isn't

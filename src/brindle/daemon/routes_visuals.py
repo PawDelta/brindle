@@ -570,9 +570,9 @@ def _plan_now(db: DB, plan_id: str) -> Any:
     return plans.to_dto(db, plans.get(db, plan_id))
 
 
-# Plan drafts and versions (docs/design/plan-versions.md). Each action is the person's, guarded
-# like decide: the daemon's Guard refuses agents, and the engine takes PERSON_IN_APP and no
-# other approval source. Each reply names the plan and revision it answers (PlanVersionActionDTO).
+# Plan drafts and versions (docs/design/plan-versions.md). These routes are the person's:
+# the daemon's Guard refuses agents, and approval and build take PERSON_IN_APP.
+# Each reply names the plan and revision it answers (PlanVersionActionDTO).
 
 
 def _version_reply(db: DB, plan_id: str, got: dict, **extra: Any) -> Any:
@@ -599,6 +599,14 @@ def plan_approve_version(db: DB, params: dict, body: dict) -> Any:
 
     got = plans.approve_version(db, params["id"], params["n"], approval=approval_sources.PERSON_IN_APP)
     return _version_reply(db, params["id"], got, changed=got["approved"])
+
+
+def plan_withdraw_ask(db: DB, params: dict, body: dict) -> Any:
+    """Withdraw the pending approval request for the version on screen."""
+    from brindle import plan_docs, plans
+
+    got = plans.withdraw_ask(db, params["id"], params["n"], by=plan_docs.PERSON)
+    return _version_reply(db, params["id"], got, changed=True)
 
 
 def plan_start_draft(db: DB, params: dict, body: dict) -> Any:
@@ -1647,6 +1655,7 @@ ROUTES = [
     Route("/v1/plans/{id}/versions/ask", _plan_write(plan_ask_for_approval), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}", plan_version),
     Route("/v1/plans/{id}/versions/{n:int}/approve", _plan_write(plan_approve_version), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/withdraw", _plan_write(plan_withdraw_ask), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}/build", _PersonPlanAction(_build_version), methods=["POST"],
           name="build_plan_version"),
     Route("/v1/plans/{id}/draft", _plan_write(plan_start_draft), methods=["POST"]),

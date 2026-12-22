@@ -496,8 +496,9 @@ def _on_screen(p: dict, rev: Any) -> None:
 
 
 @contextmanager
-def revision_guard(db: DB, plan_id: str, *, restoring: bool = False, deleting: bool = False):
-    """Keep restores and deletions exclusive across processes while calling the Library."""
+def revision_guard(db: DB, plan_id: str, *, restoring: bool = False, deleting: bool = False,
+                   withdrawing: bool = False):
+    """Keep restores, deletions and request withdrawals exclusive across processes."""
     if not isinstance(plan_id, str) or not visuals.ID.fullmatch(plan_id):
         raise ServiceError("not_found", "no such plan", 404)
     guards = _guard_dir(db)
@@ -509,9 +510,9 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False, deleting: b
             forget_guards(db, [plan_id])
             raise ServiceError("not_found", "no such plan", 404)
         try:
-            filelock.acquire(guard, shared=not (restoring or deleting), blocking=False)
+            filelock.acquire(guard, shared=not (restoring or deleting or withdrawing), blocking=False)
         except BlockingIOError as e:
-            if deleting:
+            if deleting or withdrawing:
                 raise ServiceError("plan_busy", "This plan is being updated. Try again in a moment.", 409) from e
             if not restoring:
                 raise ServiceError("restore_in_progress",
@@ -1648,7 +1649,7 @@ def fields(db: DB, p: dict) -> dict:
             replies.setdefault(r["parent_id"], []).append(r)
     from brindle import plans
 
-    rows_of = db.plan_versions(p["id"])
+    rows_of = plans.shown_versions(db, p)
     versions = _version_summaries(p, rows_of)
     return {"lede": cur["lede"], "sections": cur["sections"], "decisions": decisions,
             "phase": plans.phase_of(p, rows_of), "version": next((v for v in versions if not v.get("draft")), None),
@@ -1711,13 +1712,14 @@ def version_dto(db: DB, plan_id: str, version: Any) -> dict:
     """Version ``version`` as the reader shows it, read-only: its frozen revision's text,
     its state (``archived`` for every version but the latest), who asked, who approved and
     when it built. The reader's version picker lists them (the plan's ``versions``)."""
+    from brindle import plans
     from brindle.service.dto import PlanVersionDTO
 
     p = _plan(db, plan_id)
     n = int(version) if isinstance(version, str) and version.isdigit() else version
     if not isinstance(n, int) or isinstance(n, bool):
         raise ServiceError("invalid", "version is a number from 1", 400)
-    versions = db.plan_versions(p["id"])
+    versions = plans.shown_versions(db, p)
     v = next((v for v in versions if v["version"] == n), None)
     if v is None:
         raise ServiceError("not_found", f"this plan has no version {n}", 404)
