@@ -30,7 +30,9 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 import shutil
 from dataclasses import dataclass, field
 
-from brindle import autopilot, check_scope, duration_rerun, filelock, git, private_file, workspaces
+from brindle import (
+    autopilot, build_caches, check_scope, duration_rerun, filelock, git, private_file, workspaces,
+)
 from brindle.config import RepoConfig
 from brindle.db import DB, Workspace
 
@@ -500,7 +502,8 @@ def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int
     again = os.path.join(folder, "rerun.jsonl")
     rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
     quiet = _quiet(ws, cancel)   # before taking a slot, so the wait holds up no other check
-    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
+    with (_check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id),
+          build_caches.in_use({**os.environ, **rerun_env}, ws.path)):
         if _revision(ws) != revision:
             why, rerun_out, timings = "the commit changed before it ran", "", {}
         else:
@@ -547,7 +550,8 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
 
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
               cancel, slots: int) -> tuple[bool, str]:
-    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
+    with (_check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id),
+          build_caches.in_use({**os.environ, **env}, ws.path)):
         last, factor = _baseline(db, ws, cmd)
         watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
         started = time.monotonic()
