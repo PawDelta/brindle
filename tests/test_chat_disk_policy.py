@@ -19,6 +19,7 @@ def _allowed_lead(db, tmp_path, monkeypatch):
     server answers with, and ``call``, which runs a verb through the daemon's own route."""
     conv = _verb_session(db, tmp_path, monkeypatch, _messages("cache contents"))
     link = chat_link.active()
+    link.api.convs[conv] = {"links": [chat_cache.repo_address(str(tmp_path))]}
     link.api.pinned_signin = "login"
     monkeypatch.setattr(auth, "signin_generation", lambda: "login")
     chat_cache.set_person(db, ORG, chat_link.SIGNIN, chat_link.signin_key("login"))
@@ -185,11 +186,14 @@ def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp
         link.api.members[ident] = ident != left     # left on the server; delivery hasn't told the link yet
         link.members.add(ident)
     bootstrap, states = link.api.bootstrap, {conv: "active", archived: "archived"}
+    home = dict(link.api.convs[conv])
 
     def with_state():
         boot = bootstrap()
         for row in boot["conversations"]:
             row["state"] = states.get(row["conv"], "active")
+            if row["conv"] == conv:
+                row.update(home)
         return boot
 
     link.api.bootstrap = with_state
@@ -216,17 +220,12 @@ def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp
                        ("team_post_message", {"channel": dm, "kind": "update", "text": "hi"})):
         assert call(verb, **args).status_code == 409
 
-    # The linked channel lets the session in: left or archived on the server, while delivery and the local offer
-    # lag, it lets it read no other chat either.
-    unlinked = ((link.api.members, conv, False), (states, conv, "archived"))
-    for state, key, gone in unlinked:
-        with monkeypatch.context() as patch:
-            patch.setitem(state, key, gone)
-            assert [saved(**args).status_code for args in ({}, {"channel": dm})] == [409, 409]
+    # Leaving, archiving or unlinking the repository revokes access even while the local offer lags.
+    unlinked = ((link.api.members, conv, False), (states, conv, "archived"), (home, "links", []))
 
     # Access, membership or the chat's id withdrawn once the answer is built, before it is released, withholds it.
     data = chat_verbs._data
-    for args in ({}, {"channel": dm}):
+    for args in ({"channel": dm}, {}):
         for state, key, gone in ((policy["agent_disk_access"], "allowed", False), (link.api.members, dm, False),
                                  (policy, "agent_disk_conversation_ids", [conv, archived]), *unlinked):
             built, before = [], state[key]
@@ -242,6 +241,21 @@ def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp
             assert built
             state[key] = before
             assert saved(**args).status_code == 200
+
+    for state, key, gone in unlinked:
+        with monkeypatch.context() as patch:
+            patch.setitem(state, key, gone)
+            built = []
+            patch.setattr(chat_verbs, "_data", built.append)
+            assert [saved(**args).status_code for args in ({}, {"channel": dm})] == [409, 409]
+            assert not built
+
+    # A compact bootstrap leaves the authoritative links to the conversation read.
+    home.clear()
+    assert saved(channel=dm).status_code == 200
+    with monkeypatch.context() as patch:
+        patch.setitem(link.api.convs[conv], "links", ["github.com/acme/other"])
+        assert saved(channel=dm).status_code == 409
 
     # Without a readable list of ids nothing is read, the linked channel included.
     for ids in (None, conv, [conv, None]):
