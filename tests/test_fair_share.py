@@ -152,7 +152,7 @@ def test_closed_session_slots_legacy_registration_requires_a_process(rows, monke
 
 
 @pytest.mark.parametrize("end", [
-    "close",
+    pytest.param("close", marks=pytest.mark.variant("dismissing a session cancels its queue and frees a workerless claim")),
     pytest.param("delete", marks=pytest.mark.variant("deleting the owner cancels its descendants' queued work")),
     pytest.param("workspace", marks=pytest.mark.variant("workspace deletion also releases its running workers' slots")),
     pytest.param("pause", marks=pytest.mark.variant("pausing preserves a fresh claim and defers queued work until resume")),

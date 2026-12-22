@@ -244,6 +244,7 @@ def test_idle_sync_checks_failure_reaches_supervisor(db, sess, other, told, monk
     assert "failure from check" in failure
 
 
+@pytest.mark.variant("a temporary branch switch keeps the saved check for later instead of dropping it")
 def test_idle_sync_checks_changed_checkout_waits_for_another_use(db, sess, other, told):
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
