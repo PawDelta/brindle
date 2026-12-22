@@ -1064,8 +1064,29 @@ def action(argv: list[str] | str, *, cwd: Any = None, env: dict[str, str] | None
         _admit(time.monotonic() + (ACTION_WAIT if wait is None else wait), None, False,
                _name(argv), start_anyway=True)
     try:
-        return subprocess.run(argv, cwd=cwd, env=env, text=text, input=input,
-                              capture_output=True, timeout=timeout, start_new_session=no_terminal, **encoding)
+        if timeout is None or not no_terminal or sys.platform == "win32":
+            return subprocess.run(argv, cwd=cwd, env=env, text=text, input=input,
+                                  capture_output=True, timeout=timeout, start_new_session=no_terminal, **encoding)
+        # In a session of its own: on expiry stop its whole process group, or a
+        # descendant holding the output pipes would keep this call waiting.
+        with subprocess.Popen(argv, cwd=cwd, env=env, text=text, stdin=subprocess.PIPE if input is not None else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                              **encoding) as proc:
+            try:
+                out, err = proc.communicate(input, timeout=timeout)
+            except BaseException:   # its time is up, or the caller was interrupted (Ctrl-C)
+                # The group has a session of its own: no terminal signal reaches it.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                try:
+                    proc.communicate(timeout=GRACE)
+                except subprocess.TimeoutExpired:   # a descendant that left the group holds the pipes
+                    for f in (proc.stdout, proc.stderr):
+                        if f is not None:
+                            f.close()
+                    proc.wait()
+                raise
+            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
     finally:
         _release()
 

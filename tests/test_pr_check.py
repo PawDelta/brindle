@@ -1,3 +1,5 @@
+import pytest
+
 from brindle import autopilot, pr_check
 
 from test_autopilot import root  # noqa: F401  (fixture)
@@ -70,3 +72,65 @@ def test_mark_stays_live_past_the_checking_timeout(db, root, monkeypatch):  # no
 
     pr_check.run(db, "boss", "/x", runner=runner)
     assert seen and all(seen)
+
+
+
+def _write(repo, path, text="x\n"):
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(text)
+
+
+def _docs_only(repo):
+    _write(repo, "docs/guide.md")
+    _write(repo, "README.md")
+
+
+def _license_text(repo):   # a .txt a build script reads is no documentation
+    _write(repo, "licenses/MIT.txt")
+
+
+def _source_reverted_locally(repo):   # the committed code change still counts
+    _write(repo, "README.md")
+    _write(repo, "src/pkg/mod.py", "x = 1\n")
+    return lambda: (repo / "src/pkg/mod.py").unlink()
+
+
+@pytest.mark.parametrize("change, steps", [
+    pytest.param(_docs_only, ["new tests"], marks=pytest.mark.variant("the docs-only skip itself")),
+    pytest.param(_license_text, ["suite", "serial", "new tests"],
+                 marks=pytest.mark.variant("a non-markup suffix outside the code dirs is no doc")),
+    pytest.param(_source_reverted_locally, ["suite", "serial", "new tests"],
+                 marks=pytest.mark.variant("a local revert can't hide a committed code change")),
+])
+def test_only_a_docs_only_branch_skips_the_pytest_steps(db, root, repo, change, steps):  # noqa: F811
+    from brindle import git
+
+    after = change(repo)
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "change"], repo)
+    if after:
+        after()
+    result = pr_check.run(db, "boss", str(repo), runner=lambda argv, cwd: (0, "ok"))
+    assert [s.name for s in result.steps] == steps
+
+
+def test_a_checkout_switch_during_the_recheck_gets_the_full_steps(db, root, repo, monkeypatch):  # noqa: F811
+    from brindle import git
+
+    _docs_only(repo)
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "docs"], repo)
+    real, listings = git.paths, []
+
+    def paths(args, cwd):
+        if args[0] == "ls-files":
+            listings.append(args)
+            if len(listings) == 2:   # the recheck: a code commit lands after its diffs, before its listing
+                _write(repo, "src/pkg/mod.py", "x = 1\n")
+                git.run(["add", "-A"], repo)
+                git.run(["commit", "-qm", "code"], repo)
+        return real(args, cwd)
+
+    monkeypatch.setattr(pr_check.git, "paths", paths)
+    result = pr_check.run(db, "boss", str(repo), runner=lambda argv, cwd: (0, "ok"))
+    assert [s.name for s in result.steps] == ["suite", "serial", "new tests"]

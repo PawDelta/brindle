@@ -107,6 +107,47 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     assert sent(remote) == []       # nothing uploaded
 
 
+def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, session, remote):
+    """F-library-rules-6: the person's Library reads, refused for a while (429), turned their shared plans into
+    Drafts from this Mac. And every listing read the scopes again, which spent those reads."""
+    remote.switches = {"store": "on"}       # the Library on the servers
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"},
+                                                                      {"kind": "org", "id": "org_1"}]})]
+    remote.routes[MINE] = [(200, {"docs": []})]
+    org = "GET /analysis-docs?scope_kind=org&scope_id=org_1"
+    shared_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
+    refused = (429, {"error": "rate_limited"})
+    remote.routes[org] = [refused, (200, {"docs": [shared_doc]}), refused]
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    p = plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.")
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES (?, ?, ?, ?)",
+                  (p["id"], "shared", "user_1", "org_1"))
+    path = "/v1/analysis-docs"
+
+    # Refused with no list kept: an error, not the shared plan as this Mac's Draft.
+    assert _get(path, AUTH, "drafts=true")[0] == 429
+    code, body = _get(path, AUTH, "drafts=true")
+    assert code == 200 and [d["doc_id"] for d in body["docs"]] == ["shared"]
+    # Refused again: the last list.
+    code, again = _get(path, AUTH, "drafts=true")
+    assert code == 200 and again == body
+    assert remote.paths().count("GET /analysis-docs/scopes") == 1
+
+
+@pytest.mark.variant("regression: with the library on this Mac, a refused server listing must list the docs kept here, not the refusal")
+def test_library_on_this_mac_lists_its_kept_docs_while_the_server_is_refused(remote):
+    """With the Library on this Mac, a server listing refused for now (here 503) still lists the docs kept here,
+    rather than failing or answering with an older list."""
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"}]})]
+    remote.routes[MINE] = [(503, {"error": "unavailable"})]
+    kept = local_library.add([{"name": "plan.md", "md": "# Kept"}], {}, identity="a" * 40)["doc_id"]
+
+    code, body = _get("/v1/analysis-docs", AUTH)
+    assert code == 200 and [d["doc_id"] for d in body["docs"]] == [kept]
+
+
 @pytest.mark.parametrize("unavailable", [
     None,
     pytest.param("settings", marks=pytest.mark.variant("an unread personal opt-out must prevent upload")),

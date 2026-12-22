@@ -111,15 +111,16 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
             bases.insert(0, found)
     env = workspace_env(ws, cfg)
     log: list[str] = []
-    for cmd in cfg.setup:
-        cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
-        if cloned:
-            log.append(cloned)
-            continue
-        result = run_commands([cmd], ws.path, env)
-        log.append(result.log)
-        if not result.ok:
-            return SetupResult(False, "\n".join(log).strip())
+    with build_caches.in_use({**os.environ, **env}, ws.path):   # a later step may run what an earlier one built
+        for cmd in cfg.setup:
+            cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
+            if cloned:
+                log.append(cloned)
+                continue
+            result = run_commands([cmd], ws.path, env)
+            log.append(result.log)
+            if not result.ok:
+                return SetupResult(False, "\n".join(log).strip())
     return SetupResult(True, "\n".join(log).strip())
 
 
@@ -295,16 +296,17 @@ def _copy_local_files(
 def run_commands(commands: list[str], cwd: str, env: dict[str, str]) -> SetupResult:
     log: list[str] = []
     full_env = {**os.environ, **env}
-    for cmd in commands:
-        log.append(f"$ {cmd}")
-        proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
-        if proc.stdout:
-            log.append(proc.stdout.rstrip())
-        if proc.stderr:
-            log.append(proc.stderr.rstrip())
-        if proc.returncode != 0:
-            log.append(f"(exit {proc.returncode})")
-            return SetupResult(False, "\n".join(log))
+    with build_caches.in_use(full_env, cwd):
+        for cmd in commands:
+            log.append(f"$ {cmd}")
+            proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
+            if proc.stdout:
+                log.append(proc.stdout.rstrip())
+            if proc.stderr:
+                log.append(proc.stderr.rstrip())
+            if proc.returncode != 0:
+                log.append(f"(exit {proc.returncode})")
+                return SetupResult(False, "\n".join(log))
     return SetupResult(True, "\n".join(log))
 
 
@@ -643,8 +645,8 @@ GH_REPO_SECONDS = 20     # gh repo view, which only asks about the repo
 
 
 def gh_pr_view(repo_path: str, number: int) -> dict:
-    """``gh pr view <number> --json headRefName,baseRefName``, parsed."""
-    args = ["gh", "pr", "view", str(number), "--json", "headRefName,baseRefName"]
+    """Read the PR's branch names and exact GitHub commit IDs together."""
+    args = ["gh", "pr", "view", str(number), "--json", "headRefName,baseRefName,headRefOid,baseRefOid,title,body"]
     try:
         proc = spawn.read(args, cwd=repo_path, timeout=GH_SECONDS)
     except FileNotFoundError as e:
@@ -748,19 +750,22 @@ def create_from_pr(
     return create(db, repo_path, head, base, start=start, run_setup=run_setup, apply_prefix=False)
 
 
-def adopt_root(db: DB, repo_path: str) -> Workspace:
+def adopt_root(db: DB, repo_path: str, *, base_branch: str | None = None,
+               private_name: str | None = None) -> Workspace:
     """Register an existing checkout (usually the main one) so agents can run
     there. Nothing is created on disk; removing it never deletes files."""
     top = git.toplevel(repo_path)
     existing = db.workspace_by_path(top)
     if existing:
+        if private_name is not None:
+            raise WorkspaceError(f"Checkout already registered at {top}")
         return refresh_branch(db, existing)
     repo_root = git.main_repo_root(repo_path)
     cfg = load_repo_config(repo_root)
     branch = git.current_branch(top) or "HEAD"
     is_main = paths.same(top, repo_root)
-    name = ROOT_NAME if is_main else _unique_name(db, repo_root, branch)
-    base = git.get_base(repo_root, branch) if branch != "HEAD" else None
+    name = private_name or (ROOT_NAME if is_main else _unique_name(db, repo_root, branch))
+    base = base_branch or (git.get_base(repo_root, branch) if branch != "HEAD" else None)
     if base is None and not is_main:
         base = cfg.base_branch or git.default_branch(repo_root)
     slug = _db_slug(db, repo_root)
@@ -841,6 +846,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         for a in stop or ():
             agents._stop(db, a)
 
+    def guarded() -> None:
+        why_kept = guard() if guard is not None else None
+        if why_kept:
+            raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
+
+    if ws.kind == "main":
+        guarded()
     plan_ownership.keep_work(db, ws)    # a plan worker's branch, named past its workspace (never raises)
 
     # Before anything is torn down: the goal file may sit in the worktree, and
@@ -852,14 +864,20 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     if ws.kind == "main":
         from brindle import pipeline
 
+        guarded()
         stop_them()
         if not keep_session:
             _rescue_sidebar(db, ws)
+            guarded()
             tmux.kill_session(ws.tmux_session)
+        guarded()
         if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
             return Removed(False, f"existing checkout left untouched; {_UNARCHIVED}", None)
+        guarded()
         settle_landed(db, ws)
+        guarded()
         pipeline.on_workspace_cleanup(db, ws)
+        guarded()
         db.delete_workspace(ws.id)
         return Removed(False, "existing checkout left untouched", None)
 
@@ -911,11 +929,6 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 f"{ws.name}'s worktree {ws.path} is in use: {cause}. It is kept "
                 "for a later sweep; pass --force to remove it anyway."
             )
-
-    def guarded() -> None:
-        why_kept = guard() if guard is not None else None
-        if why_kept:
-            raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
 
     guarded()   # before anything is stopped or torn down
     in_use()    # the last check before teardown, its agents or its session go

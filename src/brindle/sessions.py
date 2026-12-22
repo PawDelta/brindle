@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, bus, disk, git, history, knowledge, paths, pool, scratch, tmux, workspaces
+from brindle import agents, bus, disk, git, history, identity_lock, knowledge, paths, pool, scratch, tmux, workspaces
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 
 # Free-tier retention. Read from the environment so a paid add-on (or a person
@@ -29,6 +30,84 @@ KEEP = int(os.environ.get("BRINDLE_KEEP_SESSIONS", "3"))
 MAX_AGE_DAYS = float(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
 
 log = logging.getLogger(__name__)
+
+_TERMINAL_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean_label(text: str | None) -> str:
+    """Remove terminal control characters from a stored label."""
+    return _TERMINAL_CONTROLS.sub("", text or "").strip()
+
+
+def fallback_label(profile: str, provider: str, headless: object = None) -> str:
+    """What a session with neither a name nor a goal summary is called."""
+    name = profile.replace("-", " ").capitalize()
+    if provider != "claude":
+        return f"{name} ({provider})"
+    return f"{name} (headless)" if headless else name
+
+
+def normalize_name(raw: str | None) -> str | None:
+    """Keep a name on one line. An empty name clears it."""
+    return " ".join((raw or "").split())[:80] or None
+
+
+def rename(db: DB, root_id: str, name: str | None) -> str | None:
+    root = db.get_agent(root_id)
+    if root is None or root.parent_id is not None or root.mode != "interactive":
+        raise agents.AgentError(f"no session {root_id!r}")
+    identity_lock.ensure(root, fresh=True)   # not a cached answer: an account switch moments ago still stops it
+    name = normalize_name(name)
+    db.update_agent(root.id, name=name)
+    refresh_window_title(db, root.id)
+    return name
+
+
+def window_title(db: DB, root_id: str) -> str | None:
+    """``<short id> · <name>`` for the session's tmux window, matching its sidebar row."""
+    root = db.get_agent(root_id)
+    if root is None or identity_lock.locked_by(root_id):
+        return None
+    label = display_name(db, root_id) or fallback_label(root.profile, root.provider, root.headless)
+    return f"{root_id[:4]} · {label}"
+
+
+def refresh_window_title(db: DB, root_id: str) -> None:
+    """Retitle the session's chat window from its current name or summary.
+
+    Only a live pane tagged as this session's, on the session's own tmux
+    server, is touched: tmux reuses pane ids after a restart, so a paused
+    session's stored id can name another session's window. A rename or goal
+    change landing while this writes is caught by reading the title again
+    afterwards and writing again until they agree: every writer commits before
+    it refreshes, so whichever write comes last carries the newest title, however
+    many renames overlap. A missing pane or tmux leaves the window as it is."""
+    from brindle import tmux
+
+    while True:
+        root = db.get_agent(root_id)
+        title = window_title(db, root_id) if root is not None and root.parent_id is None else None
+        if not title or not root.tmux_window:
+            return
+        try:
+            if agents.own_panes(root).tags.get(root.tmux_window, {}).get(tmux.AGENT_TAG) != root.id:
+                return
+            tmux.set_window_title(root.tmux_window, root.id, title, server=agents.server_of(root))
+        except (OSError, tmux.TmuxError):
+            return
+        if window_title(db, root_id) == title:
+            return
+
+
+def display_name(db: DB, root_id: str) -> str | None:
+    """The person's name or the automatic goal summary, if available."""
+    root = db.get_agent(root_id)
+    if root is None or identity_lock.locked_by(root_id):
+        return None
+    if name := clean_label(root.name):
+        return name
+    ap = db.get_autopilot(root_id)
+    return (clean_label(ap.summary) or None) if ap else None
 
 
 @dataclass
