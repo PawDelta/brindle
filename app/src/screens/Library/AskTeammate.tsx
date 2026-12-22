@@ -53,7 +53,7 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
   const [members, setMembers] = useState<ChatMemberDTO[] | "loading" | null>(null);
   const [to, setTo] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "queued">("idle");
-  const attempt = useRef<{ conv: string; to: string; title: string; client_id: string } | null>(null);
+  const attempts = useRef(new Map<string, string>());
   const [error, setError] = useState<string | null>(null);
   const active = convs.some((c) => c.conv === conv);
   const refresh = useRef<(() => Promise<ChatMemberDTO[] | null>) | null>(null);
@@ -106,9 +106,10 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
         return;
       }
       const subject = `Take the plan: ${title}`.slice(0, 200);
-      const last = attempt.current;
-      const client_id = last && last.conv === conv && last.to === to && last.title === subject ? last.client_id : newKey();
-      attempt.current = { conv, to, title: subject, client_id };
+      // This form is scoped to one account and plan. A different recipient can also lose a reply.
+      const key = JSON.stringify([conv, to, subject]);
+      const client_id = attempts.current.get(key) ?? newKey();
+      attempts.current.set(key, client_id);
       const request = { to, doc: docId, title: subject, client_id };
       await sendChatPending(store, { conv, client_id: request.client_id, operation: "request", text: request.title },
         () => client.chatAskTeammate(conv, request, account), fresh);

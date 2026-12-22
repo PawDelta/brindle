@@ -95,7 +95,7 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   // The daemon may already have queued the note when its response is lost.
-  const attempt = useRef<{ note: string; client_id: string } | null>(null);
+  const attempts = useRef(new Map<string, string>());
   const [error, setError] = useState<string | null>(null);
   const name = sessionHandle(owner, row.tag, row.session);
   const send = () => {
@@ -103,8 +103,8 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
     if (!note || busy || !account || !chatAccountFresh(store.getState().chat, account)) return;
     setBusy(true);
     setError(null);
-    if (attempt.current?.note !== note) attempt.current = { note, client_id: newClientId() };
-    const { client_id } = attempt.current;
+    const client_id = attempts.current.get(note) ?? newClientId();
+    attempts.current.set(note, client_id);
     sendChatPending(store, { conv, client_id }, () => client.chatPost(conv, {
       text: `@${name} ${note}`, client_id, mentions: [tellMention(row, owner)],
     }, account), () => chatAccountFresh(store.getState().chat, account)).then(() => {

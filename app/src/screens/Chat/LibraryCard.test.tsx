@@ -160,6 +160,10 @@ describe("l2 Library in chat", () => {
     fireEvent.change(who, { target: { value: "usr_ana" } });
     await send();
     expect(daemon.data.chat!.pending).toHaveLength(2);
+    fireEvent.change(who, { target: { value: "usr_jon" } });
+    await send();
+    expect(daemon.chatAsks).toHaveLength(4);
+    expect(daemon.data.chat!.pending).toHaveLength(2);
     act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "usr_other" } } }));
     expect(container.querySelector("[data-field=ask-teammate-form]")).toBeNull();
   });

@@ -70,7 +70,7 @@ describe("Active work", () => {
       await post(...args);
       throw new TypeError("connection lost");
     };
-    vi.spyOn(client, "chatPost").mockImplementationOnce(lose).mockImplementationOnce(lose);
+    vi.spyOn(client, "chatPost").mockImplementationOnce(lose).mockImplementationOnce(lose).mockImplementationOnce(lose);
     render(<StoreContext.Provider value={workStore()}><ActiveWorkPanel client={client} conv={conv} navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
     fireEvent.click(await screen.findByTestId("work-tell"));
     const box = within(screen.getByTestId("tell-sheet")).getByRole("textbox");
@@ -82,7 +82,11 @@ describe("Active work", () => {
     expect(daemon.chatSent).toHaveLength(2);
     expect(daemon.data.chat!.pending).toHaveLength(1);
     fireEvent.change(box, { target: { value: "second" } });
+    fireEvent.click(screen.getByTestId("tell-send"));
+    await screen.findByRole("alert");
+    fireEvent.change(box, { target: { value: "first" } });
     await act(async () => fireEvent.click(screen.getByTestId("tell-send")));
+    expect(daemon.chatSent).toHaveLength(4);
     expect(daemon.data.chat!.pending.map((p) => p.text)).toEqual(["@maya.cache first", "@maya.cache second"]);
   });
 
