@@ -819,7 +819,7 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
             raise AutopilotError(f"Milestone {title!r} names repo {repo_alias!r}, which isn't attached "
                                  "to this session (list_repos shows what is).")
         item = (title, check, (str(m.get("detail") or "").strip() or None),
-                (str(m.get("profile") or "").strip() or None), repo_alias)
+                str(m.get("profile") or "").strip() if "profile" in m else None, repo_alias)
         phase = " ".join(str(m.get("phase") or "").split())
         items.append(item + (phase,) if phase else item)
     return items
@@ -875,10 +875,10 @@ def set_goal(db: DB, root_id: str, goal: str,
     from brindle.tasks import session_queue_lock
 
     with session_queue_lock(db, root_id), db.tx() as c:
-        if from_agent:
-            model_choice.check_milestones(db, root_id, milestones, asked)
-        submitted = milestones
         previous = db.milestones(root_id)
+        changed = []
+        if from_agent:
+            milestones, changed = model_choice.prepare_milestones(db, root_id, milestones, previous, asked)
         old = {(m.title, m.check_cmd): m for m in previous}
         sent = {m[0] for m in milestones}
         omitted = [m for m in previous if m.title not in sent]
@@ -899,7 +899,7 @@ def set_goal(db: DB, root_id: str, goal: str,
                             auditor_id=None, audit_sha=None, audit_ok=None, **fields)
         sessions.reclaim_work(c, root_id)
         db.set_milestones(root_id, milestones)
-        model_choice.record_milestones(c, root_id, submitted, from_agent=from_agent)
+        model_choice.record_milestones(c, root_id, changed, from_agent=from_agent)
         for m in db.milestones(root_id):
             prev = old.get((m.title, m.check_cmd))
             if prev and prev.status != "pending":
@@ -1591,7 +1591,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     except KeyError:
         raise AutopilotError(
             f"no agent profile named {name!r}; see list_agent_profiles, "
-            "or pass agent_profile explicitly"
+            "or pass weight and leave agent_profile out"
         ) from None
     from brindle.local_setup import memory_problem
 

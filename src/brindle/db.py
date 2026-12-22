@@ -1365,10 +1365,12 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS person_model_choices (
-    root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS person_model_grants (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
     words TEXT NOT NULL,
-    said_at REAL NOT NULL
+    said_at REAL NOT NULL,
+    PRIMARY KEY (root_id, profile)
 );
 CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,

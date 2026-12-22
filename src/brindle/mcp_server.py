@@ -1267,7 +1267,7 @@ async def handoff(
     qa; see list_agent_profiles), which with `weight` runs on the model
     routing picks for that size, or a custom pinned profile. Leave it out
     and pass weight to let brindle pick. Only name a built-in model if the
-    person requested it in this session, with their exact words in asked.
+    person requested it in this session's Brindle app chat, with their exact words in asked.
     When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
@@ -1460,7 +1460,7 @@ async def assign(
     qa; see list_agent_profiles), which with `weight` runs on the model
     routing picks for that size, or a custom pinned profile. Leave it out
     and pass weight to let brindle pick. Only name a built-in model if the
-    person requested it in this session, with their exact words in asked.
+    person requested it in this session's Brindle app chat, with their exact words in asked.
     When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
@@ -2468,9 +2468,9 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
                      "Workers you assign queue until they answer; you'll get a message either way.")
         repo_root = found[1].repo_root
         default = load_repo_config(repo_root).default_agent
-        # milestone_items includes an optional sixth field for the phase.
+        stored = {m.title: m.profile for m in db.milestones(root_id)}
         note = cost_estimate.reply_note(
-            db, repo_root, [cost_estimate.TaskSpec(item[3] or default) for item in items])
+            db, repo_root, [cost_estimate.TaskSpec(stored.get(item[0]) or default) for item in items])
         return f"{text}\n\n{note}" if note else text
     except (autopilot.AutopilotError, model_choice.ModelChoiceError) as e:
         return str(e)

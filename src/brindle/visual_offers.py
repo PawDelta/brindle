@@ -423,8 +423,9 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                       (time.time(), root.id))
         if visual_input_enabled and fold_visuals:
             closed_prompts = visuals.answered_in_chat(c, root.id, message_at, text)
+        cancelled = not fold_only and _cancels(text)
         if typed and not fold_only:
-            own_words = not visual_input_enabled or _keep_words(c, root.id, text) is None
+            own_words = cancelled or not visual_input_enabled or _keep_words(c, root.id, text) is None
         elif cli_prompt and not carries_delivery:
             confirmed = c.execute("UPDATE visual_person_words SET staged=0 WHERE id=(SELECT MAX(id) FROM visual_person_words "
                                   "WHERE root_id=? AND words=? AND staged=1 AND created_at<?)",
@@ -437,9 +438,10 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                       "AND staged=1 AND words='' AND created_at<=?", (root.id, message_at))
         if own_words and not fold_only:
             model_choice.note_person_words(c, root.id, text, message_at)
+        if cancelled:
+            c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=?", (root.id, _words(text)))
         if not visual_input_enabled:
             return
-        cancelled = not fold_only and _cancels(text)
         if cancelled:
             adopt_visual_grants(c, root.id)
             names_plan = bool(re.search(r"\bplan|think\b", text, re.I))

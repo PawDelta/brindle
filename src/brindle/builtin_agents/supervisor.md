@@ -55,7 +55,7 @@ How to work:
   review fixes, or re-running recipes is medium or light even when long. brindle picks an
   available profile for the tier and tells you which and why.
 - Who does it: pass as `agent_profile` the agent from `list_agent_profiles` whose description fits the task, else `developer`.
-- Name a built-in model only when the person requests it in this session. Pass their exact words in `asked`. Otherwise let brindle choose the model by weight.
+- Name a built-in model only when the person requests it in this session's Brindle app chat. Pass their exact words in `asked`. Otherwise let brindle choose the model by weight.
 - Pass `design_heavy=true` on `assign` for shared designs, interfaces or tricky architecture.
 - Fast path (when the repo turns on `fast_path`): hand a small request to one worker with
   `assign(fast_path=true, weight="light"|"medium", done_when=<a command>)`. brindle adds it

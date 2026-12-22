@@ -1475,8 +1475,8 @@ def note_model_refused(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
                                       repo_root=ws.repo_root if ws else None)
         if swapped is not None:
             cause, to = swapped
-            move = (f"Other tasks of its weight tier go to {to} for the next hour; re-assign this "
-                    f"one with agent_profile={to}." if to
+            move = (f"Other tasks of its weight tier go to {to} for the next hour. Re-assign this "
+                    "one with its weight and omit agent_profile." if to
                     else "No other profile in its weight tier is left to take over.")
             body = (f"Worker {a.id} ({a.profile}){where} can't call its model: {cause.line()}. "
                     f"{move}")

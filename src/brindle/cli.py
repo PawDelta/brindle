@@ -3509,9 +3509,11 @@ def agent_rewind(
     try:
         target = db.get_agent(agent_id)
         target_ws = db.get_workspace(target.workspace_id) if target else None
-        requested = model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"),
-                                       target_ws.repo_root if target_ws else None, profile, asked,
-                                       guidance="omit --profile to keep the same profile")
+        repo_root = target_ws.repo_root if target_ws else None
+        agent_origin = bool(model_choice.named_model(profile, repo_root) and _run_by_an_agent())
+        requested = model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"), repo_root, profile, asked,
+                                       guidance="omit --profile to keep the same profile",
+                                       from_agent=agent_origin)
         fresh = rewind.rewind(db, agent_id, to, profile=profile, note=note)
     except (rewind.RewindError, agents.AgentError, git.GitError, FileNotFoundError, ValueError) as e:
         _fail(str(e))
@@ -4223,11 +4225,13 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
     ws = db.get_workspace(workspace_id)
     if ws is None:
         return
-    if (agent_id := os.environ.get("BRINDLE_AGENT_ID")) and profile:
+    if model_choice.named_model(profile, ws.repo_root):
         try:
-            if not agents.review_request_matches_model(ws, profile, request_id, second, slot, auto_profile):
-                model_choice.check(db, agent_id, ws.repo_root, profile, None,
-                                   guidance="omit --profile to use the repo's reviewer routing")
+            if (not agents.review_request_matches_model(ws, profile, request_id, second, slot, auto_profile)
+                    and _run_by_an_agent()):
+                model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"), ws.repo_root, profile, None,
+                                   guidance="omit --profile to use the repo's reviewer routing",
+                                   from_agent=True)
         except model_choice.ModelChoiceError as e:
             _fail(str(e))
     # Older or explicit helpers may omit --report. Bind before doing any

@@ -308,20 +308,24 @@ def test_a_pinned_profile_or_model_runs_as_itself(db, repo, boss, requested):
 
 
 def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkeypatch):
-    from brindle.config import set_user
-
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     config(repo, pipeline=False)
-    set_user("visuals_enabled", "off")
-    asked = "Please use Opus for this work"
+    monkeypatch.setenv("BRINDLE_VISUALS", "0")
+    asked = "Use Opus. Don't use Haiku."
     root = db.get_agent("boss")
     visual_offers.person_spoke(db, root, asked, typed=True)
+    sol = "Please use Sol for the API"
+    visual_offers.person_spoke(db, root, sol, typed=True)
+    visual_offers.person_spoke(db, root, "Don't use Haiku", typed=True)
     for branch in ("first", "second"):
         out = asyncio.run(mcp_server.assign("dev.claude-opus", branch, branch=branch, asked=asked))
         assert "Started worker" in out and "Requested by the person" in out
-    visual_offers.person_spoke(db, root, "Don't use Opus anymore.", typed=True)
+    visual_offers.person_spoke(db, root, "We shouldn't use Opus anymore.", typed=True)
     out = asyncio.run(mcp_server.assign("dev.claude-opus", "third", asked=asked, dry_run=True))
     assert not out.startswith("Dry run")
+    assert asyncio.run(mcp_server.assign("dev.gpt-sol", "fourth", asked=sol, dry_run=True)).startswith("Dry run")
+    visual_offers.person_spoke(db, root, "Go back to the defaults please", typed=True)
+    assert not asyncio.run(mcp_server.assign("dev.gpt-sol", "fifth", asked=sol, dry_run=True)).startswith("Dry run")
     assert len(db.list_tasks(str(repo))) == 2
 
 
@@ -358,6 +362,49 @@ def test_model_choice_needs_person_native_chat(db, repo, boss, monkeypatch):
     message_agent(db, {"id": "boss"}, {"text": asked, "typed": True})
     out = asyncio.run(mcp_server.assign("dev.gpt-sol", "do A", asked=asked, dry_run=True))
     assert out.startswith("Dry run") and "Requested by the person" in out
+
+
+def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db, boss):
+    from brindle.service.errors import ServiceError
+
+    root = db.get_agent("boss")
+    now = time.time()
+    visual_offers.keep_typed(db, root, None, now + 60, now)
+    visual_offers.person_spoke(db, root, "Make a chart. Never mind.", cli_prompt=True, said_at=time.time())
+    with db.tx() as c, pytest.raises(ServiceError):
+        visual_offers.authorize(c, root.id, "visual", supervisor=True, asked="Make a chart.")
+
+
+@pytest.mark.parametrize(("words", "allowed"), [
+    ("Use the Opus model", {"opus"}),
+    ("Use Opus model for this", {"opus"}),
+    ("Could you use Opus for this.", {"opus"}),
+    ("Please use Opus here", {"opus"}),
+    ("Use Opus this time", {"opus"}),
+    ("Use Opus and fix the login bug", {"opus"}),
+    ("Use Opus, this one is hard.", {"opus"}),
+    ("Fix the login bug with Opus", {"opus"}),
+    ("Have Opus do this one", {"opus"}),
+    ("Use Sonnet, not Opus", {"sonnet"}),
+    ("Can you use Opus?", {"opus"}),
+    ("Use Opus?", set()),
+    ("Why are we using Opus?", set()),
+    ("Should we use Opus?", set()),
+    ("Opus is expensive", set()),
+    ("Please don't, use Opus.", set()),
+])
+@pytest.mark.variant("requested wording variants distinguish directives, polite requests, questions, and negated clauses")
+def test_model_choice_needs_person_directive_clauses(db, repo, boss, words, allowed):
+    from brindle import model_choice
+
+    visual_offers.person_spoke(db, db.get_agent("boss"), words, typed=True)
+    for family in ("opus", "sonnet"):
+        profile = f"dev.claude-{family}"
+        if family in allowed:
+            assert model_choice.check(db, "boss", str(repo), profile, words)
+        else:
+            with pytest.raises(model_choice.ModelChoiceError):
+                model_choice.check(db, "boss", str(repo), profile, words)
 
 
 @pytest.mark.parametrize(("message", "asked", "typed"), [

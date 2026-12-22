@@ -265,7 +265,9 @@ def test_mcp_tools(db, repo, ws, spawned, monkeypatch):
     assert "try again" in spawned[0]["prompt"]
 
 
-def test_cli(db, repo, ws, spawned):
+def test_cli(db, repo, ws, spawned, monkeypatch):
+    # This invocation represents the person's own terminal.
+    monkeypatch.setattr("brindle.cli._run_by_an_agent", lambda: None)
     worker(db, ws)
     res = CliRunner().invoke(app, ["agent", "turns", "w1"])
     assert res.exit_code == 0 and "no turn snapshots" in res.output
