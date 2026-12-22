@@ -799,7 +799,9 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     """Lines a fix changed were edited again before the push: the milestone names
     the files and waits for the person to choose "still there" in the Inbox for
     that head. The supervisor, a typed answer or "lost" confirm nothing; a new
-    push asks again, and restoring the fix closes the question."""
+    push asks again, a new session after handover asks again, and restoring the
+    fix closes the question."""
+    from brindle import sessions
     from brindle.service import inbox
 
     _, ws = root
@@ -827,15 +829,17 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: told.append((to, body)))
     monkeypatch.setattr(agents, "send_answer", lambda *args, **kw: "delivered")
 
+    session = "boss"
+
     def verify():
-        autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
-        return db.milestones("boss")[0]
+        autopilot._verify_push(db, db.milestones(session)[0], ws, RepoConfig(), "678")
+        return db.milestones(session)[0]
 
     def choose(**answer):
         # The card the app shows: its choices post back with the card's request_id as the token.
         card, = [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
-        assert [c.id for c in card.choices] == [autopilot.PUSH_KEPT, autopilot.PUSH_LOST]
-        return inbox.choose_answer(db, "boss", card.request_id, **answer)
+        assert card.agent_id == session and [c.id for c in card.choices] == ["kept", "lost"]
+        return inbox.choose_answer(db, session, card.request_id, **answer)
 
     for _ in range(2):   # told once per pushed head, not every sweep
         m = verify()
@@ -849,13 +853,24 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     choose(choice=autopilot.PUSH_KEPT)
     assert verify().status == "passed"
     pushed = commit({"a.py": "fix, again\n"}, "another edit")
-    assert verify().status == "pending"
-    choose(choice=autopilot.PUSH_LOST)
-    assert verify().status == "pending" and autopilot.inbox_question(db, "boss") is None
+    asking = verify().state_why
+    choose(choice="lost")
+    m = verify()
+    assert m.status == "pending" and m.state_why != asking and autopilot.inbox_question(db, "boss") is None
     pushed = commit({"a.py": "fix, once more\n"}, "edit after the loss")
     assert verify().status == "pending" and autopilot.push_question(db, "boss")
+    # Handed over while asked: the new session asks again, and its answer counts.
+    add_agent(db, ws, "new", status="idle")
+    db.add_autopilot("new")
+    monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: db.get_agent("new"))
+    session = sessions.handover(db, "boss", ws, pause_old=False).id
+    assert verify().status == "pending"
+    choose(choice="kept")
+    assert verify().status == "passed"
+    pushed = commit({"a.py": "fix, and more\n"}, "edit after the handover")
+    assert verify().status == "pending" and autopilot.push_question(db, session)
     pushed = commit({"a.py": "fix\n", "b.py": "fix\n"}, "restore the fix")
-    assert verify().status == "passed" and autopilot.inbox_question(db, "boss") is None
+    assert verify().status == "passed" and autopilot.inbox_question(db, session) is None
 
 
 @pytest.mark.variant("Several milestones waiting on one changed push must not keep replacing the open question")
