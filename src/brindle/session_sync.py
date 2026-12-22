@@ -1029,14 +1029,15 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
         return None
     owner = check_share.owning_session(db, ws)
 
-    def current_checkout() -> bool:
-        pending = _pending_check(db, ws)
-        return (db.get_workspace(ws_id) == ws and pending is not None
-                and (pending["new_sha"], pending["claim"]) == (new_sha, claim)
-                and git.current_branch(ws.path) == ws.branch)
-
     def superseded() -> bool:
-        return not current_checkout() or not git.is_ancestor(ws.path, new_sha, "HEAD")
+        # Gates polls this while a command runs. Keep Git reads at command boundaries.
+        pending = _pending_check(db, ws)
+        return (db.get_workspace(ws_id) != ws or pending is None
+                or (pending["new_sha"], pending["claim"]) != (new_sha, claim))
+
+    def can_check() -> bool:
+        return (not superseded() and git.current_branch(ws.path) == ws.branch
+                and git.is_ancestor(ws.path, new_sha, "HEAD"))
 
     old_sha = job["old_sha"]
     failed: list[str] = []
@@ -1048,7 +1049,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
             held.enter_context(gates.marker("sync-check-session", owner, shared=False))
         if check_share.owning_session(db, ws) != owner:
             return None
-        abandoned = superseded()
+        abandoned = not can_check()
         try:
             if not abandoned and old_sha is not None:
                 cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
@@ -1056,7 +1057,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
                     files = _changed(ws, old_sha, new_sha)
                     env = workspaces.workspace_env(ws)
                     for cmd in cfg.checks:
-                        if superseded():
+                        if not can_check():
                             raise gates.Abandoned(cmd)
                         ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=superseded,
                                                        against=(old_sha, files), kind="warm")
@@ -1065,7 +1066,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
         except gates.Abandoned:
             abandoned = True
         with pipeline.base_lock(ws.repo_root, ws.branch):
-            if not current_checkout():
+            if superseded() or git.current_branch(ws.path) != ws.branch:
                 return None
             obsolete = not git.is_ancestor(ws.path, new_sha, "HEAD")
             if not obsolete and abandoned:
