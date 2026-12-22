@@ -195,7 +195,7 @@ def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = N
 
 def load_plan(path: Path | None = None) -> dict:
     """app/e2e/real/journeys.json: each journey's spec and use cases, and the specs run in parts."""
-    return json.loads((path or JOURNEYS).read_text())
+    return json.loads((path or JOURNEYS).read_text(encoding="utf-8"))
 
 
 def all_specs() -> list[Path]:
@@ -238,12 +238,12 @@ def _literals(source: str) -> list[str]:
 
 def spec_steps(spec: Path) -> list[str]:
     """The step titles of ``spec``, read statically: each string literal that is a step's title (TITLE)."""
-    return [text for text in _literals(spec.read_text()) if TITLE.match(text)]
+    return [text for text in _literals(spec.read_text(encoding="utf-8")) if TITLE.match(text)]
 
 
 def part_size(spec: Path, part: str) -> int:
     """How many steps part ``part`` of ``spec`` has, read statically: its ``step(<part>, ...)`` calls."""
-    return len(re.findall(rf"^step\({re.escape(part)},", spec.read_text(), re.M))
+    return len(re.findall(rf"^step\({re.escape(part)},", spec.read_text(encoding="utf-8"), re.M))
 
 
 def screen_ucs(spec: Path | None = None) -> list[str]:
