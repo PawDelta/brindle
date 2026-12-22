@@ -198,8 +198,10 @@ def _codex_configured_model(config: dict, active: dict) -> str | None:
     return model.strip() if isinstance(model, str) and model.strip() else None
 
 
-def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str | None:
-    """Select the effective config model, then apply the default precedence."""
+def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
+                        upgrade: Callable[[str], str] = str) -> str | None:
+    """Select the effective config model, then apply the default precedence
+    (``upgrade`` as in default_launch_model)."""
     from brindle import codex_hook, model_catalog
 
     fallback = model_catalog.default_model("codex")
@@ -210,14 +212,12 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str |
             active = _active_codex_profile(cfg)
             if model := _codex_configured_model(cfg, active):
                 return model
-            if not model_catalog.PREFER_CLI_DEFAULTS:
-                return fallback
             params = {"includeHidden": True}
             provider = active.get("model_provider") or cfg.get("model_provider")
             if provider:
                 params["modelProvider"] = provider
             seen = set()
-            while True:
+            while model_catalog.PREFER_CLI_DEFAULTS:
                 result = server.call("model/list", params)
                 for entry in result["data"]:
                     model = entry.get("model")
@@ -235,11 +235,13 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str |
         active = _active_codex_profile(cfg)
         if model := _codex_configured_model(cfg, active):
             return model
-    return fallback
+    return upgrade(fallback) if fallback else None
 
 
-def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None) -> str | None:
-    """Resolve an unpinned CLI profile to the model Brindle can pass explicitly."""
+def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None,
+                         upgrade: Callable[[str], str] = str) -> str | None:
+    """Resolve an unpinned CLI profile to the model Brindle can pass explicitly. ``upgrade`` moves
+    a version brindle chose itself to a newer one the launch can run, never one the person set."""
     from brindle import company_login, model_catalog
 
     provider = profile.provider
@@ -251,21 +253,22 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         # Codex reads effective (possibly worktree-local) configuration itself.
         if env is None:
             effective["CODEX_HOME"] = profile.env.get("CODEX_HOME") or codex_home()
-        return codex_default_model(cwd, env=effective)
+        return codex_default_model(cwd, env=effective, upgrade=upgrade)
     if provider == "opencode":
         from brindle import opencode
 
-        return opencode.configured_model(cwd, effective) or fallback
+        return opencode.configured_model(cwd, effective) or upgrade(fallback)
     if model := company_login.claude_model(None, cwd):
         return model
     model = _claude_configured_model(profile, cwd, effective)
     if not model:
         implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
-        return implicit or fallback
+        return implicit or upgrade(fallback)
     if model == "opus":
         return effective.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or model
     if model in ("haiku", "sonnet"):
-        return effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL") or model_catalog.ALIASES.get(model, model)
+        return (effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL")
+                or upgrade(model_catalog.BUILTIN_ALIASES[model]))
     return model
 
 
