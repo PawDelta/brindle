@@ -198,7 +198,7 @@ def _overlay(rows: list) -> Listed:
         if added is None:
             continue
         key, model, version = added
-        line =model.provider, model_catalog.split_version(key)[0]
+        line = model.provider, model_catalog.split_version(key)[0]
         found.setdefault(line, {}).setdefault(version, (key, model))
     out = Listed()
     for line, versions in found.items():
