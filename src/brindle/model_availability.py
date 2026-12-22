@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from brindle.profiles import Profile
 
 Status = Literal["available", "unavailable", "unverified"]
-Source = Literal["codex", "antigravity", "ollama", "opencode", "openai", "anthropic", "compatible"]
+Source = Literal["claude", "codex", "antigravity", "ollama", "opencode", "openai", "anthropic", "compatible"]
 TIMEOUT = 5.0
 # Leave room in the foreground launch's three-second budget for provisioning
 # and the discovery helper's bounded process-group cleanup.
@@ -86,6 +86,7 @@ class Request:
     api_key_env: str | None = None
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
     cwd: str | None = None
+    setting_sources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -164,7 +165,7 @@ class ModelAvailabilityChecker:
     def first_listed(self, profile: Profile, candidates: list[str], *, effective_env: Mapping[str, str],
                      cwd: str, account_identity: str | None, catalog_context: str) -> str | None:
         """Use explicit CLI catalog membership for an automatic version upgrade."""
-        if not candidates or profile.provider not in VERSION_DISCOVERY_PROVIDERS:
+        if not candidates or profile.provider not in (*VERSION_DISCOVERY_PROVIDERS, "claude"):
             return None
         catalog = self._catalog(profile, effective_env, cwd, account_identity, catalog_context,
                                 PROVISIONING_TIMEOUT)
@@ -180,7 +181,8 @@ class ModelAvailabilityChecker:
         discovery_timeout = self._timeout if timeout is None else min(self._timeout, timeout)
         wait_budget = spawn.left(discovery_timeout)
         request = Request(profile.provider, profile.base_url, profile.api,
-                          profile.api_key_env, dict(effective_env), os.path.abspath(cwd or os.getcwd()))
+                          profile.api_key_env, dict(effective_env), os.path.abspath(cwd or os.getcwd()),
+                          tuple(profile.setting_sources or ()) if profile.provider == "claude" else ())
         # Hash the WHOLE effective environment: provider plugins may choose
         # their account via arbitrary env_key names. Never retain raw keys.
         identity_env = request.env
@@ -188,7 +190,7 @@ class ModelAvailabilityChecker:
             from brindle.launch_health import _LAUNCH_ENV
             identity_env = {k: v for k, v in request.env.items()
                             if k not in _LAUNCH_ENV or k == request.api_key_env}
-        payload = [request.provider, request.base_url, request.api,
+        payload = [request.provider, request.base_url, request.api, request.setting_sources,
                    request.api_key_env, sorted(identity_env.items()),
                    catalog_context if catalog_context is not None else request.cwd, account_identity]
         key = hmac.digest(self._salt, json.dumps(payload).encode(), hashlib.sha256)
@@ -259,8 +261,7 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
     if providers.which_cli("ollama"):
         requests["ollama"] = Request("native", base_url="http://127.0.0.1:11434", env=os.environ)
 
-    # The static Claude catalog has no current-model marker, and discovery
-    # cannot determine the account's models.
+    # Claude's model listing is used in the context of an individual launch.
     report = {}
     empty_snapshot = bool(requests)
     for name, request in requests.items():
@@ -288,9 +289,11 @@ def provisioning_context(provider: str, cwd: str, env: Mapping[str, str]) -> str
     """
     if provider == "native":
         return "native-http"
-    if env.get("BRINDLE_CODEX_BIN") or env.get("BRINDLE_AGY_BIN"):
+    if env.get("BRINDLE_CODEX_BIN") or env.get("BRINDLE_AGY_BIN") or env.get("BRINDLE_CLAUDE_BIN"):
         return os.path.abspath(cwd)
-    settings = (".codex/config.toml",) if provider == "codex" else (".gemini/settings.json",)
+    settings = {"codex": (".codex/config.toml",),
+                "claude": (".claude/settings.json", ".claude/settings.local.json")}.get(
+                    provider, (".gemini/settings.json",))
     digest = hashlib.sha256()
     from brindle import providers_install
 
@@ -398,6 +401,7 @@ def _isolated_discovery(request: Request, timeout: float) -> Catalog:
         raise _DiscoveryError("platform")
     payload = json.dumps({"provider": request.provider, "base_url": request.base_url,
                           "api": request.api, "api_key_env": request.api_key_env,
+                          "setting_sources": request.setting_sources,
                           "timeout": timeout}).encode()
     # A small stdin payload, never secrets in argv. The helper inherits exactly
     # the worker env, including HOME, PATH and credential exclusions.
@@ -507,6 +511,50 @@ def _codex_catalog() -> Catalog:
         finally:
             proc.kill()
             proc.wait(timeout=1)
+
+
+def _claude_catalog(request: Request) -> Catalog:
+    from brindle import providers, spawn
+
+    # Claude Code's Agent SDK initialize reply exposes its account-aware
+    # model choices. Send no prompt and keep hooks and extensions disabled.
+    init = {"type": "control_request", "request_id": "brindle-models", "request": {"subtype": "initialize"}}
+    argv = [providers.claude_binary(), "--safe-mode", "-p", "--input-format", "stream-json",
+            "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--no-chrome",
+            "--settings", '{"disableAllHooks":true}']
+    if request.setting_sources:
+        argv += ["--setting-sources", ",".join(request.setting_sources)]
+    with spawn.start(argv, write=False, stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        proc.stdin.write((json.dumps(init) + "\n").encode())
+        proc.stdin.close()
+        output = proc.stdout.read(MAX_BYTES + 1)
+        if len(output) > MAX_BYTES:
+            proc.kill()
+            raise _DiscoveryError("failed")
+        if proc.wait() != 0:
+            raise _DiscoveryError("failed")
+    return _parse_claude_catalog(output, init["request_id"])
+
+
+def _parse_claude_catalog(output: bytes, request_id: str) -> Catalog:
+    for line in output.splitlines():
+        message = json.loads(line)
+        if message.get("type") != "control_response":
+            continue
+        response = message["response"]
+        if response.get("request_id") != request_id or response.get("subtype") != "success":
+            continue
+        payload = response["response"]
+        account = payload["account"]
+        if account.get("apiProvider") == "firstParty" and all(
+            account.get(field) in (None, "", "none") for field in ("subscriptionType", "tokenSource", "apiKeySource")
+        ):
+            raise _DiscoveryError("missing_key")
+        _ids(payload, "models", "value")
+        models = {item.get("resolvedModel") or item["value"] for item in payload["models"]}
+        return Catalog(frozenset(models), "claude")
+    raise _DiscoveryError("failed")
 
 
 def _cli_models(binary: str) -> str:
@@ -643,8 +691,11 @@ def _native_catalog(request: Request, timeout: float, *, get=_get_json) -> Catal
 def _worker() -> None:
     try:
         args = json.loads(sys.stdin.buffer.read(4097))
-        request = Request(args["provider"], args["base_url"], args["api"], args["api_key_env"], dict(os.environ))
-        if request.provider == "codex":
+        request = Request(args["provider"], args["base_url"], args["api"], args["api_key_env"], dict(os.environ),
+                          setting_sources=tuple(args.get("setting_sources", ())))
+        if request.provider == "claude":
+            catalog = _claude_catalog(request)
+        elif request.provider == "codex":
             catalog = _codex_catalog()
         elif request.provider == "antigravity":
             catalog = _antigravity_catalog()
