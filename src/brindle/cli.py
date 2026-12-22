@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Optional, TextIO
+from typing import Annotated, Callable, Optional, TextIO
 
 import typer
 
@@ -1082,14 +1082,28 @@ def _in_ci() -> bool:
     return in_ci()
 
 
+def _in_foreground(fd: int) -> bool:
+    # Whether this command is the foreground job of ``fd``'s terminal: only
+    # that one can read from it (POSIX), and only its output is surely the
+    # person's to see.
+    if os.name != "posix":
+        return True
+    try:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except OSError:
+        return False
+
+
 def _person_can_see() -> bool:
-    # Both output streams must be terminals to acknowledge the notice.
-    # Pagers, redirections and setup probes leave the first send waiting. Nor can
-    # a CI job, whose log may well be a terminal, or a coding agent or
-    # terminal wrapper that runs the command in a terminal of its own.
+    # Both output streams must be terminals to acknowledge the notice, and
+    # the command their foreground job. Pagers, redirections, setup probes and
+    # background jobs leave the first send waiting. Nor can a CI job, whose
+    # log may well be a terminal, or a coding agent or terminal wrapper that
+    # runs the command in a terminal of its own.
     from brindle.active_ping import agent_terminal
 
-    return not _in_ci() and _stdout_is_terminal() and _stderr_is_terminal() and not agent_terminal()
+    return (not _in_ci() and _stdout_is_terminal() and _stderr_is_terminal() and _in_foreground(2)
+            and not agent_terminal())
 
 
 def _show_privacy_notice(notice: str) -> bool:
@@ -1108,33 +1122,61 @@ def _read_answer() -> str:
 
 
 def _person_at_keyboard() -> bool:
-    # Only the foreground job can read from a POSIX terminal.
-    if not _stdin_is_terminal():
+    return _stdin_is_terminal() and _in_foreground(0)
+
+
+def _drop_typeahead() -> bool:
+    # What was typed before a prompt is no answer to it. False: the terminal went away.
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():  # type: ignore[attr-defined]
+            msvcrt.getwch()  # type: ignore[attr-defined]
+        return True
+    import termios
+
+    try:
+        termios.tcflush(0, termios.TCIFLUSH)
+    except termios.error:
         return False
-    if os.name == "posix":
-        try:
-            return os.tcgetpgrp(0) == os.getpgrp()
-        except OSError:
-            return False
     return True
 
 
-def _ask_privacy_opt_in(notice: str) -> bool | None:
-    # Where the region requires an opt-in: any command asks for it, and only
-    # where the person can answer (never an agent that `brindle privacy on`
-    # would refuse). Unasked or unanswered (None), a later command asks.
-    from brindle import keypress
-
-    if not (_person_at_keyboard() and _person_can_see()) or _run_by_an_agent():
+def _prompt_line(prompt: str) -> str | None:
+    # The line the person types after ``prompt``, in the terminal's normal
+    # mode; None at EOF. Ctrl-C aborts the command.
+    if not _drop_typeahead():
         return None
-    typer.echo(notice, err=True)
+    typer.echo(prompt, err=True, nl=False)
     try:
-        answer = keypress.yes_no(lambda: typer.echo("Share anonymous usage counts? (y/n)", err=True, nl=False))
+        line = _read_answer()
     except KeyboardInterrupt:
         typer.echo("", err=True)
         raise
-    typer.echo("" if answer is None else " y" if answer else " n", err=True)    # the key isn't echoed
-    return answer
+    if line.endswith("\n"):
+        return line
+    typer.echo("", err=True)    # Finish the prompt line at EOF.
+    return None
+
+
+def _ask_privacy_opt_in(notice: str, keep: Callable[[bool], bool]) -> None:
+    # Where the region requires an opt-in: any command asks for it, and only
+    # where the person can answer (never an agent that `brindle privacy on`
+    # would refuse). Unasked or unanswered, a later command asks.
+    from brindle.active_ping import OPT_IN_QUESTION
+
+    if not (_person_at_keyboard() and _person_can_see()) or _run_by_an_agent():
+        return
+    typer.echo(notice, err=True)
+    # Only a whole line that says so is an answer: ordinary typing never is.
+    while (line := _prompt_line(f"{OPT_IN_QUESTION} ")) is not None:
+        yes = {"y": True, "yes": True, "n": False, "no": False}.get(line.strip().lower())
+        if yes is None:
+            continue
+        if not keep(yes):
+            typer.echo(f"Your answer couldn't be saved. To save it, run: brindle privacy {'on' if yes else 'off'}",
+                       err=True)
+        return
 
 
 def _show_privacy_notice_and_wait(notice: str) -> bool:
@@ -1142,25 +1184,8 @@ def _show_privacy_notice_and_wait(notice: str) -> bool:
     # would hide the notice the moment it's written: it is shown only where
     # the person can answer at the keyboard, and seen only once they press
     # Enter.
-    if not _person_at_keyboard() or not _show_privacy_notice(notice):
-        return False
-    if os.name == "posix":
-        import termios
-
-        try:
-            termios.tcflush(0, termios.TCIFLUSH)
-        except termios.error:
-            return False
-    typer.echo("Press Enter to continue.", err=True, nl=False)
-    try:
-        answer = _read_answer()
-    except KeyboardInterrupt:
-        typer.echo("", err=True)
-        raise
-    if answer.endswith("\n"):
-        return True
-    typer.echo("", err=True)    # Finish the prompt line at EOF.
-    return False
+    return (_person_at_keyboard() and _show_privacy_notice(notice)
+            and _prompt_line("Press Enter to continue.") is not None)
 
 
 def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,

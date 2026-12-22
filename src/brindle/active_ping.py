@@ -38,6 +38,8 @@ POLICY_URL = "https://getbrindle.io/privacy/"
 # to one who saw an older one (notice_text).
 NOTICE = f"brindle's privacy policy: {POLICY_URL}"
 NOTICE_CHANGED = f"brindle's privacy policy has changed: {POLICY_URL}"
+# What a command asks below it where the region requires an opt-in (cli_trigger).
+OPT_IN_QUESTION = "Share anonymous usage counts? (y/n)"
 # active-ping.json: an explicit opt-in (`brindle privacy on`, y at a command's
 # question, the app's switch), "granted", and its local day (CONSENT_AT). Where
 # the region requires one, nothing is sent without it; seeing the notice isn't one.
@@ -2145,18 +2147,72 @@ def _kept_signed_in(state: dict) -> bool | None:
     return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
+def _record_locked(path: Path, state: dict, *, opted_in: bool = False) -> None:
+    """Write the current notice as seen, and with ``opted_in`` the person's
+    opt-in with it, holding the state's lock."""
+    _acknowledge(state)
+    if opted_in:
+        # As `brindle privacy on` (_update_locked), but no opt-out is cleared:
+        # none was set as last checked, and one made since stands.
+        config.update_user("active_ping", lambda _: True)
+        state = _with_consent(state)
+    config._replace_json(path, state)
+    _note_person_seen()     # no other install of theirs shows it again (_notice_current)
+    # A send waiting elsewhere (the daemon's, another command's helper) goes
+    # by the notice's while now.
+    _wake_waiting_sends()
+
+
+def _record_shown(kind: str, shown: str, signin: str | None, *, opted_in: bool = False) -> dict:
+    """Record a notice the person took their time over (_record_locked), only
+    while it still holds: not seen elsewhere meanwhile, not switched off, the
+    same kind and text, and the same sign-in. Waits LOCK_WAIT at most for the
+    state's lock, else TimeoutError. Returns the state as it then is."""
+    # The repo's config read again now, holding no lock: the check under the
+    # lock goes by this read, not the one made before the person started
+    # reading (a minute ago, maybe).
+    _snapshot_repos(False, fresh=True)
+    path = _state_path()
+    with _locked(path, until=time.monotonic() + LOCK_WAIT):
+        state = config._read_json(path)
+        if (_switched_on() and not _notice_current(state) and _notice_kind(state) == kind
+                and _signin_mark() == signin and notice_text(state) == shown):
+            _record_locked(path, state, opted_in=opted_in)
+        return config._read_json(path)
+
+
+def _keep_answer(yes: bool, shown: str, signin: str | None) -> bool:
+    """Keep the person's answer to the opt-in a command asked for; False when
+    it couldn't be. A yes gives the opt-in while what was ``shown`` still
+    holds (_record_shown). A no is `brindle privacy off`, whatever changed
+    meanwhile: the switch goes off on this install, for any region and policy
+    version until the person turns it on, and a yes given in another terminal
+    is withdrawn. It is written though another brindle holds the state (forget),
+    and isn't a notice seen: the person's other installs ask for themselves."""
+    try:
+        if yes:
+            return _granted(_record_shown(OPT_IN, shown, signin, opted_in=True)) and config.active_ping_setting()
+        try:
+            forget(turn_off=True)
+        except (OSError, ValueError):   # the switch is written before all else (mark_opt_outs)
+            pass
+        return not config.active_ping_setting()
+    except Exception:  # noqa: BLE001 - not kept: the command says so and goes on
+        return False
+
+
 def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool = False) -> None:
     """Handle the privacy notice and pending forgets for a CLI command.
 
     Work commands can also send the day's ping and usage batch.
     ``show_notice`` shows the policy line and says whether it was seen;
-    ``waits``: only once the person pressed a key. Where the region's opt-in
+    ``waits``: only once the person pressed Enter. Where the region's opt-in
     is still to give, ``ask`` shows the line and asks for it instead, whatever
-    the command: True (yes: the notice is seen and the opt-in given, as
-    `brindle privacy on` gives it), False (no: seen, nothing given) or None
-    (nobody to ask, or no answer: neither, so a later command asks). What
-    waits for the person runs without the state's lock: the daemon, hooks and
-    other commands go on meanwhile.
+    the command, and hands a yes (True) or no to the function it is given,
+    which says whether it was kept (_keep_answer); with nobody to ask, or no
+    answer, it hands over nothing, and a later command asks. What waits for
+    the person runs without the state's lock: the daemon, hooks and other
+    commands go on meanwhile.
     """
     from brindle import usage_events
 
@@ -2189,46 +2245,22 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
             held = False
         if send and not held and not _notice_current(state):
             kind = _notice_kind(state)
-            waits = waits or kind == OPT_IN
-            shown, signin = notice_text(state), (_signin_mark() if waits else None)
-            granted = False
-            if waits:
-                answer = ask(shown) if kind == OPT_IN else (show_notice(shown) or None)
-                if answer is not None:
-                    granted = kind == OPT_IN and answer
-                    # The repo's config read again now, holding no lock: the
-                    # check under the lock goes by this read, not the one made
-                    # before the person started reading (a minute ago, maybe).
-                    _snapshot_repos(False, fresh=True)
-                else:
-                    shown = None
-            if shown is not None:
+            if kind == OPT_IN or waits:
+                shown, signin = notice_text(state), _signin_mark()
+                if kind == OPT_IN:
+                    ask(shown, lambda yes: _keep_answer(yes, shown, signin))
+                elif show_notice(shown):
+                    _record_shown(kind, shown, signin)
+                state = config._read_json(path)
+                send = switched = _switched_on()
+            else:
                 with _locked(path):
                     state = config._read_json(path)
-                    # Not seen elsewhere meanwhile, and the same kind of
-                    # notice: one that must ask is never recorded unasked.
-                    record = not _notice_current(state) and _notice_kind(state) == kind
-                    if waits:
-                        # The person took their time: what was shown is recorded
-                        # only while it still holds. Not switched off, the
-                        # same sign-in and the same notice.
-                        send = _switched_on()
-                        record = record and send and _signin_mark() == signin and notice_text(state) == shown
-                    else:
-                        record = record and show_notice(notice_text(state))
-                    if record:
-                        _acknowledge(state)
-                        if granted:
-                            # As `brindle privacy on` (_update_locked), but no
-                            # opt-out is cleared: none was set as checked above,
-                            # and one made since stands.
-                            config.update_user("active_ping", lambda _: True)
-                            state = _with_consent(state)
-                        config._replace_json(path, state)
-                        _note_person_seen()     # no other install of theirs shows it again (_notice_current)
-                        # A send waiting elsewhere (the daemon's, another
-                        # command's helper) goes by the notice's while now.
-                        _wake_waiting_sends()
+                    # Not seen elsewhere meanwhile, and still no opt-in to ask
+                    # for: that notice is never recorded unasked.
+                    if (not _notice_current(state) and _notice_kind(state) == kind
+                            and show_notice(notice_text(state))):
+                        _record_locked(path, state)
         send = send and activity_due(state)
         # The staff answer is learned by the helper (send_pending), never
         # here: a slow keychain holds up no command. So is the account's
