@@ -724,7 +724,8 @@ def test_after_push_repeated_block(repo, monkeypatch):
 
 
 @pytest.mark.parametrize("two_landings", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant(
+        "A reverted fix must be reported as undone, not put to the person as a changed one")),
     pytest.param(True, marks=pytest.mark.variant(
         "A newer landing changed after it landed must not hide an older landing that was reverted")),
 ])
