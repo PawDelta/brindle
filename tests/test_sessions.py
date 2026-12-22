@@ -44,6 +44,7 @@ def no_timing_backend(monkeypatch):
     monkeypatch.setattr(debuglog, "_publish_timings", debuglog._write_timings)
 
 
+@pytest.mark.variant("The carried row, its target, snapshot and failure mark must appear in one commit, replacing a done goal")
 def test_after_push_survives_handover(db, root, monkeypatch):
     from contextlib import contextmanager
     from dataclasses import replace
