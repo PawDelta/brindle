@@ -313,9 +313,10 @@ def _visible_native_subagents(subs: list[NativeSubagent], now: float) -> list[di
 
 
 def _agent_role(a: Agent, repo_root: str | None) -> str | None:
-    """The role of ``a``'s profile (profiles.base_role); None when it can't be read."""
+    """The role of ``a``'s agent if it is composed, else of its profile
+    (profiles.base_role); None when it can't be read."""
     try:
-        return profiles.base_role(a.profile, repo_root)
+        return profiles.base_role(a.agent or a.profile, repo_root)
     except Exception:  # noqa: BLE001 - a display extra: a bad profile file never breaks the sidebar
         log.exception("brindle: couldn't read the role of %s", a.profile)
         return None
