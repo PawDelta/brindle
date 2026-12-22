@@ -206,7 +206,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       {isFixed && !scope && Array.isArray(disk) && <div data-testid={`org-setting-${DISK_EXCEPTIONS}`} data-state={editing === DISK_EXCEPTIONS ? "editing" : "reading"} className="flex flex-col gap-s1 border-t border-line px-s2 py-s1">
         <div className="flex items-center justify-between gap-s2">
           <div><h4 className="text-sm font-medium">Agent disk access exceptions</h4>
-            <p className="text-xs text-ink-3">Let agents read Team chat saved on disk for up to 50 people or teams. Only direct team members are included.</p></div>
+            <p className="text-xs text-ink-3">Agents can use <code>team_list</code> to read saved history for the linked channel only. This grants no other file access. Choose up to 50 people or teams. Only direct team members are included.</p></div>
           {editing !== DISK_EXCEPTIONS && <button type="button" className={quiet} disabled={busy} aria-label="Change agent disk access exceptions"
             onClick={() => { setExceptions(disk); setEditing(DISK_EXCEPTIONS); setError(null); }}>Change ({disk.length})</button>}
         </div>
