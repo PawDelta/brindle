@@ -5,24 +5,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DaemonClient, FolderGroup, FolderVisibility } from "../api/client";
 import { sharedFolders } from "../api/libraryReads";
-import { libraryChangeCount, libraryChanged } from "../store/libraryReader";
+import { libraryChangeCount, libraryChanged, useLibrarySignIn } from "../store/libraryReader";
+
+const NO_FOLDERS: FolderGroup[] = [];
 
 export type CanAdd = "owner" | "members";
 
 export function useLibraryFolders(client: DaemonClient | null | undefined, active: boolean) {
-  const [folders, setFolders] = useState<FolderGroup[]>([]);
+  // Each answer says whose Library it is: one from before a sign-in or organization change never shows.
+  const [result, setResult] = useState<{ owner: string; folders: FolderGroup[] } | null>(null);
+  const signIn = useLibrarySignIn();
   const latest = useRef(0);
   const load = useCallback(async () => {
     if (!client) return;
     const mine = ++latest.current;
     try {
       // The Library's list and board read the folders too: one read for both (api/libraryReads).
-      const got = (await sharedFolders(client, String(libraryChangeCount()))).scopes;
-      if (mine === latest.current) setFolders(got);
+      const got = (await sharedFolders(client, `${signIn}|${libraryChangeCount()}`)).scopes;
+      if (mine === latest.current) setResult({ owner: signIn, folders: got });
     } catch {
-      if (mine === latest.current) setFolders([]);
+      if (mine === latest.current) setResult({ owner: signIn, folders: [] });
     }
-  }, [client]);
+  }, [client, signIn]);
   // The lifecycle: bumped when the Library closes or the client changes, so a create or
   // move started before then doesn't refresh (and overwrite) afterwards.
   const epoch = useRef(0);
@@ -51,5 +55,5 @@ export function useLibraryFolders(client: DaemonClient | null | undefined, activ
     },
     [client, load],
   );
-  return { folders, create, move };
+  return { folders: result?.owner === signIn ? result.folders : NO_FOLDERS, create, move };
 }

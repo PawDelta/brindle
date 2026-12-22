@@ -3,6 +3,7 @@
    reads it to know which design "Move here" moves. */
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { AppStore } from "./store";
 import { StoreContext } from "./useStore";
 
 let current: string | null = null;
@@ -97,4 +98,17 @@ export function useLibraryPlanChanges(active: boolean): string {
     return () => window.clearTimeout(later);
   }, [live, settled, shown]);
   return shown;
+}
+
+/* Who the Library is read for: signed in or not, the account and its current organization. A shared read
+   (api/libraryReads) is keyed with it, so a read begun for one account or organization is never the answer
+   for the next; and the Library views start over when it changes, so nothing from before shows. */
+function signInKey(store: AppStore | null): string {
+  const account = store?.getState().account;
+  return JSON.stringify([account?.signed_in ?? null, account?.email ?? null, account?.orgs?.find((o) => o.current)?.id ?? null]);
+}
+
+export function useLibrarySignIn(): string {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => signInKey(store));
 }

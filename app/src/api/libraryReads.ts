@@ -6,7 +6,7 @@
    read is still in flight, at the same generation, is that read. One that has settled is never
    reused, so the next open, or a scope picked, reads afresh.
 
-   `generation` is the caller's count of the changes that make the Library read again
+   `generation` holds who is signed in (libraryReader.useLibrarySignIn) and the caller's count of the changes that make the Library read again
    (libraryReader's libraryChanged, a plan's events): a read asked for after one never joins one
    asked for before it, so a change is always read.
 
@@ -50,6 +50,6 @@ export const sharedWorkItems = (client: Pick<DaemonClient, "libraryWorkItems">, 
 
 /* The scopes the person reads: a view that mounts again at
    once (the Library opened on a stage, then its card) asks again while the first ask is out. */
-export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined): Promise<{ scopes: DocScope[] }> =>
-  shared(client, `scopes|${repo ?? ""}`, () => client.docScopes(repo));
+export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined, signIn: string): Promise<{ scopes: DocScope[] }> =>
+  shared(client, `scopes|${signIn}|${repo ?? ""}`, () => client.docScopes(repo));
 
