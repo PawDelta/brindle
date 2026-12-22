@@ -532,28 +532,93 @@ def test_library_scopes_are_refetched_after_sign_in_in_another_process(remote):
     assert _get(path, AUTH) == (200, {"scopes": SHARED[:1]})
 
 
-@pytest.mark.variant("a listing whose warm pin overlaps a switch must not pin and answer the new account")
-def test_listing_switched_during_its_warm_pin_is_refused(remote, monkeypatch):
+@pytest.mark.parametrize("storage", [
+    pytest.param("server", marks=pytest.mark.variant("a listing whose warm pin overlaps a switch must not pin and answer the new account")),
+    pytest.param("local", marks=pytest.mark.variant("the refusal must not be absorbed into the docs the new account keeps on this Mac")),
+])
+def test_listing_switched_during_its_warm_pin_is_refused(remote, monkeypatch, storage):
     sign_in(remote, org="org_A", plan="team")
     monkeypatch.setattr(auth, "_warm", warm_token.WarmToken(credentials.default_store(), remote))
     pin, switched = auth.warm_pin, []
 
+    def switch_to_b():
+        auth._invalidate_signin()
+        sign_in(remote, org="org_B", plan="team")
+        if storage == "local":      # what B keeps on this Mac
+            local_library.add([{"name": "plan.md", "md": "# B's"}], {}, identity="b" * 40)
+
     def pin_after_switch(store):
         if not switched:        # the first pin of the request: another request switches meanwhile
             switched.append(True)
-            other = threading.Thread(target=lambda: (auth._invalidate_signin(), sign_in(remote, org="org_B", plan="team")))
+            other = threading.Thread(target=switch_to_b)
             with auth.refresh_lock():
                 other.start()
                 other.join()
         return pin(store)
 
     monkeypatch.setattr(auth, "warm_pin", pin_after_switch)
-    remote.switches = {"store": "on"}
+    if storage == "server":
+        remote.switches = {"store": "on"}
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
     remote.routes[MINE] = [(200, {"docs": [{"doc_id": "doc-of-org-B"}]})]
     code, body = _get("/v1/analysis-docs", AUTH)
     assert (code, body["error"]["code"]) == (503, "account_changed")
     assert MINE not in remote.paths()
+
+
+@pytest.mark.variant("a cold switch met by the entitlement check is a replacement, not a sign-out")
+def test_listing_switched_during_its_entitlement_check_is_refused(remote, monkeypatch):
+    from brindle.pro import analysis_docs
+
+    require, switched = analysis_docs.require_entitlement, []
+
+    def entitled_after_switch(store=None):
+        if not switched:
+            switched.append(True)
+            other = threading.Thread(target=lambda: (auth._invalidate_signin(), sign_in(remote, org="org_B")))
+            with auth.refresh_lock():
+                other.start()
+                other.join()
+        return require(store)
+
+    monkeypatch.setattr(analysis_docs, "require_entitlement", entitled_after_switch)
+    remote.switches = {"store": "on"}
+    code, body = _get("/v1/analysis-docs", AUTH)
+    assert (code, body["error"]["code"]) == (503, "account_changed")
+    assert MINE not in remote.paths()
+
+
+@pytest.mark.parametrize("answer", [
+    pytest.param("listed", marks=pytest.mark.variant("a sign-in replaced after the last check must not get the old listing")),
+    pytest.param("kept", marks=pytest.mark.variant("a list kept under the new sign-in must not answer an older request")),
+])
+def test_listing_whose_sign_in_is_replaced_after_its_check_is_refused(remote, monkeypatch, answer):
+    remote.switches = {"store": "on"}
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
+    remote.routes[MINE] = [(200, {"docs": [{"doc_id": "of-the-first-sign-in"}]})]
+    if answer == "kept":
+        assert _get("/v1/analysis-docs", AUTH)[0] == 200
+        remote.routes[MINE] = [(429, {"error": "rate_limited"})]
+    check, replaced, read = library_listings._ListingIdentity.check, [], remote.paths().count(MINE) + 1
+
+    def replaced_after_check(self):
+        check(self)
+        # Once the listing was read, its last check: the same account signs in again, is listed and kept.
+        if not replaced and remote.paths().count(MINE) == read:
+            replaced.append(True)
+            with auth.refresh_lock():
+                sign_in(remote)
+                auth._write_marker()
+            if answer == "kept":
+                library_listings.forget_listings()
+                remote.routes[MINE] = [(200, {"docs": [{"doc_id": "of-the-second"}]})]
+                other = threading.Thread(target=lambda: _get("/v1/analysis-docs", AUTH))
+                other.start()
+                other.join()
+
+    monkeypatch.setattr(library_listings._ListingIdentity, "check", replaced_after_check)
+    code, body = _get("/v1/analysis-docs", AUTH)
+    assert (code, body["error"]["code"]) == (503, "account_changed")
 
 
 @pytest.mark.variant("a cold listing's own revoked sign-in is signed out, not a replacement")

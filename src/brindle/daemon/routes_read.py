@@ -1327,8 +1327,9 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     held = {r["server_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
-    except ServiceError:
-        if not library_on_this_mac(repo):
+    except ServiceError as e:
+        # A sign-in replaced mid-request is refused whole, never answered with another account's kept docs.
+        if e.code == "account_changed" or not library_on_this_mac(repo):
             raise
         got = []
     for d in got:

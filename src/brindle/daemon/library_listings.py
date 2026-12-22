@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _account_changed() -> ServiceError:
+    return ServiceError("account_changed", "The Library sign-in changed during this read.", 503)
+
+
 @dataclass(frozen=True)
 class _ListingIdentity:
     """The session shared by all scope workers, and the owner allowed to receive their answers."""
@@ -46,11 +50,18 @@ class _ListingIdentity:
                 signin = auth.signin_generation() if pinned is None else None
                 if pinned is not None:
                     store, _ = pinned
-            ent = _docs_entitlement(repo, store)
+            try:
+                ent = _docs_entitlement(repo, store)
+            except ServiceError as e:
+                # The pinned store's own word that the sign-in was replaced, translated on the way: still a
+                # replacement, never a sign-out.
+                if isinstance(e.__cause__, auth.AuthError) and e.__cause__.code == "record_changed":
+                    raise e.__cause__ from None
+                raise
             client, store = analysis_docs._session(store=store)
         except auth.AuthError as e:
             if e.code == "record_changed":
-                raise ServiceError("account_changed", "The Library sign-in changed during this read.", 503) from e
+                raise _account_changed() from e
             raise upstream_error(e) from e
         except (keystore.CredentialError, OSError) as e:
             raise upstream_error(e) from e
@@ -427,8 +438,8 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
             active = _ListingRead(key)
         token = _identity.set(identity)
     except ServiceError as e:
-        if expected is not None:
-            raise
+        if expected is not None or e.code == "account_changed":
+            raise   # a sign-in replaced during this request: nothing is read for either account
         # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
         # under or answer with, so the read below is the whole answer, its refusals translated as ever
         # (and this Mac's plans stand in for it, in analysis_docs).
@@ -454,10 +465,14 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
         identity.check()
         with _listings_lock:
             kept = _listings.get(key)
-            # Only what was kept under the live sign-in: one made since, even for the same account and org
-            # by another process (which runs none of this daemon's hooks), may have lost access to it.
+            live = auth.signin_generation_or_none()
+            if signin != live:
+                raise _account_changed() from error
+            # Only what was kept under this request's sign-in, still the live one: one made since, even for
+            # the same account and org by another process (which runs none of this daemon's hooks), may
+            # have lost access to it, and its list is not this request's to answer with.
             if kept is not None and (time.monotonic() - kept[0] >= LISTINGS_KEPT_SECONDS
-                                     or kept[2] is None or kept[2] != auth.signin_generation_or_none()):
+                                     or kept[2] is None or kept[2] != signin):
                 _listings.pop(key)
                 kept = None
         if kept is None:
@@ -477,12 +492,14 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
             if reads.denied:
                 error = reads.denied
                 raise ServiceError(error.code, error.message, error.http_status, **error.extra)
+            if signin != auth.signin_generation_or_none():
+                raise _account_changed()    # replaced since the last check: not this sign-in's answer now
             if _pending.get(key) is not reads:
                 return got  # Explicitly forgotten while in flight. Leave the cache empty.
             if sequence < reads.latest_success:
                 return got  # A newer request already supplied the fallback.
-            if signin is None or signin != auth.signin_generation_or_none():
-                return got  # Read under a sign-in replaced since: nothing to keep for the live one.
+            if signin is None:
+                return got  # No sign-in generation to keep it under.
             _listings.pop(key, None)
             _listings[key] = (time.monotonic(), copy.deepcopy(got), signin)
             reads.latest_success = sequence
