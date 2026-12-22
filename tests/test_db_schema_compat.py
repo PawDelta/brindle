@@ -79,6 +79,16 @@ def _open_as_older_engine(path, monkeypatch):
         DB(path).conn.close()
 
 
+def test_session_sync_checks_keeps_the_released_schema(tmp_path):
+    db = DB(tmp_path / "state.db")
+    try:
+        # PR #764 ships this table before dispatch backoff.
+        assert _columns(db.conn)["session_sync_checks"] == set(
+            "workspace_id branch old_sha new_sha milestone_base released claim".split())
+    finally:
+        db.conn.close()
+
+
 @pytest.mark.parametrize("interleaved", [True])
 def test_session_repo_branch_column_moves_out_and_no_released_table_gains_a_column(
         tmp_path, monkeypatch, interleaved):

@@ -211,6 +211,8 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
     session_sync.on_session_use(db, "lead")
     session_sync.dispatch_released_checks(db)
     [argv] = [argv for recipient, argv in told if recipient == "detached"]
+    # A released engine consumes the release when it takes a claim.
+    db.conn.execute("UPDATE session_sync_checks SET released=0 WHERE claim=?", (argv[-1],))
     checked = []
 
     def check(db, ws, cmd, env, limit, *, against, cancel, **kwargs):
@@ -238,8 +240,8 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
     monkeypatch.setattr(gates, "run_checked", check)
     assert session_sync.run_checks(db, *argv[-3:]) is None
     assert len(told) == 1
-    session_sync.on_session_use(db, "lead")
     session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
     latest = told[-1][1]
     session_sync.run_checks(db, *argv[-3:])
     session_sync.run_checks(db, *latest[-3:])
@@ -590,6 +592,9 @@ def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatc
         session_sync.run_checks(db, *recovered[-3:])
     watch.sweep_safely()
     assert len(launched) == 2
+    # The released daemon selects exactly released=1, even while the new daemon backs off.
+    [older_job] = db.conn.execute("SELECT workspace_id FROM session_sync_checks WHERE released=1 AND claim IS NULL")
+    assert older_job["workspace_id"] == ws.id
     if explicit:
         session_sync.start_checks(db, ws)
     else:

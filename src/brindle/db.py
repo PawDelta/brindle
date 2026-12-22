@@ -1050,8 +1050,7 @@ CREATE TABLE IF NOT EXISTS session_sync (
 -- The pending work from successful upstream syncs in a session checkout.
 -- A null old_sha leaves only the milestone handoff to finish.
 -- The milestone range advances independently when it is handed to autopilot.
--- Released is 0 until session use, then the earliest Unix second for dispatch
--- (1 means immediately). The claim tracks the live helper independently.
+-- Released is 0 until use and 1 after release. The claim tracks the live helper independently.
 CREATE TABLE IF NOT EXISTS session_sync_checks (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
@@ -1060,8 +1059,17 @@ CREATE TABLE IF NOT EXISTS session_sync_checks (
     milestone_base TEXT,
     released INTEGER NOT NULL DEFAULT 0,
     claim TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace_id, branch)
+);
+-- Keep backoff separate so the released dispatcher can still read and claim jobs.
+CREATE TABLE IF NOT EXISTS session_sync_check_dispatch (
+    workspace_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    new_sha TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    due_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, branch),
+    FOREIGN KEY (workspace_id, branch) REFERENCES session_sync_checks(workspace_id, branch) ON DELETE CASCADE
 );
 -- The Git ref and SQLite cannot commit together. Save the range before a merge
 -- moves HEAD so an interrupted sync can still publish its check obligation.
@@ -3163,11 +3171,6 @@ class DB:
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
         self._migrate_agent_waits()
-        if "attempts" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(session_sync_checks)")}:
-            with self.tx() as c:
-                columns = {row["name"] for row in c.execute("PRAGMA table_info(session_sync_checks)")}
-                if "attempts" not in columns:
-                    c.execute("ALTER TABLE session_sync_checks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         job_columns = {"kill_claim_id", "wrapper_birth"}
         if not job_columns.issubset({row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}):
             with self.tx() as c:

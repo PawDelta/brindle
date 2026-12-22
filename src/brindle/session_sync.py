@@ -915,10 +915,25 @@ def _detach(args: list[str]) -> None:
             spawn.detach(args, pass_fds=(fd,))
 
 
+_CHECK_DISPATCH_JOIN = (
+    " FROM session_sync_checks c LEFT JOIN session_sync_check_dispatch d"
+    " ON d.workspace_id=c.workspace_id AND d.branch=c.branch AND d.new_sha=c.new_sha"
+)
+
+
 def _pending_check(db: DB, ws: Workspace):
-    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, claim, released, attempts FROM session_sync_checks"
-                           " WHERE workspace_id=? AND branch=?",
-                           (ws.id, ws.branch)).fetchone()
+    return db.conn.execute(
+        "SELECT c.old_sha, c.new_sha, c.milestone_base, c.claim, c.released,"
+        " COALESCE(d.attempts, 0) AS attempts, COALESCE(d.due_at, 0) AS due_at"
+        + _CHECK_DISPATCH_JOIN + " WHERE c.workspace_id=? AND c.branch=?", (ws.id, ws.branch)).fetchone()
+
+
+def _save_check_dispatch(db: DB, ws_id: str, branch: str, sha: str, *, attempts: int, due_at: int) -> None:
+    db.conn.execute(
+        "INSERT INTO session_sync_check_dispatch (workspace_id, branch, new_sha, attempts, due_at) VALUES (?,?,?,?,?)"
+        " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha,"
+        " attempts=excluded.attempts, due_at=excluded.due_at",
+        (ws_id, branch, sha, attempts, due_at))
 
 
 def _sync_check_intent(db: DB, ws: Workspace):
@@ -980,7 +995,8 @@ def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool, release
     if out.same_tree:
         # The new tree needs no repo checks. An earlier milestone range can still be owed.
         if extends and job["milestone_base"] is not None:
-            db.conn.execute("UPDATE session_sync_checks SET old_sha=NULL, released=MAX(released, ?), claim=NULL"
+            db.conn.execute("UPDATE session_sync_checks SET old_sha=NULL,"
+                            " released=MAX(released, claim IS NOT NULL, ?), claim=NULL"
                             " WHERE workspace_id=? AND branch=?", (release, ws.id, ws.branch))
         elif job:
             db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
@@ -992,10 +1008,17 @@ def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool, release
             " VALUES (?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, claim=NULL,"
             " old_sha=excluded.old_sha, milestone_base=excluded.milestone_base,"
-            " released=MAX(CASE WHEN ? THEN session_sync_checks.released ELSE 0 END, excluded.released),"
-            " attempts=CASE WHEN ? THEN session_sync_checks.attempts ELSE 0 END",
+            " released=MAX(CASE WHEN ? THEN MAX(session_sync_checks.released, session_sync_checks.claim IS NOT NULL)"
+            " ELSE 0 END, excluded.released)",
             (ws.id, ws.branch, old_sha or out.old_sha, out.new_sha, milestone_base or out.old_sha,
-             release, extends, extends))
+             release, extends))
+        if extends:
+            db.conn.execute("UPDATE session_sync_check_dispatch SET new_sha=?"
+                            " WHERE workspace_id=? AND branch=? AND new_sha=?",
+                            (out.new_sha, ws.id, ws.branch, job["new_sha"]))
+        else:
+            db.conn.execute("DELETE FROM session_sync_check_dispatch WHERE workspace_id=? AND branch=?",
+                            (ws.id, ws.branch))
     elif job:
         db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=?", (ws.id, ws.branch))
 
@@ -1106,8 +1129,9 @@ def dispatch_released_checks(db: DB) -> None:
     """The daemon starts work the session has released, even after a restart."""
     _dispatch_check_notices(db)
     _recover_released_sync_check_intents(db)
-    rows = db.conn.execute("SELECT workspace_id, branch, new_sha FROM session_sync_checks"
-                           " WHERE claim IS NULL AND released BETWEEN 1 AND ?", (int(_check_clock()),)).fetchall()
+    rows = db.conn.execute(
+        "SELECT c.workspace_id, c.branch, c.new_sha" + _CHECK_DISPATCH_JOIN
+        + " WHERE c.claim IS NULL AND c.released=1 AND COALESCE(d.due_at, 0)<=?", (int(_check_clock()),)).fetchall()
     if not rows or spawn.room() < 1:
         return
     for row in rows:
@@ -1129,9 +1153,9 @@ def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> N
                             (ws.id, ws.branch))
         if (job := _pending_check(db, ws)) is not None and job["claim"] is None:
             sha = job["new_sha"]
-            released = job["released"]
-            now = int(_check_clock())
-            if not released or (released_sha is not None and (released > now or sha != released_sha)):
+            if job["released"] != 1:
+                return
+            if released_sha is not None and (sha != released_sha or job["due_at"] > int(_check_clock())):
                 return
             attempts = job["attempts"] + 1
             claim = secrets.token_hex(16)
@@ -1140,21 +1164,22 @@ def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> N
                 try:
                     held.enter_context(gates.marker("sync-check-job", claim))
                 except Exception:
-                    db.conn.execute("UPDATE session_sync_checks SET released=?, attempts=?"
-                                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL"
-                                    " AND released=? AND attempts=?",
-                                    (_check_due(attempts), attempts, ws.id, ws.branch, sha, released, attempts - 1))
+                    with db.tx():
+                        if _pending_check(db, ws) == job:
+                            _save_check_dispatch(db, ws.id, ws.branch, sha,
+                                                 attempts=attempts, due_at=_check_due(attempts))
                     raise
-                changed = db.conn.execute(
-                    "UPDATE session_sync_checks SET attempts=?, claim=?"
-                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND released=? AND attempts=?",
-                    (attempts, claim, ws.id, ws.branch, sha, released, attempts - 1)).rowcount
-                if changed:
-                    try:
-                        _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
-                    except Exception:
-                        _clear_check_claim(db, ws.id, claim)
-                        raise
+                with db.tx() as c:
+                    if _pending_check(db, ws) != job:
+                        return
+                    c.execute("UPDATE session_sync_checks SET claim=? WHERE workspace_id=? AND branch=?",
+                              (claim, ws.id, ws.branch))
+                    _save_check_dispatch(db, ws.id, ws.branch, sha, attempts=attempts, due_at=job["due_at"])
+                try:
+                    _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
+                except Exception:
+                    _clear_check_claim(db, ws.id, claim)
+                    raise
     except Exception:
         log.exception("couldn't start sync checks for %s", ws.branch)
 
@@ -1166,11 +1191,17 @@ def _check_due(attempts: int, *, defer: bool = False) -> int:
 
 
 def _clear_check_claim(db: DB, ws_id: str, claim: str, *, defer: bool = False) -> None:
-    args = (ws_id, claim)
-    row = db.conn.execute("SELECT attempts FROM session_sync_checks WHERE workspace_id=? AND claim=?", args).fetchone()
-    if row is not None:
-        db.conn.execute("UPDATE session_sync_checks SET claim=NULL, released=? WHERE workspace_id=? AND claim=?",
-                        (_check_due(row["attempts"], defer=defer), *args))
+    with db.tx() as c:
+        row = c.execute(
+            "SELECT c.branch, c.new_sha, COALESCE(d.attempts, 0) AS attempts" + _CHECK_DISPATCH_JOIN
+            + " WHERE c.workspace_id=? AND c.claim=?", (ws_id, claim)).fetchone()
+        if row is None:
+            return
+        attempts = row["attempts"]
+        _save_check_dispatch(db, ws_id, row["branch"], row["new_sha"],
+                             attempts=attempts, due_at=_check_due(attempts, defer=defer))
+        c.execute("UPDATE session_sync_checks SET claim=NULL, released=1 WHERE workspace_id=? AND claim=?",
+                  (ws_id, claim))
 
 
 def run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
