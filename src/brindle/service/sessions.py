@@ -1007,12 +1007,14 @@ def merge(db: DB, ws: Workspace, squash: bool = False) -> str:
             old = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
         except git.GitError:
             log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-            return workspaces.merge_back(db, ws, squash)
+            old = None
         target = workspaces.merge_back(db, ws, squash)
         try:
-            autopilot.recheck_after_merge(db, home, old, git.head(target))
+            if old is not None:
+                autopilot.recheck_after_merge(db, home, old, git.head(target))
         except Exception:
             log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
+        session_sync.start_checks(db, home)
         return target
 
 

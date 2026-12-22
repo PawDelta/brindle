@@ -15,7 +15,7 @@ from conftest import rewrite_git_paths, sh
 from brindle import (agents, autopilot, bus, config, gates, git, paths, pipeline, session_sync, status_cache, tasks,
                      workspaces)
 from brindle.daemon import session_review
-from brindle.db import Agent, Workspace
+from brindle.db import DB, Agent, Workspace
 from brindle.service import inbox
 from brindle.service import sessions as svc
 from test_merge_order import _repo_template, quiet_removal, repo, worktree  # noqa: F401 - fixture
@@ -120,20 +120,173 @@ def test_idle_sync_quiet_session(db, repo, sess, other, told, monkeypatch):
     assert pipeline.base_lock is base_lock
     watch.sweep(db)
     assert contains(sess.path, main)
-    assert len([m for m in told if m[0] == "lead"]) == 1
-    assert len([m for m in told if m[0] == "detached"]) == 1
+    assert not told
     assert not contains(sibling.path, main)   # its owner is busy in another repo
     db.set_status("other-lead", "idle")
     watch.sweep(db)
     assert contains(sibling.path, main)       # attached checkouts have no local root agent
-    assert len([m for m in told if m[0] == "other-lead"]) == 1
-    assert len([m for m in told if m[0] == "detached"]) == 2
+    assert not told
     assert len(fetched) == 1
     clock[0] += 301
     watch.sweep(db)
     assert len(fetched) == 2
-    assert len([m for m in told if m[0] == "lead"]) == 1
-    assert len([m for m in told if m[0] == "other-lead"]) == 1
+    assert not told
+
+
+def test_idle_sync_checks_identical_tree(db, sess, other, told, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("identical trees need no milestone recheck")
+
+    monkeypatch.setattr(autopilot, "recheck_after_merge", unexpected)
+    main = commit(other, "hot.py", "fix\n", push=True)
+    session_sync.refresh_idle_sessions(db, {})
+    assert contains(sess.path, main)
+    assert git.head(sess.path) != main
+    assert not told
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert not told
+
+
+@pytest.mark.parametrize("use", [
+    "message",
+    pytest.param("pr", marks=pytest.mark.variant("The PR gate releases saved sync work after its own checks")),
+])
+def test_idle_sync_checks_wait_for_use(db, sess, other, told, monkeypatch, use):
+    before = commit(Path(sess.path), "own.py", "own\n")
+    first = commit(other, "first.py", "first\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    rechecked = []
+    checked = []
+    monkeypatch.setattr(autopilot, "recheck_after_merge", lambda db, ws, old, new: rechecked.append((old, new)))
+
+    def check(db, ws, cmd, env, limit, *, against, kind, **kwargs):
+        if kind == "merge_gate":
+            assert not told
+            return True, ""
+        checked.append(against)
+        return True, ""
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    session_sync.refresh_idle_sessions(db, {})
+    second = commit(other, "second.py", "second\n", push=True)
+    session_sync.refresh_idle_sessions(db, {})
+    assert contains(sess.path, first) and contains(sess.path, second)
+    assert not told and not rechecked and not checked
+
+    reopened = DB(db.path)
+    if use == "pr":
+        with gates.pr_checked(reopened, sess) as sha:
+            assert sha == git.head(sess.path) and not told
+    else:
+        autopilot.user_spoke(reopened, reopened.get_agent("lead"))
+        assert not told
+        session_review.ReadinessWatch().sweep_safely()
+    [(recipient, argv)] = told
+    assert recipient == "detached"
+    session_sync.run_checks(reopened, *argv[-3:])
+    session_sync.on_session_use(reopened, "lead")
+    session_sync.dispatch_released_checks(reopened)
+    session_sync.run_checks(reopened, *argv[-3:])
+    assert checked == [(before, ["first.py", "second.py"])]
+    assert rechecked == [(before, git.head(sess.path))]
+    assert len(told) == 1
+
+
+def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, told, monkeypatch):
+    before = commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "first.py", "first\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    session_sync.refresh_idle_sessions(db, {})
+    assert not told
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [argv] = [argv for recipient, argv in told if recipient == "detached"]
+    checked = []
+
+    def check(db, ws, cmd, env, limit, *, against, cancel, **kwargs):
+        checked.append(against)
+        if against[1] == ["first.py"]:
+            session_sync.on_session_use(db, "lead")
+            session_sync.dispatch_released_checks(db)
+            assert len(told) == 1
+            commit(other, "second.py", "second\n", push=True)
+            session_sync.refresh_idle_sessions(db, {})
+            assert cancel()
+            raise gates.Abandoned(cmd)
+        return True, ""
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    assert session_sync.run_checks(db, *argv[-3:]) is None
+    assert len(told) == 1
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    latest = told[-1][1]
+    session_sync.run_checks(db, *argv[-3:])
+    session_sync.run_checks(db, *latest[-3:])
+    assert checked == [(before, ["first.py"]), (before, ["first.py", "second.py"])]
+    assert all(recipient == "detached" for recipient, _ in told)
+
+
+def test_idle_sync_checks_failure_reaches_supervisor(db, sess, other, told, monkeypatch):
+    commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    monkeypatch.setattr(gates, "run_checked", lambda *args, **kwargs: (False, "failure from check"))
+    session_sync.refresh_idle_sessions(db, {})
+    assert not told
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [argv] = [argv for recipient, argv in told if recipient == "detached"]
+    session_sync.run_checks(db, *argv[-3:])
+    [failure] = [body for recipient, body in told if recipient == "lead"]
+    assert "failure from check" in failure
+
+
+def test_idle_sync_checks_changed_checkout_waits_for_another_use(db, sess, other, told):
+    commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    sh("git checkout -qb other-branch", Path(sess.path))
+
+    session_sync.dispatch_released_checks(db)
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [argv] = [body for recipient, body in told if recipient == "detached"]
+    assert session_sync.run_checks(db, *argv[-3:]) is None
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 1
+
+    sh(f"git checkout -q {sess.branch}", Path(sess.path))
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
+    session_sync.run_checks(db, *told[-1][1][-3:])
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
+
+
+def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, sess, other, told, monkeypatch):
+    commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    checked = []
+    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (checked.append(cmd) or True, ""))
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [original] = [body for recipient, body in told if recipient == "detached"]
+
+    watch = session_review.ReadinessWatch()
+    watch.sweep_safely()
+    assert len(told) == 2
+    assert session_sync.run_checks(db, *original[-3:]) is None
+    assert not checked
+    session_sync.run_checks(db, *told[-1][1][-3:])
+    watch.sweep_safely()
+    assert checked == ["git status"] and len(told) == 2
 
 
 @pytest.mark.variant("the idle git storm measured live: 14 git calls per session every 5 s")
@@ -234,8 +387,9 @@ def test_a_merge_into_the_session_tells_the_supervisor_how_far_behind_main_it_is
 @pytest.mark.parametrize("trigger, diverged", [
     pytest.param("merge", True, marks=pytest.mark.variant("A diverged session must merge upstream fixes and check the combined result")),
     ("merge", False),
-    pytest.param("resume", True, marks=pytest.mark.variant("Resuming a session cut from an old branch must still sync against main"))],
-                         ids=["diverged", "linear", "resume"])
+    pytest.param("resume", True, marks=pytest.mark.variant("Resuming a session cut from an old branch must still sync against main")),
+    pytest.param("idle_then_merge", True, marks=pytest.mark.variant("Worker merges release already-saved sync checks"))],
+                         ids=["diverged", "linear", "resume", "idle-then-merge"])
 def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, other, told, monkeypatch,
                                                                  trigger, diverged):
     # hot.py is there: a line sh and cmd.exe both run (checks run in cmd.exe on Windows, which has no `test`).
@@ -256,15 +410,24 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
         assert any(n.text.startswith("brindle merged origin/main into sess") for n in got.notes)
         synced = "HEAD"
     else:
+        if trigger == "idle_then_merge":
+            session_sync.refresh_idle_sessions(db, {})
+            assert contains(sess.path, main) and not told
+        db.set_status("lead", "processing")
         out = pipeline.merge(db, None, worker(db, repo, "feat"))
         assert out.startswith("Merged"), out
-        assert any(to == "lead" and "brindle merged origin/main into sess" in text for to, text in told)
+        if trigger == "merge":
+            assert any(to == "lead" and "brindle merged origin/main into sess" in text for to, text in told)
         synced = "HEAD~1"                  # a merge commit of origin/main, then the worker's merge
 
     parents = sh(f"git rev-list --parents -n 1 {synced}", Path(sess.path)).split()[1:]
     assert parents == [before, main]
-    [args] = [a for to, a in told if to == "detached"]
-    assert session_sync.run_checks(db, args[-2], args[-1]).startswith("The checks passed")
+    check_jobs = [a for to, a in told if to == "detached"]
+    if diverged:
+        [args] = check_jobs
+        assert session_sync.run_checks(db, *args[-3:]).startswith("The checks passed")
+    else:
+        assert not check_jobs
 
 
 def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeypatch):
