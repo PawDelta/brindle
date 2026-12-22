@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  declineActivePingNotice, hasSavedActivePingDecline, migrateActivePingDecline, needsCountConsent,
+  ActivePingDeclineReadError, declineActivePingNotice, hasSavedActivePingDecline, migrateActivePingDecline, needsCountConsent,
   recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus,
 } from "../api/activePing";
 import { DaemonError, type DaemonClient } from "../api/client";
@@ -41,7 +41,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<NoticeError | null>(null);
-  const [migrationFailed, setMigrationFailed] = useState<DaemonClient | null>(null);
+  const [migrationError, setMigrationError] = useState<{ client: DaemonClient; state: "load-failed" | "save-failed" } | null>(null);
   const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
   const banner = useRef<HTMLDivElement>(null);
@@ -55,7 +55,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     setNotice(null);
     setSaving(false);
     setError(null);
-    setMigrationFailed(null);
+    setMigrationError(null);
     const showStatus = (status: ActivePingStatus) => {
       held = status.notice_held === true;
       // Once per person and policy: seen on any install of theirs (the engine
@@ -65,12 +65,12 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       // the sign-in kept changing waits for a status that knows its account's.
       const show = !status.notice_seen && !status.notice_in_terminal && !status.notice_held
         && !hasSavedActivePingDecline(status.policy_version)
-        && (needsCountConsent(status) || status.enabled);
+        && (needsCountConsent(status) ? status.notice_due !== false : status.enabled);
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
       settingsChanges += 1;
-      setMigrationFailed(null);
+      setMigrationError(null);
       showStatus(status);
     });
     /* Only the latest read counts, and none that a settings save overtook. */
@@ -81,13 +81,13 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       const migration = migrateActivePingDecline(client);
       void (migration ?? client.activePing().read()).then((status) => {
         if (isCurrent()) {
-          setMigrationFailed(null);
+          setMigrationError(null);
           showStatus(status);
         }
-      }, () => {
+      }, (cause: unknown) => {
         if (isCurrent() && migration) {
           held = true;
-          setMigrationFailed(client);
+          setMigrationError({ client, state: cause instanceof ActivePingDeclineReadError ? "load-failed" : "save-failed" });
         }
       });
     };
@@ -158,7 +158,12 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   }, [client, notice, optIn, covered]);
 
   if (!notice || notice.client !== client) {
-    return migrationFailed === client ? <div role="alert" className="px-s3 py-s1 text-xs text-sap">{declineError}</div> : null;
+    if (migrationError?.client !== client) return null;
+    return (
+      <div role="alert" data-state={migrationError.state} className="px-s3 py-s1 text-xs text-sap">
+        {migrationError.state === "load-failed" ? "Couldn’t load privacy settings." : declineError}
+      </div>
+    );
   }
   const policyVersion = notice.status.policy_version;
   const currentError = error?.policyVersion === policyVersion ? error : null;

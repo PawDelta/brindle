@@ -28,6 +28,9 @@ const settingsListeners = new WeakMap<DaemonClient, Set<SettingsListener>>();
 const LEGACY_DECLINE = "brindle.privacy.declinedPolicy";
 const SAVED_DECLINE = "brindle.privacy.savedDeclinedPolicy";
 const pendingDeclines = new WeakMap<DaemonClient, Promise<ActivePingStatus>>();
+const pendingCountSaves = new WeakMap<DaemonClient, Promise<ActivePingStatus>>();
+
+export class ActivePingDeclineReadError extends Error {}
 
 export function hasSavedActivePingDecline(policyVersion: string): boolean {
   return localStorage.getItem(SAVED_DECLINE) === policyVersion;
@@ -64,46 +67,62 @@ function trackDecline(client: DaemonClient, pending: Promise<ActivePingStatus>):
 }
 
 export function declineActivePingNotice(client: DaemonClient, policyVersion: string): Promise<ActivePingStatus> {
-  return pendingDeclines.get(client) ?? trackDecline(client, persistDecline(client, policyVersion));
+  const save = pendingCountSaves.get(client);
+  return pendingDeclines.get(client) ?? trackDecline(client, save
+    ? save.catch(() => undefined).then(() => persistDecline(client, policyVersion))
+    : persistDecline(client, policyVersion));
 }
 
 export function migrateActivePingDecline(client: DaemonClient): Promise<ActivePingStatus> | undefined {
-  const pending = pendingDeclines.get(client);
-  if (pending) return pending;
   const legacy = globalThis.localStorage?.getItem(LEGACY_DECLINE);
+  const pending = (legacy ? pendingCountSaves.get(client) : undefined) ?? pendingDeclines.get(client);
+  if (pending) return pending;
   if (!legacy) return undefined;
   return trackDecline(client, client.activePing().read().then((status) => {
     // An explicit turn-on grants consent even in a region that defaults to on.
     if (status.consent !== "granted") return persistDecline(client, legacy);
     rememberDecline(legacy);
     return status;
+  }, (cause: unknown) => {
+    throw new ActivePingDeclineReadError("Could not load the active-install count setting", { cause });
   }));
 }
 
-export async function saveActivePingSettings(
+export function saveActivePingSettings(
   client: DaemonClient, update: ActivePingSettings, notice?: { policyVersion: string; shown?: true },
 ): Promise<ActivePingStatus> {
   // Let an explicit Settings change take effect after any in-flight decline.
-  const migration = migrateActivePingDecline(client);
-  if ("enabled" in update) await migration?.catch(() => undefined);
-  else await migration;
-  const turnOn = "enabled" in update && update.enabled;
-  const legacy = "enabled" in update ? localStorage.getItem(LEGACY_DECLINE) : null;
-  const acknowledgedPolicy = turnOn && notice && (notice.shown || legacy === notice.policyVersion
-    || hasSavedActivePingDecline(notice.policyVersion)) ? notice.policyVersion : undefined;
-  if (acknowledgedPolicy) await reports.get(client)?.get("opened");
-  const status = await client.activePing().update(acknowledgedPolicy
-    ? { enabled: true, notice_seen: true, policy_version: acknowledgedPolicy }
-    : update);
-  if (legacy && (turnOn ? status.consent === "granted" : !status.enabled && status.active_ping !== true)) {
-    rememberDecline(legacy);
-  }
-  publishSettings(client, status);
-  if (turnOn && (status.consent_required || acknowledgedPolicy)
-    && status.notice_seen && status.enabled && !needsCountConsent(status)) {
-    void sendActivePingAfterConsent(client);
-  }
-  return status;
+  const changesCount = "enabled" in update;
+  const migration = pendingDeclines.get(client) ?? pendingCountSaves.get(client) ?? migrateActivePingDecline(client);
+  // Reports started after this save may themselves wait for the save.
+  const opening = reports.get(client)?.get("opened");
+  const save = async () => {
+    if (changesCount) await migration?.catch(() => undefined);
+    else await migration;
+    const turnOn = changesCount && update.enabled;
+    const legacy = changesCount ? localStorage.getItem(LEGACY_DECLINE) : null;
+    const acknowledgedPolicy = turnOn && notice && (notice.shown || legacy === notice.policyVersion
+      || hasSavedActivePingDecline(notice.policyVersion)) ? notice.policyVersion : undefined;
+    if (acknowledgedPolicy) await opening;
+    const status = await client.activePing().update(acknowledgedPolicy
+      ? { enabled: true, notice_seen: true, policy_version: acknowledgedPolicy }
+      : update);
+    if (legacy && (turnOn ? status.consent === "granted" : !status.enabled && status.active_ping !== true)) {
+      rememberDecline(legacy);
+    }
+    publishSettings(client, status);
+    if (turnOn && (status.consent_required || acknowledgedPolicy)
+      && status.notice_seen && status.enabled && !needsCountConsent(status)) {
+      void sendActivePingAfterConsent(client);
+    }
+    return status;
+  };
+  if (!changesCount) return save();
+  const pending = save().finally(() => {
+    if (pendingCountSaves.get(client) === pending) pendingCountSaves.delete(client);
+  });
+  pendingCountSaves.set(client, pending);
+  return pending;
 }
 export type FunnelStep = "opened" | "sign_in_shown" | "signed_in" | "first_session";
 type ActivePingBody = ActivePingUpdate | { surface: "app"; version: string; privacy_only?: true } | { step: FunnelStep };
