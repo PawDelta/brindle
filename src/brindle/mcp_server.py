@@ -2487,6 +2487,38 @@ async def add_checks(checks: list[str], ctx: Context) -> str:
 
 
 @mcp.tool()
+async def switch_provider(provider: str) -> str:
+    """Supervisor only. Move this session to a named provider on the person's
+    explicit request. Choosing a per-token provider authorizes its charges."""
+    from brindle import mcp_stdio, session_switch, spawn
+    provider = provider.strip()
+    if not provider:
+        return "Give a provider to switch to."
+    caller_id = os.environ.get("BRINDLE_AGENT_ID")
+
+    def preview():
+        db = DB()
+        try:
+            return session_switch.self_switch_command(db, caller_id, provider, time.time())
+        finally:
+            db.conn.close()
+
+    try:
+        command = await asyncio.to_thread(preview)
+    except (agents.AgentError, git.GitError, workspaces.WorkspaceError, ValueError) as exc:
+        return f"Provider switch failed: {exc}"
+
+    def settle(written: bool):
+        if written:
+            mcp_stdio.spawn_settlement(spawn.orphan, command, name="brindle-provider-switch")
+
+    request_id = _reply_to.get()
+    if request_id is None or not mcp_stdio.after_reply(request_id, settle):
+        return "The switch requires an MCP connection that can confirm delivery of this reply."
+    return f"Requested a switch to {provider}. The session will pause after this reply."
+
+
+@mcp.tool()
 def handover(to: str, note: str | None = None) -> str:
     """Hand this session over to a new supervisor on another branch or
     worktree (`to`: a branch name, or a worktree path). The goal and milestones,

@@ -29434,6 +29434,14 @@
       "path": "/v1/sessions/{root}/rename"
     },
     {
+      "method": "GET",
+      "path": "/v1/sessions/{root}/switch-provider"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/{root}/switch-provider"
+    },
+    {
       "method": "POST",
       "path": "/v1/sessions/{root}/transfer"
     },

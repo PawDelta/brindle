@@ -3451,7 +3451,14 @@ export class FakeDaemon {
     if ((m = path.match(/^\/sessions\/([^/]+)\/(pr\/readiness|pr\/draft|diff|tree|file|view)$/))) return this.sessionReviewRead(m[1], m[2], query);
     // The doc library, as an engine not signed in to a plan answers it (routes_actions._docs_entitlement).
     if (this.data.libraryDocs) {
-      if (path === "/analysis-docs") return json({ docs: this.data.libraryDocs.map(({ design: _, ...doc }) => doc) });
+      if (path === "/analysis-docs") {
+        const state = this.data.chat?.state;
+        if ((query.expected_org !== undefined || query.expected_sub !== undefined)
+          && (!state?.on || query.expected_org !== state.org || query.expected_sub !== state.me?.sub)) {
+          return error("account_changed", "The Team chat account changed", 409);
+        }
+        return json({ docs: this.data.libraryDocs.map(({ design: _, ...doc }) => doc) });
+      }
       const one = this.data.libraryDocs.find((doc) => path === `/analysis-docs/${doc.doc_id}`);
       if (one) return json({ ...one, id: one.doc_id, files: [] });
     }

@@ -118,8 +118,18 @@ def transcript(agent: Agent, after: int | str = 0, *, db: DB | None = None) -> d
     )
     start = 0 if mismatch else count
     messages = [m for m in map(parse, items[start:]) if m]
-    return {"messages": messages if history else messages[-MAX_MESSAGES:],
-            "cursor": f"{gen}:{len(items)}", "reset": mismatch}
+    result = {"messages": messages if history else messages[-MAX_MESSAGES:],
+              "cursor": f"{gen}:{len(items)}", "reset": mismatch}
+    if db is not None and agent.parent_id is None:
+        # The completed claim is the receipt, including when the initiating
+        # client disconnected. Reading it cannot add a second transcript entry.
+        switch = db.conn.execute(
+            "SELECT to_provider AS provider, workers_moved FROM session_switches "
+            "WHERE new_root_id=? AND state='done'", (agent.id,),
+        ).fetchone()
+        if switch is not None:
+            result["provider_switch"] = dict(switch)
+    return result
 
 
 @route("GET", "/api/agents/{id}/transcript")

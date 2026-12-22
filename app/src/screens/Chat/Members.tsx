@@ -53,13 +53,20 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
   const active = account && chatAccountFresh(chat, account);
   const captureSource = useSourceRow(client, conv.conv);
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
+  const rosterVersion = useRef(0);
+  const applyRoster = (next: ChatMemberDTO[]) => {
+    // The picker can finish before the opening read. A successful change supersedes that read.
+    rosterVersion.current++;
+    setMembers(next);
+  };
   const [adding, setAdding] = useState<Who[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!account || !chatAccountFresh(store.getState().chat, account)) return;
     let live = true;
-    const current = () => live && chatAccountFresh(store.getState().chat, account);
+    const version = rosterVersion.current;
+    const current = () => live && version === rosterVersion.current && chatAccountFresh(store.getState().chat, account);
     client.chatMembers(conv.conv, account).then(
       (got) => { if (current()) setMembers(got.members); },
       (e: unknown) => { if (current()) setError(said(e)); },
@@ -98,10 +105,10 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
     });
   };
   const add = () => change((actor) => client.chatAddMembers(conv.conv, adding, undefined, actor), (got) => {
-    setMembers(got.members);
+    applyRoster(got.members);
     setAdding([]);
   });
-  const remove = (sub: string) => change((actor) => client.chatRemoveMember(conv.conv, sub, actor), (got) => setMembers(got.members));
+  const remove = (sub: string) => change((actor) => client.chatRemoveMember(conv.conv, sub, actor), (got) => applyRoster(got.members));
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">

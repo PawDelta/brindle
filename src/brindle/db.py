@@ -312,6 +312,23 @@ CREATE TABLE IF NOT EXISTS handovers (
     UNIQUE (from_agent, stop)
 );
 CREATE INDEX IF NOT EXISTS handovers_chain ON handovers(chain);
+
+CREATE TABLE IF NOT EXISTS session_provider_pins (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL
+);
+-- One manual claim per source supervisor. The successor can claim another move.
+CREATE TABLE IF NOT EXISTS session_switches (
+    root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    to_provider TEXT NOT NULL,
+    state TEXT NOT NULL,
+    new_root_id TEXT,
+    workers_moved INTEGER,
+    pending_pause TEXT,
+    source_owner TEXT,
+    paid_workers TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL
+);
 -- Repos attached to a session (brindle Pro multi_repo; see brindle.repos):
 -- assign/handoff may put workers there by alias.
 CREATE TABLE IF NOT EXISTS session_repos (
@@ -3453,6 +3470,23 @@ class DB:
                           " JOIN kb_docs d ON d.id = r.doc_id")
                 c.execute("DROP TABLE local_doc_requests")
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(agents)")}
+        for table, column, definition in (("session_switches", "paid_workers", "TEXT NOT NULL DEFAULT '[]'"),
+                                          ("session_switches", "pending_pause", "TEXT"),
+                                          ("session_switches", "source_owner", "TEXT")):
+            if column not in {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
+                with self.tx() as c:
+                    if column not in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        if cols.intersection({"pinned_provider", "pending_switch"}):
+            # Early design builds stored these on the released agents table.
+            with self.tx() as c:
+                current = {r["name"] for r in c.execute("PRAGMA table_info(agents)")}
+                if "pinned_provider" in current:
+                    c.execute("INSERT OR IGNORE INTO session_provider_pins (agent_id, provider) "
+                              "SELECT id, pinned_provider FROM agents WHERE pinned_provider IS NOT NULL")
+                    c.execute("ALTER TABLE agents DROP COLUMN pinned_provider")
+                if "pending_switch" in current:
+                    c.execute("ALTER TABLE agents DROP COLUMN pending_switch")
         for col, kind in (("status_since", "REAL"), ("task", "TEXT"), ("session_ref", "TEXT"),
                           ("stop_blocked", "INTEGER"), ("headless", "INTEGER"),
                           ("transcript_path", "TEXT"), ("done_when", "TEXT"),
@@ -4190,7 +4224,8 @@ class DB:
         row = self.conn.execute("SELECT title FROM agent_milestones WHERE agent_id=?", (agent_id,)).fetchone()
         return row["title"] if row else None
 
-    def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
+    def add_agent(self, a: Agent, *, task_id: str | None = None,
+                  on_insert: Callable[[Agent], None] | None = None) -> None:
         from brindle import active_ping
 
         if a.tmux_server is None:
@@ -4225,6 +4260,8 @@ class DB:
             if a.agent is not None:
                 c.execute("INSERT INTO agent_roles (agent_id, agent) VALUES (?,?)", (a.id, a.agent))
             active_ping.mark_app_session(c, a)
+            if on_insert is not None:
+                on_insert(a)
 
     def data_version(self) -> int:
         """Changes whenever another connection commits to the database: a
@@ -4771,6 +4808,8 @@ class DB:
         with self.tx() as c:
             if not opened:
                 c.execute("DELETE FROM task_launches WHERE agent_id=?", (agent_id,))
+                c.execute("DELETE FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed')",
+                          (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
             self._close_root_plans(c, agent_id)
@@ -4868,8 +4907,8 @@ class DB:
         other path (read_messages, the waiter, a pane delivery) takes it too.
         Returns the claim's time, or None if another path already had it: one
         that delivered it, or a pane delivery typing it (its row stays
-        undelivered while its mark owns it). None too while a supervisor
-        restart holds the recipient's queue (RESTART_HOLD). Until
+        undelivered while its mark owns it). A supervisor restart or pending
+        worker switch also holds the recipient's queue. Until
         ``finish_delivery`` or ``release_delivery``, the send counts as in
         flight (_deliveries_in_flight), so no restart stops the recipient under it."""
         now = time.time()
@@ -4878,7 +4917,7 @@ class DB:
                             (message_id,)).fetchone()
             if (row is None or (recipient is not None and (row["agent_id"] != recipient or row["held"]))
                     or _pane_delivery_message(c, row["agent_id"]) == message_id
-                    or _restart_holds(c, row["agent_id"], now)):
+                    or self.queue_held(row["agent_id"], now)):
                 return None
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message_id))
             c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
@@ -4935,7 +4974,7 @@ class DB:
         a process that died in it, so a repeat is risked rather than a loss."""
         now = time.time()
         with self.tx() as c:
-            if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id, now):
+            if _pane_delivery_message(c, agent_id) is not None or self.queue_held(agent_id, now):
                 return None
             held = self.stranded_handoff(agent_id, before)
             if held is None:
@@ -5109,9 +5148,9 @@ class DB:
         process that dies before its first write loses nothing. ``waiter_pid``:
         the claim is that waiter's, recorded with it (see ``waiter_claims``).
         ``message_id`` restricts the claim to a checkpoint's original inbox row.
-        None too while a supervisor restart holds the queue (RESTART_HOLD)."""
+        A supervisor restart or pending worker switch also holds the queue."""
         with self.tx() as c:
-            if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id):
+            if _pane_delivery_message(c, agent_id) is not None or self.queue_held(agent_id):
                 return None
             row = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND delivered_at IS NULL "
@@ -5185,6 +5224,10 @@ class DB:
     def restart_holding(self, agent_id: str) -> bool:
         """Whether a supervisor restart holds ``agent_id``'s queue (RESTART_HOLD)."""
         return _restart_holds(self.conn, agent_id)
+
+    def queue_held(self, agent_id: str, now: float | None = None) -> bool:
+        """Whether queued mail must wait for a supervisor restart."""
+        return _restart_holds(self.conn, agent_id, now)
 
     def deliveries_in_flight(self, agent_id: str) -> bool:
         """Whether mail to ``agent_id`` is part way to it: a pane delivery
@@ -7640,7 +7683,7 @@ class DB:
         A task a plan's end left held for the supervisor (plan_cancel_holds)
         is never claimed here, whatever its caller read before: only the
         supervisor's start_now (claim_forced_task) starts it."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             claimed = c.execute(
                 "UPDATE tasks SET state='starting', started_at=? WHERE id=? AND state='pending'"
                 " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (time.time(), task_id)
@@ -7686,7 +7729,7 @@ class DB:
         forced-start slot only one wins. ``forced`` is its own column: no
         write of the waiting reason can erase it. Only the holder of the
         database's forced-start lock may set guarded."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             claimed = c.execute(
                 "UPDATE tasks SET state='starting', forced=1, started_at=? WHERE id=? AND state='pending' "
                 "AND NOT EXISTS (SELECT 1 FROM tasks WHERE state='starting' AND forced=1)",

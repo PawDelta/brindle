@@ -255,8 +255,21 @@ def forget_listings() -> None:
         _pending.clear()
 
 
-def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
-    """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
+def expected_account(params: Any) -> tuple[str, str] | None:
+    """The ``?expected_org=&expected_sub=`` a listing is asked for (both or neither), None without them."""
+    org, sub = params.get("expected_org"), params.get("expected_sub")
+    if org is None and sub is None:
+        return None
+    if not org or not sub:
+        raise ServiceError("invalid", "expected_org and expected_sub go together", 400)
+    return org, sub
+
+
+def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
+                  expected: tuple[str, str] | None = None) -> Any:
+    """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept.
+    ``expected`` is the (org, sub) it may answer for: any other account, or none that can be verified,
+    is refused before ``read`` and before the last answer."""
     import copy
 
     from brindle.daemon.routes_actions import refused_for_now
@@ -264,11 +277,15 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
 
     try:
         identity = _ListingIdentity.capture(_repo(request))
+        if expected is not None and (identity.org, identity.sub) != expected:
+            raise ServiceError("account_changed", "The Library is signed in as another account now", 409)
         key = (*identity.key, *key)
         with _listings_lock:
             active = _ListingRead(key)
         token = _identity.set(identity)
     except ServiceError as e:
+        if expected is not None:
+            raise
         # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
         # under or answer with, so the read below is the whole answer, its refusals translated as ever
         # (and this Mac's plans stand in for it, in analysis_docs).

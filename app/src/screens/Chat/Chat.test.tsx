@@ -305,6 +305,18 @@ describe("Chat draft_isolation", () => {
     expect(panel.getAllByRole("alert")).toHaveLength(2);
   });
 
+  it("picker_account a mounted channel cannot list the next person's Library", async () => {
+    const { store, chat, daemon, client } = sender();
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const link = await screen.findByRole("button", { name: "Link a Library document" });
+    chat.state = as("usr_b");
+    daemon.data.libraryDocs = [{ doc_id: "doc_b", title: "Private B" }];
+    await act(async () => { fireEvent.click(link); });
+    const picker = screen.getByRole("combobox", { name: "Library document to link" });
+    expect(within(picker).queryByRole("option", { name: "Private B" })).toBeNull();
+    expect((picker as HTMLSelectElement).disabled).toBe(true);
+  });
+
   it("draft_isolation a daemon switch before the UI prevents staging files and posting text", async () => {
     const { store, chat, daemon, client } = sender();
     const { result } = renderHook(() => useChatSend(client, "c_general"), {

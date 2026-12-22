@@ -218,7 +218,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
         <div className="shrink-0 px-4 pb-4">
           <Composer value={text} onText={setText} onSend={send} placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}
-            addSlot={<LibraryLink client={client} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
+            addSlot={<LibraryLink client={client} conv={conv} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} focus={work} onClose={() => setWorking(false)} />}
