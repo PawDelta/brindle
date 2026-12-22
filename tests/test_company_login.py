@@ -99,6 +99,11 @@ def test_route_model_is_used_by_launch_and_policy(repo, monkeypatch, model, ids,
     ("opus", IDS[0], IDS[0], False),
     pytest.param("opus", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", True, marks=pytest.mark.variant(
         "a canonical Opus grant covers the company's corresponding Bedrock pin")),
+    pytest.param("opus", "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5-v1:0",
+                 "claude-opus-5-5", True, marks=pytest.mark.variant(
+                     "a system-defined Bedrock inference profile can identify the allowed version by ARN")),
+    pytest.param("opus", "us.anthropic.claude-opus-5-5-v1", "claude-opus-5-5", True, marks=pytest.mark.variant(
+        "a Bedrock pin may name a serving revision without the minor suffix")),
     pytest.param("opus[1m]", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5[1m]", True,
                  marks=pytest.mark.variant("a context-qualified alias must still reach the company's Opus pin")),
 ])
@@ -133,6 +138,15 @@ def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pi
     assert unused.allowed == without_route
     org.update(setup=setup, grant="claude-opus-5-6")
     assert not policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign").allowed
+
+
+@pytest.mark.variant("an application profile can point at a different version than its identifier suggests")
+def test_application_profile_pin_needs_an_exact_grant():
+    from brindle.pro.team_policy import model_allowed
+
+    pin = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.anthropic.claude-opus-5-5-v1:0"
+    assert not model_allowed(("claude-opus-5-5",), "opus", pin)
+    assert model_allowed((pin,), "opus", pin)
 
 
 class _Ent:

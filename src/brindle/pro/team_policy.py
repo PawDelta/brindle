@@ -1370,8 +1370,11 @@ def pinned_model(route: ClaudeSetup | None, model: str | None) -> str | None:
 
 
 _OPUS_55 = "claude-opus-5-5"
-_OPUS_PIN = re.compile(r"(?:(?:[a-z-]+\.)?anthropic\.)?(claude-opus-5-[56])"
-                       r"(?:(?:-\d{8})?-v\d+:\d+|@\d{8})?(?:\[1m\])?")
+# A system-defined Bedrock inference profile can identify the model in its
+# ARN. An application inference profile's ARN does not attest its backing model.
+_OPUS_PIN = re.compile(r"(?:arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:inference-profile/)?"
+                       r"(?:(?:[a-z-]+\.)?anthropic\.)?(claude-opus-5-[56])"
+                       r"(?:(?:-\d{8})?-v\d+(?::\d+)?|@\d{8})?(?:\[1m\])?")
 
 
 def resolve_opus_model(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None) -> str | None:
