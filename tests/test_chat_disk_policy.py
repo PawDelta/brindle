@@ -75,6 +75,25 @@ def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkey
     assert read().status_code == 409
     link.members.add(conv)
     assert read().status_code == 200
+
+    def remove_on_server(*args, **kwargs):
+        page = window(*args, **kwargs)
+        link.api.members[conv] = False  # delivery hasn't told the link yet
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_cache, "window", remove_on_server)
+        assert read().status_code == 409
+    assert conv in link.members and decision["allowed"]
+
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("read began after server membership was withdrawn")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_cache, "window", unexpected_read)
+        assert read().status_code == 409
+    link.api.members[conv] = True
+    assert read().status_code == 200
     monkeypatch.setattr(auth, "signin_generation", lambda: "new login")
     assert read().status_code == 409
     monkeypatch.setattr(auth, "signin_generation", lambda: "login")

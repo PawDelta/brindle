@@ -276,7 +276,16 @@ def _saved_window(ctx: _Ctx, args: Args) -> str:
     epoch = link.disk_epoch
 
     def permitted(org: str, sub: str) -> bool:
-        return (link.disk_access(org, sub) and epoch is link.disk_epoch and row["live"]()
+        if not link.disk_access(org, sub):
+            return False
+        # Delivery can lag a removal. Check the authenticated membership list without
+        # applying this snapshot to the link or replacing its local epoch guard.
+        boot = link.api.bootstrap()
+        if boot["me"]["sub"] != sub or boot["settings"]["team_chat"] is not True:
+            return False
+        channel = next((c for c in boot["conversations"] if c.get("conv") == conv), None)
+        return (channel is not None and channel.get("type") == "channel" and not channel.get("ended_at")
+                and channel.get("state", "active") == "active" and epoch is link.disk_epoch and row["live"]()
                 and allowed(ctx.db, ctx.root_id) == ctx.root_id and not _request_only(ctx)
                 and _linked(ctx.db, org, ctx.root_id) == conv)
 
