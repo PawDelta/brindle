@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, paths, permission_routing,
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing,
                      permissions, prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -143,17 +143,14 @@ def _org_blocks(db: DB, repo_root: str | None, now: float | None = None) -> list
     """One calm notice per org Block that stopped an agent in the last day
     (permission_asks), however many requests it stopped: "Blocked by <org>
     policy: <reason>", the first line of the agent's denial."""
+    from brindle.permission_asks import recent_denials
     from brindle.permission_grants import ORG_BLOCKED
 
     since = (time.time() if now is None else now) - ORG_BLOCK_WINDOW
-    rows = db.conn.execute(
-        "SELECT reason, COUNT(*) AS n, MAX(ts) AS last FROM permission_asks WHERE outcome = 'deny' AND ts >= ?"
-        f" AND reason LIKE ? AND (? IS NULL OR {paths.sql_same('repo_root')}) GROUP BY reason ORDER BY last DESC",
-        (since, ORG_BLOCKED + "%", repo_root, repo_root and paths.sql_arg(repo_root))).fetchall()
     counts: dict[str, int] = {}
-    for r in rows:
-        head = r["reason"].split("\n", 1)[0]
-        counts[head] = counts.get(head, 0) + r["n"]
+    for reason, count in recent_denials(db, since, repo_root, ORG_BLOCKED):
+        head = reason.split("\n", 1)[0]
+        counts[head] = counts.get(head, 0) + count
     return [InboxItemDTO(kind="org_blocked", reason=head,
                          detail=f"{n} request{'s' if n != 1 else ''} stopped today. Agents were told to work around it.")
             for head, n in counts.items()]

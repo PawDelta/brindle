@@ -395,6 +395,25 @@ def _load() -> float:
         return used
 
 
+def _check_load() -> float | None:
+    """Measure busy logical cores over a fresh CPU-tick window for check admission."""
+    with _sample_lock:
+        base = _cpu_ticks()
+    if base is None:
+        return None
+    threading.Event().wait(0.5)
+    with _sample_lock:
+        ticks = _cpu_ticks()
+    if ticks is None:
+        return None
+    busy, total = ((end - start) % 2 ** 32 if sys.platform == "darwin" else end - start
+                   for end, start in zip(ticks, base))
+    if total <= 0:
+        return None
+    cores = _cores()
+    return min(cores, max(0.0, cores * busy / total))
+
+
 def _loadavg() -> float:
     if not hasattr(os, "getloadavg"):      # Windows has none
         return 0.0

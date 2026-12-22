@@ -486,12 +486,14 @@ def _stamp(file: Path) -> tuple[int, int, int, int] | None:
 _PACKED: dict[str, tuple[tuple[int, int, int, int], dict[str, str], bool]] = {}
 
 
-def _packed_refs(common: Path) -> dict[str, str]:
+def packed_refs(common: Path) -> dict[str, str]:
     """``packed-refs`` by ref name, parsed once per version of the file."""
     file = common / "packed-refs"
-    stamp = _stamp(file)
-    if stamp is None:
+    try:
+        st = file.stat()
+    except FileNotFoundError:
         return {}
+    stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     key = str(file)
     hit = _PACKED.get(key)
     if hit is not None and hit[0] == stamp:
@@ -500,8 +502,6 @@ def _packed_refs(common: Path) -> dict[str, str]:
         lines = file.read_text().splitlines()
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeDecodeError) as e:
-        raise _Unreadable(file) from e
     refs = {name: sha for sha, _, name in (line.partition(" ") for line in lines) if name and _SHA.fullmatch(sha)}
     if len(_PACKED) >= _BRANCHES_MAX and key not in _PACKED:
         _PACKED.clear()
@@ -534,7 +534,10 @@ def _ref(own: Path, common: Path, name: str, depth: int = 0) -> str | None:
     try:
         text = (where / name).read_text().strip()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-        return _packed_refs(common).get(name)
+        try:
+            return packed_refs(common).get(name)
+        except (OSError, UnicodeDecodeError) as e:
+            raise _Unreadable(common / "packed-refs") from e
     except (OSError, UnicodeDecodeError) as e:
         raise _Unreadable(name) from e
     if text.startswith("ref:"):
@@ -588,7 +591,7 @@ _ONCE: dict[tuple, object] = {}
 def _once_key(path: str | Path, question: list[str]) -> tuple:
     common = _git_dirs(path)[1]
     replace = common / "refs" / "replace"
-    _packed_refs(common)
+    packed_refs(common)
     packed = _PACKED.get(str(common / "packed-refs"))
     if (packed is not None and packed[2]) or (replace.is_dir() and any(replace.iterdir())):
         raise _Unreadable(replace)
@@ -601,7 +604,7 @@ def once(path: str | Path, question: list[str], ask):
     from memory. An ``ask`` that raises is not remembered."""
     try:
         key = _once_key(path, question)
-    except (_Unreadable, OSError):
+    except (_Unreadable, OSError, UnicodeDecodeError):
         return ask()
     if key not in _ONCE:
         answer = ask()

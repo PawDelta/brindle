@@ -643,6 +643,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+CREATE INDEX IF NOT EXISTS tasks_state_created ON tasks(state, created_at);
 -- Keep the chain when a replacement is itself cancelled. Requeueing either
 -- id must find the same latest attempt, even across process restarts.
 CREATE TABLE IF NOT EXISTS task_requeues (
@@ -827,11 +828,9 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     hold_until REAL,                -- when the hook stops holding it for the app
     PRIMARY KEY (agent_id, tool_use_id)
 );
--- The history permission_requests lacks (see brindle.permission_asks): one row
--- per permission hook decision, kept after it is answered. ``asked`` is 1 for
--- a request that was left to the person (or settled by a saved action), 0 for
--- one the policy decided itself. Like history it has no foreign keys, so it
--- survives session pruning.
+-- History kept after permission_requests goes away (see brindle.permission_asks).
+-- Each request left to the person or settled by a saved action has its own row.
+-- The migration moves older policy decisions (asked=0) into daily counts.
 CREATE TABLE IF NOT EXISTS permission_asks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -849,6 +848,8 @@ CREATE TABLE IF NOT EXISTS permission_asks (
     wait_seconds REAL               -- NULL when the end of the person's wait wasn't seen
 );
 CREATE INDEX IF NOT EXISTS permission_asks_ts ON permission_asks(ts);
+-- Finds policy rows an older hook wrote, for permission_asks.migrate_decisions.
+CREATE INDEX IF NOT EXISTS permission_asks_policy ON permission_asks(ts) WHERE asked = 0;
 -- One row per delegation: which profile brindle would have used without
 -- learning, which it used, and how the task went (see brindle.savings). Local
 -- only, and like history it has no foreign keys, so it survives session
@@ -1978,7 +1979,20 @@ BEGIN
 END""",
 )
 
-SCHEMA += _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
+# Policy decisions counted by day (see brindle.permission_asks).
+DECISION_COUNTS_SCHEMA = """CREATE TABLE IF NOT EXISTS permission_decision_counts (
+    day INTEGER NOT NULL,           -- UTC days since the Unix epoch
+    repo_root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    chunk INTEGER NOT NULL,         -- 0, 1, ...: the bucket's timestamps, a bounded number per row
+    count INTEGER NOT NULL,
+    timestamps BLOB NOT NULL,       -- packed doubles for exact partial-day windows
+    PRIMARY KEY (day, repo_root, kind, cause, outcome, chunk)
+) WITHOUT ROWID"""
+
+SCHEMA += DECISION_COUNTS_SCHEMA + ";\n" + _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
 -- Per-agent waiting and reminder metrics (outlives session pruning like history).
 CREATE TABLE IF NOT EXISTS agent_wait_metrics (
     agent_id TEXT PRIMARY KEY,
@@ -2183,6 +2197,14 @@ CREATE TABLE IF NOT EXISTS plan_releases (
     at REAL NOT NULL,
     boot TEXT
 );
+-- Aggregate check tuning metrics, bounded to one row per check kind.
+CREATE TABLE IF NOT EXISTS check_share_counters (
+    kind TEXT PRIMARY KEY CHECK (kind IN ('merge_gate', 'milestone', 'review', 'warm')),
+    runs INTEGER NOT NULL,
+    timeout_reruns INTEGER NOT NULL,
+    queue_wait_seconds REAL NOT NULL,
+    idle_budget_wait_seconds REAL NOT NULL
+) WITHOUT ROWID;
 """
 
 
@@ -3022,6 +3044,8 @@ class DB:
             # rebuilds from tmux. FULL cost 2.2 ms a commit on Windows (0.03 with NORMAL), 0.04 on a Mac
             # (0.007): scripts/windows/test-sqlite-sync.md. A connection's own setting, so set on every open.
             self.conn.execute("PRAGMA synchronous=NORMAL")
+            # SQLite trims the WAL to 8 MiB when it can reset the log.
+            self.conn.execute("PRAGMA journal_size_limit=8388608")
             version = self._user_version()
             if self._schema_is_current(version):
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
@@ -3052,6 +3076,10 @@ class DB:
         if self._schema_is_current(version):
             self._enforce_permissions()
             return
+        if self.path != ":memory:" and self.conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+            # This must precede both WAL mode and the first table. Existing
+            # databases switch only through the explicit compact command.
+            self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # Batch the schema of a new database to avoid a disk sync per statement.
         # An existing schema keeps the statements apart to avoid taking a SQLite write lock on open.
@@ -3064,19 +3092,29 @@ class DB:
         if self.path and self.path != ":memory:":
             _set_up[self.path] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
 
+    def reclaim_free_pages(self) -> None:
+        """Return up to 128 already-free pages to the filesystem."""
+        if (self.conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+                and self.conn.execute("PRAGMA freelist_count").fetchone()[0]):
+            # Stepping the pragma to completion reclaims the whole batch.
+            self.conn.execute("PRAGMA incremental_vacuum(128)").fetchall()
+            # Apply the truncation to the main file without waiting for readers.
+            self.conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
             return
-        import os
+        import stat
 
         from brindle import private_file
         base = str(self.path)
         for target in (base, base + "-wal", base + "-shm"):
-            if os.path.exists(target):
-                try:
-                    private_file.restrict_file(target)     # 0600; on Windows an ACL for this user alone
-                except OSError:
-                    pass
+            try:
+                mode = os.stat(target).st_mode
+                if private_file.WINDOWS or stat.S_IMODE(mode) != 0o600:
+                    private_file.restrict_file(target)
+            except OSError:
+                pass
 
 
     @staticmethod
@@ -3545,6 +3583,9 @@ class DB:
                           ("hold_until", "REAL")):
             if col not in request_cols:
                 self.conn.execute(f"ALTER TABLE permission_requests ADD COLUMN {col} {kind}")
+        from brindle.permission_asks import migrate_decisions
+
+        migrate_decisions(self)
         self._move_session_repo_branches()
         self._move_task_wait_noted()
         self._move_agent_roles()
@@ -7092,6 +7133,18 @@ class DB:
                 (repo_root, command, seconds, recorded),
             )
 
+    def increment_check_share(self, kind: str, *, timeout_rerun: bool, queue_wait_seconds: float,
+                              idle_budget_wait_seconds: float = 0.0) -> None:
+        self.conn.execute(
+            "INSERT INTO check_share_counters (kind, runs, timeout_reruns, queue_wait_seconds, idle_budget_wait_seconds) "
+            "VALUES (?, 1, ?, ?, ?) "
+            "ON CONFLICT(kind) DO UPDATE SET runs = check_share_counters.runs + 1, "
+            "timeout_reruns = check_share_counters.timeout_reruns + excluded.timeout_reruns, "
+            "queue_wait_seconds = check_share_counters.queue_wait_seconds + excluded.queue_wait_seconds, "
+            "idle_budget_wait_seconds = check_share_counters.idle_budget_wait_seconds + excluded.idle_budget_wait_seconds",
+            (kind, int(timeout_rerun), queue_wait_seconds, idle_budget_wait_seconds),
+        )
+
     # -- native subagents ----------------------------------------------------
 
     def start_native_subagent(self, sub_id: str, parent_id: str, agent_type: str | None) -> None:
@@ -7545,14 +7598,17 @@ class DB:
         if repo_root:
             clauses.append(_same_path("repo_root"))
             args.append(_path_arg(repo_root))
-        if isinstance(state, tuple):
-            if not state:
-                return []
-            clauses.append(f"{_TASK_STATE} IN ({','.join('?' for _ in state)})")
-            args.extend(state)
-        elif state:
-            clauses.append(f"{_TASK_STATE}=?")
-            args.append(state)
+        if state == ():
+            return []
+        if state:
+            states = state if isinstance(state, tuple) else (state,)
+            # The queue is polled repeatedly. Seek by stored state first so
+            # finished tasks are never visited to check their interruption.
+            column = _TASK_STATE if "interrupted" in states else "t.state"
+            clauses.append(f"{column} IN ({','.join('?' for _ in states)})")
+            args.extend(states)
+            if "interrupted" not in states:
+                clauses.append("i.task_id IS NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.conn.execute(f"{_TASK_ROWS} {where} ORDER BY created_at", args)
         return [_load_task(r) for r in rows]
