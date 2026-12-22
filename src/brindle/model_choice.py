@@ -140,26 +140,42 @@ def _current_words(db: DB, root_id: str, profile: str) -> str:
 
 
 _CLAUDE_HELPER_FAMILY = re.compile(r"claude-(?:\d+(?:-\d+)*-)?(fable|opus|sonnet|haiku)(?:-\d+(?:-\d+)*)?")
+_CLAUDE_HELPER_ALIASES = ("fable", "opus", "sonnet", "haiku")
 
 
-def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
-    """Agent has no field for quoting the person, so read their current grant directly."""
+def claude_helper_model(payload: dict) -> str | None:
+    """The explicit override, if Claude Code's Agent call supplied one."""
     tool_input = payload.get("tool_input")
     model = tool_input.get("model") if isinstance(tool_input, dict) else None
     if not isinstance(model, str) or model.strip().lower() in ("", "inherit"):
         return None   # Claude Code uses the agent type's model or inherits the session's
+    return model.strip().lower()
+
+
+def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
+    """Agent has no field for quoting the person, so read their current grant directly."""
+    model = claude_helper_model(payload)
+    if model is None:
+        return None
 
     from brindle import model_catalog, supervisor_state
 
-    key, _ = model_catalog.split_effort(model)
+    alias = model.removesuffix("[1m]")
     path, session = payload.get("transcript_path"), payload.get("session_id")
     if isinstance(path, str) and path and isinstance(session, str) and session:
         current = supervisor_state.claude_tool_model(Path(path), session, payload.get("tool_use_id"))
         if current:
-            alias = os.environ.get(f"ANTHROPIC_DEFAULT_{key.upper()}_MODEL") if key in (
-                "opus", "sonnet", "haiku", "fable") else None
-            if key == model_catalog.split_effort(current)[0] or (
-                    model_catalog.builtin_normalize(alias or model) == model_catalog.builtin_normalize(current)):
+            current = current.strip().lower()
+            if alias in _CLAUDE_HELPER_ALIASES:
+                override = os.environ.get(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL")
+                if override:
+                    same_model = override.strip().lower() == current
+                else:
+                    current_family = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(current))
+                    same_model = current_family is not None and alias == current_family[1]
+            else:
+                same_model = model == current
+            if same_model:
                 return None
 
     match = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(model))

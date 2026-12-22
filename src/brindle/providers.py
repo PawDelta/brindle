@@ -1876,7 +1876,7 @@ def _credential_file_denies() -> list[str]:
 
 
 def _pre_tool_matcher(ctx: "LaunchContext") -> str:
-    """Which tools Claude Code's PreToolUse hook sees: Bash and helper tools always, the edit
+    """Which tools the general Claude Code PreToolUse hook sees: Bash always, the edit
     tools for a plan_first worker, every tool the permission policy rules on
     (the file, fetch and MCP tools, by name pattern: agents._pre_tool_policy
     denies or forces the prompt there) when the policy is on, and the file
@@ -1885,7 +1885,6 @@ def _pre_tool_matcher(ctx: "LaunchContext") -> str:
     from brindle import guardrails, permissions
 
     tools = ["Bash", "PowerShell"] if pidctl.WINDOWS else ["Bash"]
-    tools += ["Agent", "Workflow"]
     if ctx.plan_first:
         tools += ["Edit", "Write", "NotebookEdit"]
     if _policy_on(ctx.cwd):
@@ -2158,9 +2157,14 @@ class ClaudeCode(Provider):
                 # helper models and gates edits for plan_first workers.
                 # A profile's write or read scope (brindle Pro guardrails)
                 # puts the file tools it covers under the hook too.
-                "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
-                                **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]}],
+                "PreToolUse": [
+                    {"matcher": _pre_tool_matcher(ctx),
+                     **self._hook("pre-tool", ctx.agent_id, fail_closed=(
+                         start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]},
+                    # Claude Code matches tool names before it can inspect their inputs.
+                    # A helper with no model to check must survive a hook startup failure.
+                    {"matcher": "Agent|Workflow", **self._hook("pre-tool", ctx.agent_id, **launch)[0]},
+                ],
                 # When a tool would prompt, brindle's permission policy (off
                 # unless permission_policy is "on"; see brindle.permissions)
                 # may answer allow or deny from the structured request; no

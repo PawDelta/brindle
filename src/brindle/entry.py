@@ -105,7 +105,7 @@ def run() -> None:
 
         try:
             kwargs = {"launch_token": sys.argv[6]} if len(sys.argv) == 7 else {}
-            out = agents.hook_main(DB(), sys.argv[4], "pre-tool", sys.stdin.read(), **kwargs)
+            out = agents.hook_main(DB, sys.argv[4], "pre-tool", sys.stdin.read(), **kwargs)
         except Exception as e:  # noqa: BLE001 - Claude Code runs the call past a failed hook: refuse it
             out = agents.pre_tool_failure("pre-tool", e)
         if out:

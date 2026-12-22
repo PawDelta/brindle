@@ -9952,7 +9952,7 @@ def pre_tool_failure(event: str, error: BaseException | None = None) -> str:
     }})
 
 
-def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True, *,
+def hook_main(db: DB | Callable[[], DB], agent_id: str | None, event: str, stdin_text: str, trusted: bool = True, *,
               launch_token: str | None = None) -> str:
     """``trusted`` is False when ``agent_id`` came from the environment,
     which can be stale (see ClaudeCode._hook): then an agent already known
@@ -9961,10 +9961,21 @@ def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool 
         payload = json.loads(stdin_text) if stdin_text.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    if event == "pre-tool" and not (isinstance(payload, dict) and payload.get("tool_name")):
-        # Nothing says what the call or the mode is. Fail the hook: its caller
-        # (entry's fast path, cli.hook) refuses the call (pre_tool_failure).
-        raise ValueError("brindle: unreadable PreToolUse input")
+    if event == "pre-tool":
+        if not (isinstance(payload, dict) and payload.get("tool_name")):
+            # The hook's caller refuses unreadable input (pre_tool_failure).
+            raise ValueError("brindle: unreadable PreToolUse input")
+        tool = payload["tool_name"]
+        if tool == "Workflow":
+            return ""
+        if tool == "Agent":
+            from brindle import model_choice
+
+            if model_choice.claude_helper_model(payload) is None:
+                return ""
+    if not agent_id:
+        return pre_tool_failure(event) if event in PRE_TOOL_EVENTS else ""
+    db = db() if callable(db) else db
     current = True
     if launch_token is not None:
         from brindle import wake

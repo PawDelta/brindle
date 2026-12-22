@@ -41,11 +41,30 @@ def test_model_choice_needs_person_helper_denied_with_model(db, ws):
     assert "leave model out" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_model_choice_needs_person_helper_allowed_without_model(db, ws):
-    a = worker(db, ws)
+def test_model_choice_needs_person_helper_allowed_without_model(monkeypatch, capsys):
+    import io
+
+    from typer.testing import CliRunner
+
+    from brindle import cli, db as storage, entry
+
+    def unavailable():
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(storage, "DB", unavailable)
+    monkeypatch.setattr(cli, "DB", unavailable)
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
     # Claude Code resolves a configured agent type's own model.
-    payload = {"tool_name": "Agent", "tool_input": {"subagent_type": "repo-reviewer"}}
-    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    payload = json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "repo-reviewer"},
+                          "permission_mode": "auto"})
+    monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent", "gone"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    with pytest.raises(SystemExit) as done:
+        entry.main()
+    assert done.value.code == 0
+    assert capsys.readouterr().out == ""
+    result = CliRunner().invoke(cli.app, ["_hook", "pre-tool"], input=payload)
+    assert result.exit_code == 0 and result.stdout == ""
 
 
 def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, distinct_clock):
@@ -62,20 +81,25 @@ def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, dist
     assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_model_choice_needs_person_helper_allowed_on_session_model(db, ws, tmp_path):
-    from brindle.model_catalog import BUILTIN_ALIASES
-
+def test_model_choice_needs_person_helper_allowed_on_session_model(db, ws, tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL", raising=False)
     a = worker(db, ws)
     transcript = tmp_path / "session.jsonl"
     payload = {"session_id": "session", "transcript_path": str(transcript), "tool_use_id": "tool-1",
                "tool_name": "Agent", "tool_input": {"model": "sonnet"}}
     entry = {"type": "assistant", "sessionId": "session", "message": {
-        "model": BUILTIN_ALIASES["sonnet"], "content": [{"type": "tool_use", "id": "tool-1"}],
+        "model": "claude-sonnet-5-6", "content": [{"type": "tool_use", "id": "tool-1"}],
     }}
     transcript.write_text(json.dumps(entry) + "\n", encoding="utf-8")
     assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    payload["tool_input"]["model"] = "claude-sonnet-5-5"
+    assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    payload["tool_input"]["model"] = "sonnet"
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-5-5")
+    assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL")
     payload["tool_use_id"] = "tool-2"
-    entry["message"]["model"] = BUILTIN_ALIASES["opus"]
+    entry["message"]["model"] = "claude-opus-5-6"
     entry["message"]["content"][0]["id"] = "tool-2"
     with transcript.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
@@ -337,8 +361,7 @@ def test_read_only_commands_follow_the_policy_and_its_rules_alone(db, ws, monkey
 def launch_matcher(**ctx):
     argv = ClaudeCode().command(LaunchContext("abc", load_profile("developer"), "go", **ctx))
     settings = json.loads(argv[argv.index("--settings") + 1])
-    (entry,) = settings["hooks"]["PreToolUse"]
-    return entry["matcher"]
+    return "|".join(entry["matcher"] for entry in settings["hooks"]["PreToolUse"])
 
 
 @pytest.mark.variant("security boundary: asserts the deny entries themselves, which other tests only execute")
