@@ -2253,7 +2253,7 @@ def _validate_profile_model(repo: str, name: str, provider: str, model: str | No
     access = RoutingPolicy.load(repo).access
     if access.org_id is not None or access.error:
         why = access.error or access.refusal(provider)
-        if not why and not access.allows_run(provider, model):
+        if not why and not access.allows_run(provider, access.launch_model(provider, model)):
             why = model_refusal(access.org_id, access.allowed_models, model or "no declared model",
                                 who=f"profile {name!r}")
         if why:

@@ -128,6 +128,8 @@ def test_undeclared_model_is_denied_when_a_list_is_set(team):
         "an alias grant leaves Claude Code free to select an Opus available to the account")),
     pytest.param(("claude-opus-5-6",), "claude-opus-5-6", marks=pytest.mark.variant(
         "an exact current-version grant must not launch an alias that can select the older version")),
+    pytest.param(("claude-opus-5-5", "claude-opus-5-6"), "claude-opus-5-5", marks=pytest.mark.variant(
+        "a version-restricted org with both grants must still work on a CLI that lacks 5.6")),
     pytest.param(("sonnet",), None, marks=pytest.mark.variant(
         "Opus compatibility must not admit a worker when neither Opus version is allowed")),
 ])

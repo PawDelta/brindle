@@ -185,7 +185,7 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
         if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
                                           or _key_billed(profile)):
             continue
-        model = autopilot.effective_profile_model(profile, repo_root) or None
+        model = gate.access.launch_model(provider, autopilot.effective_profile_model(profile, repo_root) or None)
         if not gate.access.allows_profile(profile.name, provider, model):
             continue
         if not allow_limited and model and limited_until(provider, now, model, **route) is not None:
