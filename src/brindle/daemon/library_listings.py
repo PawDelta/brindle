@@ -123,7 +123,8 @@ def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | No
 # (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
 # 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
 SCOPES_KEPT_SECONDS = 30.0
-_scopes_kept: dict[tuple[str, str, str], tuple[float, list[dict]]] = {}
+# (time read, scopes, the sign-in generation they were read under)
+_scopes_kept: dict[tuple[str, str, str], tuple[float, list[dict], str | None]] = {}
 _scopes_asking: dict[tuple[str, str, str], threading.Lock] = {}
 _scopes_lock = threading.Lock()
 
@@ -132,8 +133,8 @@ def forget_docs_scopes() -> None:
     """Read the person's scopes from the server again next time."""
     with _scopes_lock:
         # Expire the answers but retain membership for comparison on refresh.
-        for key, (_, scopes) in _scopes_kept.items():
-            _scopes_kept[key] = (float("-inf"), scopes)
+        for key, (_, scopes, signin) in _scopes_kept.items():
+            _scopes_kept[key] = (float("-inf"), scopes, signin)
 
 
 def docs_scopes(repo: str | None = None) -> list[dict]:
@@ -142,15 +143,19 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
     for SCOPES_KEPT_SECONDS per account and org; reads asked together are
     one server call."""
     from brindle.daemon.routes_actions import DOC_SCOPES, docs_api, refused_for_now, scope_spec
+    from brindle.pro import auth
 
     identity = _listing_identity() or _ListingIdentity.capture(repo)
     key = identity.key
     with _scopes_lock:
         asking = _scopes_asking.setdefault(key, threading.Lock())
     with asking:
+        # A sign-in made since (by another process too, which runs none of the daemon's hooks) may have
+        # another membership even for the same account and org: what was kept under the old one is stale.
+        signin = auth.signin_generation_or_none()
         with _scopes_lock:
             kept = _scopes_kept.get(key)
-        if kept is None or time.monotonic() - kept[0] >= SCOPES_KEPT_SECONDS:
+        if kept is None or kept[2] != signin or time.monotonic() - kept[0] >= SCOPES_KEPT_SECONDS:
             token = _identity.set(identity)
             try:
                 scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
@@ -162,14 +167,17 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
                 _identity.reset(token)
             previous = kept
             kept = (time.monotonic(), [s for s in scopes or [] if isinstance(s, dict)
-                                       and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)])
+                                       and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)],
+                    signin)
             identity.check()
             if previous:
                 lost = {scope_spec(s) for s in previous[1]} - {scope_spec(s) for s in kept[1]}
                 if lost:
                     _invalidate(identity, lost, ServiceError("forbidden", "Library access changed.", 403))
             with _scopes_lock:
-                _scopes_kept[key] = kept
+                # Kept only under the sign-in it was read for: one that changed during the read keeps nothing.
+                if signin is not None and signin == auth.signin_generation_or_none():
+                    _scopes_kept[key] = kept
         else:
             identity.check()
     return [dict(s) for s in kept[1]]
@@ -179,8 +187,15 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
 # can't answer for now (rate limited, down) answers with it, rather than with fewer docs, so a shared
 # plan never looks unshared (a Draft from this Mac) for the minute a person's reads are refused.
 LISTINGS_KEPT = 64
-_listings: dict[tuple, Any] = {}
+# A list is answered from what was kept for this long at most: access lost while the server can't say so
+# (an outage) has no refusal to clear it.
+LISTINGS_KEPT_SECONDS = 180
+_listings: dict[tuple, tuple[float, Any]] = {}     # key: (time kept, the answer)
 _listings_lock = threading.Lock()
+# Scopes refused since they last answered, as (sub, org, scope kind, scope id). Some scopes always refuse
+# (a team without the feature): such a refusal, met again, says nothing new and clears nothing.
+READ_REFUSALS_KEPT = 256
+_read_refusals: set[tuple[str, str, str, str]] = set()
 
 
 @dataclass
@@ -242,17 +257,100 @@ def _invalidate(identity: _ListingIdentity, scopes: set[str], error: ServiceErro
                     current.start()
 
 
-def denied_scope(scope: str, error: ServiceError) -> None:
-    if identity := _listing_identity():
-        if current := _current.get():
-            current.scope_denials.append(error)
-        _invalidate(identity, {scope}, error)
+def _refusal_scope(spec: str, sub: str) -> tuple[str, str]:
+    """A listing's scope as the server's ``(scope_kind, scope_id)``, as read-status reports name it."""
+    if not spec:
+        return "scopes", ""         # the scope discovery itself
+    kind, identifier = _server_scope(spec)
+    return kind, (sub if kind == "user" else identifier)
+
+
+def _first_refusal(identity: _ListingIdentity, specs: set[str]) -> bool:
+    """Record a refusal of ``specs``: whether any of them answered since it was last refused."""
+    keys = {(identity.sub, identity.org, *_refusal_scope(spec, identity.sub)) for spec in specs}
+    with _listings_lock:
+        new = keys - _read_refusals
+        for key in new:
+            if len(_read_refusals) >= READ_REFUSALS_KEPT:
+                _read_refusals.pop()
+            _read_refusals.add(key)
+    return bool(new)
+
+
+def denied_scope(scope: str, error: ServiceError) -> bool:
+    """Handle a scope's refusal met during a listing: whether it is new (the scope answered since it was
+    last refused, or never was). Only a new one clears what was kept; without a listing account, every
+    refusal counts as new."""
+    identity = _listing_identity()
+    if identity is None:
+        return True
+    if current := _current.get():
+        current.scope_denials.append(error)
+    if not _first_refusal(identity, {scope}):
+        return False
+    _invalidate(identity, {scope}, error)
+    return True
+
+
+def _forget_account(sub: str) -> None:
+    """Drop every list kept for ``sub``, in any org, and keep any read in flight from keeping its answer."""
+    with _listings_lock:
+        for key in [k for k in set(_listings).union(_pending) if k[1] == sub]:
+            _listings.pop(key, None)
+            # Not denied: a read in flight still answers its caller, but finds itself forgotten and keeps nothing.
+            _pending.pop(key, None)
+
+
+def _read_status(sub: str, signin: str | None, path: str | None, status: int) -> None:
+    """analysis_docs reports each Library read's answer here: a 200, or a refusal of access (401/403/404).
+
+    A scope's own refusal is handled by the listing that met it (``denied_scope``, ``_kept_listing``),
+    which knows what it covers. A refusal that names no scope (a document opened) may concern anything
+    listed, and a 401 refuses the sign-in itself: either drops every list kept for the account."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from brindle.pro import auth
+
+    if signin != auth.signin_generation_or_none():
+        return      # a late answer for a sign-in replaced since: nothing it says is about the current one
+    url = urlsplit(path or "")
+    query = parse_qs(url.query)
+    scope = (query.get("scope_kind", [""])[0], query.get("scope_id", [""])[0])
+    if url.path == "/analysis-docs/scopes":
+        scope = ("scopes", "")
+    if status == 200:
+        if scope[0]:
+            with _listings_lock:
+                _read_refusals.difference_update({k for k in _read_refusals if (k[0], *k[2:]) == (sub, *scope)})
+        return
+    if status != 401 and scope[0]:
+        return
+    _forget_account(sub)
 
 
 def forget_listings() -> None:
     with _listings_lock:
         _listings.clear()
         _pending.clear()
+        _read_refusals.clear()
+
+
+def _forget_library_reads() -> None:
+    """Another sign-in (a switch of organization, a sign-out): nothing read for the last one is answered."""
+    forget_listings()
+    forget_docs_scopes()
+
+
+def _register_hooks() -> None:
+    from brindle.pro import analysis_docs, auth
+
+    if _forget_library_reads not in auth._signin_hooks:
+        auth._signin_hooks.append(_forget_library_reads)
+    if _read_status not in analysis_docs._read_status_hooks:
+        analysis_docs._read_status_hooks.append(_read_status)
+
+
+_register_hooks()
 
 
 def expected_account(params: Any) -> tuple[str, str] | None:
@@ -301,23 +399,32 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
         if not refused_for_now(error):
             # The denial belongs to the captured account even if its sign-in has since changed.
             # A per-scope denial was already handled during fan-out. Don't evict unrelated scopes.
-            if error not in active.scope_denials:
-                _invalidate(identity, {_listing_scope(key)}, error)
+            # A scope refused again, without answering since, says nothing new: what was kept since its
+            # last refusal was read without it.
+            scope = _listing_scope(key)
+            if error not in active.scope_denials and _first_refusal(identity, {scope}):
+                _invalidate(identity, {scope}, error)
             identity.check()
             raise error  # noqa: B904
         identity.check()
         with _listings_lock:
             kept = _listings.get(key)
+            if kept is not None and time.monotonic() - kept[0] >= LISTINGS_KEPT_SECONDS:
+                _listings.pop(key)
+                kept = None
         if kept is None:
             raise error  # noqa: B904
         log.info("library listing refused for now (%s): answered with the last one", error.code)
-        return copy.deepcopy(kept)
+        return copy.deepcopy(kept[1])
     finally:
         _current.reset(current_token)
         _identity.reset(token)
     if identity:
         identity.check()
         with _listings_lock:
+            if scope := _listing_scope(key):
+                # The scope answered: its next refusal is new again.
+                _read_refusals.discard((identity.sub, identity.org, *_refusal_scope(scope, identity.sub)))
             reads, sequence = active.reads, active.sequence
             if reads.denied:
                 error = reads.denied
@@ -327,7 +434,7 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
             if sequence < reads.latest_success:
                 return got  # A newer request already supplied the fallback.
             _listings.pop(key, None)
-            _listings[key] = copy.deepcopy(got)
+            _listings[key] = (time.monotonic(), copy.deepcopy(got))
             reads.latest_success = sequence
             while len(_listings) > LISTINGS_KEPT:
                 _listings.pop(next(iter(_listings)))

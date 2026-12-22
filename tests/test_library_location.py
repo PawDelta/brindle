@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 import pytest
 
 from brindle import airgap, bus, model_availability, plans, visual_offers
-from brindle.daemon import routes_read
+from brindle.daemon import library_listings
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, license, local_library, warm_token
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
@@ -245,7 +245,7 @@ def test_org_switch_during_warm_pin(remote, monkeypatch):
     pytest.param("late-refusal", marks=pytest.mark.variant("a delayed refusal from the old org must preserve the new org's list")),
 ])
 def test_org_switch_during_read(remote, monkeypatch, mode):
-    monkeypatch.setattr(routes_read, "time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
+    monkeypatch.setattr(library_listings, "time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
     sign_in(remote, org="org_A", plan="team")
@@ -327,7 +327,7 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
 ])
 def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refusal):
     now = 1000.0
-    monkeypatch.setattr(routes_read, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(library_listings, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
     path, query = "/v1/analysis-docs", "scope=team:team_1"
     team_docs = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
     team_topics = "GET /analysis-docs/topics?scope_kind=group&scope_id=team_1"
