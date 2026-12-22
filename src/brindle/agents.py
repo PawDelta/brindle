@@ -7575,6 +7575,23 @@ def pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     """Claude Code's PreToolUse hook: the decision of ``_pre_tool_decision``, plus
     a one-time ``additionalContext`` nudge toward the code map on a broad search.
     The nudge never changes or delays the decision."""
+    tool = payload.get("tool_name")
+    if tool == "Workflow":
+        # The hook payload has no established, structured list of agent models
+        # for a Workflow. Its script would need to be interpreted to know.
+        return None
+    if tool == "Agent":
+        from brindle import model_choice
+
+        why = model_choice.claude_helper_denial(db, agent.id, payload)
+        if why:
+            _note_pre_tool(db, agent, payload, "deny", why)
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": why,
+            }}
+        return None
     out = _pre_tool_decision(db, agent, payload)
     command = _shell_command(payload)
     if command is None or (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
@@ -9935,7 +9952,7 @@ def pre_tool_failure(event: str, error: BaseException | None = None) -> str:
     }})
 
 
-def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True, *,
+def hook_main(db: DB | Callable[[], DB], agent_id: str | None, event: str, stdin_text: str, trusted: bool = True, *,
               launch_token: str | None = None) -> str:
     """``trusted`` is False when ``agent_id`` came from the environment,
     which can be stale (see ClaudeCode._hook): then an agent already known
@@ -9944,10 +9961,21 @@ def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool 
         payload = json.loads(stdin_text) if stdin_text.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    if event == "pre-tool" and not (isinstance(payload, dict) and payload.get("tool_name")):
-        # Nothing says what the call or the mode is. Fail the hook: its caller
-        # (entry's fast path, cli.hook) refuses the call (pre_tool_failure).
-        raise ValueError("brindle: unreadable PreToolUse input")
+    if event == "pre-tool":
+        if not (isinstance(payload, dict) and payload.get("tool_name")):
+            # The hook's caller refuses unreadable input (pre_tool_failure).
+            raise ValueError("brindle: unreadable PreToolUse input")
+        tool = payload["tool_name"]
+        if tool == "Workflow":
+            return ""
+        if tool == "Agent":
+            from brindle import model_choice
+
+            if model_choice.claude_helper_model(payload) is None:
+                return ""
+    if not agent_id:
+        return pre_tool_failure(event) if event in PRE_TOOL_EVENTS else ""
+    db = db() if callable(db) else db
     current = True
     if launch_token is not None:
         from brindle import wake
