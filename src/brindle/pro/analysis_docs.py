@@ -362,7 +362,7 @@ def _library_transport():
 def _session(client=None, store=None):
     from brindle.pro import auth, credentials
 
-    store = store or credentials.request_store() or credentials.default_store()
+    store = store or credentials.request_store(pin=True) or credentials.default_store()
     # The daemon's warm sign-in holds it in memory: its requests read no keychain, and the
     # client, entitlement and token all come from the one sign-in pinned here.
     pinned = auth.warm_pin(store)
@@ -400,15 +400,19 @@ def require_entitlement(store=None):
         raise NotEntitled("Air-gap mode is on. The Library is unavailable.")
     try:
         if store is None:
-            store = credentials.request_store()
-            if auth._warm is not None:
-                # The daemon's warm sign-in holds the entitlement in memory.
-                default = store if store is not None else credentials.default_store()
+            store = credentials.request_store(pin=True)
+            if store is None and auth._warm is not None:
+                # Outside a request, the daemon's warm sign-in still holds the entitlement.
+                default = credentials.default_store()
                 view = auth.warm_view(default)
                 if view is not default:
                     store = view
         ent = license.current(refresh=False, store=store)
+    except keystore.KeychainReadBlocked as e:
+        raise SignInBusy(str(e)) from e
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, auth.AuthError) and e.code == "record_changed":
+            raise
         cause = e if isinstance(e, keystore.CredentialError) else e.__cause__
         if isinstance(cause, keystore.KeychainReadBlocked):
             raise SignInBusy(str(cause)) from e
@@ -426,19 +430,41 @@ def require_entitlement(store=None):
     return ent
 
 
+ACCESS_REFUSALS = (401, 403, 404)
+_read_status_hooks: list[Callable[[str, str | None, str, int], None]] = []
+
+
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
           keys: dict | None = None, expect=None) -> tuple[int, dict]:
     """Call a Bearer endpoint once entitled: ``(status, response)``. ``keys`` are fields added to
     ``body`` as they are, never masked: identifiers such as a repository key, which masking would
     mistake for a secret, as ``Uploader.upload`` sends them. ``expect``: see ``auth.authed``."""
-    from brindle.pro import auth
+    from brindle.pro import auth, credentials
 
     client, store = _session(client, store)
-    require_entitlement(store)
+    ent = require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
-    status, resp = auth.authed(client, store, method, path, sent, **({} if expect is None else {"expect": expect}))
-    return status, resp if isinstance(resp, dict) else {}
+    subject = getattr(ent, "sub", None)
+    observe = method == "GET" and subject is not None and bool(_read_status_hooks)
+    signin = None
+    if observe:
+        signin = getattr(store, "signin", None)
+        if signin is None:
+            signin = credentials.request_signin_generation()
+
+    def report_status(status: int) -> None:
+        for hook in _read_status_hooks:
+            hook(subject, signin, path, status)
+
+    with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
+        status, resp = auth.authed(client, store, method, path, sent,
+                                   **({} if expect is None else {"expect": expect}))
+    resp = resp if isinstance(resp, dict) else {}
+    if observe and (status == 200 or (status in ACCESS_REFUSALS
+                                     and temporary_refusal_status(status, resp.get("error")) is None)):
+        report_status(status)
+    return status, resp
 
 
 def _request_bytes(body: dict | None) -> int | None:
@@ -448,6 +474,15 @@ def _request_bytes(body: dict | None) -> int | None:
 
 # A change the firewall refused, as the plan outboxes name it (plan_outbox, shared_docs.author_delivery).
 FIREWALL = "firewall"
+
+
+def temporary_refusal_status(status: int, code: object) -> int | None:
+    """The daemon status for a Library refusal that needs a temporary error mapping."""
+    if status != 401 and code == "key_unavailable":
+        return 503
+    if status == 403 and not (isinstance(code, str) and code.isidentifier()):
+        return 502
+    return None
 
 
 def firewall_refused(status: int, resp: dict) -> bool:

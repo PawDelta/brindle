@@ -39,7 +39,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
 from brindle import providers, wake
-from brindle.db import DB, Message
+from brindle.db import DB, PERSON_SENDER, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
@@ -102,12 +102,6 @@ class SupervisorTools:
 
 
 # -- delivery ----------------------------------------------------------------
-
-
-# The sender id of a message the person typed (the app's chat, `brindle send`),
-# so it is told apart from worker mail (an agent id) and brindle's own notices
-# and reminders (no sender): only this sender is the person speaking.
-PERSON_SENDER = "person"
 
 
 @dataclass

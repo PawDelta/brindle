@@ -35,7 +35,8 @@ it("opens the replacement session after confirming an available provider", async
   function Session() {
     const [selected, select] = useState(agent.id);
     return selected === agent.id
-      ? <AgentMenu client={client} root={agent.id} agent={agent} workspace={root} repo={REPO} refresh={async () => {}} onSession={select} />
+      ? <AgentMenu client={client} root={agent.id} agent={agent} workspace={root} repo={REPO} refresh={async () => {}} onSession={select}
+          closeSession={{ label: "Close session", close() {} }} />
       : <DaemonContext.Provider value={client}>
           <ProviderSurface repo={REPO} root={selected} agent={{ ...agent, id: selected, provider: "codex" }} recovery={recovery} />
         </DaemonContext.Provider>;
@@ -43,6 +44,8 @@ it("opens the replacement session after confirming an available provider", async
   render(inTestStore(<Session />, createAppStore()));
   fireEvent.click(screen.getByRole("button", { name: "More actions" }));
   await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: /switch provider/i })); });
+  // The form fixes the menu's width, so a label that can't wrap would overflow it.
+  expect(screen.getByTestId("close-session").classList.contains("whitespace-nowrap")).toBe(false);
   const codex = screen.getByRole("radio", { name: /codex/i });
   expect((screen.getByRole("button", { name: /^switch$/i }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(codex);

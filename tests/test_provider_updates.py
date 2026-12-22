@@ -80,6 +80,20 @@ def test_updates_idle_codex_and_invalidates_cached_catalog(db, machine, monkeypa
     assert machine.installed() == "0.172.0"
 
 
+@pytest.mark.variant("someone who only uses the app gets the model list from this sweep, which must never wait for it")
+def test_sweep_fetches_the_model_list_without_waiting_for_it(machine, monkeypatch):
+    from brindle import model_catalog
+    from test_model_feed import held_fetch
+
+    monkeypatch.delenv("BRINDLE_NO_UPDATE_CHECK")
+    with held_fetch(monkeypatch) as finish:
+        machine.sweep()
+        assert machine.installed() == "0.171.0"
+        assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
+        finish()
+        assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+
+
 @pytest.mark.variant("a worker that starts mid-check must stop the update (re-checked before acting)")
 def test_worker_appearing_during_release_check_defers_update(db, machine, monkeypatch, tmp_path):
     path = str(tmp_path)

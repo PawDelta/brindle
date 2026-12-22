@@ -37,6 +37,24 @@ def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
     assert panes.activity == ({} if isinstance(tmux.DIALECT, tmux.Psmux) else {"%5": 1700000000.0})
 
 
+def test_a_strict_listing_keeps_a_dead_pane_tmux_gives_no_pid_for(monkeypatch):
+    """tmux prints an empty #{pane_pid} and path for a dead pane; a live pane
+    without a pid, or a row cut short, still means the listing is incomplete."""
+    live = "brindle_a\t0\t1\t2\t%1\t11\t0\t3\tzsh\t/w\t"
+    dead = "brindle_a\t0\t1\t2\t%2\t\t1\t3\tclaude\t\tclaude"
+    out = [f"{live}\n{dead}\n"]
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **k: SimpleNamespace(returncode=0, stdout=out[0], stderr=""))
+    monkeypatch.setattr(tmux, "_SESSION_HOMES", {})
+
+    [s] = tmux.session_infos(strict=True)
+    assert [(p.id, p.pid, p.dead) for p in s.panes] == [("%1", 11, False), ("%2", 0, True)]
+
+    for broken in (dead.replace("\t\t1\t", "\t\t0\t"), dead.rsplit("\t", 2)[0]):
+        out[0] = f"{live}\n{broken}\n"
+        with pytest.raises(tmux.TmuxError):
+            tmux.session_infos(strict=True)
+
+
 def test_a_failed_commands_error_names_the_variables_it_set_but_not_their_values(monkeypatch):
     """A variable of a workspace's services can hold a password, and the
     error is logged and shown."""

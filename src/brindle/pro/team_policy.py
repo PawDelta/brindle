@@ -1381,14 +1381,14 @@ _OPUS_PIN = re.compile(r"(?:arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:in
 
 
 def resolve_opus_model(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None) -> str | None:
-    """Select a compatible launch version under an org's concrete grants."""
-    from brindle.model_catalog import normalize
+    """Select a compatible launch version brindle shipped with, under an org's concrete grants."""
+    from brindle.model_catalog import builtin_normalize
 
     if model not in ("opus", "opus[1m]") or pinned or model_allowed(allowed, model):
         return model
     # Start from the oldest compatible grant. The launch resolver can upgrade
     # it after checking what the account's CLI lists.
-    for candidate in (_OPUS_55, normalize("opus")):
+    for candidate in (_OPUS_55, builtin_normalize("opus")):
         if model_allowed(allowed, candidate):
             return candidate + model.removeprefix("opus")
     return model
@@ -1405,16 +1405,17 @@ def claude_opus_model(repo_root: str, model: str) -> str | None:
 
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:
     """Whether ``allowed`` (an org's allowed_models; None: any) lets a worker
-    run ``model``. Concrete models use catalog normalization. A floating Opus
-    requires an alias grant, which also covers its previous version. A concrete
-    Opus version can authorize a company's pin to that version. Grants naming
-    route IDs match pins exactly.
+    run ``model``. Concrete models use catalog normalization, by the built-in
+    aliases only: the published model list moving an alias never widens what a
+    grant of it covers. A floating Opus requires an alias grant, which also
+    covers its previous version. A concrete Opus version can authorize a
+    company's pin to that version. Grants naming route IDs match pins exactly.
 
     ``check_assign``, alias resolution and policy construction must all decide with
     this same test. Test what GET offers and what PUT accepts."""
     if allowed is None:
         return True
-    from brindle.model_catalog import normalize, split_effort
+    from brindle.model_catalog import builtin_normalize as normalize, split_effort
 
     if model in ("opus", "opus[1m]"):
         # Claude Code can choose a different version of the alias at launch.

@@ -45,7 +45,7 @@ from pathlib import Path
 
 from brindle import pidctl
 from brindle.config import brindle_home
-from brindle.db import DB, WAITER_CLAIM, Agent
+from brindle.db import DB, PERSON_SENDER, WAITER_CLAIM, Agent
 
 EVENT = "await-mail"
 # Claude Code kills a hook at its timeout (seconds), asyncRewake ones
@@ -245,6 +245,8 @@ def _sender(db: DB, sender_id: str | None) -> str:
     """Who a message is from, decided by its recorded sender, never its text."""
     if sender_id in (None, "brindle"):
         return "brindle"
+    if sender_id == PERSON_SENDER:
+        return "the person running brindle"
     if remote_name(sender_id) is not None:
         return re.sub(r'["<>\n]', "", remote_who(sender_id))
     sender = db.get_agent(sender_id)

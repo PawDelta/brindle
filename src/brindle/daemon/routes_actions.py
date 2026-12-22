@@ -2813,7 +2813,7 @@ _LIBRARY_SIGN_IN_CODES = {"not_logged_in", "invalid_grant", "invalid_token", "re
 
 def upstream_error(e: BaseException) -> ServiceError:
     """Map Library failures to a safe message and a code the app can act on."""
-    from brindle.pro.analysis_docs import NotEntitled, Refused
+    from brindle.pro.analysis_docs import NotEntitled, Refused, temporary_refusal_status
     from brindle.pro.auth import AuthError, TransportError
 
     if busy := _library_busy(e):
@@ -2829,10 +2829,11 @@ def upstream_error(e: BaseException) -> ServiceError:
             facts = {"refusal": e.facts}
             if e.status == 401:
                 return ServiceError("signed_out", _LIBRARY_ERRORS["signed_out"][1], 402)
-            if code == "key_unavailable":
-                return ServiceError(code, _LIBRARY_ERRORS[code][1], 503)
-            if e.status == 403 and not code:
-                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", 502,
+            temporary = temporary_refusal_status(e.status, e.code)
+            if temporary == 503:
+                return ServiceError("key_unavailable", _LIBRARY_ERRORS["key_unavailable"][1], temporary)
+            if temporary == 502:
+                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", temporary,
                                     **facts)
             if 400 <= e.status < 500:
                 _, message = _LIBRARY_ERRORS.get(code, _LIBRARY_ERRORS.get(e.status, _LIBRARY_ERRORS["bad_request"]))
