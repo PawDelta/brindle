@@ -26,10 +26,11 @@ class _PlainKeys:
 
     def of(self, read: str) -> list[str]:
         """The plain keys in the next read, and Ctrl-C wherever it is."""
-        if self._begun == _ESC and read[0] not in _LONGER:
+        if self._begun == _ESC and read[0] not in _LONGER + "yY":
             # The last read ended with Escape and nothing longer follows: it
-            # was pressed on its own. Alt-y sends the same two bytes, but at
-            # once: only one split just there is taken for Escape, then y.
+            # was pressed on its own, and this key counts. Not a y: Alt-y split
+            # between two reads looks the same, and what is ambiguous never
+            # gives consent. The question waits on, and the next y answers it.
             self._begun = ""
         return [char for char in read if char == _CTRL_C or self._plain(char)]
 
