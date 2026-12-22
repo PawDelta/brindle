@@ -305,7 +305,7 @@ def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world,
 
 
 @pytest.mark.parametrize("request_kind", [
-    "plain",
+    pytest.param("plain", marks=pytest.mark.variant("Repeated switches must not duplicate an ordinary request in each handoff")),
     pytest.param("pasted", marks=pytest.mark.variant("A person can paste a handover header without having received a transfer")),
 ])
 def test_repeated_switches_keep_the_original_request_once(db, repo, world, monkeypatch, tmp_path, request_kind):
