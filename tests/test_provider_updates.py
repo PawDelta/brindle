@@ -1,5 +1,3 @@
-import json
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,23 +82,16 @@ def test_updates_idle_codex_and_invalidates_cached_catalog(db, machine, monkeypa
 
 @pytest.mark.variant("someone who only uses the app gets the model list from this sweep, which must never wait for it")
 def test_sweep_fetches_the_model_list_without_waiting_for_it(machine, monkeypatch):
-    from brindle import model_catalog, model_feed
-    from test_model_feed import document, finish_fetch, row
-
-    answer = threading.Event()
-
-    def fetch():
-        answer.wait()
-        return json.dumps(document(row())).encode()
+    from brindle import model_catalog
+    from test_model_feed import held_fetch
 
     monkeypatch.delenv("BRINDLE_NO_UPDATE_CHECK")
-    monkeypatch.setattr(model_feed, "_fetch", fetch)
-    machine.sweep()
-    assert machine.installed() == "0.171.0"
-    assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
-    answer.set()
-    finish_fetch()
-    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+    with held_fetch(monkeypatch) as finish:
+        machine.sweep()
+        assert machine.installed() == "0.171.0"
+        assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
+        finish()
+        assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
 
 
 @pytest.mark.variant("a worker that starts mid-check must stop the update (re-checked before acting)")

@@ -502,9 +502,8 @@ def _sidebar_check() -> list[Check]:
 
 
 def _update_check() -> list[Check]:
-    from brindle import model_feed, updates
+    from brindle import updates
 
-    model_feed.refresh_async()
     update = updates.notice(refresh=True)
     return [Check(OK, "brindle update", update)] if update else []
 

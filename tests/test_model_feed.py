@@ -1,4 +1,5 @@
 """The published model list: its daily fetch, and what it may add to the built-in catalog."""
+import contextlib
 import importlib.util
 import io
 import json
@@ -10,7 +11,7 @@ from urllib.response import addinfourl
 import pytest
 
 from brindle import (
-    airgap, cli, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file, updates, worker_models,
+    airgap, cli, filelock, model_catalog, model_feed, model_names, pricing, private_file, updates, worker_models,
 )
 
 NOW = 1_800_000_000.0
@@ -31,10 +32,29 @@ def keep(home, *rows, checked_at=NOW):
     private_file.write_text(home / model_feed.FILE, json.dumps({**document(*rows), "checked_at": checked_at}))
 
 
-def finish_fetch():
-    for thread in threading.enumerate():
-        if thread.name == "model-list":
-            thread.join()
+@contextlib.contextmanager
+def held_fetch(monkeypatch):
+    """The list's fetch, held until the function this gives is called, which also waits for its
+    thread (the end of the block does both too). Run on the caller's own thread it fails at once."""
+    caller, before, answer = threading.current_thread(), set(threading.enumerate()), threading.Event()
+
+    def fetch():
+        if threading.current_thread() is caller:
+            pytest.fail("the model list was fetched on the caller's own thread")
+        answer.wait()
+        return json.dumps(document(row())).encode()
+
+    def finish():
+        answer.set()
+        for thread in set(threading.enumerate()) - before:
+            if thread.name == "model-list":
+                thread.join()
+
+    monkeypatch.setattr(model_feed, "_fetch", fetch)
+    try:
+        yield finish
+    finally:
+        finish()
 
 
 @pytest.fixture
@@ -152,25 +172,14 @@ def test_no_request_is_made(brindle_home, site, monkeypatch, why):
     assert not site.asked
 
 
-@pytest.mark.parametrize("check", [
-    lambda repo: cli._check_updates(str(repo)),
-    lambda repo: doctor._update_check(),
-], ids=["launch", "doctor"])
-@pytest.mark.variant("each place that checks for a release must start the fetch without waiting for it")
-def test_the_daily_update_checks_fetch_the_list_in_the_background(brindle_home, tmp_path, site, monkeypatch, check):
+@pytest.mark.variant("starting a session must start the fetch without waiting for it")
+def test_a_session_start_fetches_the_list_in_the_background(brindle_home, tmp_path, site, monkeypatch):
     monkeypatch.setattr(updates, "newer_version", lambda **kw: None)
-    answer = threading.Event()
-
-    def fetch():
-        answer.wait()
-        return json.dumps(document(row())).encode()
-
-    monkeypatch.setattr(model_feed, "_fetch", fetch)
-    check(tmp_path)
-    assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
-    answer.set()
-    finish_fetch()
-    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+    with held_fetch(monkeypatch) as finish:
+        cli._check_updates(str(tmp_path))
+        assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
+        finish()
+        assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
 
 
 def test_a_running_process_follows_the_list_everywhere(brindle_home):

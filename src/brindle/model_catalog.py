@@ -20,6 +20,8 @@ from __future__ import annotations
 import datetime as dt
 import re
 from collections.abc import Callable, Iterator, MutableMapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -242,12 +244,31 @@ class Listed:
 
 
 NOTHING_LISTED = Listed()
+_HELD: ContextVar[Listed | None] = ContextVar("held_model_list", default=None)
+
+
+def _listed() -> Listed:
+    from brindle import model_feed
+
+    held = _HELD.get()
+    return model_feed.listed() if held is None else held
+
+
+@contextmanager
+def one_list() -> Iterator[None]:
+    """Every read inside sees the published list as it was on the way in, though
+    a new one arrives meanwhile. For whatever combines two reads; also a decorator."""
+    token = _HELD.set(_listed())
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
 
 
 class View(MutableMapping[str, V]):
     """A table of built-in facts and what the published list adds to it, as the
-    list is at each read: a long-running process follows it with no restart.
-    Writes go to the built-in side."""
+    list is at each read (``one_list`` holds it still over several): a
+    long-running process follows it with no restart. Writes go to the built-in side."""
 
     def __init__(self, builtin: dict[str, V], added: Callable[[Listed], dict[str, V]]) -> None:
         self._builtin = builtin
@@ -256,9 +277,7 @@ class View(MutableMapping[str, V]):
 
     def now(self) -> dict[str, V]:
         """The whole table at this moment (don't change it)."""
-        from brindle import model_feed
-
-        listed, seen = model_feed.listed(), self._seen
+        listed, seen = _listed(), self._seen
         if seen is None or seen[0] is not listed:
             added, table = self._added(listed), {}
             for key, value in self._builtin.items():
@@ -305,7 +324,7 @@ PREFER_CLI_DEFAULTS = False
 def default_model(provider: str) -> str | None:
     """Catalog default to pass explicitly when a profile leaves its model unset."""
     model = builtin_default(provider)
-    return newest_listed(model) if model else None
+    return next(iter(listed_versions(model)), model) if model else None
 
 
 def builtin_default(provider: str) -> str | None:
@@ -314,18 +333,17 @@ def builtin_default(provider: str) -> str | None:
     return BUILTIN_ALIASES.get(key, key) if key else None
 
 
-def newest_listed(model: str) -> str:
-    """The version the published list moves ``model`` to: where its alias points
-    now, or for a line with no alias its newest version. ``model`` without one."""
-    from brindle import model_feed
-
-    listed = model_feed.listed()
+def listed_versions(model: str) -> list[str]:
+    """The versions the published list can move built-in ``model`` to, newest
+    first: from where its alias points now, or for a line with no alias from its
+    newest version, down to the oldest one listed."""
+    listed = _listed()
     aliases = [a for a in BUILTIN[model].aliases if not split_version(a)] if model in BUILTIN else []
-    if aliases:
-        return listed.aliases.get(aliases[0], model)
-    return listed.ahead.get(model, [model])[0]
+    newest = listed.aliases.get(aliases[0]) if aliases else next(iter(listed.ahead.get(model, ())), None)
+    return next((line[line.index(newest):] for line in listed.ahead.values() if newest in line), [])
 
 
+@one_list()
 def lookup(model: str | None) -> Model | None:
     return CATALOG.get(normalize(model)) if model else None
 
@@ -356,6 +374,7 @@ def _versioned_line(model: str, models: dict[str, Model]) -> tuple[tuple[str, st
     return (identity.maker, identity.family, split[0]), split[1]
 
 
+@one_list()
 def newer_versions(model: str) -> list[str]:
     """Known upgrades of an explicit pin, newest first."""
     key, effort = split_effort(model)

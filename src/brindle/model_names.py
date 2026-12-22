@@ -33,7 +33,8 @@ PROVIDERS: dict[str, tuple[ModelName, str]] = {
 _LOCAL_MODEL = ModelName("Local", "Local model", "Local")
 
 
-def model_name(model: str | None, provider: str | None = None, *, local: bool = False,
+@model_catalog.one_list()
+def model_name(model:str | None, provider: str | None = None, *, local: bool = False,
                api: str | None = None) -> ModelName:
     """The display name of ``model`` run by ``provider``; with no model, the
     provider's family. New IDs retain their family and version."""

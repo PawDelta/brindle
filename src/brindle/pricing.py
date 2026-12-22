@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from brindle.model_catalog import ALIASES, BUILTIN, FREE, MTOK, Price, View, normalize, view
+from brindle.model_catalog import ALIASES, BUILTIN, FREE, MTOK, Price, View, normalize, one_list, view
 
 AS_OF = _dt.date(2026, 10, 6)  # oldest retained rates; new entries carry sources in model_catalog
 STALE_DAYS = 90
@@ -89,7 +89,8 @@ def repo_overrides(repo_root: str | None) -> dict[str, Price]:
         return {}
 
 
-def price_for(model: str | None, extra: dict[str, Price] | None = None) -> Price | None:
+@one_list()
+def price_for(model: str | None,extra: dict[str, Price] | None = None) -> Price | None:
     """``model``'s price (``extra`` first, then a launch rate still running
     today, then ``PRICES``), or None when brindle doesn't know it."""
     if not model:
@@ -188,7 +189,8 @@ def route_model(model: str, *, api: str | None = None) -> str:
     return normalize(key or model)
 
 
-def route_estimate(api: str | None, model: str | None, *, region: str | None = None, local: bool = False,
+@one_list()
+def route_estimate(api:str | None, model: str | None, *, region: str | None = None, local: bool = False,
                    list_price: tuple[str, ...] = (), extra: dict[str, Price] | None = None) -> Estimate | None:
     """What ``model``'s tokens cost on route ``api`` (``region`` for Bedrock and
     Vertex), or None: for a model on this machine (nothing is billed) and for

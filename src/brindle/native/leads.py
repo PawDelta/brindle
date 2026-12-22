@@ -172,7 +172,8 @@ def _runs(p: profiles.Profile, repo_root: str | None, *, local_has, cloud_ready)
     return True
 
 
-def lead_models(repo_root: str | None, *, catalog_data: dict | None = None,
+@model_catalog.one_list()
+def lead_models(repo_root:str | None, *, catalog_data: dict | None = None,
                 local_has: Callable[[profiles.Profile, str, str], bool] = _local_has,
                 cloud_ready: Callable[[str], bool] = _cloud_ready) -> list[Lead]:
     """The "In brindle" rows for a new session in ``repo_root``, keys first,

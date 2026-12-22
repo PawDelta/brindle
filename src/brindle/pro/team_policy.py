@@ -1382,15 +1382,15 @@ _OPUS_PIN = re.compile(r"(?:arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:in
 
 def resolve_opus_model(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None) -> str | None:
     """Select a compatible launch version under an org's concrete grants."""
-    from brindle.model_catalog import builtin_normalize, normalize
+    from brindle.model_catalog import newer_versions
 
     if model not in ("opus", "opus[1m]") or pinned or model_allowed(allowed, model):
         return model
-    # Start from the oldest compatible grant. The launch resolver can upgrade
-    # it after checking what the account's CLI lists. The published model list
-    # can move the alias past the version this brindle shipped with: an org that
-    # allows only that one keeps it.
-    for candidate in (_OPUS_55, builtin_normalize("opus"), normalize("opus")):
+    # Start from the oldest compatible grant, of every version brindle shipped
+    # with or the published model list adds: an org keeps the one it allows
+    # however far the alias moves. The launch resolver then tries the newer
+    # allowed ones, newest first, against what the account's CLI lists.
+    for candidate in (_OPUS_55, *reversed(newer_versions(_OPUS_55))):
         if model_allowed(allowed, candidate):
             return candidate + model.removeprefix("opus")
     return model
@@ -1406,16 +1406,17 @@ def claude_opus_model(repo_root: str, model: str) -> str | None:
 
 
 def permitted_version(repo_root: str, model: str) -> str:
-    """The version the published model list moves built-in ``model`` to, or
-    ``model`` itself when the org here doesn't allow that one."""
-    from brindle.model_catalog import newest_listed
+    """The newest version the published model list can move built-in ``model``
+    to that the org here allows, or ``model`` itself when it allows none."""
+    from brindle.model_catalog import listed_versions
 
-    newer = newest_listed(model)
-    if newer == model:
+    newer = listed_versions(model)
+    if not newer:
         return model
     org = ProPolicy(repo_root).policy()
-    allowed = org.allowed if isinstance(org, Decision) else model_allowed(org.allowed_models, newer)
-    return newer if allowed else model
+    if isinstance(org, Decision):
+        return newer[0] if org.allowed else model
+    return next((version for version in newer if model_allowed(org.allowed_models, version)), model)
 
 
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:

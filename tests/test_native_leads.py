@@ -49,6 +49,26 @@ def test_key_models_come_from_the_catalog_resolver_and_never_a_subscription(repo
     assert leads.default_lead(rows).model == "anthropic/claude-sonnet-5-5"
 
 
+def test_a_model_list_that_changes_mid_request_is_read_once(repo, brindle_home, monkeypatch):
+    from test_model_feed import keep, row
+
+    _no_keys(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-1234")
+    keep(brindle_home, row())
+    resolve = catalog.resolve
+
+    def resolve_as_the_list_changes(*args):
+        keep(brindle_home)
+        return resolve(*args)
+
+    monkeypatch.setattr(catalog, "resolve", resolve_as_the_list_changes)
+    ok = {"limit": {"context": 200000, "output": 32000}}
+    data = {"anthropic": {"npm": "@ai-sdk/anthropic", "env": ["ANTHROPIC_API_KEY"],
+                          "models": {"claude-opus-5-7": ok, "claude-opus-5-6": ok}}}
+    rows = leads.lead_models(str(repo), catalog_data=data, local_has=lambda *a: False)
+    assert [(r.model, r.label) for r in rows] == [("anthropic/claude-opus-5-7", "Claude Opus 5.7")]
+
+
 def test_new_session_lists_every_supported_key_maker(repo, monkeypatch):
     monkeypatch.setenv("MISTRAL_API_KEY", "test-mistral-key")
     data = {"mistral": {"name": "Mistral", "env": ["MISTRAL_API_KEY"],

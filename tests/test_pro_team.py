@@ -164,7 +164,23 @@ def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, 
                launched_model)
 
 
-def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, launched_model):
+@pytest.mark.parametrize("profile, granted", [
+    pytest.param("dev.claude-opus", "claude-opus-5-7", marks=pytest.mark.variant(
+        "an Opus worker must keep the granted version once the alias moves past it")),
+    pytest.param("developer", "claude-sonnet-5-6", marks=pytest.mark.variant(
+        "an unpinned worker must keep the granted version once the default moves past it")),
+])
+def test_an_org_keeps_the_listed_version_it_allows_when_a_later_one_is_listed(
+        brindle_home, db, repo, team, monkeypatch, launches, detached, profile, granted):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row("claude-opus-5-8"), row(aliases=[]),
+         row("claude-sonnet-5-7", aliases=["sonnet"]), row("claude-sonnet-5-6", aliases=[]))
+    org_launch(db, repo, team, monkeypatch, launches, profile, (granted,), {"claude-opus-5-7", "claude-opus-5-8"},
+               granted)
+
+
+def org_launch(db, repo, team,monkeypatch, launches, profile, allowed, listed, launched_model):
     """Assign, route and launch ``profile`` for an org that allows ``allowed``, on an account whose
     Claude Code lists ``listed``: each must come to ``launched_model`` (None: refused)."""
     from brindle import agents, config, model_availability, policy, workspaces
