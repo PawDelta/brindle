@@ -580,10 +580,14 @@ class VersionedApi(FakeApi):
         return {"conversation": dict(self.conv)}
 
 
-def test_c1_a_change_from_a_stale_version_is_refused_with_the_conversation_as_it_is_now(monkeypatch):
+def test_c1_checkout_mapping_survives_version_conflict_and_channel_edit(monkeypatch):
     api = VersionedApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
+    local = {"/search": "github.com/acme/search"}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(local))
+    monkeypatch.setattr(chat_cache, "repo_address", local.get)
+    api.conv["links"] = [local["/search"]]
 
     stale = client.patch("/v1/chat/conversations/c_general", json={"topic": "mine", "if_version": 2})
     assert stale.status_code == 409
@@ -591,9 +595,12 @@ def test_c1_a_change_from_a_stale_version_is_refused_with_the_conversation_as_it
     assert [c for c in api.calls if c[0] == "patch"] == [("patch", "c_general", 2)]   # and never retried
     assert api.conv["topic"] == ""
 
+    current = stale.json()["error"]["conversation"]
+    del api.conv["links"]  # A partial edit response leaves the cached links in place.
     shown = client.get("/v1/chat").json()["conversations"][0]["version"]       # the version the app now shows
     done = client.patch("/v1/chat/conversations/c_general", json={"topic": "mine", "if_version": shown})
     assert done.status_code == 200 and done.json()["topic"] == "mine"
+    assert current["links"] == done.json()["links"] == [{"address": local["/search"], "repo_root": "/search"}]
 
 
 class CreateApi(FakeApi):

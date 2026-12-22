@@ -132,6 +132,35 @@ def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkey
     assert read().status_code == 409
 
 
+def test_saved_thread_pages_and_full_messages_outside_linked_channel(db, tmp_path, monkeypatch):
+    conv, link, policy, call = _allowed_lead(db, tmp_path, monkeypatch)
+    dm = "d" * 32
+    policy["agent_disk_conversation_ids"].append(dm)
+    post = {**_messages("post")[0], "text": "x" * 2000 + "!"}
+    replies = _messages("reply")[:2]
+    replies[0]["text"] = "first\n  " + "y" * 2000
+    chat_cache.keep_created(db, ORG, {"conv": dm, "type": "dm", "name": "Bea"})
+    synced(db, dm, [post])
+    chat_cache.apply_thread(db, ORG, dm, 1, {"root": post, "replies": replies})
+    link.api.log[dm], link.api.types[dm], link.api.members[dm] = [post], "dm", True
+    link.members.add(dm)
+
+    def saved(**options):
+        return call("team_list", what="saved", channel=dm, **options)
+
+    root = f"chat:{dm}:1"
+    newest = saved(thread=root, limit=1).json()["text"]
+    assert f"{root}:2 " in newest and f"{root}:1 " not in newest
+    older = saved(thread=root, limit=1, cursor=newest.splitlines()[-1].removeprefix("cursor=")).json()["text"]
+    assert f"{root}:1 " in older and f"{root}:2 " not in older
+    assert post["text"] in saved(id=root).json()["text"]
+    assert replies[0]["text"] in saved(id=f"{root}:1").json()["text"]
+    assert saved(id=f"chat:{conv}:1").status_code == 409
+    assert call("team_read", id=f"{root}:1").status_code == 409
+    policy["agent_disk_conversation_ids"].remove(dm)
+    assert saved(thread=root).status_code == saved(id=root).status_code == 409
+
+
 def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp_path, monkeypatch):
     conv, link, policy, call = _allowed_lead(db, tmp_path, monkeypatch)
     dm, archived, left, withheld = "d" * 32, "a" * 32, "e" * 32, "f" * 32

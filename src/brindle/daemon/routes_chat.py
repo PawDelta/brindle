@@ -223,7 +223,8 @@ def _repo_roots(db: DB, addresses: list[str]) -> dict[str, str]:
     return found
 
 
-def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, str] | None = None) -> dict:
+def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, str] | None = None,
+              *, db: DB | None = None) -> dict:
     """A ``ChatConvDTO`` from the cached row (the ``ConvRow`` and the cache's own counts) and, when a
     route has one, the server's ``Conv``."""
     row = json.loads(cached["row"]) if cached and cached.get("row") else {}
@@ -234,7 +235,8 @@ def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, 
                    head=max(int(row.get("head") or 0), int(cached["head"])),
                    floor=max(int(row.get("floor") or 0), int(cached["floor"])))
     links = [a for a in row.get("links") or [] if isinstance(a, str)]
-    roots = roots or {}
+    if roots is None:
+        roots = _repo_roots(db, links) if db is not None else {}
     row["links"] = [{"address": a, **({"repo_root": roots[a]} if a in roots else {})} for a in links]
     head = int(row.get("head") or 0)
     row["unread"] = head > int(row.get("read_seq") or 0)
@@ -504,7 +506,7 @@ def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call, *, 
             raise _refusal(e) from None
         now = _current(db, sub, link, conv)
         with _cache_read(db, sub, link):    # built here: an exception would skip the owner check on exit
-            shown = _conv_dto(chat_cache.conv_row(db, link.org, conv), now)
+            shown = _conv_dto(chat_cache.conv_row(db, link.org, conv), now, db=db)
         raise ServiceError("conflict", str(e), 409, conversation=shown) from None
     with _cache_write(db, sub, link):
         chat_cache.keep_conv(db, link.org, conv, got)
@@ -549,7 +551,7 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
     got = _change(db, sub, link, conv, patch.if_version,
                   lambda version: link.api.patch_conv(conv, {**change, "if_version": version}))
     with _cache_read(db, sub, link):
-        return _conv_dto(chat_cache.conv_row(db, org, conv), got)
+        return _conv_dto(chat_cache.conv_row(db, org, conv), got, db=db)
 
 
 def _members(link: Any, sub: str, conv: str) -> dict:
@@ -604,8 +606,7 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
     conv = _change(db, sub, link, cached["conv"], want.if_version,
                    lambda version: link.api.set_links(cached["conv"], list(addresses), version), current=current)
     with _cache_read(db, sub, link):
-        return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv,
-                         roots=_repo_roots(db, [a for a in conv.get("links") or [] if isinstance(a, str)]))
+        return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv, db=db)
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
