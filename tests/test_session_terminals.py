@@ -5,9 +5,10 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from test_reap_stale import OLD, add, fake_tmux, pane, session  # noqa: F401 - fake_tmux is a fixture
+from test_reap_stale import OLD, SESSION_INFOS, add, fake_tmux, pane, session  # noqa: F401 - fake_tmux is a fixture
 
 from brindle import procs, session_terminals, tmux
+from brindle.config import brindle_home
 from brindle.db import Workspace
 from brindle.service import sessions
 
@@ -35,8 +36,22 @@ def kept_worker(db, tmp_path, fake_tmux, monkeypatch):  # noqa: F811 - the impor
     return fake_tmux
 
 
-@pytest.mark.variant("a kept workspace's terminal, ended on close: the daemon-stop test runs the same cleanup")
-def test_closing_a_session_ends_the_idle_terminal_of_its_kept_workspace(db, kept_worker):
+@pytest.mark.parametrize("beside", [
+    pytest.param(None, marks=pytest.mark.variant(
+        "a kept workspace's terminal, ended on close: the daemon-stop test runs the same cleanup")),
+    pytest.param("a dead pane with no pid", marks=pytest.mark.variant(
+        "tmux's own rows: the ordinary listing leaves the dead one out, so the shell is still idle"))])
+def test_closing_a_session_ends_the_idle_terminal_of_its_kept_workspace(db, kept_worker, monkeypatch, beside):
+    if beside:
+        [s] = kept_worker.sessions
+        head = f"{s.name}\t0\t{OLD:.0f}\t{OLD:.0f}"
+        rows = (f"{head}\t%3\t{SHELL_PID}\t0\t{OLD:.0f}\tzsh\t{s.panes[0].path}\t\n"
+                f"{head}\t%4\t\t1\t{OLD:.0f}\tclaude\t\tclaude\n")
+        monkeypatch.setattr(tmux, "_tmux", lambda *args, **k: SimpleNamespace(
+            returncode=0, stdout=rows if args[0] == "list-panes" else f"BRINDLE_HOME={brindle_home()}\n"))
+        monkeypatch.setattr(tmux, "_SESSION_HOMES", {})
+        monkeypatch.setattr(tmux, "session_infos", SESSION_INFOS)
+
     sessions.close_session(db, "boss")
 
     assert kept_worker.killed == ["brindle_proj_feat"]
