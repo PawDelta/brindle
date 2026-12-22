@@ -171,7 +171,7 @@ def test_startup_prompt_precedes_waiting_mail(db, boss, peer_inbox, monkeypatch,
 
 
 @pytest.mark.parametrize(("agent_id", "disable"), [
-    ("w1", "before"),
+    pytest.param("w1", "before", marks=pytest.mark.variant("Hooks already disabled at launch must never set the hold, or the mail waits for good")),
     pytest.param("boss", "after", marks=pytest.mark.variant("Disabling hooks after launch releases the active hold and stops routing through the waiter")),
     pytest.param("w1", "missing", marks=pytest.mark.variant("An idle worker classified as missing hooks can deliver via its fallback")),
     pytest.param("w1", "missing-queued", marks=pytest.mark.variant("The daemon discovers missing hooks with mail queued even if the worker still appears busy")),
