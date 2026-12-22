@@ -115,7 +115,7 @@ def test_the_list_is_fetched_once_a_day_and_says_nothing_about_the_person(brindl
     pytest.param(200, b"<html>", marks=pytest.mark.variant("an error page served as the list")),
     pytest.param(302, "http://getbrindle.io/models.json", marks=pytest.mark.variant(
         "a downgrade to plain HTTP would let the network rewrite the list")),
-])
+], ids=["other host", "too large", "later schema", "not a list", "all malformed", "not json", "plain http"])
 def test_a_bad_reply_keeps_the_last_good_copy_and_counts_as_todays_check(brindle_home, site, code, reply):
     keep(brindle_home, row(), checked_at=NOW - model_feed.DAY)
     site.pages = {model_feed.URL: (code, reply)}
