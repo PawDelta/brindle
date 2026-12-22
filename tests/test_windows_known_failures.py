@@ -43,6 +43,18 @@ def test_check_compares_a_run_with_the_list(tmp_path, listed, outcome, agrees):
     assert (known_failures.check(results, known, tmp_path) == []) is agrees
 
 
+def test_check_reads_only_the_newest_attempt_of_a_re_run_part(tmp_path):
+    """A re-run part leaves both attempts' artifacts; 10 sorts before 9, so path order alone keeps the stale one."""
+    results = tmp_path / "results"
+    results.mkdir()
+    _results(results / "windows-results-12-attempt-9", {"tests/test_a.py::test_x": "failed"})
+    _results(results / "windows-results-12-attempt-10", {"tests/test_a.py::test_x": "passed"})
+    known = tmp_path / "known.txt"
+    known.write_text(known_failures.HEADER, encoding="utf-8")
+
+    assert known_failures.check(results, known, tmp_path) == []
+
+
 def test_a_listed_hang_is_left_out_of_the_run(tmp_path, monkeypatch):
     known = tmp_path / "known.txt"
     known.write_text("tests/test_a.py::test_hangs hangs\ntests/test_a.py::test_fails fails\n", encoding="utf-8")

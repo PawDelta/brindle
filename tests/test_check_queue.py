@@ -10,7 +10,7 @@ import pytest
 
 from conftest import full_text, sh
 from portable import hold
-from brindle import agents, autopilot, cli, gates, workspaces
+from brindle import agents, autopilot, cli, duration_rerun, gates, workspaces
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent
 
@@ -201,6 +201,207 @@ def test_the_wait_for_room_is_bounded(db, repo, monkeypatch):
     monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 0.0)
     with gates._room_for_check(ws):   # never has room, still returns
         pass
+
+
+# -- a pytest run that failed only on test durations ------------------------------------
+
+FAST, SLOW, OTHER = "tests/test_a.py::test_fast", "tests/test_a.py::test_slow", "tests/test_b.py::test_other"
+PYTEST = "uv run python -m pytest -q -n auto"
+
+
+class FakePytest:
+    """``autopilot.run_check`` that runs tests/conftest.py's real hooks over fake
+    tests, as one pytest process would: ``first`` and ``again`` give each test's
+    (outcome, call seconds) in the check and in any later run. Records which
+    tests each run ran and the xdist setting it ended with."""
+
+    def __init__(self, monkeypatch, first, again, *, timed_out=0, crash=False, silent=False, on_run=None):
+        self.mp, self.first, self.again, self.timed_out, self.on_run = monkeypatch, first, again, timed_out, on_run
+        self.crash = crash   # the first process dies after pytest's last hook
+        self.silent = silent   # the rerun exits 0 without reporting its session
+        self.ran, self.workers, self.envs, self.calls = [], [], [], []
+        monkeypatch.setenv("BRINDLE_TEST_DURATION_LIMIT", "10")   # Windows CI turns the guard off
+
+    def __call__(self, cmd, cwd, env, timeout, cancel=None):
+        import conftest
+
+        self.envs.append(env)
+        self.calls.append((timeout, cancel))
+        if self.on_run:
+            self.on_run(len(self.envs))
+        if len(self.envs) <= self.timed_out:
+            return False, f"$ {cmd}\n(timed out after {timeout}s)"
+        with conftest.fresh_duration_state():
+            return self._session(conftest, cmd, env)
+
+    def _session(self, conftest, cmd, env):
+        for key in (duration_rerun.REPORT_ENV, duration_rerun.RERUN_ENV):
+            if key in env:
+                self.mp.setenv(key, env[key])
+            else:
+                self.mp.delenv(key, raising=False)
+        config = SimpleNamespace(option=SimpleNamespace(numprocesses="auto"),
+                                 hook=SimpleNamespace(pytest_deselected=lambda items: None),
+                                 get_terminal_writer=lambda: SimpleNamespace(line=lambda *a, **k: None))
+        conftest.pytest_cmdline_main(config)
+        outcomes = self.first if len(self.ran) == 0 else self.again
+        items = [SimpleNamespace(nodeid=n, get_closest_marker=lambda name: None) for n in outcomes]
+        conftest.pytest_collection_modifyitems(config, items)
+        self.ran.append([i.nodeid for i in items])
+        self.workers.append(config.option.numprocesses)
+        for item in items:
+            outcome, secs = outcomes[item.nodeid]
+            conftest.pytest_runtest_logreport(SimpleNamespace(
+                nodeid=item.nodeid, when="call", duration=secs, keywords={}, passed=outcome == "passed",
+                failed=outcome == "failed", skipped=outcome == "skipped"))
+        failed = any(outcomes[i.nodeid][0] == "failed" for i in items)
+        session = SimpleNamespace(config=config, exitstatus=1 if failed else 0 if items else 5)
+        if self.silent and len(self.ran) > 1:
+            return True, f"$ {cmd}\n.."
+        conftest.pytest_sessionfinish(session, session.exitstatus)
+        code = 139 if self.crash and len(self.ran) == 1 else session.exitstatus
+        return code == 0, f"$ {cmd}\n.." + (f"\n(exit {code})" if code else "")
+
+
+@pytest.mark.variant("the conftest's selection of only the over-limit tests, which coverage does not measure")
+def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, monkeypatch):
+    """The suite passed but one test ran past the limit under load: brindle
+    runs that one test again, alone and without xdist, and passes it when it
+    finishes in time. Neither the limit nor the other tests' runs change, and
+    the rerun's few tests leave no coverage map behind."""
+    from brindle import build_caches, check_scope, disk, filelock
+
+    ws = branch(db, repo, "one")
+    fake = FakePytest(monkeypatch, {FAST: ("passed", 0.2), SLOW: ("passed", 21.0), OTHER: ("passed", 3.0)},
+                      {FAST: ("passed", 0.2), SLOW: ("passed", 1.2), OTHER: ("passed", 3.0)})
+    cache = disk.cache_top() / "repo-0123456789ab"
+    (cache / "cargo-target").mkdir(parents=True)
+    leased = []
+
+    def run_check(*args, **kwargs):   # each run holds off the sweep's exclusive lease on its build cache
+        try:
+            with filelock.locked(build_caches.lease_path(cache), blocking=False):
+                leased.append(False)
+        except BlockingIOError:
+            leased.append(True)
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(autopilot, "run_check", run_check)
+    saved = []
+    rec = SimpleNamespace(command=PYTEST, env={}, save=lambda *a: saved.append(a), discard=lambda: None)
+    monkeypatch.setattr(check_scope, "recording", lambda ws, run, cfg: rec)
+    cancel = lambda: False   # noqa: E731
+
+    env = {"KEEP": "1", "CARGO_TARGET_DIR": str(cache / "cargo-target")}
+    ok, out = gates._run_recorded(db, ws, PYTEST, env, 30, cancel, gates.head(ws))
+
+    assert ok
+    assert fake.ran == [[FAST, SLOW, OTHER], [SLOW]]
+    assert leased == [True, True]
+    assert fake.workers == ["auto", 0]
+    assert fake.envs[1]["KEEP"] == "1" and fake.calls[1] == (30, cancel)   # the check's env, timeout, cancel
+    assert "21.0s" in out and "1.2s" in out   # both timings reported
+    assert saved == []
+
+
+@pytest.mark.parametrize("first, again, extra, runs", [
+    pytest.param({FAST: ("failed", 0.2), SLOW: ("passed", 21.0)}, {}, {}, 1,
+                 id="a real failure is never rerun"),
+    pytest.param({FAST: ("passed", 0.2), SLOW: ("passed", 21.0)}, {SLOW: ("passed", 12.0)}, {}, 2,
+                 id="a second overrun fails"),
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("skipped", 0.01)}, {}, 2,
+                 id="a skip on the rerun is no pass"),
+    pytest.param({SLOW: ("passed", 21.0), OTHER: ("passed", 15.0)}, {SLOW: ("passed", 1.0)}, {}, 2,
+                 id="a rerun that no longer finds one of the tests is no pass"),
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"silent": True}, 2,
+                 id="a rerun that reports no results is no pass"),
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"timed_out": 1}, 2,
+                 id="after a timeout's extra run there is no duration rerun",
+                 marks=pytest.mark.variant("guards that reruns never multiply: a timeout's extra run is the last")),
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"crash": True}, 1,
+                 id="a process that died after pytest finished is not a duration failure",
+                 marks=pytest.mark.variant("an exit other than 1 after a duration-only session must not be rerun")),
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"cmd": "uv run python scripts/check.py"}, 1,
+                 id="a script that runs pytest inside it is not rerun",
+                 marks=pytest.mark.variant("a non-pytest check must get no report: its inner runs would trigger one")),
+])
+def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monkeypatch, first, again,
+                                                                  extra, runs):
+    ws = branch(db, repo, "one")
+    extra = dict(extra)
+    cmd = extra.pop("cmd", PYTEST)
+    fake = FakePytest(monkeypatch, first, again, **extra)
+    monkeypatch.setattr(autopilot, "run_check", fake)
+
+    ok, _ = gates._run_queued(db, ws, cmd, {}, 30)
+
+    assert not ok
+    assert len(fake.envs) == runs
+
+
+@pytest.mark.parametrize("cmd, pytest_run", [
+    pytest.param("printf '%s\\n' 'brindle: ran x'; uv run python -m pytest -q 'tests/a.py' || exit $(( $? ))", True,
+                 id="a scoped /bin/sh line"),
+    pytest.param("echo brindle: ran this in full because there's no map& uv run python -m pytest -q", True,
+                 id="a cmd.exe line whose note has an unclosed quote"),
+    pytest.param(r"C:\proj\.venv\Scripts\pytest.exe -q", True, id="a Windows path to pytest"),
+    pytest.param("uv run python scripts/check_new_tests.py --scoped", False, id="a script"),
+])
+@pytest.mark.variant("each command form is one regex input a matcher can get wrong; lines alone can't tell them apart")
+def test_only_a_pytest_command_gets_a_duration_report(cmd, pytest_run):
+    assert duration_rerun.runs_pytest(cmd) is pytest_run
+
+
+@pytest.mark.parametrize("commit", [
+    pytest.param(True, id="a commit",
+                 marks=pytest.mark.variant("a new HEAD during the rerun, which the dirty-tree row does not move")),
+    pytest.param(False, id="an uncommitted edit",
+                 marks=pytest.mark.variant("a dirty tree during the rerun, which the HEAD comparison alone misses")),
+])
+def test_a_duration_rerun_needs_the_same_commit(db, repo, monkeypatch, commit):
+    ws = branch(db, repo, "one")
+
+    def commit_during_rerun(n):
+        if n == 2:
+            (Path(ws.path) / "late.py").write_text("x = 2\n")
+            if commit:
+                sh("git add -A && git commit -qm late", Path(ws.path))
+
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)},
+                      on_run=commit_during_rerun)
+    monkeypatch.setattr(autopilot, "run_check", fake)
+
+    assert not gates._run_queued(db, ws, PYTEST, {}, 30)[0]
+
+
+def test_a_duration_rerun_waits_for_a_quiet_machine_but_not_forever(db, repo, monkeypatch):
+    from brindle import spawn
+
+    ws = branch(db, repo, "one")
+    busy = []   # load readings still to come; quiet once they run out
+    monkeypatch.setattr(spawn, "_cores", lambda: 8)
+    monkeypatch.setattr(spawn, "_load", lambda: busy.pop() if busy else 1.0)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0)
+    busy_at_rerun = []
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)},
+                      on_run=lambda n: busy.extend([8.0, 8.0]) if n == 1 else busy_at_rerun.append(bool(busy)))
+    monkeypatch.setattr(autopilot, "run_check", fake)
+    assert gates._run_queued(db, ws, PYTEST, {}, 30)[0]
+    assert busy_at_rerun == [False]   # the machine got busy during the check: the rerun waited it out
+
+    # Never quiet: past the bound it runs anyway, and still has to finish in time.
+    monkeypatch.setattr(spawn, "_load", lambda: 8.0)
+    monkeypatch.setattr(gates, "DURATION_RERUN_WAIT_MAX", 0.0)
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)})
+    monkeypatch.setattr(autopilot, "run_check", fake)
+    assert gates._run_queued(db, ws, PYTEST, {}, 30)[0]
+    # And a cancel while it waits gives the run up.
+    monkeypatch.setattr(gates, "DURATION_RERUN_WAIT_MAX", 3600.0)
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)})
+    monkeypatch.setattr(autopilot, "run_check", fake)
+    with pytest.raises(gates.Abandoned):
+        gates._run_queued(db, ws, PYTEST, {}, 30, cancel=lambda: len(fake.envs) == 1)
+    assert len(fake.envs) == 1
 
 
 # -- a run far past its last duration ------------------------------------------------
