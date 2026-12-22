@@ -54,19 +54,26 @@ def _session(db: DB, agent_id: str | None) -> str:
 def running(db: DB) -> dict[str, int]:
     """Workers at work per session root: running process-launching workers,
     plus tasks claimed to start whose worker doesn't link to them yet. One
-    snapshot: a claimed task becoming its worker (``tasks.start_queued``: the
-    worker's row, then the task's link to it) is then counted once or, in
-    between, twice, never missed by reading the two before and after it."""
-    from brindle import agents
+    snapshot: reading the workers and claims together keeps a launch visible
+    as its worker takes over the slot."""
+    from brindle import agents, tasks
 
-    with db.snapshot():
-        workers = [a for a in db.list_agents()
-                   if a.mode in WORKER_MODES and agents.counts_as_load(db, a)]
-        claims = [t for t in db.list_tasks(state="starting") if not t.agent_id]
+    tasks.recover_abandoned_starts(db)
     counts: dict[str, int] = {}
-    for agent_id in [a.id for a in workers if agents.runs_process(a)] + [t.caller_id for t in claims]:
-        s = _session(db, agent_id)
-        counts[s] = counts.get(s, 0) + 1
+    with db.snapshot():
+        workers = tasks.workers_with_live_launches(db, [
+            a for a in db.list_agents() if a.mode in WORKER_MODES and agents.counts_as_load(db, a)
+            and agents.runs_process(a) and db.task_owner_open(a.id)
+        ])
+        launches = dict(db.conn.execute("SELECT task_id, agent_id FROM task_launches"))
+        worker_ids = {a.id for a in workers}
+        callers = [a.id for a in workers]
+        for t in db.list_tasks(state="starting"):
+            if not t.agent_id and launches.get(t.id) not in worker_ids and db.task_owner_open(t.caller_id):
+                callers.append(t.caller_id)
+        for agent_id in callers:
+            s = _session(db, agent_id)
+            counts[s] = counts.get(s, 0) + 1
     return counts
 
 
@@ -92,6 +99,10 @@ def _runnable(db: DB, t: Task) -> bool:
     not paused, and it starts a process of brindle's."""
     from brindle import agents, git, tasks
 
+    if not db.task_owner_open(t.caller_id):
+        if not db.conn.in_transaction:
+            tasks.settle_orphaned_queue(db, t)
+        return False
     deps = tasks._loads(t.depends_on)
     if deps:
         ws = db.get_workspace(t.caller_ws_id)
@@ -129,10 +140,15 @@ def order(db: DB, extra: Task | None = None) -> list[str]:
     slots: round-robin across sessions, each pick going to the session with
     the fewest workers at work counting earlier picks, then to the one whose
     last turn was longest ago, then its oldest task."""
-    work = running(db)
+    return _order(db, running(db), extra)
+
+
+def _order(db: DB, work: dict[str, int], extra: Task | None) -> list[str]:
+    work = work.copy()
     last = _last_starts(db)
     heads: dict[str, list[Task]] = {}
-    for t in [*(t for t in queued(db) if extra is None or t.id != extra.id), *([extra] if extra else [])]:
+    eligible = extra if extra and db.task_owner_open(extra.caller_id) else None
+    for t in [*(t for t in queued(db) if eligible is None or t.id != eligible.id), *([eligible] if eligible else [])]:
         heads.setdefault(_session(db, t.caller_id), []).append(t)
     for line in heads.values():
         line.sort(key=lambda t: t.created_at)
@@ -162,11 +178,15 @@ def wait_reason(db: DB, t: Task) -> str | None:
     """Why task ``t`` must wait for its turn (the limit is reached, or other
     sessions' queued work goes first), or None: it may take a slot now."""
     cap = limit()
+    if not db.task_owner_open(t.caller_id):
+        return "its session was closed or removed"
     if cap <= 0:
         return None
     work = running(db)
     total = sum(work.values())
-    picks = order(db, t)
+    picks = _order(db, work, t)
+    if t.id not in picks:
+        return "its session was closed or removed"
     if picks.index(t.id) < cap - total:
         return None
     mine = _session(db, t.caller_id)

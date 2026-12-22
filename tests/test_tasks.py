@@ -184,7 +184,7 @@ def test_a_removed_worker_never_strands_its_interrupted_task(db, coordination, i
     if removed == "mid-launch":
         task = replace(task, id="live", branch="live")
         db.add_task(task)
-        assert db.claim_task(task.id)
+        assert db.claim_task(task.id, guard="live")
         worker = replace(worker, id="live-worker")
         db.add_agent(worker, task_id=task.id)
     # A worker's id names nothing once its row is gone, unless its task is settled.
@@ -197,8 +197,9 @@ def test_a_removed_worker_never_strands_its_interrupted_task(db, coordination, i
     else:
         db.delete_agent(worker.id)
     if removed == "mid-launch":
-        assert tasks.sweep(db) == 1 and db.get_task(task.id).state == "starting"
-        assert db.release_failed_start(task.id) == "interrupted"
+        with filelock.locked(tasks._guard_path(db, "live")):
+            assert tasks.sweep(db) == 1 and db.get_task(task.id).state == "starting"
+            assert db.release_failed_start(task.id) == "interrupted"
         started.clear()
     tasks.sweep(db)
     assert db.get_task(task.id).state == ("merged" if removed == "merged" else "cancelled")
