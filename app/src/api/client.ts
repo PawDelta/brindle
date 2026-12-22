@@ -458,6 +458,7 @@ export interface GoalEnabledAck {
 
 export interface Meta {
   visuals?: boolean;
+  model_choice_input_terms?: string[];
   /* The engine takes the session message box's messages (the /agents/{id}/chat routes): the app shows
      the box only when it says so. Absent on engines without them. */
   chat?: boolean;

@@ -48,6 +48,11 @@ def _model_labels() -> dict[str, set[str]]:
     return labels
 
 
+def input_terms() -> list[str]:
+    """Terms the terminal can recognize before sending potential consent for verification."""
+    return sorted(_model_labels().keys() | {"default", "defaults", "routing", "let brindle"})
+
+
 @lru_cache(maxsize=1)
 def _model_at_start() -> re.Pattern:
     names = sorted(_model_labels(), key=len, reverse=True)
