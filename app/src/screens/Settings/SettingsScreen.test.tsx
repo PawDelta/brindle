@@ -1,5 +1,5 @@
 import { inTestContext, trackedSync as startSync } from "../../test/harness";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { SettingsRail } from "../../components/SettingsRail";
@@ -81,7 +81,7 @@ function setup(data: Partial<DaemonData> = {}, props: Omit<SettingsScreenProps, 
               <Settings />
             </PtyViewsProvider></>, { client, store }, { daemon: true, sessions: true, providers: true }),
   );
-  return { daemon, failing, stop: () => sync.stop() };
+  return { daemon, store, failing, stop: () => sync.stop() };
 }
 
 const patches = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "PATCH" && r.path === "/config");
@@ -89,6 +89,41 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const doctorCalls = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.path === "/doctor");
 
 describe("settings screen", () => {
+  it("disk_member opens the read-only policy and drops responses for other identities", async () => {
+    const account = { signed_in: true, role: "member", org_id: "org", subject: "sam" };
+    const { daemon, store } = setup({ account });
+    const fetch = daemon.fetch;
+    const reads: string[] = [];
+    const pending: ((response: Response) => void)[] = [];
+    daemon.fetch = (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/org-settings")) return fetch(input, init);
+      reads.push(url.search);
+      return new Promise(resolve => pending.push(resolve));
+    };
+    const policy = (actor_sub: string) => Response.json({
+      org_id: "org", actor_sub, version: 1,
+      agent_disk_policy: { mode: "selected", authority: "control", can_edit: false,
+        principals: [{ kind: "person", id: "u", label: "Uma" }, { kind: "team", id: "t", label: "Ops" }] },
+    });
+    const switchTo = (subject: string) => act(() => store.dispatch({ type: "account", account: { ...account, subject } }));
+    switchTo("sam");
+    fireEvent.click(document.getElementById("settings-tab-organization")!);
+    expect(reads).toEqual(["?disk=1"]);
+    await act(async () => pending.shift()!(policy("sam")));
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getAllByRole("listitem").map(item => item.textContent)).toEqual(["Uma", "Ops"]);
+    expect(within(panel).queryByRole("button")).toBeNull();
+
+    switchTo("second");
+    expect(within(panel).queryByRole("list")).toBeNull();
+    switchTo("third");
+    await act(async () => pending.pop()!(policy("sam")));
+    await act(async () => pending.shift()!(policy("second")));
+    expect(panel.querySelector('[data-state="blocked"]')).toBeTruthy();
+    expect(within(panel).queryByRole("list")).toBeNull();
+  });
+
   it("keeps the selected tab and panel in sync for a Notifications route with chat off", () => {
     setup({}, { tab: "notifications" });
     const panel = screen.getByRole("tabpanel");
