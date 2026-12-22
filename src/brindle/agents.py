@@ -7673,6 +7673,12 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
             # Launched with the rules on and OpenCode's own asks off (opencode.Launch):
             # turning the rules off since must not leave its calls unchecked.
             return opencode.POLICY_OFF
+        if not policy and provider == "opencode":
+            for req in permissions.from_opencode(payload, worktree=ws.path, repo_root=ws.repo_root,
+                                                 agent=agent.id) or ():
+                if denial := permissions.chat_storage_denial(req):
+                    return {"decision": "deny", "reason": denial.reason}
+            return None
         # Policy off: of the other CLIs only a Codex reviewer has the hook
         # (codex_hook.launch_flags). Nobody watches it, so it gets what its
         # allowed_tools cover and nothing else of brindle's: every other

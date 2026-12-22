@@ -101,7 +101,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from brindle import pidctl, private_file, spawn
 from brindle import paths as pathkeys
@@ -1224,6 +1224,8 @@ def from_opencode(payload: dict, worktree: str = "", repo_root: str = "", agent:
     kind = OPENCODE_KINDS.get(tool, "other")
     command = path = url = None
     if kind == "bash":
+        if isinstance(args.get("workdir"), str) and args["workdir"]:
+            cwd = _abs_path(args["workdir"], cwd)
         command = args.get("command") if isinstance(args.get("command"), str) else None
     elif kind in PATH_KINDS:
         raw = args.get("filePath") or args.get("path")
@@ -2047,6 +2049,16 @@ def _program_invocations(command: str, program: str, loose: bool = False, *,
     return calls
 
 
+def _git_globals(args: list[str]) -> tuple[int, list[str]]:
+    """Index of the subcommand and the ordered -C directories before it."""
+    at, folders = 0, []
+    while at < len(args) and args[at].startswith("-"):
+        if args[at] == "-C" and at + 1 < len(args):
+            folders.append(args[at + 1])
+        at += 2 if args[at] in ("-C", "-c") else 1
+    return at, folders
+
+
 def _git_invocations(command: str, loose: bool = False) -> list[tuple[list[str], str, list[str]]]:
     """(its -C folders, subcommand, its arguments) for every git invocation.
 
@@ -2054,11 +2066,8 @@ def _git_invocations(command: str, loose: bool = False) -> list[tuple[list[str],
     """
     calls = []
     for words in _program_invocations(command, "git", loose):
-        rest, j, folders = words[1:], 0, []
-        while j < len(rest) and rest[j].startswith("-"):
-            if rest[j] == "-C" and j + 1 < len(rest):
-                folders.append(rest[j + 1])
-            j += 2 if rest[j] in ("-C", "-c") else 1  # global options
+        rest = words[1:]
+        j, folders = _git_globals(rest)
         if j < len(rest):
             calls.append((folders, rest[j], rest[j + 1:]))
     return calls
@@ -3064,28 +3073,43 @@ _GIT_UNFORCED = frozenset({*READONLY_GIT, "rev-parse", "merge-base", "rev-list",
 _GIT_MESSAGES = frozenset({"commit", "tag", "merge", "notes", "stash"})
 
 
+def _git_message_args(sub: str, args: list[str]) -> Iterator[tuple[str, str | None]]:
+    """Split options from their values. The first valued letter ends a short
+    cluster and consumes its suffix or, if empty, the next word."""
+    valued = {"commit": "mFtcCU", "merge": "mFsX"}.get(sub, "mF")
+    # Optional commit values are attached only. A bare -S or -u leaves the
+    # next option alone, but a letter in its suffix cannot start a message.
+    attached = "Su" if sub == "commit" else ""
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            yield arg, None
+            for path in remaining:
+                yield path, None
+            return
+        option, equals, value = arg.partition("=")
+        if option in ("--message", "--file") or (sub == "commit" and option == "--template"):
+            yield option, value if equals else next(remaining, None)
+        elif re.match(r"-[A-Za-z]", arg):
+            at = next((i for i, c in enumerate(arg[1:], 1) if c in valued + attached), None)
+            if at is None:
+                yield arg, None
+            else:
+                suffix = arg[at + 1:]
+                yield arg[:at + 1], suffix if suffix or arg[at] in attached else next(remaining, None)
+        else:
+            yield arg, None
+
+
 def _git_options(sub: str, args: list[str]) -> list[str]:
-    """``args`` without the values of a message option (``-m "drop -f"``). In a
-    short cluster the first letter taking a value ends it: the rest is that value
-    (``-mfix`` is -m with "fix"), and with nothing after it the next word is."""
+    """``args`` without the values of a message option (``-m "drop -f"``)."""
     if sub not in _GIT_MESSAGES:
         return args
-    valued = "mFsX" if sub == "merge" else "mF"
-    out, skip = [], False
-    for arg in args:
-        if skip:
-            skip = False
-        elif arg == "--":
+    out = []
+    for option, _ in _git_message_args(sub, args):
+        if option == "--":
             break
-        elif arg in ("--message", "--file"):
-            out.append(arg)
-            skip = True
-        elif re.match(r"-[A-Za-z]", arg):
-            at = next((i for i, c in enumerate(arg[1:], 1) if c in valued), None)
-            out.append(arg if at is None else arg[:at + 1])
-            skip = at == len(arg) - 1
-        else:
-            out.append(arg)
+        out.append(option)
     return out
 
 
@@ -3749,10 +3773,13 @@ def _names_store_in_text(command: str) -> bool:
     or one of brindle's own by its path or, under the home, by ``~/``, ``$HOME/``
     or ``${HOME}/`` (as an interpreter's expanduser would read it)."""
     command = _slashed(command)
+    return (any(_credential_path_text(home).search(command) for home in _every_home())
+            or _names_paths_in_text(command, _brindle_secret_paths()))
+
+
+def _names_paths_in_text(command: str, paths: list[str] | tuple[str, ...]) -> bool:
     for home in _every_home():
-        if _credential_path_text(home).search(command):
-            return True
-        for path in map(_slashed, _brindle_secret_paths()):
+        for path in map(_slashed, paths):
             spellings = [re.escape(path)]
             if path.startswith(home + "/"):
                 spellings.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(path[len(home) + 1:]))
@@ -3987,7 +4014,7 @@ def _command_path(args: list[str], valued: set[str], flags: set[str], target: tu
     return match(0, 0)
 
 
-def _credential_shell(req: Request, part: ShellPart, args: list[str], depth: int, plain: bool = False) -> bool:
+def _shell_command_index(args: list[str]) -> int | None:
     """Find a shell's command string after actual options, never inside --norc."""
     index, command_string = 0, False
     while index < len(args):
@@ -4007,13 +4034,16 @@ def _credential_shell(req: Request, part: ShellPart, args: list[str], depth: int
             index += 1
         else:
             break
-    if not command_string or index >= len(args):
-        return False
+    return index if command_string and index < len(args) else None
+
+
+def _check_shell_text(text: str, check: Callable[[str], bool], plain: bool = False) -> bool:
     # The scan keeps a double-quoted word's \$, \` and \\ as written; the shell hands the
     # inner one $, ` and \ ("cat \"\$HOME/.a\"\"ws/x\""). Either reading may be the run's.
-    texts = [args[index]] if plain else list(dict.fromkeys([args[index], re.sub(r"\\([$`\\])", r"\1", args[index])]))
-    return any(prints_credentials(replace(req, command=text, cwd=part.cwd or ""), depth + 1, plain=plain)
-               for text in texts)
+    if check(text):
+        return True
+    decoded = re.sub(r"\\([$`\\])", r"\1", text)
+    return not plain and decoded != text and check(decoded)
 
 
 def _credential_words(req: Request, part: ShellPart, words: list[str], depth: int,
@@ -4056,8 +4086,12 @@ def _credential_words(req: Request, part: ShellPart, words: list[str], depth: in
                 break
         return (program == "env" and index >= len(args)
                 or _credential_words(req, part, args[index:], depth + 1, references[index + 1:], plain))
-    if program in ("sh", "bash", "zsh", "dash", "ksh") and _credential_shell(req, part, args, depth, plain):
-        return True
+    if program in ("sh", "bash", "zsh", "dash", "ksh") and (at := _shell_command_index(args)) is not None:
+        def nested(text: str) -> bool:
+            return prints_credentials(replace(req, command=text, cwd=part.cwd or ""), depth + 1, plain=plain)
+
+        if _check_shell_text(args[at], nested, plain):
+            return True
     if program in _HARMLESS_CHECKS:
         # Reveals no content; only a redirection into a store touches one (a target only the
         # run knows is prints_credentials' whole-command question, when a store is named).
@@ -4394,14 +4428,9 @@ def control_socket(req: Request) -> bool:
     return False
 
 
-def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> bool:
-    """A non-overridable output restriction, independent of grants and policy.
-
-    Keep already read parts when later syntax is unknown: an unreadable tail
-    cannot make an earlier credential dump safe.
-    """
-    if req.kind != "bash" or not req.command or depth > 30:
-        return False
+def _storage_reader(req: Request) -> _PartReader:
+    """Keep already read parts even if later syntax is unknown."""
+    assert req.command
     reader = _PartReader(req, credential_scan=True)
     try:
         reader.read(req.command)
@@ -4411,6 +4440,85 @@ def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> 
         fallback.scan(req.command)
         reader.parts.extend(fallback.parts)
         reader.arrays += fallback.arrays
+    return reader
+
+
+def _git_storage_args(sub: str, args: list[str]) -> Iterator[str]:
+    """Ignore message text, keeping message files and literal pathspecs."""
+    for option, value in _git_message_args(sub, args):
+        if value is None:
+            yield option
+        elif option != "--message" and not option.endswith("m"):
+            yield value
+
+
+def _chat_shell_part(req: Request, part: ShellPart, base: str, depth: int) -> bool:
+    """Check file operands and redirections, parsing a shell's code in its own directory."""
+    from brindle import chat_storage
+
+    def protected(words: list[str], cwd: str) -> bool:
+        return any(path and chat_storage.protected(_abs_path(path, cwd))
+                   for word in words for path in _argument_paths(word))
+
+    words = _wrapped_forms(part.words)[-1]
+    operands = [*part.reads, *part.writes]
+    if words:
+        operands.extend(part.words[:len(part.words) - len(words) + 1])
+        program, args = os.path.basename(words[0]), words[1:]
+        if program in _SHELLS and (at := _shell_command_index(args)) is not None:
+            def nested(text: str) -> bool:
+                return depth >= 30 or _chat_shell(replace(req, cwd=base, command=text), depth + 1)
+
+            if _check_shell_text(args[at], nested):
+                return True
+            args = [*args[:at], *args[at + 1:]]
+        elif program in ("echo", "printf"):
+            args = []
+        elif program == "git":
+            at, folders = _git_globals(args)
+            if at < len(args) and args[at] in _GIT_MESSAGES:
+                operands.extend(args[:at])
+                files = list(_git_storage_args(args[at], args[at + 1:]))
+                return protected(operands, base) or protected(files, os.path.join(base, *folders))
+        operands.extend(args)
+    return protected(operands, base)
+
+
+def _chat_shell(req: Request, depth: int = 0) -> bool:
+    from brindle import chat_storage
+
+    if not req.command:
+        return False
+    if _names_paths_in_text(_slashed(req.command), chat_storage.denied_paths()):
+        return True  # includes a path embedded in inline code
+    for part in _storage_reader(req).parts:
+        places = [part.cwd] if part.cwd else part.places or [req.cwd or req.worktree]
+        if any(_chat_shell_part(req, part, base, depth) for base in places):
+            return True
+    return False
+
+
+def chat_storage_denial(req: Request | None) -> Decision | None:
+    """The raw storage boundary for provider hooks even with ordinary rules off."""
+    from brindle import chat_storage
+
+    if req is None:
+        return None
+    cwd = req.cwd or req.worktree
+    denied = Decision("deny", "Team chat storage is protected")
+    if req.path and (req.kind in PATH_KINDS or _team_chat_ask(req)) and pathkeys.placeable(req.path):
+        if chat_storage.protected(_abs_path(req.path, cwd)):
+            return denied
+    if req.kind == "bash" and _chat_shell(req):
+        return denied
+    return None
+
+
+def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> bool:
+    """A non-overridable output restriction, independent of grants and policy."""
+    if req.kind != "bash" or not req.command or depth > 30:
+        return False
+    reader = _storage_reader(req)
     if any(_credential_words(req, part, part.words, depth, plain=plain) for part in reader.parts):
         return True
     # A path only the run resolves (pieces, $1, $(...), an array's pattern, a glob
@@ -4453,11 +4561,8 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     answers the whole decision."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
-    if req.path and (req.kind in PATH_KINDS or _team_chat_ask(req)) and pathkeys.placeable(req.path):
-        from brindle import chat_storage
-
-        if chat_storage.protected(_abs_path(req.path, req.cwd or req.worktree)):
-            return Decision("deny", "Team chat storage is protected")
+    if req.path and (denial := chat_storage_denial(req)):
+        return denial
     if preset_required:
         found = session_preset(session)
         if found is None:
