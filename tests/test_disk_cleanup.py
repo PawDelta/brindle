@@ -1766,17 +1766,14 @@ def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the
 
         monkeypatch.setattr(disk, "size_of", sizing)
     else:
-        if sys.platform != "win32":   # skipped there (pytestmark_shared_cache): no fcntl
-            import fcntl
-
         manifests = disk._manifests
 
         def reading(checkouts):
             lock = target / "debug" / ".cargo-lock"
             with open(lock, "rb") as f:
                 try:
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    fcntl.flock(f, fcntl.LOCK_UN)
+                    filelock.acquire(f, blocking=False)
+                    filelock.release(f)
                 except BlockingIOError:   # the sweep holds it: a build or a job starts now
                     if not rebuilt and change.startswith("a background job"):
                         from brindle import jobs
@@ -1791,7 +1788,7 @@ def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the
                         _shared_cache_copy(target / "debug", "0000000000000000")
                         lock.touch()
                         rebuilt.append(open(lock, "rb"))
-                        fcntl.flock(rebuilt[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        filelock.acquire(rebuilt[0], blocking=False)
             return manifests(checkouts)
 
         monkeypatch.setattr(disk, "_manifests", reading)
