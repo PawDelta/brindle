@@ -59,14 +59,20 @@ def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):
     assert decision("edit", config.db_path()) == "deny"
     assert decision("write", str(config.db_path()) + "-wal") == "deny"
 
-    def shell(path):
-        command = f"cat {path.name}"
+    def shell(command):
         req = permissions.Request("native", "bash", "Bash", cwd=str(tmp_path), command=command)
         grant = permissions.SavedAction("grant", "bash", command, "allow")
         return permissions.decide(req, rules=[], unmatched="ask", saved=[grant]).decision
 
-    assert shell(linked) == "allow"
-    assert shell(alias) == "deny"
+    assert shell(f"cat {linked.name}") == "allow"
+    assert shell(f"cat {alias.name}") == "deny"
+    (tmp_path / "O'Brien.txt").hardlink_to(cached)
+    assert shell("cat \"O'Brien.txt\"") == "deny"
+    child = tmp_path / "data" / "child"
+    child.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(child, target_is_directory=True)
+    (child.parent / "redirect.txt").hardlink_to(cached)
+    assert shell("cat < link/../redirect.txt") == "deny"
 
 
 def test_chat_cache_cannot_be_attached(brindle_home, repo):

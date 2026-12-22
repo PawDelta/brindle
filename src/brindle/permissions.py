@@ -3620,6 +3620,14 @@ def _credential_file(req: Request, part: ShellPart, name: str) -> bool:
         return True    # cd ~; cat .aws/credentials: wherever it may run
     if pathkeys.windows() and re.search(r"[|<>]", name.replace('"', "").replace("'", "")):
         return False   # no Windows file has | < or > in its name: prose (grep "~/.ssh\|~/.aws")
+    # The shell reader already decoded literal words. Quotes left in a filename
+    # belong to it, so check that file before the credential spelling heuristics.
+    operand = os.path.join(part.cwd or "", name)
+    if os.path.isabs(operand) and os.path.lexists(operand):
+        from brindle import chat_storage
+
+        if chat_storage.protected(operand):
+            return True
     return any(_credential_file_under(req, part, name, home) for home in _homes(every=True))
 
 
@@ -3642,15 +3650,7 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
         return _slashed(pathkeys.match_key(path))
 
     name = pathkeys.unprefixed(name)
-    operand = os.path.join(part.cwd or "", name)
-    # Shell arguments also include flags, patterns and inline programs. Check
-    # concrete files before grants, preserving symlink/.. for the actual lookup.
-    if os.path.isabs(operand) and os.path.lexists(operand):
-        from brindle import chat_storage
-
-        if chat_storage.protected(operand):
-            return True
-    full = os.path.normpath(operand)
+    full = os.path.normpath(os.path.join(part.cwd or "", name))
     home = key(home)
     spellings = {key(full)}
     # \\localhost\c$\Users\me\.ssh is C:\Users\me\.ssh (paths.drive_form).
@@ -7049,7 +7049,10 @@ class _PartReader:
             name = target.raw
             part.unresolved.append(name)
         elif self.cwd is not None or os.path.isabs(name):
-            name = os.path.normpath(os.path.join(self.cwd or "", name))
+            name = os.path.join(self.cwd or "", name)
+            # The storage check must follow links before interpreting "..".
+            if not self.credential_scan:
+                name = os.path.normpath(name)
         elif self.code_input:
             # A literal relative target is still unknown when a cd may have failed.
             name = target.raw
