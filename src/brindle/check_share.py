@@ -9,6 +9,7 @@ import math
 import os
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from brindle.db import DB, Workspace
 
 CheckKind = Literal["merge_gate", "milestone", "review", "warm"]
+GATE_KINDS = ("merge_gate", "milestone")    # someone waits on these: a speculative warm run never holds them up
 QUEUE_AGE_INTERVAL = 60.0
 # Seconds after a run is sized before its workers' CPU shows in a measurement.
 LOAD_RAMP_SECONDS = 10.0
@@ -122,20 +124,24 @@ def _holder_alive(path: Path) -> bool:
     return False
 
 
-def queued_count(lock_dir: Path) -> int:
-    """Count the live waiters that have yet to take a slot."""
-    count = 0
+def live_waiters(lock_dir: Path) -> Iterator[tuple[str, str]]:
+    """The name and metadata of each live waiter that has yet to take a slot."""
     for path in (lock_dir / "check-queue").glob("*"):
         if path.name.startswith("."):
             continue
         try:
             with path.open() as f:
-                filelock.acquire(f, blocking=False)
-        except BlockingIOError:
-            count += 1
+                try:
+                    filelock.acquire(f, blocking=False)
+                except BlockingIOError:
+                    yield path.name, f.read()
         except (FileNotFoundError, PermissionError, IsADirectoryError):
             continue
-    return count
+
+
+def queued_count(lock_dir: Path) -> int:
+    """Count the live waiters that have yet to take a slot."""
+    return sum(1 for _ in live_waiters(lock_dir))
 
 
 def loaded_width(tickets: list[RunningTicket], now: float) -> int:

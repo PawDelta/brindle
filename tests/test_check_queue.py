@@ -3,6 +3,7 @@ its last duration is reported, and stale or redundant runs give up."""
 import json
 import threading
 import time
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -87,6 +88,181 @@ def test_at_most_limit_runs_hold_a_slot_at_once(brindle_home, monkeypatch, limit
 
     in_threads(4, run)
     assert meter.peak == limit
+
+
+@pytest.mark.variant("a warm helper winning the shared command lock demotes automatic review checks")
+def test_automatic_review_checks_run_at_review_priority(db, session, repo, monkeypatch):
+    from test_reviewer_dedupe import run_helper
+
+    _, ws = session
+    configure(repo, checks=["suite"], review_profile="reviewer")
+    helpers, kinds = [], []
+    monkeypatch.setattr(agents, "_detach", helpers.append)
+    monkeypatch.setattr(cli, "_helper_db", DB)
+    monkeypatch.setattr(agents, "spawn", lambda db_, ws_, profile, **kw: Agent(
+        "rev1", ws_.id, profile, "claude", "boss", "review", "starting", "@0", None, time.time()))
+
+    def run(*args, **kwargs):
+        kinds.extend(t.kind for t in check_share.running_tickets())
+        return True, ""
+
+    monkeypatch.setattr(autopilot, "run_check", run)
+    agents.report_result(db, "w1", "done")
+    for argv in helpers:
+        if "_warm-checks" in argv:
+            cli.warm_checks_cmd(ws.id)
+        elif "_review-after-checks" in argv:
+            run_helper(ws, argv)
+    assert kinds == ["review"]
+
+
+class Clock:
+    """``gates``' clock, moved by hand; the rest is the real ``time`` module."""
+
+    now = 1000.0
+
+    def time(self):
+        return self.now
+
+    monotonic = time
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class QueuedMilestone:
+    """A milestone check of session boss that queues for the one slot; each
+    ``look`` is one of its tries, and notes in ``order`` when it is let in."""
+
+    def __init__(self, home, order):
+        self.queue, self.order, self.ticket = home / "locks" / "check-queue", order, None
+
+    def line_up(self, now):
+        self.ticket = gates._enqueue(self.queue, now, 1, session_id="boss", kind="milestone")
+
+    def look(self):
+        if self.ticket is None:
+            return
+        gates._dequeue(self.ticket)
+        self.ticket = None
+        with suppress(gates.Abandoned), gates._check_slot(1, lambda: True, session_id="boss", kind="milestone"):
+            self.order.append("milestone")
+
+
+@pytest.fixture
+def one_slot(monkeypatch):
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 1)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0)
+
+
+@pytest.mark.parametrize("before", [
+    pytest.param([], id="first run"),
+    pytest.param(["suite"], id="duration rerun",
+                 marks=pytest.mark.variant("a rerun of over-limit tests waits for its slot and room in code of its own")),
+])
+def test_a_warm_run_waiting_for_room_yields_its_slot_to_a_milestone(db, session, brindle_home, one_slot,
+                                                                    monkeypatch, before):
+    from brindle import spawn
+
+    _, ws = session
+    clock, order = Clock(), []
+    milestone = QueuedMilestone(brindle_home, order)
+    monkeypatch.setattr(gates, "time", clock)
+    monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 5.0)
+    monkeypatch.setattr(spawn, "check_no_room", lambda root=None: "load" if order == before else None)
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0 if before else 1.0)}, {SLOW: ("passed", 1.0)},
+                      on_run=lambda n: order.append("suite"))
+    monkeypatch.setattr(autopilot, "run_check", fake)
+
+    def polled():   # the warm run is waiting: the milestone arrives, then tries for the slot
+        if len(order) < len(before):
+            return
+        clock.now += 1
+        if clock.now == Clock.now + 1:
+            milestone.line_up(clock.now)
+        else:
+            milestone.look()
+
+    assert gates.run_checked(db, ws, PYTEST, {}, 30, cancel=polled, full=True, kind="warm")[0]
+    assert order == [*before, "milestone", "suite"]
+
+
+def test_a_warm_duration_rerun_gives_its_tree_lock_to_a_milestone(db, session, one_slot, monkeypatch):
+    from brindle import spawn
+
+    _, ws = session
+    at_lock, kinds, results, load = threading.Event(), [], [], [0.0]
+
+    def first_run_leaves_the_machine_busy(n):
+        kinds.extend(t.kind for t in check_share.running_tickets())
+        load[0] = 1000.0 if n == 1 else 0.0
+
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)},
+                      on_run=first_run_leaves_the_machine_busy)
+    monkeypatch.setattr(autopilot, "run_check", fake)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
+    monkeypatch.setattr(spawn, "_load", lambda: load[0])
+
+    def check(conn, kind, cancel):
+        results.append(gates.run_checked(conn, ws, PYTEST, {}, 30, cancel=cancel, full=True, kind=kind,
+                                         session_id="boss")[0])
+
+    milestone = threading.Thread(daemon=True, target=lambda: check(DB(db.path), "milestone", at_lock.set))
+
+    def polled():   # the rerun waits for a quiet machine: the milestone wants the same result, then it is quiet
+        if not load[0]:
+            return
+        if milestone.ident is None:
+            milestone.start()
+            assert at_lock.wait(10)
+        else:
+            load[0] = 0.0
+
+    check(db, "warm", polled)
+    milestone.join(10)
+    assert kinds == ["warm", "milestone"]   # the milestone ran it, and the warm run reused the pass
+    assert results == [True, True]
+
+
+def test_a_warm_run_waiting_for_a_slot_gives_its_tree_lock_to_a_milestone(db, session, one_slot, monkeypatch):
+    _, ws = session
+    at_lock, kinds, results = threading.Event(), [], []
+
+    def run(*args, **kwargs):
+        kinds.extend(t.kind for t in check_share.running_tickets())
+        return True, "ok"
+
+    monkeypatch.setattr(autopilot, "run_check", run)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
+    milestone = threading.Thread(daemon=True, target=lambda: results.append(gates.run_checked(
+        DB(db.path), ws, "suite", {}, 30, cancel=at_lock.set, kind="milestone", session_id="boss")))
+    with ExitStack() as other_session:
+        other_session.enter_context(gates._check_slot(1, session_id="other"))
+
+        def polled():   # the warm run is waiting: the milestone wants the same result, then the slot frees
+            if milestone.ident is None:
+                milestone.start()
+                assert at_lock.wait(10)
+            else:
+                other_session.close()
+
+        results.append(gates.run_checked(db, ws, "suite", {}, 30, cancel=polled, kind="warm"))
+    milestone.join(10)
+    assert kinds == ["milestone"]   # it ran at its own priority, and the warm run reused the pass
+    assert results == [(True, "ok")] * 2
+
+
+@pytest.mark.variant("with no reviewer to run them, the checks must still be warmed for the supervisor's merge")
+def test_a_report_no_reviewer_can_take_still_warms_the_checks(db, session, repo, monkeypatch):
+    from brindle.pro import rollout
+
+    configure(repo, checks=["suite"], review_profile="reviewer")
+    helpers = []
+    monkeypatch.setattr(agents, "_detach", helpers.append)
+    monkeypatch.setattr(rollout, "kill_switch_reason", lambda repo_root: "switched off")
+    agents.report_result(db, "w1", "done")
+    assert len(inbox(db, "boss")) == 1   # handed over: no review will run them
+    assert [argv[-2:] for argv in helpers] == [["_warm-checks", session[1].id]]
 
 
 @pytest.mark.variant("#186 starvation race: unlike slot-limit/shared-queue tests, a reported review must precede later arrivals")

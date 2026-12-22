@@ -42,8 +42,97 @@ def test_order_single_waiter_among_six(order_queue):
         assert gates._waiting_ahead(queue, single.name) == [1] * 6
 
 
-def test_order_kind_then_arrival_and_dead_waiter(order_queue):
+@pytest.mark.variant("an aged later review must not pass the next command of an earlier review")
+def test_review_continuation_keeps_its_age_within_session(order_queue, monkeypatch):
     queue, enqueue = order_queue
+    now = 100
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    with gates.queue_place(now):
+        with gates._check_slot(1, session_id="owner"):
+            pass
+        now += 10
+        enqueue("owner", "review", now)
+        now += 130
+        with gates._check_slot(1, lambda: True, session_id="owner", width=1):
+            assert len(check_share.running_tickets()) == 1
+
+
+@pytest.mark.variant("a long run's later commands must not hold up another session or a fresh merge gate")
+@pytest.mark.parametrize("runs, latest", [
+    # (session, kind, arrival, commands, seconds each); the last run must start by ``latest``.
+    ([("a", "review", 0, 8, 180), ("a", "review", 30, 1, 180), ("b", "review", 40, 1, 180)], 360),
+    ([("a", "review", 0, 6, 100), ("a", "merge_gate", 250, 1, 10)], 300),
+    ([("a", "warm", 0, 6, 100), ("a", "merge_gate", 250, 1, 10)], 300),
+], ids=["other-session", "review-then-gate", "warm-then-gate"])
+def test_a_long_run_gives_way_between_its_commands(order_queue, monkeypatch, runs, latest):
+    queue, enqueue = order_queue
+    now = 0
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    arriving, waiting, started = list(enumerate(runs)), [], {}
+    while len(runs) - 1 not in started:
+        while arriving and arriving[0][1][2] <= now:
+            n, (session, kind, arrival, commands, _) = arriving.pop(0)
+            slot_wait_from, now = now, arrival
+            waiting.append((enqueue(session, kind, arrival), n, commands))
+            now = slot_wait_from
+        turn = next(w for w in waiting if not gates._waiting_ahead(queue, w[0].name))
+        waiting.remove(turn)
+        ticket, n, commands = turn
+        session, kind, arrival, _, seconds = runs[n]
+        marker = check_share.last_start_marker(queue.parent, session)
+        marker.touch()
+        os.utime(marker, (now, now))
+        gates._dequeue(ticket)
+        started.setdefault(n, now)
+        now += seconds
+        if commands > 1:
+            waiting.append((enqueue(session, kind, arrival), n, commands - 1))
+    assert started[len(runs) - 1] <= latest
+
+
+@pytest.mark.variant("waiters that rank by different rules must not each wait for the other (an upgrade mid-queue)")
+@pytest.mark.parametrize("other", ["unversioned", "next"])
+def test_waiters_of_mixed_versions_go_in_arrival_order(order_queue, monkeypatch, other):
+    queue, enqueue = order_queue
+    now, version = 40, gates.RANKING_VERSION
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    if other == "next":
+        monkeypatch.setattr(gates, "RANKING_VERSION", version + 1)
+    theirs = enqueue("b", "review", 40)
+    if other == "unversioned":
+        theirs.file.seek(0)
+        theirs.file.truncate()
+        json.dump(["b", "review", now], theirs.file)
+        theirs.file.flush()
+    monkeypatch.setattr(gates, "RANKING_VERSION", version)
+    now = 180
+    # By this version's own order the run's next command waits for ``theirs``.
+    ours = enqueue("a", "review", 0)
+    now = 36_000
+    assert gates._waiting_ahead(queue, ours.name) == []
+    if other == "next":   # it sees our ticket as another version's too, and agrees
+        monkeypatch.setattr(gates, "RANKING_VERSION", version + 1)
+        assert gates._waiting_ahead(queue, theirs.name) == [1]
+    else:                 # it reads three fields, and skips a ticket with more
+        with pytest.raises(ValueError):
+            _session, _kind, _queued = json.loads(ours.path.read_text())
+
+
+@pytest.mark.variant("a wall-clock jump (laptop suspend, NTP) must not age waiters past a merge gate")
+def test_a_wall_clock_jump_keeps_kind_priority(order_queue, monkeypatch):
+    queue, enqueue = order_queue
+    wall = 100
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: wall, monotonic=lambda: 0))
+    warm = enqueue("owner", "warm", 100)
+    gate = enqueue("owner", "merge_gate", 101)
+    wall += 3600
+    assert gates._waiting_ahead(queue, gate.name) == []
+    assert gates._waiting_ahead(queue, warm.name) == [1]
+
+
+def test_order_kind_then_arrival_and_dead_waiter(order_queue, monkeypatch):
+    queue, enqueue = order_queue
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: 4, monotonic=lambda: 4))
     dead = enqueue("owner", "merge_gate", 1)
     dead.file.close()  # process exit releases the lock and leaves the file
     warm = enqueue("owner", "warm", 2)
@@ -55,22 +144,21 @@ def test_order_kind_then_arrival_and_dead_waiter(order_queue):
     assert not dead.path.exists()
 
 
-@pytest.mark.variant("an older warm check must eventually outrank fresh gates in its session")
-def test_order_warm_ages_under_arriving_merge_gates(order_queue, monkeypatch):
+@pytest.mark.variant("an older warm check outranks a fresh review in its session, never a fresh milestone or merge gate")
+def test_order_warm_ages_past_reviews_but_never_a_milestone_or_merge_gate(order_queue, monkeypatch):
     queue, enqueue = order_queue
     now = 0
     monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
-    warm = enqueue("owner", "warm", now)
-    for now in (59, 119, 179):
-        with gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
-            pass
+    enqueue("owner", "warm", now)
+    now = 119
     review = enqueue("owner", "review", now)
     assert gates._waiting_ahead(queue, review.name) == [1]
-    now = 180
-    with pytest.raises(gates.Abandoned):
-        with gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
-            pytest.fail("a later gate passed the fully aged warm check")
-    assert gates._waiting_ahead(queue, warm.name) == []
+    gates._dequeue(review)
+    for now in (130, 600):
+        for kind in ("milestone", "merge_gate"):
+            gate = enqueue("owner", kind, now)
+            assert gates._waiting_ahead(queue, gate.name) == []
+            gates._dequeue(gate)
 
 
 @pytest.mark.variant("a session with a live run must eventually precede newly arriving idle sessions")
