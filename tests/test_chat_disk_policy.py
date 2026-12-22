@@ -143,12 +143,12 @@ def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp
         link.api.log[ident], link.api.types[ident] = _messages(name), kind
         link.api.members[ident] = ident != left     # left on the server; delivery hasn't told the link yet
         link.members.add(ident)
-    bootstrap = link.api.bootstrap
+    bootstrap, states = link.api.bootstrap, {conv: "active", archived: "archived"}
 
     def with_state():
         boot = bootstrap()
         for row in boot["conversations"]:
-            row["state"] = "archived" if row["conv"] == archived else "active"
+            row["state"] = states.get(row["conv"], "active")
         return boot
 
     link.api.bootstrap = with_state
@@ -175,11 +175,19 @@ def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp
                        ("team_post_message", {"channel": dm, "kind": "update", "text": "hi"})):
         assert call(verb, **args).status_code == 409
 
+    # The linked channel lets the session in: left or archived on the server, while delivery and the local offer
+    # lag, it lets it read no other chat either.
+    unlinked = ((link.api.members, conv, False), (states, conv, "archived"))
+    for state, key, gone in unlinked:
+        with monkeypatch.context() as patch:
+            patch.setitem(state, key, gone)
+            assert [saved(**args).status_code for args in ({}, {"channel": dm})] == [409, 409]
+
     # Access, membership or the chat's id withdrawn once the answer is built, before it is released, withholds it.
     data = chat_verbs._data
     for args in ({}, {"channel": dm}):
         for state, key, gone in ((policy["agent_disk_access"], "allowed", False), (link.api.members, dm, False),
-                                 (policy, "agent_disk_conversation_ids", [conv, archived])):
+                                 (policy, "agent_disk_conversation_ids", [conv, archived]), *unlinked):
             built, before = [], state[key]
 
             def withdraw(lines, state=state, key=key, gone=gone, built=built):

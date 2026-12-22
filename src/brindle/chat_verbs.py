@@ -294,7 +294,12 @@ def _saved(ctx: _Ctx, args: Args) -> str:
         visible.clear()
         visible.update(c["conv"] for c in boot["conversations"] if c["conv"] in readable
                        and c.get("type") in ("channel", "dm") and not c.get("ended_at") and member(c["conv"]))
-        return (shown <= visible and epoch is link.disk_epoch
+        # The offer that lets this session in is local and can lag too: whatever chat is read, its linked
+        # channel must still be an active one the person is in.
+        home = next((c for c in boot["conversations"] if c["conv"] == ctx.linked), None)
+        return (home is not None and home.get("type") == "channel" and not home.get("ended_at")
+                and home.get("state", "active") == "active" and member(home["conv"])
+                and shown <= visible and epoch is link.disk_epoch
                 and allowed(ctx.db, ctx.root_id) == ctx.root_id and not _request_only(ctx)
                 and _linked(ctx.db, org, ctx.root_id) == ctx.linked)
 
