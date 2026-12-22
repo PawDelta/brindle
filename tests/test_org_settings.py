@@ -36,6 +36,43 @@ def library(team, monkeypatch):
     return team
 
 
+def test_disk_exceptions_replace_and_clear_with_chat_version(library, monkeypatch):
+    from brindle.daemon import org_settings
+    from brindle.pro.chat_link import ChatError
+
+    key = "agent_disk_access_exceptions"
+    chat = {"settings": {"team_chat": True}, "version": 7, key: []}
+
+    class Chat:
+        def settings(self):
+            return deepcopy(chat)
+
+        def put_settings(self, body):
+            if body["if_version"] != chat["version"]:
+                raise ChatError(409, "conflict")
+            chat.update(version=chat["version"] + 1)
+            if key in body:
+                chat[key] = body[key]
+            return {"settings": chat["settings"], "version": chat["version"]}
+
+    monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
+    _, state = _send("GET", "/v1/org-settings")
+    entries = [{"kind": "person", "id": "member"}, {"kind": "team", "id": "ops"}]
+    edit = {"org_id": ORG, "actor_sub": state["actor_sub"], "name": key,
+            "previous": state["chat"]["version"], "value": entries}
+    code, saved = _send("PUT", "/v1/org-settings", edit)
+    assert code == 200 and saved["chat"][key] == entries
+    assert _send("PUT", "/v1/org-settings", {**edit, "value": []})[0] == 409
+    assert chat[key] == entries
+    edit["previous"] = saved["chat"]["version"]
+    for invalid in ([{"kind": "role", "id": "admin"}], [{"kind": "team", "id": "*"}],
+                    entries * 2, [{"kind": "person", "id": str(i)} for i in range(51)]):
+        assert _send("PUT", "/v1/org-settings", {**edit, "value": invalid})[0] == 422
+    chat["settings"]["team_chat"] = False
+    code, cleared = _send("PUT", "/v1/org-settings", {**edit, "value": []})
+    assert code == 200 and cleared["chat"][key] == []
+
+
 def test_policy_settings_identity_at_dispatch(library, monkeypatch):
     from brindle.daemon import org_settings
     from brindle.pro import analysis_docs, warm_token
