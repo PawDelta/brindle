@@ -1,4 +1,5 @@
 import itertools
+import json
 import os
 import re
 import shlex
@@ -59,6 +60,9 @@ def test_after_push_survives_handover(db, root, monkeypatch):
     old, = db.milestones("old")
     snapshot = db.mark("old", f"push_snapshot:{old.id}")
     db.set_mark("old", f"push_failure:{old.id}", "previous run")
+    # The person's answers move too; an ask's question was the old session's, so it is asked afresh.
+    db.set_mark("old", f"{autopilot.PUSH_CONFIRMED}{old.id}", "pushed")
+    db.set_mark("old", f"{autopilot.PUSH_CONFIRM_ASK}{old.id}", json.dumps(["pushed", "3"]))
     destination = add(db, root, "new", status="idle")
     monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: destination)
     monkeypatch.setattr(agents, "send_message", lambda *args: None)
@@ -91,6 +95,8 @@ def test_after_push_survives_handover(db, root, monkeypatch):
     expected = replace(old, id=carried.id, root_id=new.id)
     assert observed == [(expected, "733", snapshot, "previous run")]
     assert carried == expected
+    assert db.mark(new.id, f"{autopilot.PUSH_CONFIRMED}{carried.id}") == "pushed"
+    assert json.loads(db.mark(new.id, f"{autopilot.PUSH_CONFIRM_ASK}{carried.id}")) == ["pushed", None]
     assert autopilot.push_target(db, carried) == "733"
     assert db.mark(new.id, f"push_snapshot:{carried.id}") == snapshot
     assert db.mark(new.id, f"push_failure:{carried.id}") == "previous run"

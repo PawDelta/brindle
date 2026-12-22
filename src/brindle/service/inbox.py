@@ -624,6 +624,7 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         if text is not None:
             return answer_question(db, agent_id, text, token)
         with agents.delivery_lock(agent_id):
+            identity_lock.ensure(agents.get(db, agent_id))   # another identity's session: never answer for it
             try:
                 autopilot.choose_push_answer(db, agent_id, token, choice)
             except autopilot.AutopilotError as e:

@@ -751,6 +751,26 @@ def test_after_push_cleanly_undone_fix(repo, monkeypatch, two_landings):
     assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts) is False
 
 
+def test_after_push_older_landing_under_a_changed_one(repo, monkeypatch):
+    """A newer landing took out an older one's lines and was then edited: the
+    older one only looks undone, so both are put to the person."""
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+
+    def commit(files, message):
+        for name, text in files.items():
+            (repo / name).write_text(text)
+        git.run(["add", *files], repo)
+        git.run(["commit", "-qm", message], repo)
+        return git.head(repo)
+
+    base = commit({"f.txt": "keep\n", "g.txt": "g\n"}, "base")
+    first = commit({"f.txt": "keep\nX\n"}, "A adds X")
+    second = commit({"f.txt": "keep\n", "g.txt": "g fixed\n"}, "B removes X")
+    pushed = commit({"g.txt": "g fixed, then edited\n"}, "edit B's line")
+    assert autopilot._push_contains_merges(str(repo), "678", pushed, [[base, first, "A"], [first, second, "B"]]) \
+        == autopilot.ChangedAfterFix(("A", "B"), ("f.txt", "g.txt"))
+
+
 @pytest.mark.variant("A landing with no net change must allow a subsequent changed push")
 def test_after_push_empty_range(repo, monkeypatch):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
@@ -835,6 +855,35 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     assert verify().status == "pending" and autopilot.push_question(db, "boss")
     pushed = commit({"a.py": "fix\n", "b.py": "fix\n"}, "restore the fix")
     assert verify().status == "passed" and autopilot.inbox_question(db, "boss") is None
+
+
+@pytest.mark.variant("Several milestones waiting on one changed push must not keep replacing the open question")
+def test_after_push_changed_fix_one_question_at_a_time(db, root, monkeypatch):
+    _, ws = root
+    path = Path(ws.path)
+    (path / "a.py").write_text("bug\n")
+    git.run(["add", "a.py"], ws.path)
+    git.run(["commit", "-qm", "base"], ws.path)
+    base = git.head(ws.path)
+    (path / "a.py").write_text("fix\n")
+    git.run(["commit", "-qam", "fix"], ws.path)
+    landed = git.head(ws.path)
+    (path / "a.py").write_text("fix, improved\n")
+    git.run(["commit", "-qam", "later edit"], ws.path)
+    pushed = git.head(ws.path)
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kw: "queued")
+    autopilot.set_goal(db, "boss", "Publish", [(f"CI check number {n} " + "with a long title " * 4, "gh pr checks 678",
+                                                None, None, None, None, "678") for n in range(4)])
+    for m in db.milestones("boss"):
+        autopilot.wait_for_push(db, m, "678", landed, base)
+    asked = []
+    for _ in range(2):
+        for m in db.milestones("boss"):
+            autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+        asked.append(autopilot.inbox_question(db, "boss")[0])
+    assert asked[0] == asked[1] and all(m.status == "pending" for m in db.milestones("boss"))
 
 
 @pytest.fixture

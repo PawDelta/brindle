@@ -2294,7 +2294,6 @@ PUSH_CONFIRMED = "push_confirmed:"      # the head the person confirmed
 PUSH_CONFIRM_KINDS = (PUSH_CHANGED, PUSH_CONFIRM_ASK, PUSH_CONFIRMED)
 PUSH_KEPT, PUSH_LOST = "kept", "lost"   # the Inbox question's choices
 PUSH_CHOICES = ((PUSH_KEPT, "The work is still there"), (PUSH_LOST, "It's lost"))
-_QUESTION_LIMIT = 500                   # need_user keeps this much of a question
 
 
 def _push_asks(db: DB, root_id: str) -> dict[int, list]:
@@ -2313,36 +2312,24 @@ def push_question(db: DB, root_id: str) -> str | None:
 
 def _ask_to_confirm_push(db: DB, m: Milestone, target: str, pushed: str, changed: ChangedAfterFix) -> str | None:
     """In the caller's transaction: ask the person, in the Inbox, to confirm the
-    changed fix is still there. One question names every milestone waiting on
-    this, as many as fit; it is raised again only after something else cleared
-    it unanswered, never over another open block, and never for a head the
-    person called lost. Returns the supervisor's notice the first time this
+    changed fix is still there. A question names one milestone; it is raised
+    again for a new head, or after something else cleared it unanswered, never
+    over another open block (another milestone's question included), and never
+    for a head the person called lost. Returns the supervisor's notice the first time this
     head is seen, else None."""
-    asks = _push_asks(db, m.root_id)
     open_occ = push_question(db, m.root_id)
-    mine = asks.get(m.id)
+    mine = _push_asks(db, m.root_id).get(m.id)
     settled = mine is not None and mine[0] == pushed and mine[1] in (open_occ, PUSH_LOST)
+    asking_me = mine is not None and open_occ is not None and mine[1] == open_occ
     ap = db.get_autopilot(m.root_id)
-    if not settled and (open_occ or not (ap and ap.state == "blocked")):
-        waiting = {mm.id: mm for mm in db.milestones(m.root_id) if (mm.state_why or "").startswith(CHANGED_AFTER_FIX)}
-        named = [m.id, *(mid for mid, ask in asks.items() if mid != m.id and mid in waiting and ask[1] == open_occ)]
-        text = (f"A fix's lines changed after it landed, before the push to {target}. Check that the work is "
-                "still there (each milestone says which files), then choose. Only \"The work is still there\" "
-                "lets the milestone go on to its CI check.")
-        kept = []
-        for mid in named:
-            row = waiting.get(mid, m)
-            line = f"\nMilestone {row.position} \"{row.title[:60]}\""
-            if len(text) + len(line) > _QUESTION_LIMIT:
-                break   # the rest are asked once this is answered
-            text += line
-            kept.append(mid)
-        need_user(db, m.root_id, text, ask=True)
-        occurrence = inbox_question(db, m.root_id)[0]
-        for mid in kept:
-            head = pushed if mid == m.id else asks[mid][0]
-            db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                            (m.root_id, f"{PUSH_CONFIRM_ASK}{mid}", json.dumps([head, occurrence])))
+    # One milestone per question: while it asks about another, this one waits for that answer.
+    if not settled and (asking_me or not (ap and ap.state == "blocked")):
+        need_user(db, m.root_id, f"A fix's lines changed after it landed, before the push to {target}. Check that "
+                  f"the work of milestone {m.position} \"{m.title[:60]}\" is still there (the milestone says which "
+                  "files), then choose. Only \"The work is still there\" lets it go on to its CI check.", ask=True)
+        db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                        (m.root_id, f"{PUSH_CONFIRM_ASK}{m.id}",
+                         json.dumps([pushed, inbox_question(db, m.root_id)[0]])))
     if db.mark(m.root_id, f"{PUSH_CHANGED}{m.id}") == pushed:
         return None
     db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
@@ -2407,13 +2394,19 @@ def _tell_supervisor(db: DB, root_id: str, body: str) -> None:
         db.enqueue(root_id, body, None)
 
 
-def _changed_files(path: str, parent: str, merged: str, pushed: str) -> tuple[str, ...]:
+def _touched(path: str, parent: str, merged: str) -> set[str]:
     from brindle import git
 
-    touched = git.out_once(["diff", "--name-only", parent, merged], path).splitlines()
+    return set(git.out_once(["diff", "--name-only", parent, merged], path).splitlines())
+
+
+def _changed_files(path: str, touched: set[str], merged: str, pushed: str) -> tuple[str, ...]:
+    """The ``touched`` files that differ between the landing and the pushed head."""
+    from brindle import git
+
     if not touched:
         return ()
-    return tuple(git.out_once(["diff", "--name-only", merged, pushed, "--", *touched], path).splitlines())
+    return tuple(git.out_once(["diff", "--name-only", merged, pushed, "--", *sorted(touched)], path).splitlines())
 
 
 def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | ChangedAfterFix | None:
@@ -2426,6 +2419,7 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     sources: list[str] = []
     files: set[str] = set()
+    unpeeled: set[str] = set()   # files of newer landings left in the tree as changed
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return None
@@ -2452,12 +2446,15 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
                                path, check=False)
                 if undo.returncode not in (0, 1):
                     return None
-                if not undo.returncode and undo.stdout.strip() == tree:
+                touched = _touched(path, parent, merged)
+                if not undo.returncode and undo.stdout.strip() == tree and not touched & unpeeled:
                     return False
-                # Its edits can't be peeled off: check the older landings against this tree.
+                # Its edits can't be peeled off: check the older landings against this tree. An
+                # older landing sharing its files may only look undone, so that one is changed too.
                 if rest and rest[0] and rest[0] not in sources:
                     sources.append(rest[0])
-                files.update(_changed_files(path, parent, merged, pushed))
+                unpeeled |= touched
+                files.update(_changed_files(path, touched, merged, pushed))
                 continue
             reverted = git.out(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent], path)
             if reverted == tree:

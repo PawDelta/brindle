@@ -507,7 +507,7 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
         milestones = db.milestones(old_id)
         carried = [(m, after_push_marks(db, m)) for m in milestones]
         for m in db.milestones(new_id):   # the rows set_milestones replaces lose their marks
-            db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
+            db.conn.execute(f"DELETE FROM agent_marks WHERE agent_id=? AND kind IN ({','.join('?' * len(AFTER_PUSH_KINDS))})",
                             (new_id, *(f"{kind}:{m.id}" for kind in AFTER_PUSH_KINDS)))
         db.set_milestones(new_id, [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
                                    for m in milestones])

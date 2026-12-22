@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict, deque
 from typing import TYPE_CHECKING
 
@@ -9,7 +10,9 @@ if TYPE_CHECKING:
     from brindle.db import DB, Milestone
 
 
-AFTER_PUSH_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows")
+AFTER_PUSH_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows",
+                    # the person's answers about a fix that changed after landing (autopilot.PUSH_CONFIRM_KINDS)
+                    "push_changed", "push_confirm_ask", "push_confirmed")
 _KINDS = AFTER_PUSH_KINDS
 
 
@@ -18,10 +21,19 @@ def after_push_marks(db: DB, milestone: Milestone) -> dict[str, str]:
             if (value := db.mark(milestone.root_id, f"{kind}:{milestone.id}")) is not None}
 
 
+def _rebound(kind: str, value: str) -> str:
+    """An open ask names an Inbox question of the old row's session: unbind it,
+    so it is asked afresh. A head the person called lost stays answered."""
+    if kind != "push_confirm_ask":
+        return value
+    head, occurrence = json.loads(value)
+    return json.dumps([head, occurrence if occurrence == "lost" else None])
+
+
 def restore_after_push_marks(db: DB, milestone: Milestone, marks: dict[str, str]) -> None:
     """Bind saved values to the recreated row inside the caller's transaction."""
     db.conn.executemany("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                        [(milestone.root_id, f"{kind}:{milestone.id}", marks[kind])
+                        [(milestone.root_id, f"{kind}:{milestone.id}", _rebound(kind, marks[kind]))
                          for kind in _KINDS if kind in marks])
 
 
