@@ -314,7 +314,8 @@ def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
         "SELECT id, parent_id FROM agents WHERE id=? UNION "
         "SELECT a.id, a.parent_id FROM agents a JOIN supervisors s ON a.id=s.parent_id) "
         "SELECT id, sender_id, body FROM inbox WHERE agent_id=? AND delivered_at IS NOT NULL "
-        "AND generated_startup IS NULL AND (held=1 OR noticed_at IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
+        "AND (held=1 OR noticed_at IS NULL) "
         "AND (supervisor_context=1 OR sender_id IS NULL OR sender_id='person' "
         "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY id DESC",
         (worker.parent_id, worker.id),
