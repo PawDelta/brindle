@@ -3446,6 +3446,7 @@ class DB:
     def _migrate_inbox_startup(self) -> None:
         if self._has_schema_object("inbox_startup"):
             return
+        from brindle.agents import CONFLICT_ROUND_NOTE, FIX_ROUND_NOTE, HEADLESS_CONTINUE, LAST_REVIEW_NOTE
         from brindle.antigravity import WARMUP_END
 
         with self.tx() as c:
@@ -3455,13 +3456,16 @@ class DB:
             c.execute("CREATE TABLE inbox_startup ("
                       "message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE)")
             # Require the worker's own footer as well as its complete task. A follow-up can quote the task.
+            fix = HEADLESS_CONTINUE + FIX_ROUND_NOTE
             c.execute("INSERT INTO inbox_startup SELECT m.id FROM inbox m JOIN agents a ON a.id=m.agent_id "
                       "WHERE m.sender_id IS NULL AND a.parent_id IS NOT NULL AND ("
-                      "substr(rtrim(m.body), -length(?))=? OR (length(trim(a.task))>0 "
+                      "(m.delivered_at IS NOT NULL AND (m.body IN (?, ?, ?) OR instr(m.body, ?)=1)) "
+                      "OR substr(rtrim(m.body), -length(?))=? OR (length(trim(a.task))>0 "
                       "AND instr(m.body, trim(a.task))>0 "
                       "AND instr(m.body, char(10, 10) || '---' || char(10) || "
                       "'You are running as a brindle worker (agent id ' || a.id || ') on branch ')>0))",
-                      (WARMUP_END, WARMUP_END))
+                      (HEADLESS_CONTINUE, HEADLESS_CONTINUE + CONFLICT_ROUND_NOTE, fix,
+                       fix + LAST_REVIEW_NOTE, WARMUP_END, WARMUP_END))
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT

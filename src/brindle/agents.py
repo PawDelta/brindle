@@ -2583,25 +2583,27 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                                     mode=agent.mode, plan_first=bool(agent.plan_first), mcp_recovery=mcp_recovery,
                                     chrome_chosen=chrome_chosen, resolved_model=model)
             argv = provider.command(context)
-            if (pidctl.WINDOWS and prompt and (entry := db.mark(agent.id, provider_switch.HANDOFF_STARTUP))
-                    and not providers._fits_windows(agent.id, argv)):
-                archived = db.mark(agent.id, entry)
-                if archived is not None and prompt.removesuffix(RESUME_NOTE) in (
-                        agent.task, provider_switch.handoff_preview(archived)):
-                    context.initial_prompt = prompt = provider_switch.handoff_preview("")
-                    argv = provider.command(context)
-                    if not providers._fits_windows(agent.id, argv):
-                        raise AgentError("The provider's launch options exceed the Windows command-line budget.")
-            elif pidctl.WINDOWS and worker_task is not None and not providers._fits_windows(agent.id, argv):
-                history = db.mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY)
-                compact = worker_task + session_switch.worker_instructions(db, agent, worker_task, inline=False)
-                compact += prompt[len(replayed):]  # Any wait notice added after the prompt was built.
-                context.initial_prompt = compact
-                compact_argv = provider.command(context)
-                if providers._fits_windows(agent.id, compact_argv):
-                    prompt, argv = compact, compact_argv
-                else:
-                    db.set_mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY, history)
+            if pidctl.WINDOWS and prompt and not providers._fits_windows(agent.id, argv):
+                if agent.parent_id is None and agent.mode == "interactive":
+                    startup = prompt.removesuffix(RESUME_NOTE)
+                    archived = None
+                    if startup == agent.task or db.mark(agent.id, provider_switch.HANDOFF_STARTUP):
+                        archived = provider_switch._archive_legacy_handoff(db, agent, prompt[len(startup):])
+                    if archived is not None and startup in (agent.task, provider_switch.handoff_preview(archived)):
+                        context.initial_prompt = prompt = provider_switch.handoff_preview("")
+                        argv = provider.command(context)
+                        if not providers._fits_windows(agent.id, argv):
+                            raise AgentError("The provider's launch options exceed the Windows command-line budget.")
+                elif worker_task is not None:
+                    history = db.mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY)
+                    compact = worker_task + session_switch.worker_instructions(db, agent, worker_task, inline=False)
+                    compact += prompt[len(replayed):]  # Any wait notice added after the prompt was built.
+                    context.initial_prompt = compact
+                    compact_argv = provider.command(context)
+                    if providers._fits_windows(agent.id, compact_argv):
+                        prompt, argv = compact, compact_argv
+                    else:
+                        db.set_mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY, history)
     except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
@@ -2742,6 +2744,12 @@ HEADLESS_CONTINUE = (
     "in your working directory to see what you already did, then continue your task."
     + INTERRUPTED_CALLS
 )
+
+CONFLICT_ROUND_NOTE = ("\n\nYour branch conflicts with its base branch: merge the base in, resolve the "
+                       "conflict, commit, and call report_result again.")
+FIX_ROUND_NOTE = ("\n\nYour branch is in a fix round: fix what the last review or check run asked for, "
+                  "commit, and call report_result again.")
+LAST_REVIEW_NOTE = "\n\nThe last review said:\n"
 
 # The same, for an agent whose process was kept through the pause: it was not restarted.
 KEPT_CONTINUE = (
@@ -3838,12 +3846,10 @@ def _fix_round_note(db: DB, a: Agent) -> str:
     if a.pipeline not in BACK_AT_WORK or a.result is None:
         return ""
     if a.pipeline == "resolving":
-        return ("\n\nYour branch conflicts with its base branch: merge the base in, resolve the "
-                "conflict, commit, and call report_result again.")
+        return CONFLICT_ROUND_NOTE
     review = db.last_review(a.workspace_id)
-    findings = f"\n\nThe last review said:\n{review.summary}" if review and not review.approved and review.summary else ""
-    return ("\n\nYour branch is in a fix round: fix what the last review or check run asked for, "
-            "commit, and call report_result again." + findings)
+    findings = LAST_REVIEW_NOTE + review.summary if review and not review.approved and review.summary else ""
+    return FIX_ROUND_NOTE + findings
 
 
 def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) -> str | None:

@@ -90,17 +90,27 @@ def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
     assert not os.path.exists(kept)
 
 
-def test_moved_codex_worker_pages_replay_when_its_windows_command_does_not_fit(db, ws, monkeypatch):
-    from brindle import mcp_server, session_switch
+@pytest.mark.parametrize("legacy_handoff", [False, pytest.param(True, marks=pytest.mark.variant(
+    "A verified legacy supervisor handoff needs the fallback even when its saved task is below the preview budget"))])
+def test_codex_switch_context_is_paged_when_its_windows_command_does_not_fit(db, ws, monkeypatch, legacy_handoff):
+    from brindle import mcp_server, provider_switch, session_switch, sessions
 
-    worker = Agent("moved", ws.id, "developer", "codex", "w1", "assign", "paused", "", None,
-                   time.time(), task="Update the guide")
-    db.add_agent(worker)
-    db.set_mark(worker.id, session_switch.MOVED_WORKER, "w1")
     instruction = 'Check the quoted example: "' + '\\"' * 1800 + '"'
-    message_id = db.enqueue(worker.id, instruction, "w1")
-    db.mark_delivered(message_id)
-    profile = load_profile("developer")
+    if legacy_handoff:
+        saved = sessions.handover_prompt(db, db.get_agent("w1"), instruction)
+        agent = Agent("moved", ws.id, "supervisor", "codex", None, "interactive", "paused", "", None,
+                      time.time(), task=saved)
+        db.add_agent(agent)
+        db.set_mark("w1", sessions.TRANSFERRED_TO, agent.id)
+        assert len(saved.encode()) < provider_switch._prompt_budget()
+    else:
+        agent = Agent("moved", ws.id, "developer", "codex", "w1", "assign", "paused", "", None,
+                      time.time(), task="Update the guide")
+        db.add_agent(agent)
+        db.set_mark(agent.id, session_switch.MOVED_WORKER, "w1")
+        message_id = db.enqueue(agent.id, instruction, "w1")
+        db.mark_delivered(message_id)
+    profile = load_profile(agent.profile)
     profile.prompt = "Follow the repo's rules. " * 710
     monkeypatch.setattr(agents, "_profile_for", lambda *args: profile)
     monkeypatch.setattr(agents, "launch_blockers", lambda *args, **kwargs: [])
@@ -115,17 +125,21 @@ def test_moved_codex_worker_pages_replay_when_its_windows_command_does_not_fit(d
 
     monkeypatch.setattr(agents, "_open_window", open_window)
     provider = providers.Codex()
-    fresh = agents._fresh_start_prompt(db, worker, ws, provider, agents.RESUME_NOTE)
-    oversized = provider.command(LaunchContext(worker.id, profile, fresh, cwd=ws.path, mode=worker.mode))
-    assert instruction in oversized[-1] and not providers._fits_windows(worker.id, oversized)
+    fresh = agents._fresh_start_prompt(db, agent, ws, provider, agents.RESUME_NOTE)
+    oversized = provider.command(LaunchContext(agent.id, profile, fresh, cwd=ws.path, mode=agent.mode))
+    assert instruction in oversized[-1] and not providers._fits_windows(agent.id, oversized)
 
-    agents._launch_resolved(db, worker, ws, prompt=fresh, resume=None, watch_pane=False, model_checked=True)
+    agents._launch_resolved(db, agent, ws, prompt=fresh, resume=None, watch_pane=False, model_checked=True)
 
     [argv] = opened
-    assert providers._fits_windows(worker.id, argv)
-    assert worker.task in argv[-1] and instruction not in argv[-1]
+    assert providers._fits_windows(agent.id, argv) and instruction not in argv[-1]
+    monkeypatch.setenv("BRINDLE_AGENT_ID", agent.id)
+    if legacy_handoff:
+        assert "read_messages(handoff_offset=0)" in argv[-1]
+        assert agent.task in mcp_server.read_messages(handoff_offset=0)
+        return
+    assert agent.task in argv[-1]
     through = int(re.search(r"read_messages\(history_through=(\d+)\)", argv[-1])[1])
-    monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
     assert mcp_server.read_messages(history_through=through, message_id=message_id) == instruction
 
 
