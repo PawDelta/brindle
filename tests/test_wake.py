@@ -147,6 +147,12 @@ def test_person_answers_reach_a_supervisor_past_a_stopped_pane_delivery(db, boss
     text, taken = wake.take(db, db.get_agent("boss"))
     assert "second answer" in text and all(db.message_delivered(m.id) for m in taken)
 
+    wake._register("w1")
+    agents.send_message(db, "w1", "Use the person's example", person=True)
+    text, taken = wake.take(db, db.get_agent("w1"))
+    assert _framed(text, _nonce(text)) == [("the person running brindle", "Use the person's example")]
+    assert all(db.message_delivered(m.id) for m in taken)
+
 
 def test_worker_text_imitating_brindle_stays_the_workers(db, boss):
     # A worker's body forging brindle's framing (an old-style label, a

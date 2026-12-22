@@ -1112,7 +1112,10 @@ def refresh(client: Client, store, seen: dict | None = None, *, now: float | Non
     its result is used instead of spending a refresh token again. ``explicit``:
     a person asked for it, so no wait after a failure holds it back (see
     :func:`_fetch_entitlement`)."""
+    from brindle.pro import credentials
+
     with refresh_lock():
+        credentials.check_request_signin(store)
         cur = store.load() or {}
         if not cur.get("refresh_token"):
             raise AuthError("not logged in to brindle Pro", code="invalid_grant", revoked=True)
@@ -1337,6 +1340,14 @@ def signin_generation(marker: Path | None = None) -> str:
     return "\0".join(parts)
 
 
+def signin_generation_or_none() -> str | None:
+    """The sign-in generation, or None when its marker is unreadable."""
+    try:
+        return signin_generation()
+    except OSError:
+        return None
+
+
 def _bump_lock_generation() -> None:
     # The fallback when the marker can't be replaced (its folder can't be
     # written to): the refresh lock's own file, which every caller here holds
@@ -1352,12 +1363,17 @@ def _bump_lock_generation() -> None:
         os.close(fd)
 
 
+_signin_hooks: list[Callable[[], None]] = []
+
+
 def _note_signin() -> None:
     """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
     try:
         _write_marker()
     except OSError:
         log.debug("couldn't mark the sign-in changed")
+    for hook in _signin_hooks:
+        hook()
 
 
 def _invalidate_signin() -> None:
@@ -1388,6 +1404,19 @@ def _invalidate_signin() -> None:
         pass
 
 
+_unauthorized: ContextVar[Callable[[], None] | None] = ContextVar("auth_unauthorized", default=None)
+
+
+@contextmanager
+def observe_unauthorized(observe: Callable[[], None] | None):
+    """Observe the first 401 before token recovery can replace the response."""
+    token = _unauthorized.set(observe)
+    try:
+        yield
+    finally:
+        _unauthorized.reset(token)
+
+
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
            *, now: float | None = None, headers: dict | None = None) -> tuple[int, dict]:
     """Call a Bearer endpoint (with extra ``headers``), refreshing the access
@@ -1400,11 +1429,14 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     were made for."""
     from brindle.pro import credentials
 
+    observe = _unauthorized.get()
     warm = _warm_for(store) if now is None else None
     if warm is not None:
         token, generation = warm.grant(client, getattr(store, "generation", None))
         status, body = client.call(method, path, form, token=token, headers=headers)
         if status == 401:
+            if observe is not None:
+                observe()
             newer = warm.refused(client, token, generation)
             if newer is not None:
                 status, body = client.call(method, path, form, token=newer, headers=headers)
@@ -1419,6 +1451,8 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
         cur = credentials.request_load(store) or {}
     status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
     if status == 401:
+        if observe is not None:
+            observe()
         refresh(client, store, cur, now=now, force=True)
         cur = credentials.request_load(store) or {}
         status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
