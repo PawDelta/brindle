@@ -2305,7 +2305,13 @@ def _short_title(m: Milestone) -> str:
 def push_cards(db: DB, root_id: str) -> list[tuple[str, str]]:
     """The session's open questions about changed fixes, derived from its
     milestones: ``(token, question)`` for each one judged changed at a head the
-    person hasn't answered for. They never use the session's question slot."""
+    person hasn't answered for. They never use the session's question slot.
+    None for a session that handed its goal away: its successor asks."""
+    from brindle.sessions import handed_away
+
+    ap = db.get_autopilot(root_id)
+    if ap is not None and handed_away(ap):
+        return []
     cards = []
     for m in db.milestones(root_id):
         value = db.mark(root_id, f"{PUSH_CHANGED}{m.id}")

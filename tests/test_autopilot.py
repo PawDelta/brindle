@@ -865,7 +865,11 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     add_agent(db, ws, "new", status="idle")
     db.add_autopilot("new")
     monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: db.get_agent("new"))
+    stale, = autopilot.push_cards(db, "boss")
     session = sessions.handover(db, "boss", ws, pause_old=False).id
+    # The old session's card, still on screen, is refused: its successor asks.
+    with pytest.raises(autopilot.AutopilotError):
+        autopilot.choose_push_answer(db, "boss", stale[0], "kept")
     choose(choice="kept")
     assert verify().status == "passed"
     pushed = commit({"a.py": "fix, and more\n"}, "edit after the handover")
