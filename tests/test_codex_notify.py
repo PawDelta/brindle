@@ -141,7 +141,8 @@ FOOTER_34 = (
 
 @pytest.mark.parametrize("screen,blocked,draft", [
     pytest.param(EMPTY + FOOTER_80 + "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view\n",
-                 None, "Ask Codex to do anything", id="wrapped_footer-empty-shortcuts"),
+                 None, "Ask Codex to do anything", id="wrapped_footer-empty-shortcuts",
+                 marks=pytest.mark.variant("the reported bug: wrapped title rows above the shortcuts row held every message")),
     pytest.param(EMPTY + FOOTER_34 + "  ← for agents           ⚠ 1 · f2\n",
                  None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
                  marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
