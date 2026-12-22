@@ -899,6 +899,11 @@ def set_goal(db: DB, root_id: str, goal: str,
     visuals.claim_approvals(db, root_id, goal.strip())   # a design approved before this goal is its plan
     bus.publish_agent(db, "autopilot.goal", root_id, goal=goal.strip(), milestones=len(milestones))
     write_goals_file(db, root_id)
+    from brindle import sessions
+
+    # Always, not only when the summary changed: ``ap`` was read before the write, and
+    # another set_goal may have titled the window since. The refresh reads the committed row.
+    sessions.refresh_window_title(db, root_id)
     knowledge.note(db, root_id, knowledge.INTENT,
                    {"summary": "\n".join([goal.strip(), *(m[0] for m in milestones)]), "paths": []})
     consider_plan_offer(db, root_id)
