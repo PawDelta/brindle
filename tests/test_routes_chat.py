@@ -385,6 +385,7 @@ def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch)
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
     api = ThreadApi(convs={"c_general": [first]})
     signed_in(monkeypatch, api)
+    api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
     db = DB()
     synced(db, "c_general", [first])
     client = TestClient(Starlette(routes=CHAT_ROUTES))
@@ -415,6 +416,49 @@ def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch)
     stale = {"expected_org": ORG, "expected_sub": "usr_other"}
     assert client.post(f"{channel}/ask-teammate", params=stale, json=ask).status_code == 409
     assert pending() == []
+
+
+def test_ask_recipient_removed_since_the_form_loaded_queues_nothing_new(monkeypatch):
+    api = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    channel = "/v1/chat/conversations/c_general"
+    jon = {"sub": "usr_jon", "name": "Jon"}
+    api.members = lambda conv: {"members": [dict(jon)]}
+
+    def ask(key):
+        return client.post(f"{channel}/ask-teammate", json={
+            "client_id": key, "to": "usr_jon", "doc": "doc_plan", "title": "Billing plan"})
+
+    def listed():
+        return [m["member"] for m in client.get(f"{channel}/members").json()["members"]]
+
+    def queued():
+        return [r["client_id"] for r in plan_outbox.chat_rows(DB(), api.sub, f"{ORG}/c_general")]
+
+    accepted = ask(K1)
+    assert accepted.status_code == 202 and listed() == [True]      # the list the open form still holds
+
+    jon["former"] = True
+    refused = ask(K2)
+    assert (refused.status_code, queued()) == (403, [K1])
+    assert listed() == [False]      # the reopened form reads the list again, not the kept one
+    replay = ask(K1)
+    assert (replay.status_code, replay.json()) == (202, accepted.json())
+
+    def unreachable(conv):
+        raise chat_link.ChatError(503, "unavailable")
+
+    api.members = unreachable       # who is there is unknown: nothing new is queued, a taken key still answers
+    assert (ask(K2).status_code, ask(K1).status_code, queued()) == (503, 202, [K1])
+
+    def removed_while_the_same_key_lands(conv):
+        api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
+        assert ask(K2).status_code == 202
+        return {"members": [jon]}
+
+    api.members = removed_while_the_same_key_lands
+    assert (ask(K2).status_code, queued()) == (202, [K1, K2])
 
 
 def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monkeypatch):
