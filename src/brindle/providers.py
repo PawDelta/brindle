@@ -3438,9 +3438,10 @@ class Codex(Provider):
                     or (any(self.MODEL_PATH.match(line) for line in lines[start + 1:])
                         and any(self.FOOTER.match(line) for line in lines[start + 1:]))
                     # A narrow pane's hint row drops "? for shortcuts". A draft
-                    # can say the same, so it counts only under a proven footer.
-                    or (any(self.HINT_ROW.match(line) for line in lines[start + 1:])
-                        and self._draft_bounds(screen, lines)[1] < len(lines)))
+                    # can say the same, so it counts only inside a found footer:
+                    # one holding a hint row was proven by its colour.
+                    or any(self.HINT_ROW.match(line)
+                           for line in lines[self._draft_bounds(screen, lines)[1]:]))
 
     def after_launch(self, target: str) -> bool:
         # Same situation as Claude Code: a new worktree of the user's own repo.

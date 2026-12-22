@@ -136,30 +136,32 @@ CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents
                      "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n")
 
 
-@pytest.mark.parametrize("screen,blocked,draft", [
+@pytest.mark.parametrize("screen,blocked,draft,ready", [
     pytest.param(EMPTY + FOOTER_80 + "\x1b[39m  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts"
                  "                       ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view\n",
-                 None, "Ask Codex to do anything", id="wrapped_footer-empty-shortcuts",
+                 None, "Ask Codex to do anything", True, id="wrapped_footer-empty-shortcuts",
                  marks=pytest.mark.variant("the reported bug: wrapped title rows above the shortcuts row held every message")),
-    pytest.param(CODEX_NARROW_PANE, None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
+    pytest.param(CODEX_NARROW_PANE, None, "Ask Codex to do anything", True, id="wrapped_footer-empty-short-hint",
                  marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
     pytest.param("› \n\n" + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
                  "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
-                 None, "", id="wrapped_footer-empty-bare-prompt",
+                 None, "", True, id="wrapped_footer-empty-bare-prompt",
                  marks=pytest.mark.variant("an empty composer with no placeholder was read as typed into")),
     pytest.param("› \n\n  notes · /tmp/project\n  keep this draft\n  ← for agents\n",
-                 "typing", None, id="wrapped_footer-lookalike-bare-prompt",
+                 "typing", None, False, id="wrapped_footer-lookalike-bare-prompt",
                  marks=pytest.mark.variant("with an empty first line, only colour keeps a paste off a lookalike draft")),
+    pytest.param("› draft\n  ← for agents\n\n  notes · /tmp/project\n",
+                 "typing", "draft\n  ← for agents", False, id="wrapped_footer-lookalike-split-hint",
+                 marks=pytest.mark.variant("a hint typed above a path-like paragraph is not that footer's hint row")),
     pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "\x1b[39m  \x1b[1mtab\x1b[0m to queue message\n",
-                 "typing", "half a request", id="wrapped_footer-mid-turn-draft",
+                 "typing", "half a request", True, id="wrapped_footer-mid-turn-draft",
                  marks=pytest.mark.variant("delivery reads its own text back above the uncoloured mid-turn hint")),
 ])
-def test_codex_wrapped_footer_paste_guard(screen, blocked, draft):
+def test_codex_wrapped_footer_paste_guard(screen, blocked, draft, ready):
     codex = Codex()
     assert codex.paste_blocked(screen, True) == blocked
     assert codex.composer_text(screen) == draft
-    # Ready exactly when a composer is recognized, never on a lookalike.
-    assert codex.launch_ready(screen) == (draft is not None)
+    assert codex.launch_ready(screen) == ready
 
 
 @pytest.mark.variant("Codex has no Stop hook, so an unreported completed turn must notify its parent")
