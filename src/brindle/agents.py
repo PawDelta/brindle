@@ -38,6 +38,7 @@ from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
+from brindle.model_catalog import CLAUDE_FLOATING_ALIASES
 from brindle.pro import route_health
 from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
@@ -1646,7 +1647,7 @@ def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 
 def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                       effective: dict[str, str] | None = None, claude_opus: bool = False):
+                       effective: dict[str, str] | None = None, claude_alias: bool = False):
     """Resolve a pin using the same CLI account and credentials as provisioning."""
     from dataclasses import replace
 
@@ -1655,7 +1656,7 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     from brindle.pro import team_policy
 
     provider = agent.provider if agent else profile.provider
-    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_opus and provider == "claude")
+    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_alias and provider == "claude")
     if provider != profile.provider or not discover or not profile.model:
         return profile
     candidates = model_catalog.newer_versions(profile.model)
@@ -1704,7 +1705,7 @@ def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, 
     def upgrade(model: str) -> str:
         base = model.removesuffix("[1m]")
         selected = _with_newest_model(replace(profile, model=base), ws, agent=agent, m=m,
-                                      effective=effective, claude_opus=True)
+                                      effective=effective, claude_alias=True)
         return selected.model + model[len(base):]
 
     return providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root, upgrade=upgrade)
@@ -1732,14 +1733,14 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     m = managed(ws.repo_root)
     if m is not None:
         profile = managed_models.apply_profile(m, profile)
-        if profile.model and not (profile.provider == "claude" and profile.model in ("opus", "opus[1m]")):
+        if profile.model and not (profile.provider == "claude" and profile.model in CLAUDE_FLOATING_ALIASES):
             return profile.model
     home = provider_homes.decide(profile.provider)
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
     with provider_homes.using(profile.provider, home), reading_launch_environment():
         resolved = _with_default_model(profile, ws, candidate, m)
-        if profile.provider == "claude" and resolved.model in ("opus", "opus[1m]"):
+        if profile.provider == "claude" and resolved.model in CLAUDE_FLOATING_ALIASES:
             return _claude_launch_model(resolved, ws, agent=candidate, m=m)
         return resolved.model
 
@@ -2798,7 +2799,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
             db.update_agent(agent_id, session_ref=new_session)
         profile = _profile_for(db, agent, ws)
         model = None
-        if agent.provider == "claude" and profile.model in ("opus", "opus[1m]"):
+        if agent.provider == "claude" and profile.model in CLAUDE_FLOATING_ALIASES:
             model = _claude_launch_model(profile, ws, agent=agent)
             if agent.mode in REPORTING_MODES:
                 _check_launch_model(ws.repo_root, agent.provider, model)

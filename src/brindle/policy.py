@@ -129,7 +129,7 @@ def _profile_fields(profile: str | None, repo_root: str, *,
     if not profile:
         return None, None
     try:
-        from brindle.model_catalog import default_model
+        from brindle.model_catalog import CLAUDE_FLOATING_ALIASES, default_model
         from brindle.profiles import load_profile
 
         p = load_profile(profile, None if user_library else repo_root)
@@ -147,7 +147,7 @@ def _profile_fields(profile: str | None, repo_root: str, *,
 
                 # Legacy managed routes can also supply the unpinned model.
                 model = effective_profile_model(p, repo_root, model) or None
-                if model in ("opus", "opus[1m]"):
+                if model in CLAUDE_FLOATING_ALIASES:
                     from dataclasses import replace
 
                     model = routing_model(replace(p, model=model), repo_root, cwd=cwd, env=env)
@@ -248,7 +248,7 @@ def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, st
 
 def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | None = None,
                      user_library: bool = False):
-    """Resolve launch defaults and the Opus alias in an existing checkout."""
+    """Resolve launch defaults and floating Claude aliases in an existing checkout."""
     from functools import cache
 
     from brindle import agents, model_catalog, profiles
@@ -259,8 +259,8 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
             profile = profiles.load_profile(name, None if user_library else ws.repo_root)
         except (KeyError, profiles.ProfileError):
             return None
-        opus_alias = profile.provider == "claude" and profile.model in ("opus", "opus[1m]")
-        if not opus_alias and (profile.model or not model_catalog.default_model(profile.provider)):
+        claude_alias = profile.provider == "claude" and profile.model in model_catalog.CLAUDE_FLOATING_ALIASES
+        if not claude_alias and (profile.model or not model_catalog.default_model(profile.provider)):
             return None
         if user_library:
             _, model = _profile_fields(name, ws.repo_root, user_library=True, cwd=ws.path)

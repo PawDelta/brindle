@@ -7,6 +7,7 @@ never inherits another version's price or an assumed capability tier.
 Rates are USD/MTok, standard short-context text rates. Sources checked:
 2026-12-22 (GPT-6.3 Astra and Gemini Helium): developers.openai.com/api/docs/pricing,
 ai.google.dev/gemini-api/docs/pricing.
+2026-12-22 (Sonnet 5.6): platform.claude.com/docs/en/models/sonnet-5-6/overview.
 2026-12-21 (Opus 5.6 and 5.5): platform.claude.com/docs/en/about-claude/pricing.
 2026-11-23: platform.claude.com/docs/en/about-claude/pricing (other Claude models),
 developers.openai.com/api/docs/pricing, ai.google.dev/gemini-api/docs/pricing.
@@ -159,7 +160,8 @@ CATALOG: dict[str, Model] = dict([
     _model("claude-opus-4-5", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-1", _anthropic(15, 75), HEAVY),
     _model("claude-opus-4", _anthropic(15, 75), HEAVY, aliases=("claude-opus-4-0",)),
-    _model("claude-sonnet-5-5", _anthropic(2, 10, 0.10), MEDIUM, aliases=("sonnet",), efforts=AGY_EFFORTS),
+    _model("claude-sonnet-5-6", _anthropic(2, 10, 0.10), MEDIUM, aliases=("sonnet",), efforts=AGY_EFFORTS),
+    _model("claude-sonnet-5-5", _anthropic(2, 10, 0.10), MEDIUM, efforts=AGY_EFFORTS),
     _model("claude-sonnet-5", _anthropic(2, 10), MEDIUM),
     _model("claude-sonnet-4-6", _anthropic(3, 15), MEDIUM),
     _model("claude-sonnet-4-5", _anthropic(3, 15), MEDIUM),
@@ -224,6 +226,7 @@ CATALOG: dict[str, Model] = dict([
 ])
 
 ALIASES = {alias: key for key, model in CATALOG.items() for alias in model.aliases}
+CLAUDE_FLOATING_ALIASES = ("opus", "opus[1m]", "sonnet", "sonnet[1m]")
 _PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle"}
 # For unpinned Claude and Codex profiles. Explicit config and managed Claude routes take priority.
 PREFER_CLI_DEFAULTS = False

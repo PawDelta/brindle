@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from brindle import learning, model_names, profiles
@@ -98,6 +100,8 @@ def test_gemini_worker_launch_selects_the_catalog_model(monkeypatch):
         "OpenCode must prefer its merged configured model to the catalog fallback")),
     pytest.param("developer", "claude", "opus", "Claude Opus 5.6", marks=pytest.mark.variant(
         "a configured Opus alias must reach Claude Code so older accounts can still run it")),
+    pytest.param("developer", "claude", "sonnet", "Claude Sonnet 5.6", marks=pytest.mark.variant(
+        "a configured Sonnet alias must stay floating even when it matches the default model family")),
 ])
 @pytest.mark.variant("each provider must show the chosen model for an unpinned profile")
 def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_default_model, launches, detached,
@@ -140,7 +144,7 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
         settings = repo / ".claude" / "settings.json"
         settings.parent.mkdir()
-        settings.write_text('{"model":"opus"}')
+        settings.write_text(json.dumps({"model": model}))
     ws = workspaces.adopt_root(db, str(repo))
     assert policy._profile_fields(profile, ws.repo_root) == (provider, model)
     assert RoutingPolicy.load(ws.repo_root).runs(profile) == (provider, model)

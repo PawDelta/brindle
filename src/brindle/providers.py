@@ -262,22 +262,23 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     if not model:
         implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
         return implicit or fallback
-    if model == "opus":
-        return effective.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or model
-    if model in ("haiku", "sonnet"):
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        family = model.removesuffix("[1m]")
+        return effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL") or model
+    if model == "haiku":
         return effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL") or model_catalog.ALIASES.get(model, model)
     return model
 
 
 def claude_launch_model(model: str | None, cwd: str | None, *, repo_root: str | None = None,
                         upgrade: Callable[[str], str] | None = None) -> str | None:
-    from brindle import company_login
+    from brindle import company_login, model_catalog
 
     model = company_login.claude_model(model, cwd)
-    if model in ("opus", "opus[1m]"):
-        from brindle.pro.team_policy import claude_opus_model
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        from brindle.pro.team_policy import claude_alias_model
 
-        resolved = claude_opus_model(repo_root or cwd or os.getcwd(), model)
+        resolved = claude_alias_model(repo_root or cwd or os.getcwd(), model)
         return upgrade(resolved) if upgrade and resolved and resolved != model else resolved
     return model
 
