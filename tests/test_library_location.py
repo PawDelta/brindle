@@ -201,6 +201,7 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
     pytest.param("listing", marks=pytest.mark.variant("a scoped list refusal clears topic and aggregate fallbacks")),
     pytest.param("detail", marks=pytest.mark.variant("opening a refused document invalidates the listing cache")),
     pytest.param("detail-401-busy", marks=pytest.mark.variant("a failed token refresh must not hide the first 401")),
+    pytest.param("warm-detail-401-busy", marks=pytest.mark.variant("a warm token's second response can hide the first 401")),
     pytest.param("topics", marks=pytest.mark.variant("topic refusals must also clear kept listings")),
     pytest.param("signed-out", marks=pytest.mark.variant("an upstream 401 is translated to a daemon 402")),
     pytest.param("fanout", marks=pytest.mark.variant("a refused team is skipped when the personal scope answers")),
@@ -236,6 +237,22 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
         remote.routes["GET /analysis-docs/team-secret"] = [(401, {"error": "invalid_token"})]
         remote.routes["POST /token/refresh"] = [(503, {"error": "unavailable"})]
         assert _get(f"{path}/team-secret", AUTH)[0] == 502
+    elif refusal == "warm-detail-401-busy":
+        holder = warm_token.WarmToken(credentials.default_store(), remote)
+        monkeypatch.setattr(auth, "_warm", holder)
+        pair = remote.issue()
+
+        def detail_after_rotation(form, headers):
+            if headers["Authorization"] == f"Bearer {pair['access_token']}":
+                return 429, {"error": "rate_limited"}
+            # The warm holder gets a replacement token while the first request is in flight.
+            with auth.refresh_lock():
+                holder.view.save({**holder.view.load(), "access_token": pair["access_token"],
+                                  "refresh_token": pair["refresh_token"], "access_expires_at": time.time() + 900})
+            return 401, {"error": "invalid_token"}
+
+        remote.routes["GET /analysis-docs/team-secret"] = detail_after_rotation
+        assert _get(f"{path}/team-secret", AUTH)[0] == 429
     elif refusal == "topics":
         remote.routes[team_topics] = [(404, {"error": "not_found"})]
         assert _get(f"{path}/topics", AUTH, query)[0] == 404

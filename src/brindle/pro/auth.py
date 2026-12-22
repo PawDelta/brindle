@@ -1408,8 +1408,8 @@ _unauthorized: ContextVar[Callable[[], None] | None] = ContextVar("auth_unauthor
 
 
 @contextmanager
-def observe_cold_unauthorized(observe: Callable[[], None] | None):
-    """Observe the initial 401 from a cold call before its token refresh."""
+def observe_unauthorized(observe: Callable[[], None] | None):
+    """Observe the first 401 before token recovery can replace the response."""
     token = _unauthorized.set(observe)
     try:
         yield
@@ -1429,11 +1429,14 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     were made for."""
     from brindle.pro import credentials
 
+    observe = _unauthorized.get()
     warm = _warm_for(store) if now is None else None
     if warm is not None:
         token, generation = warm.grant(client, getattr(store, "generation", None))
         status, body = client.call(method, path, form, token=token, headers=headers)
         if status == 401:
+            if observe is not None:
+                observe()
             newer = warm.refused(client, token, generation)
             if newer is not None:
                 status, body = client.call(method, path, form, token=newer, headers=headers)
@@ -1448,7 +1451,7 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
         cur = credentials.request_load(store) or {}
     status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
     if status == 401:
-        if (observe := _unauthorized.get()) is not None:
+        if observe is not None:
             observe()
         refresh(client, store, cur, now=now, force=True)
         cur = credentials.request_load(store) or {}

@@ -436,7 +436,7 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
             for hook in _access_refusal_hooks:
                 hook(ent.sub)
 
-    with auth.observe_cold_unauthorized(report_refusal if method == "GET" else None):
+    with auth.observe_unauthorized(report_refusal if method == "GET" else None):
         status, resp = auth.authed(client, store, method, path, sent)
     if method == "GET" and status in ACCESS_REFUSALS:
         report_refusal()
