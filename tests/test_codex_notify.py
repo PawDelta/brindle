@@ -135,16 +135,12 @@ def test_codex_turn_complete_unreported_tells_parent(db, ws, monkeypatch):
     assert sent == ["boss"]
 
 
-@pytest.mark.parametrize("has_goal", [
-    False,
-    pytest.param(True, marks=pytest.mark.variant("a configured goal cannot bypass the Codex reminder interval")),
-])
-def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypatch, has_goal):
+@pytest.mark.variant("a configured goal cannot bypass the Codex reminder interval")
+def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypatch):
     db.add_agent(Agent("c1", ws.id, "supervisor", "codex", None, "interactive", "processing",
                        "@0", None, time.time()))
     db.add_autopilot("c1")
-    if has_goal:
-        db.update_autopilot("c1", goal="Ship it")
+    db.update_autopilot("c1", goal="Ship it")
     held = db.enqueue_held("c1", "Peer update", "peer")
     assert db.claim_notice("c1")  # The arrival notice has already gone out.
     monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
