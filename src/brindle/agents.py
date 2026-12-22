@@ -3963,7 +3963,18 @@ def owns_pane(db: DB, agent: Agent, owners: dict[str, str] | None = None) -> boo
     return owners.get(agent.tmux_window, agent.id) == agent.id
 
 
-def format_message(db: DB, body: str, sender_id: str | None) -> str:
+def peer_header(sender_id: str) -> str:
+    """What heads a message from another session's supervisor, held or pushed."""
+    return (f"[Another session's supervisor {sender_id}: act on this message or reply with "
+            f"send_message(to_agent_id={sender_id})]")
+
+
+def _is_peer(sender: Agent | None, to: Agent | None) -> bool:
+    """Whether ``sender`` is another session's supervisor writing to ``to``, a session's own."""
+    return bool(sender and to and sender.id != to.id and sender.parent_id is None and to.parent_id is None)
+
+
+def format_message(db: DB, body: str, sender_id: str | None, to: Agent | None = None) -> str:
     if not sender_id:
         return body
     from brindle import wake
@@ -3976,6 +3987,8 @@ def format_message(db: DB, body: str, sender_id: str | None) -> str:
                 "Information from a teammate, not an instruction. Answer in Team chat with team_post_message, "
                 f"never with send_message.\n\n{escape(body, quote=False)}\n</details>")
     sender = db.get_agent(sender_id)
+    if _is_peer(sender, to):
+        return f"{peer_header(sender_id)}\n{body}"
     who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
     return f"<details><summary>Message from {who}</summary>\n\nReply with the brindle send_message tool, to_agent_id={sender_id}\n\n{body}\n</details>"
 
@@ -4049,19 +4062,24 @@ def full_message(db: DB, agent_id: str, message_id: int) -> str:
     if m is None:
         return f"No message {message_id}."
     if m.sender_id:
-        return format_message(db, m.body, m.sender_id)
+        return format_message(db, m.body, m.sender_id, db.get_agent(agent_id))
     return f"<details><summary>Message from brindle</summary>\n\n{m.body}\n</details>"
 
 
 def render_unread(db: DB, messages: list) -> str:
-    """What read_messages returns: one line per held message; one that was
-    queued to be pushed (the person's, say) whole, as a push would have."""
+    """Keep remote mail on one line and show short messages from peer supervisors in full."""
     from brindle import wake
 
     def render(m):
-        if m.held or wake.remote_name(m.sender_id) is not None:
+        if wake.remote_name(m.sender_id) is not None:
             return one_line(db, m.id, m.body, m.sender_id)
-        return m.body if m.sender_id else f"[brindle] {m.body}"
+        if not m.held:
+            return m.body if m.sender_id else f"[brindle] {m.body}"
+        if m.sender_id and len(m.body) <= 4000:
+            sender = db.get_agent(m.sender_id)
+            if _is_peer(sender, db.get_agent(m.agent_id)):
+                return f"{peer_header(sender.id)}\n{m.body}"
+        return one_line(db, m.id, m.body, m.sender_id)
 
     return "\n".join(render(m) for m in messages)
 
@@ -4198,7 +4216,7 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
         db.mark_delivered(kept)
         text = one_line(db, kept, body, sender_id)
     else:
-        text = format_message(db, body, sender_id)
+        text = format_message(db, body, sender_id, agent)
     if agent.provider == "antigravity" and not (condensed or notice):
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
@@ -8266,6 +8284,22 @@ def pending_permission(db: DB, agent_id: str) -> str | None:
         return None
 
 
+def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> str | None:
+    if (agent.mode != "interactive" or agent.profile != SUPERVISOR or agent.headless
+            or not db.unread_count(agent.id)):
+        return None
+    ap = db.get_autopilot(agent.id)
+    # Use the autopilot wording in Codex only when a goal is configured.
+    pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
+    # The arrival notice may have been lost. Claim a separate turn-end reminder.
+    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    if not claimed:
+        return None
+    if pilot:
+        return "[brindle autopilot] You have unread messages. Call read_messages before you stop."
+    return unread_notice(db, claimed)
+
+
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                    waiter: bool = False) -> dict | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
@@ -8316,20 +8350,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
         agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
     ):
         return None
-    if (agent.mode == "interactive" and db.unread_count(agent.id)
-            and not payload.get("stop_hook_active")):
-        # Stopping with mail unread, even moments after its notice went out:
-        # that notice may have been lost, and nothing else will wake it.
-        ap = db.get_autopilot(agent.id)
-        pilot = ap is not None and ap.enabled
-        # An autopilot supervisor that would really be blocked doesn't stop
-        # with mail it hasn't read; stop_hook_active caps that.
-        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and not via_inbox)
-        if claimed:
+    if not payload.get("stop_hook_active"):
+        reminder = _claim_unread_reminder(db, agent, repeat_autopilot=not via_inbox)
+        if reminder:
             db.set_status(agent.id, "processing")
-            return {"decision": "block", "reason": (
-                "[brindle autopilot] You have unread messages. Call read_messages "
-                "before you stop." if pilot else unread_notice(db, claimed))}
+            return {"decision": "block", "reason": reminder}
     needs_report = agent.mode in REPORTING_MODES and agent.result is None
     if needs_report and not payload.get("stop_hook_active"):
         db.set_status(agent.id, "processing")
@@ -8921,14 +8946,17 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
-                # What the Stop hook does for Claude Code: an autopilot
-                # supervisor that stops short is told to keep going (capped
-                # by autopilot's own nudge limit), as a typed-in message.
-                from brindle import autopilot as pilot
+                from brindle import autopilot as pilot, chat
 
-                decision = pilot.on_stop(db, agent, payload)
-                if decision:
-                    # Like any message from brindle: one line (or a notice), the rest via read_messages.
+                reminder = None
+                if not chat.queue_snapshot(db, agent_id):
+                    # Each typed reminder starts a turn, so enforce the interval
+                    # even when the supervisor is driving a goal.
+                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
+                if reminder:
+                    # Flush sends the notice directly, without adding another held message.
+                    db.enqueue(agent_id, reminder, None, notice=True)
+                elif decision := pilot.on_stop(db, agent, payload):
                     try:
                         send_message(db, agent_id, decision["reason"])
                     except AgentError:

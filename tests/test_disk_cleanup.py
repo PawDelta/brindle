@@ -597,8 +597,13 @@ def test_brindles_own_tmux_server_never_holds_a_worktree_but_another_process_doe
     worktree.mkdir()
     elsewhere.mkdir()
     tmux.kill_server()
+    # The pane's process starts in the server's folder and moves to -c only before it runs its
+    # command: wait for the command, or a read in between sees the pane in the worktree.
+    started = tmp_path / "started"
+    os.mkfifo(started)
     subprocess.run([*tmux._base(), "-f", os.devnull, "new-session", "-d", "-s", "older", "-c", str(elsewhere),
-                    "/bin/sh"], cwd=worktree, check=True)
+                    f"echo > {shlex.quote(str(started))}; exec /bin/sh"], cwd=worktree, check=True)
+    started.read_text()
     process_scan[tmux.server_pid()] = os.path.realpath(worktree)
     assert not disk.live_in(db, worktree)
     held = subprocess.Popen(["/bin/sh", "-c", "read line"], cwd=worktree, stdin=subprocess.PIPE,
