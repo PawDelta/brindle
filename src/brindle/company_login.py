@@ -562,7 +562,9 @@ def route_model(c, model: str | None) -> str | None:
         return model or c.default_model
     if model in c.model_ids:
         return model
-    if model in ("opus", "sonnet", "haiku") and c.models is not None and getattr(c.models, model):
+    from brindle.pro.team_policy import pinned_model
+
+    if pinned_model(c, model):
         return model
     return c.default_model or c.model_ids[0]
 
