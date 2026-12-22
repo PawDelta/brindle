@@ -359,7 +359,8 @@ Path(sys.argv[2]).write_text(json.dumps({"code": code, "same_mode": termios.tcge
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
 @pytest.mark.parametrize("typed, code, granted, on", [
-    pytest.param([b"y\r"], 0, True, True, id="y"),
+    pytest.param([b"y\r"], 0, True, True, id="y", marks=pytest.mark.variant(
+        "a no typed before the question was up was taken as its answer")),
     pytest.param([b"\r", b"python main.py\r", b"n\r"], 0, False, False, id="enter-typing-n", marks=pytest.mark.variant(
         "Enter alone or a y inside a command line was an answer, or the question wasn't asked again")),
     pytest.param([b"\x04"], 0, False, True, id="ctrl-d", marks=pytest.mark.variant(
