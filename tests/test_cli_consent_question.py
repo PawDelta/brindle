@@ -67,6 +67,7 @@ def _seen_and_granted():
     return active_ping._notice_current(_state()), _state().get("consent") == "granted"
 
 
+@pytest.mark.variant("y left the count off, turned the usage counts on too, or sent steps kept from before the opt-in")
 def test_yes_grants_what_privacy_on_grants_and_nothing_more(person, monkeypatch, tmp_path):
     def given(home, *args):
         (tmp_path / home).mkdir()
@@ -84,6 +85,7 @@ def test_yes_grants_what_privacy_on_grants_and_nothing_more(person, monkeypatch,
     assert given("switched", "privacy", "on") == asked
 
 
+@pytest.mark.variant("n gave the opt-in, was asked again by the next command, or silenced the next policy version")
 def test_no_is_asked_again_only_for_a_new_policy_version(person, monkeypatch):
     person.answer = False
     assert active_ping.NOTICE in _command()
@@ -99,7 +101,8 @@ def test_no_is_asked_again_only_for_a_new_policy_version(person, monkeypatch):
 @pytest.mark.parametrize("where", [
     pytest.param("os-user", marks=pytest.mark.variant(
         "an older version seen on another install of this OS user was shown as a first notice")),
-    "account",
+    pytest.param("account", marks=pytest.mark.variant(
+        "an older version the signed-in account saw on another machine was shown as a first notice")),
 ])
 def test_an_older_policy_seen_on_another_install_counts_as_changed(person, monkeypatch, where):
     if where == "account":
@@ -146,7 +149,7 @@ def test_with_nobody_to_ask_nothing_is_recorded_and_the_person_is_asked_later(pe
         elif setting == "ancestor":
             here.setattr(cli, "_coding_agent_ancestor", lambda: "it runs under a coding agent")
         elif setting == "background":
-            here.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp() + 1)
+            here.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp() + 1)  # posix-only: this row is skipped on Windows
         else:
             here.setattr(cli, f"_{setting}_is_terminal", lambda: False)
         assert active_ping.POLICY_URL not in _command()
@@ -221,7 +224,8 @@ Path(sys.argv[2]).write_text(json.dumps({"code": code, "restored": termios.tcget
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
 @pytest.mark.parametrize("keys, code, recorded", [
-    pytest.param(b"y", 0, (True, True), id="y"),
+    pytest.param(b"y", 0, (True, True), id="y", marks=pytest.mark.variant(
+        "y waited for Enter, or an n typed before the question answered it")),
     pytest.param(b"n", 0, (True, False), id="n", marks=pytest.mark.variant("n was taken as an answer to ask again")),
     pytest.param(b"\rn", 0, (True, False), id="enter-n", marks=pytest.mark.variant("Enter counted as yes")),
     pytest.param(b"\r\x1bOn\x1b[AqY", 0, (True, True), id="other-keys-Y", marks=pytest.mark.variant(
