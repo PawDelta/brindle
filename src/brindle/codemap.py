@@ -247,7 +247,13 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
 
     stored = store_path(repo_root)
     if not stored.is_file():
-        return _first_build(repo_root)
+        root_graph = Path(repo_root) / GRAPH
+        if not root_graph.is_file() or not _automatic_rebuild_allowed(repo_root):
+            return _first_build(repo_root)
+        # The root has a graph brindle didn't store: built by hand (doctor's advice),
+        # or its store was pruned. Store it, and seed from it as usual.
+        _keep_out_of_git(repo_root)
+        copy_to_store(root_graph, repo_root)
     with _refresh_lock:
         if path.is_file():
             return False
@@ -300,10 +306,7 @@ def _keep_out_of_git(checkout: str) -> bool:
 def _first_build(repo_root: str) -> bool:
     """Request the repo's first graph, built at its root, unless one is building
     (a follow-up would only redo it). ``_first_build_ready`` decides the rest."""
-    if not _automatic_rebuild_allowed(repo_root):
-        return False
-    if (Path(repo_root) / GRAPH).is_file():
-        _keep_out_of_git(repo_root)
+    if not _automatic_rebuild_allowed(repo_root) or (Path(repo_root) / GRAPH).is_file():
         return False
     lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
     with lock_path.open("a") as lock:

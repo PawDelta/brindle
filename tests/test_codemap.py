@@ -185,7 +185,7 @@ def test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over(mapped
     assert len(builds) == 2 and not runners       # the loser's request became a follow-up
 
 
-def test_first_graph_is_built_at_repo_root(repo, monkeypatch):
+def test_first_graph_is_built_at_repo_root(db, repo, monkeypatch):
     monkeypatch.setattr("brindle.git.paths", lambda *a, **kw: [])
     monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")
     runners, builds = [], []
@@ -201,12 +201,18 @@ def test_first_graph_is_built_at_repo_root(repo, monkeypatch):
         return SimpleNamespace(stdin=None)
 
     monkeypatch.setattr(codemap.spawn, "start", start)
-    # A graph built by hand at the root is kept out of git, and not rebuilt.
+    # A graph built by hand at the root (or whose store was pruned) is kept out of git,
+    # not rebuilt, and stored, so a new session's checkout is seeded from it.
     (repo / codemap.GRAPH.parent).mkdir()
     (repo / codemap.GRAPH).write_text('{"nodes": []}')
-    assert not codemap.seed_session(repo, str(repo)) and not runners
+    assert not codemap.seed_session(repo, str(repo)) and not builds
     assert not [f for f in git.dirty_files(str(repo)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+    ws = workspaces.create(db, str(repo), "brindle/session-9").workspace
+    codemap.seed_session(ws.path, ws.repo_root)
+    assert (Path(ws.path) / codemap.GRAPH).is_file() and codemap.store_path(repo).is_file()
+    runners.clear()
     (repo / codemap.GRAPH).unlink()
+    codemap.store_path(repo).unlink()
     # A merge's refresh can be what starts the first build.
     codemap.refresh_later(str(repo), str(repo))
     assert len(runners) == 1
