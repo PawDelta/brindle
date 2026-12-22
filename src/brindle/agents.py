@@ -8042,8 +8042,7 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
             or not db.unread_count(agent.id)):
         return None
     ap = db.get_autopilot(agent.id)
-    # Codex's reminder starts a fresh turn. Only a configured goal should
-    # bypass the interval there, since autopilot itself is always enabled.
+    # Use the autopilot wording in Codex only when a goal is configured.
     pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
     # The arrival notice may have been lost. Claim a separate turn-end reminder.
     claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
@@ -8704,7 +8703,9 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
 
                 reminder = None
                 if not chat.queue_snapshot(db, agent_id):
-                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=True)
+                    # Each typed reminder starts a turn, so enforce the interval
+                    # even when the supervisor is driving a goal.
+                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
                 if reminder:
                     # Flush sends the notice directly, without adding another held message.
                     db.enqueue(agent_id, reminder, None, notice=True)

@@ -137,7 +137,7 @@ def test_codex_turn_complete_unreported_tells_parent(db, ws, monkeypatch):
 
 @pytest.mark.parametrize("has_goal", [
     False,
-    pytest.param(True, marks=pytest.mark.variant("autopilot repeats the reminder within the same unread batch")),
+    pytest.param(True, marks=pytest.mark.variant("a configured goal cannot bypass the Codex reminder interval")),
 ])
 def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypatch, has_goal):
     db.add_agent(Agent("c1", ws.id, "supervisor", "codex", None, "interactive", "processing",
@@ -169,10 +169,10 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     assert [m.id for m in db.unread("c1")] == [held]
 
     agents.handle_hook(db, "c1", "codex-notify", event)
-    assert len(pasted) == (2 if has_goal else 1)
+    assert len(pasted) == 1
     now += db.NOTICE_TTL + 1
     agents.handle_hook(db, "c1", "codex-notify", event)
-    assert len(pasted) == (3 if has_goal else 2)
+    assert len(pasted) == 2
 
 
 def test_autopilot_codex_supervisor_is_told_to_keep_going(db, ws, monkeypatch):
