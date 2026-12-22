@@ -3464,7 +3464,7 @@ export class DaemonClient {
   }
 
   diskPolicy() {
-    return this.get<{ org_id: string; actor_sub: string; agent_disk_policy: DiskPolicy | null }>("/org-settings", { disk: 1 });
+    return this.get<{ org_id: string; actor_sub: string; version: number; agent_disk_policy: DiskPolicy | null }>("/org-settings", { disk: 1 });
   }
 
   setOrgSetting(state: OrgSettings, name: OrgSettingName | typeof DISK_EXCEPTIONS | typeof DISK_POLICY, value: string | ProviderUpdatePolicy | Who[] | DiskPolicyUpdate, group?: string) {
