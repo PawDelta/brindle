@@ -381,7 +381,7 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
-def test_ask_resend_requires_current_recipient_and_keeps_refusal_until_resent_or_discarded(monkeypatch):
+def test_ask_resend_keeps_refused_request_until_recipient_returns_or_request_is_discarded(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
     api = ThreadApi(convs={"c_general": [first]})
     signed_in(monkeypatch, api)
