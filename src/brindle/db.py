@@ -2080,6 +2080,16 @@ CREATE TABLE IF NOT EXISTS check_share_counters (
     queue_wait_seconds REAL NOT NULL,
     idle_budget_wait_seconds REAL NOT NULL
 ) WITHOUT ROWID;
+-- The most memory a check command's recent runs in a repo used at once, and with
+-- how many workers: what its next run is sized by (see check_share.memory_size).
+CREATE TABLE IF NOT EXISTS check_memory (
+    repo_root TEXT NOT NULL,
+    command TEXT NOT NULL,
+    peak_bytes INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (repo_root, command)
+);
 """
 
 
@@ -6988,6 +6998,24 @@ class DB:
                 "VALUES (?,?,?,?) ON CONFLICT(repo_root, command) DO UPDATE SET "
                 "seconds=excluded.seconds, updated_at=excluded.updated_at",
                 (repo_root, command, seconds, recorded),
+            )
+
+    def check_memory(self, repo_root: str, command: str) -> tuple[int, int] | None:
+        """The recorded peak bytes of ``command`` in ``repo_root`` and the workers it had."""
+        row = self.conn.execute(
+            f"SELECT peak_bytes, width FROM check_memory WHERE {_same_path('repo_root')} AND command=? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (_path_arg(repo_root), command),
+        ).fetchone()
+        return (row["peak_bytes"], row["width"]) if row else None
+
+    def set_check_memory(self, repo_root: str, command: str, peak_bytes: int, width: int) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO check_memory (repo_root, command, peak_bytes, width, updated_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(repo_root, command) DO UPDATE SET "
+                "peak_bytes=excluded.peak_bytes, width=excluded.width, updated_at=excluded.updated_at",
+                (paths.native(repo_root), command, peak_bytes, width, time.time()),
             )
 
     def increment_check_share(self, kind: str, *, timeout_rerun: bool, queue_wait_seconds: float,
