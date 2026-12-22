@@ -25,7 +25,7 @@ def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
     from brindle.pro import chat_link
 
     pid, library, net = parts
-    monkeypatch.setattr(credentials, "request_store", lambda: net["store"])
+    monkeypatch.setattr(credentials, "request_store", lambda pin=False: net["store"])
     monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
     monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
     message = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME,
@@ -81,7 +81,7 @@ def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
 @pytest.mark.variant("the Share panel's complete daemon traffic includes the first sync and both Library views")
 def test_mounted_library_share_budget(parts, backend, monkeypatch, db):
     pid, library, net = parts
-    monkeypatch.setattr(credentials, "request_store", lambda: net["store"])
+    monkeypatch.setattr(credentials, "request_store", lambda pin=False: net["store"])
     monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
     monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
     scopes = [{"kind": "user", "id": "user_1"}, TEAM, {"kind": "org", "id": "org_1"}]
