@@ -77,6 +77,7 @@ def test_windows_clipboard_is_clip_exe(monkeypatch):
     assert c.detail.startswith("clip.exe")
 
 
+@pytest.mark.variant("doctor's code-map level follows whether graphify is installed, and its by-hand advice comes with graphify-out/ already excluded")
 def test_code_map_missing_graph_depends_on_graphify(repo, monkeypatch):
     for installed, expected in ((True, doctor.OK), (False, doctor.WARN)):
         monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
