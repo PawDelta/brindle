@@ -403,6 +403,8 @@ def require_entitlement(store=None):
                 if view is not default:
                     store = view
         ent = license.current(refresh=False, store=store)
+    except keystore.KeychainReadBlocked as e:
+        raise SignInBusy(str(e)) from e
     except Exception as e:  # noqa: BLE001
         if isinstance(e, license.LicenseError) and isinstance(e.__cause__, keystore.KeychainReadBlocked):
             raise SignInBusy(str(e.__cause__)) from e
@@ -413,7 +415,7 @@ def require_entitlement(store=None):
 
 
 ACCESS_REFUSALS = (401, 403, 404)
-_access_refusal_hooks: list[Callable[[str], None]] = []
+_read_status_hooks: list[Callable[[str, str | None, str, int], None]] = []
 
 
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
@@ -421,25 +423,28 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     """Call a Bearer endpoint once entitled: ``(status, response)``. ``keys`` are fields added to
     ``body`` as they are, never masked: identifiers such as a repository key, which masking would
     mistake for a secret, as ``Uploader.upload`` sends them."""
-    from brindle.pro import auth
+    from brindle.pro import auth, credentials
 
     client, store = _session(client, store)
     ent = require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
-    reported = False
+    subject = getattr(ent, "sub", None)
+    observe = method == "GET" and subject is not None and bool(_read_status_hooks)
+    signin = credentials.request_signin_generation() if observe else None
+    reported_status = None
 
-    def report_refusal() -> None:
-        nonlocal reported
-        if not reported:
-            reported = True
-            for hook in _access_refusal_hooks:
-                hook(ent.sub)
+    def report_status(status: int) -> None:
+        nonlocal reported_status
+        if status != reported_status:
+            reported_status = status
+            for hook in _read_status_hooks:
+                hook(subject, signin, path, status)
 
-    with auth.observe_unauthorized(report_refusal if method == "GET" else None):
+    with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
         status, resp = auth.authed(client, store, method, path, sent)
-    if method == "GET" and status in ACCESS_REFUSALS:
-        report_refusal()
+    if observe and (status == 200 or status in ACCESS_REFUSALS):
+        report_status(status)
     return status, resp if isinstance(resp, dict) else {}
 
 

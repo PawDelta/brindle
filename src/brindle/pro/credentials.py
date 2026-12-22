@@ -106,7 +106,9 @@ def request_signin_generation() -> str | None:
     from brindle.pro import auth
 
     request = _request.get()
-    return request.signin if request is not None else auth.signin_generation_or_none()
+    if request is not None and request.pinned is not None:
+        return request.signin
+    return auth.signin_generation_or_none()
 
 
 def check_request_signin(store) -> None:
@@ -115,7 +117,10 @@ def check_request_signin(store) -> None:
     if request is not None and store is not None and request.pinned is store and request.default is store:
         from brindle.pro import auth
 
-        if request.signin is None or request.signin != auth.signin_generation_or_none():
+        signin = auth.signin_generation_or_none()
+        if request.signin is None or signin is None:
+            raise auth.AuthError("couldn't read the brindle Pro sign-in marker", code="record_changed")
+        if request.signin != signin:
             raise auth.AuthError("the brindle Pro sign-in changed during this request; try again",
                                  code="record_changed")
 

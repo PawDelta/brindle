@@ -139,6 +139,45 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     assert remote.paths().count("GET /analysis-docs/scopes") == 1
 
 
+@pytest.mark.variant("a known refused team leaves the personal and aggregate fallbacks usable during rate limiting")
+def test_repeated_scope_refusal_preserves_other_library_fallbacks(remote):
+    path, team = "/v1/analysis-docs", "GET /analysis-docs?scope_kind=group&scope_id=team_1"
+    mine = {"docs": [{"doc_id": "personal"}]}
+    busy = (429, {"error": "rate_limited"})
+    forbidden = (403, {"error": "forbidden"})
+    remote.switches = {"store": "on"}
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED})]
+    remote.routes[MINE] = [(200, mine)]
+    remote.routes[team] = [forbidden]
+
+    assert _get(path, AUTH) == (200, mine)
+    assert _get(path, AUTH, "scope=user") == (200, mine)
+    assert _get(path, AUTH, "scope=team:team_1")[0] == 403
+    remote.routes[MINE] = [busy]
+    assert _get(path, AUTH) == (200, mine)
+    assert _get(path, AUTH, "scope=user") == (200, mine)
+
+    remote.routes[MINE] = [(200, mine)]
+    remote.routes[team] = [(200, {"docs": [{"doc_id": "team"}]})]
+    assert {doc["doc_id"] for doc in _get(path, AUTH)[1]["docs"]} == {"personal", "team"}
+    remote.routes[MINE] = [busy]
+    remote.routes[team] = [forbidden]
+    assert _get(path, AUTH)[0] == 429
+
+
+@pytest.mark.variant("a warm request pin can run out of time before license.current checks the entitlement")
+def test_busy_warm_library_pin_is_temporary(remote, monkeypatch):
+    holder = warm_token.WarmToken(credentials.default_store(), remote)
+    monkeypatch.setattr(auth, "_warm", holder)
+
+    def sign_in_busy():
+        raise warm_token.SignInRefreshing()
+
+    monkeypatch.setattr(holder, "_held", sign_in_busy)
+    with credentials.reading(), pytest.raises(ad.SignInBusy):
+        ad.require_entitlement()
+
+
 @pytest.mark.parametrize("mode", [
     pytest.param("cold", marks=pytest.mark.variant("cold reads must carry the original bearer into the fan-out")),
     pytest.param("warm", marks=pytest.mark.variant("the warm daemon store must reject a replaced sign-in")),

@@ -859,7 +859,7 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     here = {p.name: p.provider not in doctor.CLI_INSTALL or p.provider in installed for p in every}
     # Each sign-in once per environment its profiles give it, all at once: a
     # probe runs the provider's CLI, and a signed-out answer isn't cached.
-    # (Without probes each answer is at hand, and a pool thread wouldn't see that mode.)
+    # Without probes each answer is already at hand.
     probes = list({(p.provider, tuple(sorted(p.env.items()))) for p in every if here[p.name]})
 
     def probe(k: tuple) -> bool:
@@ -1379,7 +1379,9 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
 # plan never looks unshared (a Draft from this Mac) for the minute a person's reads are refused.
 LISTINGS_KEPT = 64
 LISTINGS_KEPT_SECONDS = 180
+READ_REFUSALS_KEPT = 256
 _listings: dict[tuple, tuple[str, float, Any]] = {}
+_read_refusals: dict[tuple[str, str, str], int] = {}
 _listings_lock = threading.Lock()
 _listings_revision = 0
 
@@ -1398,6 +1400,7 @@ def _forget_listings(account: str | None = None) -> None:
 def forget_listings() -> None:
     with _listings_lock:
         _forget_listings()
+        _read_refusals.clear()
 
 
 def _forget_library_reads() -> None:
@@ -1415,21 +1418,40 @@ class _ListingRead:
 _listing_read: contextvars.ContextVar[_ListingRead | None] = contextvars.ContextVar("listing_read", default=None)
 
 
-def _library_access_refused(account: str) -> None:
+def _invalidate_library_listings(account: str) -> None:
+    """Invalidate after a newly refused read, with _listings_lock held."""
+    revision = _listings_revision
+    _forget_listings(account)
+    active = _listing_read.get()
+    if active is not None and active.account == account:
+        # A partial answer can still replace its own old entry. Any earlier
+        # invalidation by a different request still prevents that write.
+        if active.revision == revision:
+            active.revision = _listings_revision
+        active.access_refused = True
+
+
+def _library_read_status(account: str, signin: str | None, path: str, status: int) -> None:
     with _listings_lock:
-        revision = _listings_revision
-        _forget_listings(account)
-        active = _listing_read.get()
-        if active is not None and active.account == account:
-            # A partial answer can still replace its own old entry. Any earlier
-            # invalidation by a different request still prevents that write.
-            if active.revision == revision:
-                active.revision = _listings_revision
-            active.access_refused = True
+        if signin is not None:
+            key = (account, signin, path)
+            if status == 200:
+                _read_refusals.pop(key, None)
+                return
+            # Some scopes always refuse, for example teams without the feature.
+            # Their refusal can't invalidate a listing that was read without them.
+            if _read_refusals.get(key) == status:
+                return
+            _read_refusals[key] = status
+            if len(_read_refusals) > READ_REFUSALS_KEPT:
+                _read_refusals.pop(next(iter(_read_refusals)))
+        elif status == 200:
+            return
+        _invalidate_library_listings(account)
 
 
 auth._signin_hooks.append(_forget_library_reads)
-library_api._access_refusal_hooks.append(_library_access_refused)
+library_api._read_status_hooks.append(_library_read_status)
 
 
 def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
@@ -1467,8 +1489,10 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         got = read()
     except (ServiceError, _RefusedForNow) as e:
         error = e.error if isinstance(e, _RefusedForNow) else e
-        if not active.access_refused and (error.http_status in library_api.ACCESS_REFUSALS or error.code == "signed_out"):
-            _library_access_refused(ent.sub)
+        if (not active.access_refused and not isinstance(error.__cause__, library_api.Refused)
+                and (error.http_status in library_api.ACCESS_REFUSALS or error.code == "signed_out")):
+            with _listings_lock:
+                _invalidate_library_listings(ent.sub)
         if active.access_refused or not refused_for_now(error) or not same_account():
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         with _listings_lock:
