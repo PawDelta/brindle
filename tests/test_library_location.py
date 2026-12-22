@@ -1059,6 +1059,7 @@ def test_listing_revocation_blocks_aggregate_fallback(remote, cause):
         aggregate(offline)
 
 
+@pytest.mark.variant("A team refusal must invalidate both the saved group alias and an older success still in flight, even across a sign-in switch")
 def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
     from types import SimpleNamespace
 
