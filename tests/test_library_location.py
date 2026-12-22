@@ -331,6 +331,7 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
     pytest.param("fanout-401", marks=pytest.mark.variant("the team answers before the personal scope's sign-in is refused")),
     pytest.param("in-flight", marks=pytest.mark.variant("a detail refusal invalidates an older listing still in flight")),
     pytest.param("expired", marks=pytest.mark.variant("access loss during an outage has no refusal to clear the cache")),
+    pytest.param("map", marks=pytest.mark.variant("a team's refusal met outside a listing (the map) must clear its lists")),
 ])
 def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refusal):
     now = 1000.0
@@ -464,6 +465,9 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
 
         remote.routes[team_docs] = read_before_removal
         assert _get(path, AUTH, query) == (200, {"docs": [doc]})
+    elif refusal == "map":
+        remote.routes[team_docs] = [forbidden]
+        assert _get(f"{path}/map", AUTH, urlencode({"scope_kind": "group", "scope_id": "team_1"}))[0] == 403
     else:
         now += 60
         remote.routes[team_docs] = [(503, {"error": "unavailable"})]
@@ -510,15 +514,56 @@ def test_library_reads_are_forgotten_on_account_change(remote, monkeypatch, acti
 @pytest.mark.variant("a new sign-in generation can retain the same account and org without a daemon hook")
 def test_library_scopes_are_refetched_after_sign_in_in_another_process(remote):
     path = "/v1/analysis-docs/scopes"
+    team_docs, team_query = "GET /analysis-docs?scope_kind=group&scope_id=team_1", "scope=team:team_1"
+    remote.switches = {"store": "on"}
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED})]
+    remote.routes[team_docs] = [(200, {"docs": [{"doc_id": "team-doc"}]})]
     assert _get(path, AUTH) == (200, {"scopes": SHARED})
+    assert _get("/v1/analysis-docs", AUTH, team_query)[0] == 200
 
     # A CLI sign-in replaces the credentials and marker without running the daemon's hooks.
     with auth.refresh_lock():
         sign_in(remote)
         auth._write_marker()
+    # A list kept under the previous sign-in is not answered for this one.
+    remote.routes[team_docs] = [(429, {"error": "rate_limited"})]
+    assert _get("/v1/analysis-docs", AUTH, team_query)[0] == 429
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
     assert _get(path, AUTH) == (200, {"scopes": SHARED[:1]})
+
+
+@pytest.mark.variant("a listing whose warm pin overlaps a switch must not pin and answer the new account")
+def test_listing_switched_during_its_warm_pin_is_refused(remote, monkeypatch):
+    sign_in(remote, org="org_A", plan="team")
+    monkeypatch.setattr(auth, "_warm", warm_token.WarmToken(credentials.default_store(), remote))
+    pin, switched = auth.warm_pin, []
+
+    def pin_after_switch(store):
+        if not switched:        # the first pin of the request: another request switches meanwhile
+            switched.append(True)
+            other = threading.Thread(target=lambda: (auth._invalidate_signin(), sign_in(remote, org="org_B", plan="team")))
+            with auth.refresh_lock():
+                other.start()
+                other.join()
+        return pin(store)
+
+    monkeypatch.setattr(auth, "warm_pin", pin_after_switch)
+    remote.switches = {"store": "on"}
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
+    remote.routes[MINE] = [(200, {"docs": [{"doc_id": "doc-of-org-B"}]})]
+    code, body = _get("/v1/analysis-docs", AUTH)
+    assert (code, body["error"]["code"]) == (503, "account_changed")
+    assert MINE not in remote.paths()
+
+
+@pytest.mark.variant("a cold listing's own revoked sign-in is signed out, not a replacement")
+def test_listing_whose_sign_in_is_revoked_reads_as_signed_out(remote):
+    remote.switches = {"store": "on"}
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED})]
+    remote.routes["GET /analysis-docs?scope_kind=group&scope_id=team_1"] = [(401, {"error": "invalid_token"})]
+    remote.routes["POST /token/refresh"] = [(400, {"error": "invalid_grant"})]
+    code, body = _get("/v1/analysis-docs", AUTH, "scope=team:team_1")
+    assert (code, body["error"]["code"]) == (402, "signed_out")
 
 
 @pytest.mark.variant("regression: with the library on this Mac, a refused server listing must list the docs kept here, not the refusal")

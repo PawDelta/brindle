@@ -33,16 +33,26 @@ class _ListingIdentity:
         from brindle.daemon.routes_actions import _docs_entitlement, upstream_error
         from brindle.pro import analysis_docs, auth, credentials
 
-        store = credentials.request_store() or credentials.default_store()
         try:
-            pinned = auth.warm_pin(store)
-            # Cold keychain backends may briefly cache a read made before another process signed in.
-            signin = auth.signin_generation() if pinned is None else None
-            if pinned is not None:
-                store, _ = pinned
+            # In a request, its own pin: the warm sign-in it holds, checked against the sign-in generation
+            # read before and after pinning, so a switch overlapping the pin is refused, never pinned.
+            store = credentials.request_store(pin=True)
+            if store is not None:
+                signin = credentials.request_signin_generation()
+            else:
+                store = credentials.default_store()
+                pinned = auth.warm_pin(store)
+                # Cold keychain backends may briefly cache a read made before another process signed in.
+                signin = auth.signin_generation() if pinned is None else None
+                if pinned is not None:
+                    store, _ = pinned
             ent = _docs_entitlement(repo, store)
             client, store = analysis_docs._session(store=store)
-        except (auth.AuthError, keystore.CredentialError, OSError) as e:
+        except auth.AuthError as e:
+            if e.code == "record_changed":
+                raise ServiceError("account_changed", "The Library sign-in changed during this read.", 503) from e
+            raise upstream_error(e) from e
+        except (keystore.CredentialError, OSError) as e:
             raise upstream_error(e) from e
         return cls(client, store, ent.sub, ent.org_id, signin)
 
@@ -64,12 +74,16 @@ class _ListingIdentity:
 
     def check(self) -> None:
         from brindle import keystore
-        from brindle.daemon.routes_actions import upstream_error
+        from brindle.daemon.routes_actions import _LIBRARY_ERRORS, upstream_error
         from brindle.pro import auth, warm_token
 
         try:
             # Bypass request_load's memo. A warm store checks its pinned generation here.
-            if self.owns(self.store.load() or {}) and (self.signin is None or auth.signin_generation() == self.signin):
+            record = self.store.load()
+            if record is None:
+                # Nothing stored: this sign-in itself ended (revoked, signed out), not one replacing it.
+                raise ServiceError("signed_out", _LIBRARY_ERRORS["signed_out"][1], 402)
+            if self.owns(record or {}) and (self.signin is None or auth.signin_generation() == self.signin):
                 return
         except warm_token.SignInChanged:
             pass        # the warm store's own word that the sign-in was replaced: refused as below
@@ -192,7 +206,7 @@ LISTINGS_KEPT = 64
 # A list is answered from what was kept for this long at most: access lost while the server can't say so
 # (an outage) has no refusal to clear it.
 LISTINGS_KEPT_SECONDS = 180
-_listings: dict[tuple, tuple[float, Any]] = {}     # key: (time kept, the answer)
+_listings: dict[tuple, tuple[float, Any, str]] = {}     # key: (time kept, the answer, sign-in generation)
 _listings_lock = threading.Lock()
 # Scopes refused since they last answered, as (sub, org, scope kind, scope id). Some scopes always refuse
 # (a team without the feature): such a refusal, met again, says nothing new and clears nothing.
@@ -303,12 +317,34 @@ def _forget_account(sub: str) -> None:
             _pending.pop(key, None)
 
 
-def _read_status(sub: str, signin: str | None, path: str | None, status: int) -> None:
+def _scope_refused(sub: str, org: str, scope: tuple[str, str]) -> None:
+    """A scope refused outside any listing (the map's read of a team, say): if new, drop what was kept
+    for it, the aggregates and topics too, and deny the reads of it in flight."""
+    error = ServiceError("forbidden", "Library access changed.", 403)
+    with _listings_lock:
+        if (sub, org, *scope) in _read_refusals:
+            return
+        if len(_read_refusals) >= READ_REFUSALS_KEPT:
+            _read_refusals.pop()
+        _read_refusals.add((sub, org, *scope))
+        for key in set(_listings).union(_pending):
+            if key[1:3] != (sub, org):
+                continue
+            spec = _listing_scope(key)
+            if spec and scope != ("scopes", "") and _refusal_scope(spec, sub) != scope:
+                continue
+            _listings.pop(key, None)
+            if pending := _pending.pop(key, None):
+                pending.denied = error
+
+
+def _read_status(sub: str, signin: str | None, path: str | None, status: int, org: str | None = None) -> None:
     """analysis_docs reports each Library read's answer here: a 200, or a refusal of access (401/403/404).
 
-    A scope's own refusal is handled by the listing that met it (``denied_scope``, ``_kept_listing``),
-    which knows what it covers. A refusal that names no scope (a document opened) may concern anything
-    listed, and a 401 refuses the sign-in itself: either drops every list kept for the account."""
+    A scope's own refusal met by a listing is handled there (``denied_scope``, ``_kept_listing``), which
+    knows what it covers and how the listing answers; one met outside a listing is handled here. A
+    refusal that names no scope (a document opened) may concern anything listed, and a 401 refuses the
+    sign-in itself: either drops every list kept for the account."""
     from urllib.parse import parse_qs, urlsplit
 
     from brindle.pro import auth
@@ -326,6 +362,11 @@ def _read_status(sub: str, signin: str | None, path: str | None, status: int) ->
                 _read_refusals.difference_update({k for k in _read_refusals if (k[0], *k[2:]) == (sub, *scope)})
         return
     if status != 401 and scope[0]:
+        if _current.get() is None:
+            if org is None:
+                _forget_account(sub)    # no org to scope it to: what it may concern, all of it
+            else:
+                _scope_refused(sub, org, scope)
         return
     _forget_account(sub)
 
@@ -374,7 +415,9 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
 
     from brindle.daemon.routes_actions import refused_for_now
     from brindle.daemon.routes_read import _RefusedForNow, _repo
+    from brindle.pro import auth
 
+    signin = auth.signin_generation_or_none()       # what a list read now is kept under
     try:
         identity = _ListingIdentity.capture(_repo(request))
         if expected is not None and (identity.org, identity.sub) != expected:
@@ -411,7 +454,10 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
         identity.check()
         with _listings_lock:
             kept = _listings.get(key)
-            if kept is not None and time.monotonic() - kept[0] >= LISTINGS_KEPT_SECONDS:
+            # Only what was kept under the live sign-in: one made since, even for the same account and org
+            # by another process (which runs none of this daemon's hooks), may have lost access to it.
+            if kept is not None and (time.monotonic() - kept[0] >= LISTINGS_KEPT_SECONDS
+                                     or kept[2] is None or kept[2] != auth.signin_generation_or_none()):
                 _listings.pop(key)
                 kept = None
         if kept is None:
@@ -435,8 +481,10 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
                 return got  # Explicitly forgotten while in flight. Leave the cache empty.
             if sequence < reads.latest_success:
                 return got  # A newer request already supplied the fallback.
+            if signin is None or signin != auth.signin_generation_or_none():
+                return got  # Read under a sign-in replaced since: nothing to keep for the live one.
             _listings.pop(key, None)
-            _listings[key] = (time.monotonic(), copy.deepcopy(got))
+            _listings[key] = (time.monotonic(), copy.deepcopy(got), signin)
             reads.latest_success = sequence
             while len(_listings) > LISTINGS_KEPT:
                 _listings.pop(next(iter(_listings)))

@@ -431,7 +431,8 @@ def require_entitlement(store=None):
 
 
 ACCESS_REFUSALS = (401, 403, 404)
-_read_status_hooks: list[Callable[[str, str | None, str, int], None]] = []
+# Each GET's answer, as hook(sub, sign-in generation, path, status, org): a 200 or a refusal of access.
+_read_status_hooks: list[Callable[[str, str | None, str, int, str | None], None]] = []
 
 
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
@@ -445,7 +446,7 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     ent = require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
-    subject = getattr(ent, "sub", None)
+    subject, org = getattr(ent, "sub", None), getattr(ent, "org_id", None)
     observe = method == "GET" and subject is not None and bool(_read_status_hooks)
     signin = None
     if observe:
@@ -455,7 +456,7 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
 
     def report_status(status: int) -> None:
         for hook in _read_status_hooks:
-            hook(subject, signin, path, status)
+            hook(subject, signin, path, status, org)
 
     with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
         status, resp = auth.authed(client, store, method, path, sent,
