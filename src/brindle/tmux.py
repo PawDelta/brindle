@@ -1658,20 +1658,27 @@ _INFO_FORMAT = "\t".join([
     "#{pane_current_path}", "#{pane_start_command}"])
 
 
-def session_infos(prefix: str = "brindle_", fresh: bool = False) -> list[SessionInfo]:
+def session_infos(prefix: str = "brindle_", fresh: bool = False, *, strict: bool = False) -> list[SessionInfo]:
     """Every session on brindle's server whose name starts with ``prefix``,
     with its panes, in one listing (plus one environment read each, then
     remembered: ``fresh`` reads them again, for a check just before a session
     is stopped, as another process may have given it to another home). Empty
-    with no server; a hung one raises TmuxTimeout."""
+    with no server; a hung one raises TmuxTimeout. With ``strict``, other
+    listing failures raise TmuxError instead of hiding potentially live panes."""
     try:
         proc = _tmux("list-panes", "-a", "-F", _INFO_FORMAT, check=False)
     except TmuxTimeout:
         raise
     except TmuxError:
+        if strict:
+            raise
         return []
     if proc.returncode != 0:
+        if strict and (proc.stdout.strip() or not _NO_SERVER.search(proc.stderr or "")):
+            raise TmuxError(f"tmux list-panes: {(proc.stderr or '').strip()}")
         return []
+    if strict and not proc.stdout.strip():
+        raise TmuxError("tmux listed no panes")
     found: dict[str, SessionInfo] = {}
 
     def num(text: str) -> float:
@@ -1679,6 +1686,9 @@ def session_infos(prefix: str = "brindle_", fresh: bool = False) -> list[Session
 
     for line in proc.stdout.splitlines():
         parts = line.split("\t", 10)
+        if strict and (len(parts) < 11 or not parts[0] or not parts[4] or not parts[5].isdigit()
+                       or parts[6] not in ("0", "1") or not parts[1].isdigit()):
+            raise TmuxError("Incomplete tmux pane listing")
         if len(parts) < 11 or not parts[0].startswith(prefix):
             continue
         name, attached, created, activity, pane, pid, dead, wact, cmd, path, start = parts
