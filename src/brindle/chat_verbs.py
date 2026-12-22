@@ -233,7 +233,8 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
     from brindle.daemon.routes_chat import _account
     from brindle.service.errors import ServiceError
 
-    if verb not in VERBS or (verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
+    if verb not in (*VERBS, "team_cache_read") or (
+            verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
     try:
         org, sub, link = _account(db)       # the owner first: the session's offer is checked for this account only
@@ -252,12 +253,31 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
         else:
             with _cache_read(db, sub, link):
                 ctx.linked = _linked(db, org, root_id)
+        if verb == "team_cache_read":
+            return _cache_window(ctx, args)
         if verb not in ("team_search", "team_read", "team_list"):
             return _DAEMON[verb](ctx, args)
         with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
             return _DAEMON[verb](ctx, args)
     except ServiceError as e:
         raise VerbError(str(e)) from None
+
+
+def _cache_window(ctx: _Ctx, args: Args) -> str:
+    """Daemon-only buffered read of the offered channel. Never expose paths or a database handle."""
+    from brindle import chat_storage
+
+    row = _channel(ctx, args.get("channel"))
+    link, conv = ctx.link, row["conv"]
+    epoch = link.disk_epoch
+
+    def permitted(org: str, sub: str) -> bool:
+        return (link.disk_access(org, sub) and epoch is link.disk_epoch and row["live"]()
+                and allowed(ctx.db, ctx.root_id) == ctx.root_id and not _request_only(ctx)
+                and _linked(ctx.db, org, ctx.root_id) == conv)
+
+    with chat_storage.agent_cache_read(ctx.db, ctx.sub, link, permitted=permitted):
+        return _channel_window(ctx, row, args)
 
 
 def _cache_read(db: Any, sub: str, link: Any):
@@ -438,7 +458,12 @@ def _list(ctx: _Ctx, args: Args) -> str:
                 and (ctx.linked is None or r["conv"] == ctx.linked)]
         return _data([f"{r['conv']} {r.get('type') or ''} #{json.loads(r.get('row') or '{}').get('name') or ''}"
                       for r in rows] or ["(no channels)"])
-    row = _channel(ctx, args["channel"])
+    return _channel_window(ctx, _channel(ctx, args["channel"]), args)
+
+
+def _channel_window(ctx: _Ctx, row: dict, args: Args) -> str:
+    from brindle import chat_cache
+
     limit = max(1, min(int(args.get("limit") or 20), 50))
     found, _ = chat_cache.window(ctx.db, ctx.org, row["conv"], limit=limit)
     return _data([_line(row["conv"], row["name"], m) for m in found] or ["(no messages)"])
