@@ -298,6 +298,10 @@ def _provider(name: str, repo_root: str | None) -> str | None:
 # -- pools -------------------------------------------------------------------------------------------
 
 
+def on_provider(names: list[str], repo_root: str | None, provider: str | None) -> list[str]:
+    return [name for name in names if _provider(name, repo_root) == provider] if provider else names
+
+
 def worker_pool(cfg, repo_root: str, tier: str, ceiling: str | None = None) -> list[str]:
     """Every profile a ``tier`` task may use under ``ceiling`` (else the
     repo's ``max_weight``), in tier order: the tier, heavier tiers to the
@@ -353,6 +357,7 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
             design_heavy: bool = False, after: Iterable[str] = (), kind: str | None = None,
             weights: dict | None = None, policy: Callable[[str], str | None] | None = None,
             full: bool = False, agent: str | None = None,
+            provider: str | None = None,
             availability: Callable[[str], str | None] | None = None) -> Result:
     """The cascade for a worker of ``tier``: what ``autopilot.eligible``
     checks for its own tier, over the whole pool, plus the assignment
@@ -379,10 +384,11 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
 
     own_order = agent_pool(cfg, repo_root, agent, tier, ceiling)
     if own_order is not None:
-        found = run(tier, own_order, why_not, repo_root=repo_root, kind=kind, after=after, pinned=True)
+        found = run(tier, on_provider(own_order, repo_root, provider), why_not, repo_root=repo_root,
+                    kind=kind, after=after, pinned=True)
         found.policy_refused = refused
         return found
-    pool = worker_pool(cfg, repo_root, tier, ceiling)
+    pool = on_provider(worker_pool(cfg, repo_root, tier, ceiling), repo_root, provider)
     own = set(autopilot.tier_order(cfg, tier))
     found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights,
                 pinned=bool(cfg.routing_locked.get(tier)),

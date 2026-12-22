@@ -325,6 +325,7 @@ def test_stalled_reviewer_reopens_own_session_once_before_fallback(db, repo, tmp
     assert len(launched) == 1 and len(fallbacks) == 2
 
 
+@pytest.mark.slow("Exercises fallback review across two real Git commits to verify which checks can be reused")
 def test_fallback_reviewer_reuses_cached_checks_and_partial_findings(db, repo, tmp_path, monkeypatch):
     (repo / ".brindle" / "agents").mkdir(parents=True)
     (repo / ".brindle" / "agents" / "review.claude-sonnet.low.md").write_text(
