@@ -905,7 +905,7 @@ def _detach(args: list[str]) -> None:
 
 
 def _pending_check(db: DB, ws: Workspace):
-    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, claim FROM session_sync_checks"
+    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, claim, released FROM session_sync_checks"
                            " WHERE workspace_id=? AND branch=?",
                            (ws.id, ws.branch)).fetchone()
 
@@ -1015,20 +1015,23 @@ def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> N
     try:
         if (job := _pending_check(db, ws)) is not None and job["claim"] is None:
             sha = job["new_sha"]
-            if released_sha is not None and sha != released_sha:
+            released = job["released"]
+            if released_sha is not None and (sha != released_sha or not released):
                 return
             claim = secrets.token_hex(16)
             # Cover the claim before it is visible to another sweep and until the child inherits coverage.
             with gates.marker("sync-check-job", claim):
                 changed = db.conn.execute(
                     "UPDATE session_sync_checks SET released=0, claim=?"
-                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND (? OR released=1)",
-                    (claim, ws.id, ws.branch, sha, released_sha is None)).rowcount
+                    " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND released=?",
+                    (claim, ws.id, ws.branch, sha, released)).rowcount
                 if changed:
                     try:
                         _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
                     except Exception:
-                        _clear_check_claim(db, ws.id, claim)
+                        db.conn.execute("UPDATE session_sync_checks SET released=?, claim=NULL"
+                                        " WHERE workspace_id=? AND branch=? AND claim=?",
+                                        (released, ws.id, ws.branch, claim))
                         raise
     except Exception:
         log.exception("couldn't start sync checks for %s", ws.branch)

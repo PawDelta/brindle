@@ -354,6 +354,36 @@ def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, ses
     assert checked == ["git status"] and len(told) == 2
 
 
+def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypatch):
+    ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
+                    " VALUES (?, ?, ?, ?, ?, 1)", (ws.id, ws.branch, "old", "new", "old"))
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep", lambda *args, **kwargs: [])
+    monkeypatch.setattr(session_sync.spawn, "room", lambda: 1)
+    failed = []
+    launched = []
+
+    def detach(argv):
+        if not failed:
+            failed.append(argv[-1])
+            raise OSError("helper could not start")
+        launched.append(argv[-1])
+
+    monkeypatch.setattr(session_sync, "_detach", detach)
+    watch = session_review.ReadinessWatch()
+    watch.sweep_safely()
+    assert failed and not launched
+    assert session_sync._pending_check(db, ws)["claim"] is None
+
+    watch.sweep_safely()
+    [claim] = launched
+    assert claim != failed[0]
+    pending = session_sync._pending_check(db, ws)
+    assert (pending["claim"], pending["old_sha"], pending["new_sha"], pending["milestone_base"]) == (
+        claim, "old", "new", "old")
+
+
 def test_idle_sync_checks_sweep_recovers_a_dead_helper(db, tmp_path, monkeypatch):
     ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)

@@ -54,7 +54,7 @@ from pathlib import Path
 
 from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
-from brindle.db import ARGV_PENDING, CLAUDE_LAUNCH, DB, Agent, GoalArchiveError, Workspace
+from brindle.db import ARGV_PENDING, ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH, DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
 
 # An agent this new may not have its window recorded yet.
@@ -368,14 +368,18 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         oldest = db.oldest_pending(a.id)
         waiting = oldest is not None and oldest <= before
         check_hooks = False
+        check_submitted = False
         if waiting and a.provider == "claude":
-            if a.hooks_off:
-                check_hooks = (db.mark(a.id, CLAUDE_LAUNCH) or "").startswith(ARGV_PENDING)
-            else:
-                check_hooks = agents.unreported_claude_launch(db, a, now) is not None
+            launch = db.mark(a.id, CLAUDE_LAUNCH) or ""
+            if launch.startswith(ARGV_PROMPT_SUBMITTED):
+                # A live waiter checks the startup prompt itself. Otherwise flush can reconcile an interrupted turn.
+                waiting = not wake.live(a)
+                check_submitted = waiting
+            elif launch.startswith(ARGV_PENDING):
+                check_hooks = bool(a.hooks_off) or agents.unreported_claude_launch(db, a, now) is not None
         stranded = (a.mode == "interactive" and a.parent_id is None
                     and db.stranded_handoff(a.id, before) is not None)
-        if ((waiting or stranded) and (a.status == "idle" or check_hooks)
+        if ((waiting or stranded) and (a.status == "idle" or check_hooks or check_submitted)
                 and not a.headless and a.dismissed_at is None and agents.runs_process(a)
                 and here(a) and alive(a)):
             try:
