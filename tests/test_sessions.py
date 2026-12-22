@@ -1292,7 +1292,7 @@ def test_resume_launch_step_timing(db, root, monkeypatch, caplog):
 
     monkeypatch.setattr(agents, "settle_panes", lambda *a, **kw: set())
     slow(agents, "_prepare_launch_health", 0.0)
-    monkeypatch.setattr(agents, "_profile_for", lambda *a: SimpleNamespace(name="p", model="m"))
+    monkeypatch.setattr(agents, "_profile_for", lambda *a: SimpleNamespace(name="p", model="m", setting_sources=None))
     for module, name, result in ((upgrade, "check_launch", None), (preflight, "turned_off", None),
                                  (agents, "model_problem", None), (agents, "launch_blockers", []),
                                  (company_identity, "launch_check", (None, None, None)),
