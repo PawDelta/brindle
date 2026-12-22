@@ -5,6 +5,7 @@ these run on every platform."""
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -87,6 +88,45 @@ def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
         assert f.read().startswith(profile.prompt)
     agents.forget_files(db.get_agent("w1"))     # the agent removed: its prompt goes with it
     assert not os.path.exists(kept)
+
+
+def test_moved_codex_worker_pages_replay_when_its_windows_command_does_not_fit(db, ws, monkeypatch):
+    from brindle import mcp_server, session_switch
+
+    worker = Agent("moved", ws.id, "developer", "codex", "w1", "assign", "paused", "", None,
+                   time.time(), task="Update the guide")
+    db.add_agent(worker)
+    db.set_mark(worker.id, session_switch.MOVED_WORKER, "w1")
+    instruction = 'Check the quoted example: "' + '\\"' * 1800 + '"'
+    message_id = db.enqueue(worker.id, instruction, "w1")
+    db.mark_delivered(message_id)
+    profile = load_profile("developer")
+    profile.prompt = "Follow the repo's rules. " * 710
+    monkeypatch.setattr(agents, "_profile_for", lambda *args: profile)
+    monkeypatch.setattr(agents, "launch_blockers", lambda *args, **kwargs: [])
+    monkeypatch.setattr(providers, "trust_codex_project", lambda *args: None)
+    monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *args: None)
+    monkeypatch.setattr(agents, "_detach", lambda *args: None)
+    opened = []
+
+    def open_window(db, agent, ws, name, argv, watch, **kwargs):
+        opened.append(argv)
+        return "%8"
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    provider = providers.Codex()
+    fresh = agents._fresh_start_prompt(db, worker, ws, provider, agents.RESUME_NOTE)
+    oversized = provider.command(LaunchContext(worker.id, profile, fresh, cwd=ws.path, mode=worker.mode))
+    assert instruction in oversized[-1] and not providers._fits_windows(worker.id, oversized)
+
+    agents._launch_resolved(db, worker, ws, prompt=fresh, resume=None, watch_pane=False, model_checked=True)
+
+    [argv] = opened
+    assert providers._fits_windows(worker.id, argv)
+    assert worker.task in argv[-1] and instruction not in argv[-1]
+    through = int(re.search(r"read_messages\(history_through=(\d+)\)", argv[-1])[1])
+    monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+    assert mcp_server.read_messages(history_through=through, message_id=message_id) == instruction
 
 
 LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語 ☃\n' for i in range(1800))[:100_000]

@@ -303,10 +303,8 @@ def _instruction_sender(sender: str | None) -> str:
     return "the person" if sender == "person" else f"supervisor {sender}"
 
 
-def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
+def worker_instructions(db: DB, worker: Agent, prompt: str, *, inline: bool = True) -> str:
     """Restore delivered instructions when a moved worker starts a fresh conversation."""
-    from brindle import provider_switch
-
     if not db.mark(worker.id, MOVED_WORKER):
         return ""
     messages = db.conn.execute(
@@ -322,17 +320,16 @@ def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
     )
     # Reserve space for the instructions on checking the branch and reading the
     # history. Leave room for the provider's own launch arguments as well.
-    budget = min(WORKER_PROMPT_BYTES, provider_switch._prompt_budget())
-    remaining = min(WORKER_REPLAY_BYTES, budget - len(prompt.encode("utf-8"))) - 512
-    inline, older = [], []
+    remaining = min(WORKER_REPLAY_BYTES, WORKER_PROMPT_BYTES - len(prompt.encode("utf-8"))) - 512 if inline else 0
+    included, older = [], []
     for message in messages:
         line = f"From {_instruction_sender(message['sender_id'])}:\n{message['body']}"
         remaining -= len(line.encode("utf-8")) + 2
         if remaining < 0:
             older = [message["id"], *(row["id"] for row in messages)]
             break
-        inline.append(line)
-    if not inline and not older:
+        included.append(line)
+    if not included and not older:
         return ""
     lines = ["\n\nInstructions delivered after your original task (oldest first). Some may already "
              "be done. Check the branch, including its uncommitted edits, before acting."]
@@ -342,7 +339,7 @@ def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
         db.set_mark(worker.id, WORKER_INSTRUCTION_HISTORY, json.dumps(list(reversed(older))))
         lines.append(f"Read earlier instructions with read_messages(history_through={older[0]}) first. "
                      "Read the full messages in order before applying any newer instructions below.")
-    lines.extend(reversed(inline))
+    lines.extend(reversed(included))
     return "\n\n".join(lines)
 
 

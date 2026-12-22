@@ -2407,6 +2407,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
                      model_checked: bool = False, hold: ExitStack | None = None,
                      prompt_sender: str | None = None, locked_root: str | None = None) -> None:
+    replayed, worker_task = agent.__dict__.pop("_worker_replay", (None, None))
+    if prompt is not replayed:
+        worker_task = None
     with _launch_step("profile_s"):
         with _launch_step("profile_managed_s"):
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
@@ -2589,6 +2592,16 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     argv = provider.command(context)
                     if not providers._fits_windows(agent.id, argv):
                         raise AgentError("The provider's launch options exceed the Windows command-line budget.")
+            elif pidctl.WINDOWS and worker_task is not None and not providers._fits_windows(agent.id, argv):
+                history = db.mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY)
+                compact = worker_task + session_switch.worker_instructions(db, agent, worker_task, inline=False)
+                compact += prompt[len(replayed):]  # Any wait notice added after the prompt was built.
+                context.initial_prompt = compact
+                compact_argv = provider.command(context)
+                if providers._fits_windows(agent.id, compact_argv):
+                    prompt, argv = compact, compact_argv
+                else:
+                    db.set_mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY, history)
     except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
@@ -3848,7 +3861,12 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
             report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
             chunks=knowledge.replay_chunks(db, a.id)) + note
-        return prompt + session_switch.worker_instructions(db, a, prompt)
+        replay = session_switch.worker_instructions(db, a, prompt)
+        if replay:
+            full = prompt + replay
+            a._worker_replay = (full, prompt)
+            return full
+        return prompt
     if a.parent_id is None and a.mode == "interactive":
         from brindle import provider_switch
 

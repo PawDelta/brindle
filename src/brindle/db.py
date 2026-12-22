@@ -150,10 +150,6 @@ CREATE TABLE IF NOT EXISTS inbox_workers (
 CREATE TABLE IF NOT EXISTS inbox_unfolded (
     message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
 );
--- Generated launch input must not be replayed as a person's or supervisor's instruction.
-CREATE TABLE IF NOT EXISTS inbox_startup (
-    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
-);
 -- Autopilot: one row per session (keyed by its supervisor) that has it on.
 CREATE TABLE IF NOT EXISTS autopilot (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
@@ -3361,6 +3357,7 @@ class DB:
                           ("supervisor_context", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
+        self._migrate_inbox_startup()
         tables = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "sidebars" not in tables:
             self.conn.execute(
@@ -3445,6 +3442,26 @@ class DB:
                       " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
                       " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
                       " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
+
+    def _migrate_inbox_startup(self) -> None:
+        if self._has_schema_object("inbox_startup"):
+            return
+        from brindle.antigravity import WARMUP_END
+
+        with self.tx() as c:
+            if self._has_schema_object("inbox_startup"):
+                return
+            # The table and backfill commit together. Later opens leave new mail alone.
+            c.execute("CREATE TABLE inbox_startup ("
+                      "message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE)")
+            # Require the worker's own footer as well as its complete task. A follow-up can quote the task.
+            c.execute("INSERT INTO inbox_startup SELECT m.id FROM inbox m JOIN agents a ON a.id=m.agent_id "
+                      "WHERE m.sender_id IS NULL AND a.parent_id IS NOT NULL AND ("
+                      "substr(rtrim(m.body), -length(?))=? OR (length(trim(a.task))>0 "
+                      "AND instr(m.body, trim(a.task))>0 "
+                      "AND instr(m.body, char(10, 10) || '---' || char(10) || "
+                      "'You are running as a brindle worker (agent id ' || a.id || ') on branch ')>0))",
+                      (WARMUP_END, WARMUP_END))
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT
