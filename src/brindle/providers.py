@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import codemap, entry, pidctl, tmux
+from brindle import chat_storage, codemap, entry, pidctl, tmux
 from brindle.config import brindle_home, linked_main, worktree_root, worktrees_dir
 from brindle.profiles import Profile
 
@@ -326,7 +326,7 @@ def _codex_denied_reads(*, include_personal: bool = True) -> list[str]:
     return [*(CODEX_DENIED_READS if include_personal else ()),
             str(lifecycle.info_path()), str(brindle_home() / keystore.KEYS_SERVICE),
             str(credentials.file_store_dir()), *github_connect.store_paths(),
-            os.path.join(codex_home(), "auth.json")]
+            os.path.join(codex_home(), "auth.json"), *chat_storage.denied_paths()]
 
 
 class ClaudeTooOld(RuntimeError):
@@ -565,8 +565,8 @@ def job_provider_sandbox_policy(
                 "run this command in the worker's native shell"
             ),
         )
-    extra_read_denies: list[str] = []
-    extra_write_denies: list[str] = []
+    extra_read_denies = list(chat_storage.denied_paths())
+    extra_write_denies = extra_read_denies.copy()
     read_only = False
     wt = os.path.realpath(worktree_path) if worktree_path else ""
     repo = os.path.realpath(repo_root) if repo_root else wt
@@ -1834,14 +1834,13 @@ def _status_command(auth: str | None = None) -> str | None:
                      "--", "_statusline"])
 
 
-def _credential_file_denies() -> list[str]:
-    """Claude Code permission rules denying its file tools the credential
-    stores brindle's hook denies shell commands (permissions.credential_paths):
-    each store itself and everything under it; ``//`` makes a path absolute."""
+def _credential_file_denies(*, interactive: bool = False) -> list[str]:
+    """Deny raw chat storage in every pane and credential stores in workers.
+    Cover each store itself and everything under it. ``//`` makes a path absolute."""
     from brindle import permissions
 
     rules = []
-    for path in permissions.credential_paths():
+    for path in chat_storage.denied_paths() if interactive else permissions.credential_paths():
         spelled = path if path.startswith("~") else _rule_path(path)
         rules += [f"{tool}({spelled}{suffix})" for tool in ("Read", "Edit") for suffix in ("", "/**")]
     return rules
@@ -2187,6 +2186,11 @@ class ClaudeCode(Provider):
             # sign-in a real lapse needs (cloud_login.sign_in) instead.
             "gcpAuthRefresh": "",
         }
+        # Apply the same boundary to sandboxed shell commands without
+        # changing whether the person's Claude sandbox is enabled.
+        storage = chat_storage.denied_paths()
+        settings["sandbox"] = {"filesystem": {"denyRead": storage, "denyWrite": storage}}
+        denies = _credential_file_denies(interactive=ctx.mode == "interactive")
         if ctx.mode != "interactive":
             # A worker's file tools may not touch the credential stores its
             # shell commands are denied (permissions.prints_credentials):
@@ -2194,7 +2198,8 @@ class ClaudeCode(Provider):
             # one. An interactive pane is a person's own chat. Nobody watches
             # this one, so a question asked there stalls the worker, and no
             # hook can answer it: its supervisor is a send_message away.
-            settings["permissions"] = {"deny": [*_credential_file_denies(), "AskUserQuestion"]}
+            denies.append("AskUserQuestion")
+        settings["permissions"] = {"deny": denies}
         mcp = {"mcpServers": {"brindle": mcp_server_spec(ctx.agent_id)}}
         p = ctx.profile
         if p.short_cache:

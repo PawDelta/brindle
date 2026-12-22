@@ -1,0 +1,75 @@
+import json
+import tomllib
+
+import pytest
+
+from brindle import attachments, chat_cache, chat_storage, codex_hook, config, permissions, providers
+from brindle.native.tools import Toolbox, core_tools
+from brindle.profiles import load_profile
+from brindle.service.errors import ServiceError
+
+
+def test_provider_launch_denies_chat_storage(brindle_home, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_hook, "policy_on", lambda cwd: True)
+    monkeypatch.setattr(providers, "codex_sandbox_base", lambda cwd: ":workspace")
+    job = providers.job_provider_sandbox_policy("claude", str(tmp_path))
+    for mode in ("assign", "interactive"):
+        ctx = providers.LaunchContext("abc", load_profile("developer"), "go", cwd=str(tmp_path), mode=mode)
+        flags = providers._codex_sandbox(ctx)
+        table = next(flag for flag in flags if ".filesystem=" in flag)
+        filesystem = tomllib.loads(table)["permissions"][providers.CODEX_PROFILE]["filesystem"]
+        argv = providers.ClaudeCode().command(ctx)
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        for path in chat_storage.denied_paths():
+            assert path in job.read_denies and path in job.write_denies
+            for field in ("denyRead", "denyWrite"):
+                assert path in settings["sandbox"]["filesystem"][field]
+            assert filesystem.get(path) == "deny"
+            for tool in ("Read", "Edit"):
+                for suffix in ("", "/**"):
+                    assert f"{tool}({providers._rule_path(path)}{suffix})" in settings["permissions"]["deny"]
+
+
+def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):
+    cached = chat_cache.files_dir("org", "conv") / "report.txt"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("private")
+    alias = tmp_path / "report.txt"
+    alias.hardlink_to(cached)
+    ordinary = tmp_path / "example.txt"
+    ordinary.touch()
+    linked = tmp_path / "linked.txt"
+    linked.hardlink_to(ordinary)
+
+    def decision(kind, path):
+        req = permissions.Request("claude", kind, kind.title(), path=str(path))
+        grant = permissions.SavedAction("grant", kind, str(path), "allow")
+        return permissions.decide(req, rules=[], unmatched="ask", saved=[grant]).decision
+
+    assert decision("read", linked) == "allow"
+    assert decision("read", alias) == "deny"
+    assert decision("edit", config.db_path()) == "deny"
+    assert decision("write", str(config.db_path()) + "-wal") == "deny"
+
+
+def test_chat_cache_cannot_be_attached(brindle_home, repo):
+    cached = chat_cache.files_dir("org", "conv") / "file.txt"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("private")
+    with pytest.raises(ServiceError) as refused:
+        attachments.attach(str(repo), providers.PROVIDERS["claude"], {"path": str(cached)})
+    assert refused.value.code == "forbidden"
+
+
+def test_native_tools_filter_chat_aliases(brindle_home, tmp_path):
+    cached = chat_cache.files_dir("org", "conv") / "file.txt"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("private")
+    root = tmp_path / "work"
+    root.mkdir()
+    (root / "alias.txt").hardlink_to(cached)
+    tools = Toolbox().add(*core_tools(str(root)))
+    assert "private" not in tools.call("Grep", {"pattern": "private"}).content
+    assert tools.call("Read", {"path": "alias.txt"}).is_error
+    assert tools.call("Edit", {"path": "alias.txt", "old_string": "private", "new_string": "x"}).is_error
+    assert cached.read_text() == "private"
