@@ -2252,6 +2252,7 @@ def test_account_switch_io_cache_read_never_mixes_two_owners(monkeypatch, path, 
     assert answer(TestClient(Starlette(routes=CHAT_ROUTES)).get(path))
 
 
+@pytest.mark.variant("a switch before draining must leave the old account's draft waiting without sending or refusing it")
 def test_account_switch_io_old_link_outbox_is_not_sent_with_the_new_credentials(monkeypatch):
     from test_routes_chat import signed_in
 
