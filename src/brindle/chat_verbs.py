@@ -104,8 +104,9 @@ DESCRIPTIONS = {
                  "chat:<conv>:<root>:<seq> for a reply, library:<doc>.",
     "team_list": "List your channels with area chat, or give a channel for recent messages. If the organization "
                  "allows it, what=saved lists every chat your owner can see, direct messages included, and "
-                 "what=saved with a channel (its id, or #name) reads that chat's locally saved history. Pass the "
-                 "returned cursor with what=saved and the same channel for older messages (up to 50 per page).",
+                 "what=saved with a channel (its id, or #name) reads that chat's locally saved history. Add "
+                 "thread=<root chat id> for replies or id=<chat id> for one full post or reply. For older "
+                 "messages repeat the same saved channel and thread with the returned cursor (up to 50 per page).",
     "team_propose": "Propose a Library item, a team rule or a learning (a person decides).",
     "team_post_message": "Post to a Team chat channel as this session, typed by kind: update, question or answer. "
                          "The only way to a channel, a person or another person's supervisor; send_message "
@@ -123,6 +124,8 @@ SCHEMAS: dict[str, dict] = {
                     "thread": _STR, "limit": {"type": "integer"}, "cursor": _STR},
     "team_read": {"area": _STR, "id": _STR, "around": {"type": "integer"}, "section": _STR},
     "team_list": {"area": _STR, "channel": _STR, "repo": _STR, "limit": {"type": "integer"},
+                  "thread": {"type": "string", "description": "Saved replies to chat:<conv>:<root>."},
+                  "id": {"type": "string", "description": "Full saved message by post or reply id."},
                   "what": {"type": "string",
                            "description": "Use saved to list every visible chat, or with channel for its cached history."},
                   "cursor": {"type": "string", "description": "Older page cursor from what=saved."}},
@@ -276,8 +279,11 @@ def _saved(ctx: _Ctx, args: Args) -> str:
     if cursor is not None and (not isinstance(cursor, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", cursor)
                                or int(cursor) >= 2**63):
         raise VerbError("invalid saved chat cursor")
-    if cursor is not None and not args.get("channel"):
-        raise VerbError("a saved chat cursor needs the channel it came with")
+    ident, thread = args.get("id"), args.get("thread")
+    if any(v is not None for v in (cursor, ident, thread)) and not args.get("channel"):
+        raise VerbError("a saved cursor, message or thread needs its channel")
+    if ident is not None and (thread is not None or cursor is not None):
+        raise VerbError("read one saved message by id without thread or cursor")
     epoch, member = link.disk_epoch, link.write_memberships()
     visible: set[str] = set()       # as of the latest check
     shown: set[str] = set()         # what the answer tells of
@@ -307,7 +313,20 @@ def _saved(ctx: _Ctx, args: Args) -> str:
         if args.get("channel"):
             row = _channel(ctx, args["channel"], among=visible)
             shown.add(row["conv"])
-            return _channel_window(ctx, row, args, before=int(cursor) if cursor else None)
+            root = 0
+            if ident is not None or thread is not None:
+                conv, seq, parent = _parse(str(ident if ident is not None else thread))
+                if conv != row["conv"] or not seq or parent == 0:
+                    raise VerbError("name a message in the selected chat")
+                if ident is not None:
+                    found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=parent or 0, after=seq - 1, limit=1)
+                    if not found or found[0]["seq"] != seq:
+                        return _data(["(not found)"])
+                    return _data([_line(conv, row["name"], found[0], full=True)])
+                if parent is not None:
+                    raise VerbError("thread needs a root post id")
+                root = seq
+            return _channel_window(ctx, row, args, before=int(cursor) if cursor else None, thread=root)
         rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at") and r["conv"] in visible]
         shown.update(r["conv"] for r in rows)
         return _conv_lines(rows)
@@ -367,14 +386,16 @@ def _who(by: Any) -> str:
     return re.sub(r"[\s<>]", "", who + (f".{by['tag']}" if by.get("tag") else ""))
 
 
-def _line(conv: str, name: str, item: dict) -> str:
+def _line(conv: str, name: str, item: dict, *, full: bool = False) -> str:
     """One cached row (chat_cache.window) as a line: its id, channel, sender, kind and text."""
     m = item.get("message") if isinstance(item.get("message"), dict) else {}
     root = item.get("thread") or None
     ident = f"chat:{conv}:{root}:{item['seq']}" if root else f"chat:{conv}:{item['seq']}"
     kind = f" [{m['kind']}]" if m.get("kind") else ""
-    text = " ".join(str(m.get("text") or "").split())
-    return f"{ident} #{name} {_who(m.get('by'))}{kind}: {text[:2000]}"
+    text = str(m.get("text") or "")
+    if not full:
+        text = " ".join(text.split())[:2000]
+    return f"{ident} #{name} {_who(m.get('by'))}{kind}: {text}"
 
 
 def _instant(args: Args, name: str) -> int | None:
@@ -503,11 +524,11 @@ def _conv_lines(rows: list[dict]) -> str:
                   for r in rows] or ["(no channels)"])
 
 
-def _channel_window(ctx: _Ctx, row: dict, args: Args, *, before: int | None = None) -> str:
+def _channel_window(ctx: _Ctx, row: dict, args: Args, *, before: int | None = None, thread: int = 0) -> str:
     from brindle import chat_cache
 
     limit = max(1, min(int(args.get("limit") or 20), 50))
-    found, more = chat_cache.window(ctx.db, ctx.org, row["conv"], limit=limit, before=before)
+    found, more = chat_cache.window(ctx.db, ctx.org, row["conv"], limit=limit, before=before, thread=thread)
     page = _data([_line(row["conv"], row["name"], m) for m in found] or ["(no messages)"])
     if args.get("what") == "saved" and more and found:
         page += f"\ncursor={found[0]['seq']}"
