@@ -703,7 +703,7 @@ def test_after_push_merge_resolution(repo, monkeypatch):
     git.run(["cherry-pick", "-m", "1", landed], repo)
     parts = [[parent, landed]]
     assert [autopilot._push_contains_merges(str(repo), "678", head, parts)
-            for head in (worker, git.head(repo))] == [autopilot.ChangedAfterFix(None, ("app.py",)), True]
+            for head in (worker, git.head(repo))] == [autopilot.ChangedAfterFix((), ("app.py",)), True]
 
 
 @pytest.mark.variant("A matching hunk at another position must not count as the landed change")
@@ -721,6 +721,33 @@ def test_after_push_repeated_block(repo, monkeypatch):
     app.write_text(block + "separator\n" + fixed)
     git.run(["commit", "-qam", "fix only second"], repo)
     assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), [[parent, landed]]) is not True
+
+
+@pytest.mark.parametrize("two_landings", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant(
+        "A newer landing changed after it landed must not hide an older landing that was reverted")),
+])
+def test_after_push_cleanly_undone_fix(repo, monkeypatch, two_landings):
+    """A reverted fix stays unpassed (False), and isn't put to the person as a changed one."""
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+
+    def commit(name, text):
+        (repo / name).write_text(text)
+        git.run(["add", name], repo)
+        git.run(["commit", "-qm", name], repo)
+        return git.head(repo)
+
+    base = git.head(repo)
+    first = commit("a.txt", "a fixed\n")
+    parts = [[base, first, "A"]]
+    if two_landings:
+        parts.append([first, commit("b.txt", "b fixed\n"), "B"])
+    commit("other.txt", "unrelated\n")
+    git.run(["revert", "--no-edit", first], repo)
+    if two_landings:
+        commit("b.txt", "b fixed, then edited\n")
+    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts) is False
 
 
 @pytest.mark.variant("A landing with no net change must allow a subsequent changed push")
@@ -748,8 +775,11 @@ def test_after_push_empty_range(repo, monkeypatch):
 ])
 def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     """Lines a fix changed were edited again before the push: the milestone names
-    the files and waits for the person's Inbox answer for that head, never for
-    the supervisor's, and a new push asks again."""
+    the files and waits for the person to choose "still there" in the Inbox for
+    that head. The supervisor, a typed answer or "lost" confirm nothing; a new
+    push asks again, and restoring the fix closes the question."""
+    from brindle.service import inbox
+
     _, ws = root
     path = Path(ws.path)
 
@@ -773,10 +803,17 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: told.append((to, body)))
+    monkeypatch.setattr(agents, "send_answer", lambda *args, **kw: "delivered")
 
     def verify():
         autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
         return db.milestones("boss")[0]
+
+    def choose(**answer):
+        # The card the app shows: its choices post back with the card's request_id as the token.
+        card, = [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
+        assert [c.id for c in card.choices] == [autopilot.PUSH_KEPT, autopilot.PUSH_LOST]
+        return inbox.choose_answer(db, "boss", card.request_id, **answer)
 
     for _ in range(2):   # told once per pushed head, not every sweep
         m = verify()
@@ -785,11 +822,18 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     assert [to for to, _ in told] == ["boss"]
     autopilot.answered(db, "boss")   # the supervisor can't confirm for the person
     assert verify().status == "pending"
-    autopilot.settle_question(db, "boss", autopilot.inbox_question(db, "boss")[0])
+    choose(text="looks fine to me")   # words, not the choice
+    assert verify().status == "pending"
+    choose(choice=autopilot.PUSH_KEPT)
     assert verify().status == "passed"
     pushed = commit({"a.py": "fix, again\n"}, "another edit")
     assert verify().status == "pending"
-    assert autopilot.inbox_question(db, "boss") is not None and len(told) == 2
+    choose(choice=autopilot.PUSH_LOST)
+    assert verify().status == "pending" and autopilot.inbox_question(db, "boss") is None
+    pushed = commit({"a.py": "fix, once more\n"}, "edit after the loss")
+    assert verify().status == "pending" and autopilot.push_question(db, "boss")
+    pushed = commit({"a.py": "fix\n", "b.py": "fix\n"}, "restore the fix")
+    assert verify().status == "passed" and autopilot.inbox_question(db, "boss") is None
 
 
 @pytest.fixture

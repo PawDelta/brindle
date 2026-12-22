@@ -500,8 +500,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             # successor carries on, and the switch has its own card.
             if ap and ap.state == "blocked" and not sessions.handed_away(ap) and not any(
                     i.kind == "question" and i.agent_id == a["id"] for i in out):
+                request_id = str(occurrences.get(f"question:{a['id']}", 0))
+                # brindle's own push confirmation: an explicit choice (choose_answer), as a menu question offers.
+                choices = ([InboxChoiceDTO(id=c, label=label) for c, label in autopilot.PUSH_CHOICES]
+                           if autopilot.push_question(db, a["id"]) == request_id else None)
                 out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=ap.question,
-                                        request_id=str(occurrences.get(f"question:{a['id']}", 0))))
+                                        request_id=request_id, choices=choices))
             if ap and autopilot.proposing(ap):
                 checks = json.loads(ap.proposal).get("checks") or []
                 out.append(InboxItemDTO(kind="proposed_checks", reason="checks proposed", **link,
@@ -615,6 +619,16 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
     answers a newer question, even one with the same choices."""
     if (choice is None) == (text is None or not text.strip()):
         raise ServiceError("invalid", "give one of choice or text")
+    if autopilot.push_question(db, agent_id) == token:
+        # brindle's push confirmation: its own words go to the supervisor and confirm nothing.
+        if text is not None:
+            return answer_question(db, agent_id, text, token)
+        with agents.delivery_lock(agent_id):
+            try:
+                autopilot.choose_push_answer(db, agent_id, token, choice)
+            except autopilot.AutopilotError as e:
+                raise ServiceError("conflict", str(e), 409) from e
+        return {"status": "chosen", "choice": choice}
     agent = db.get_agent(agent_id)
     if agent is None:
         raise ServiceError("not_found", f"no agent {agent_id}", 404)

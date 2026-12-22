@@ -1947,13 +1947,15 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     return str(row["generation"]), row["asked_by"]
 
 
-def settle_question(db: DB, root_id: str, occurrence: str) -> None:
+def settle_question(db: DB, root_id: str, occurrence: str, *, confirm: bool = False) -> None:
     """Release the answered block if it is still the one the person answered.
-    Only this, the person's answer, confirms pushes the question asked about."""
+    ``confirm`` (only the person's "still there" choice, ``choose_push_answer``)
+    also confirms the pushes the question asked about."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id)
         if question and question[0] == occurrence:
-            _confirm_pushes(db, root_id, occurrence)
+            if confirm:
+                _confirm_pushes(db, root_id, occurrence)
             answered(db, root_id)
 
 
@@ -2270,13 +2272,13 @@ def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
 
 @dataclass(frozen=True)
 class ChangedAfterFix:
-    """A landing's lines changed after it merged: neither contained nor cleanly undone."""
-    source: str | None      # the milestone whose fix landed
-    files: tuple[str, ...]  # files the landing touched that differ at the pushed head
+    """Landings whose lines changed after they merged: neither contained nor cleanly undone."""
+    sources: tuple[str, ...]  # the milestones whose fixes landed
+    files: tuple[str, ...]    # files those landings touched that differ at the pushed head
 
     def summary(self, pushed: str) -> str:
         shown = ", ".join(self.files[:5]) + (f" and {len(self.files) - 5} more" if len(self.files) > 5 else "")
-        fix = f"the fix for \"{self.source}\"" if self.source else "its fix"
+        fix = ("the fix for " + ", ".join(f"\"{s}\"" for s in self.sources)) if self.sources else "its fix"
         return f"{fix} changed after it landed ({shown or 'its files'}) before push {pushed[:12]}"
 
     def why(self, pushed: str) -> str:
@@ -2284,61 +2286,116 @@ class ChangedAfterFix:
 
 
 CHANGED_AFTER_FIX = "changed after the fix: "
-# Bound to a milestone row and a pushed head. Only settle_question, the
-# person's Inbox answer, writes PUSH_CONFIRMED.
+# Bound to a milestone row and a pushed head. Only the person's "still there"
+# choice on the Inbox question (choose_push_answer) writes PUSH_CONFIRMED.
 PUSH_CHANGED = "push_changed:"          # the head the supervisor was told about
-PUSH_CONFIRM_ASK = "push_confirm_ask:"  # [head, Inbox question occurrence, question line]
+PUSH_CONFIRM_ASK = "push_confirm_ask:"  # [head, Inbox question occurrence, or PUSH_LOST once answered so]
 PUSH_CONFIRMED = "push_confirmed:"      # the head the person confirmed
 PUSH_CONFIRM_KINDS = (PUSH_CHANGED, PUSH_CONFIRM_ASK, PUSH_CONFIRMED)
+PUSH_KEPT, PUSH_LOST = "kept", "lost"   # the Inbox question's choices
+PUSH_CHOICES = ((PUSH_KEPT, "The work is still there"), (PUSH_LOST, "It's lost"))
+_QUESTION_LIMIT = 500                   # need_user keeps this much of a question
+
+
+def _push_asks(db: DB, root_id: str) -> dict[int, list]:
+    return {int(row["kind"].removeprefix(PUSH_CONFIRM_ASK)): json.loads(row["value"])
+            for row in db.conn.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB ?",
+                                       (root_id, f"{PUSH_CONFIRM_ASK}*"))}
+
+
+def push_question(db: DB, root_id: str) -> str | None:
+    """The open Inbox question's occurrence when it is brindle's push confirmation."""
+    question = inbox_question(db, root_id)
+    if question and any(ask[1] == question[0] for ask in _push_asks(db, root_id).values()):
+        return question[0]
+    return None
 
 
 def _ask_to_confirm_push(db: DB, m: Milestone, target: str, pushed: str, changed: ChangedAfterFix) -> str | None:
     """In the caller's transaction: ask the person, in the Inbox, to confirm the
-    changed fix is still there. One question carries every milestone waiting on
-    this; it is raised again only after something else cleared it unanswered,
-    and never over another open block. Returns the supervisor's notice the first
-    time this head is seen, else None."""
-    asks = {}
-    for row in db.conn.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB ?",
-                               (m.root_id, f"{PUSH_CONFIRM_ASK}*")):
-        asks[int(row["kind"].removeprefix(PUSH_CONFIRM_ASK))] = json.loads(row["value"])
-    question = inbox_question(db, m.root_id)
-    ours_open = question is not None and any(ask[1] == question[0] for ask in asks.values())
+    changed fix is still there. One question names every milestone waiting on
+    this, as many as fit; it is raised again only after something else cleared
+    it unanswered, never over another open block, and never for a head the
+    person called lost. Returns the supervisor's notice the first time this
+    head is seen, else None."""
+    asks = _push_asks(db, m.root_id)
+    open_occ = push_question(db, m.root_id)
     mine = asks.get(m.id)
-    line = f"Milestone {m.position} \"{m.title}\": {changed.summary(pushed)}."
-    if not (mine and mine[0] == pushed and ours_open and mine[1] == question[0]):
-        ap = db.get_autopilot(m.root_id)
-        if ours_open or not (ap and ap.state == "blocked"):
-            waiting = {mm.id for mm in db.milestones(m.root_id) if (mm.state_why or "").startswith(CHANGED_AFTER_FIX)}
-            lines = {mid: ask for mid, ask in asks.items() if mid in waiting and mid != m.id}
-            lines[m.id] = [pushed, None, line]
-            need_user(db, m.root_id, "Check that this work is still there after the push. Answering here "
-                      "confirms it for that push; until then the milestone won't pass.\n"
-                      + "\n".join(ask[2] for ask in lines.values()), ask=True)
-            occurrence = inbox_question(db, m.root_id)[0]
-            for mid, ask in lines.items():
-                db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                                (m.root_id, f"{PUSH_CONFIRM_ASK}{mid}", json.dumps([ask[0], occurrence, ask[2]])))
+    settled = mine is not None and mine[0] == pushed and mine[1] in (open_occ, PUSH_LOST)
+    ap = db.get_autopilot(m.root_id)
+    if not settled and (open_occ or not (ap and ap.state == "blocked")):
+        waiting = {mm.id: mm for mm in db.milestones(m.root_id) if (mm.state_why or "").startswith(CHANGED_AFTER_FIX)}
+        named = [m.id, *(mid for mid, ask in asks.items() if mid != m.id and mid in waiting and ask[1] == open_occ)]
+        text = (f"A fix's lines changed after it landed, before the push to {target}. Check that the work is "
+                "still there (each milestone says which files), then choose. Only \"The work is still there\" "
+                "lets the milestone go on to its CI check.")
+        kept = []
+        for mid in named:
+            row = waiting.get(mid, m)
+            line = f"\nMilestone {row.position} \"{row.title[:60]}\""
+            if len(text) + len(line) > _QUESTION_LIMIT:
+                break   # the rest are asked once this is answered
+            text += line
+            kept.append(mid)
+        need_user(db, m.root_id, text, ask=True)
+        occurrence = inbox_question(db, m.root_id)[0]
+        for mid in kept:
+            head = pushed if mid == m.id else asks[mid][0]
+            db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                            (m.root_id, f"{PUSH_CONFIRM_ASK}{mid}", json.dumps([head, occurrence])))
     if db.mark(m.root_id, f"{PUSH_CHANGED}{m.id}") == pushed:
         return None
     db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                     (m.root_id, f"{PUSH_CHANGED}{m.id}", pushed))
     return (f"[brindle autopilot] Milestone {m.position} \"{m.title}\" won't pass yet: {changed.summary(pushed)} "
             f"to {target}. The later edit may have improved, overwritten or undone the fix, so the person "
-            "must confirm the work is still there in the Inbox; don't answer it for them. If the fix was "
+            "must confirm in the Inbox that the work is still there; don't answer it for them. If the fix was "
             "lost, restore it and push again.")
 
 
+def _drop_push_ask(db: DB, m: Milestone) -> None:
+    """In the caller's transaction: ``m`` no longer waits on the person. Close
+    brindle's question once it asks about nothing else."""
+    open_occ = push_question(db, m.root_id)
+    db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (m.root_id, f"{PUSH_CONFIRM_ASK}{m.id}"))
+    if open_occ and push_question(db, m.root_id) is None:
+        answered(db, m.root_id)
+
+
 def _confirm_pushes(db: DB, root_id: str, occurrence: str) -> None:
-    """The person answered Inbox question ``occurrence``: confirm the pushed heads it asked about."""
-    for row in db.conn.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB ?",
-                               (root_id, f"{PUSH_CONFIRM_ASK}*")).fetchall():
-        head, asked, _ = json.loads(row["value"])
+    """The person chose "still there" on Inbox question ``occurrence``: confirm the heads it named."""
+    for mid, (head, asked) in _push_asks(db, root_id).items():
         if asked == occurrence:
-            mid = row["kind"].removeprefix(PUSH_CONFIRM_ASK)
             db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                             (root_id, f"{PUSH_CONFIRMED}{mid}", head))
-            db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, row["kind"]))
+            db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, f"{PUSH_CONFIRM_ASK}{mid}"))
+
+
+def choose_push_answer(db: DB, root_id: str, occurrence: str, choice: str) -> None:
+    """The person's choice on brindle's push-confirmation question ``occurrence``.
+    "Still there" confirms each named milestone for its pushed head; "lost"
+    confirms nothing, is not asked again for that head, and the supervisor is
+    told what to restore."""
+    if choice not in (PUSH_KEPT, PUSH_LOST):
+        raise AutopilotError(f"choose {PUSH_KEPT} or {PUSH_LOST}")
+    with db.tx():
+        if push_question(db, root_id) != occurrence:
+            raise AutopilotError("that question is no longer waiting for this answer")
+        named = {mid: head for mid, (head, asked) in _push_asks(db, root_id).items() if asked == occurrence}
+        rows = [m for m in db.milestones(root_id) if m.id in named]
+        if choice == PUSH_KEPT:
+            settle_question(db, root_id, occurrence, confirm=True)
+            body = ("[brindle autopilot] The person confirmed the work is still there for "
+                    + ", ".join(f"milestone {m.position} \"{m.title}\"" for m in rows) + ". Their CI checks go on.")
+        else:
+            for mid, head in named.items():
+                db.conn.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                                (json.dumps([head, PUSH_LOST]), root_id, f"{PUSH_CONFIRM_ASK}{mid}"))
+            settle_question(db, root_id, occurrence)
+            body = ("[brindle autopilot] The person says the work is lost. Restore it and push again: "
+                    + "; ".join(f"milestone {m.position} \"{m.title}\" ({(m.state_why or '').removeprefix(CHANGED_AFTER_FIX)})"
+                                for m in rows))
+    _tell_supervisor(db, root_id, body)
 
 
 def _tell_supervisor(db: DB, root_id: str, body: str) -> None:
@@ -2360,12 +2417,15 @@ def _changed_files(path: str, parent: str, merged: str, pushed: str) -> tuple[st
 
 
 def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | ChangedAfterFix | None:
-    """True when every landing is in ``pushed``; False when one was cleanly
-    undone; ``ChangedAfterFix`` when one's lines changed after it landed; None
-    when it can't be told."""
+    """True when every landing is in ``pushed``; False when any was cleanly
+    undone; ``ChangedAfterFix`` (every such landing's sources and files) when
+    the others are in but some lines changed after landing; None when it can't
+    be told."""
     from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
+    sources: list[str] = []
+    files: set[str] = set()
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return None
@@ -2394,7 +2454,11 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
                     return None
                 if not undo.returncode and undo.stdout.strip() == tree:
                     return False
-                return ChangedAfterFix(rest[0] if rest else None, _changed_files(path, parent, merged, pushed))
+                # Its edits can't be peeled off: check the older landings against this tree.
+                if rest and rest[0] and rest[0] not in sources:
+                    sources.append(rest[0])
+                files.update(_changed_files(path, parent, merged, pushed))
+                continue
             reverted = git.out(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent], path)
             if reverted == tree:
                 return False
@@ -2403,6 +2467,8 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
                 # merge-tree takes commits. Wrap the intermediate tree without updating a ref.
                 current = git.out([*git.identity_args(path), "commit-tree", tree, "-m", "after-push verification"],
                                   path)
+        if sources or files:
+            return ChangedAfterFix(tuple(reversed(sources)), tuple(sorted(files)))
         return True
     except (git.GitError, OSError):
         return None
@@ -2419,6 +2485,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     pushed = remote_head(checkout.path, target)
     contains = False
     changed = notice = None
+    judged = False   # the landings were compared with a new push
     if any(isinstance(part[1], dict) for part in parts):
         contains = None  # Older unresolved snapshots cannot prove a landing.
     elif baseline is None and pushed is not None:
@@ -2431,6 +2498,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         snapshot = observed
     elif pushed and baseline is not None and pushed != baseline:
         contains = not parts or _push_contains_merges(checkout.path, target, pushed, parts)
+        judged = contains is not None
         if isinstance(contains, ChangedAfterFix):
             # Only the person's Inbox answer for this very head lets it go on to CI.
             changed, contains = contains, db.mark(m.root_id, f"{PUSH_CONFIRMED}{m.id}") == pushed
@@ -2458,10 +2526,13 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         elif waiting and changed is not None:
             _push_pending(db, m, changed.why(pushed))
             notice = _ask_to_confirm_push(db, m, target, pushed, changed)
-        elif waiting:
-            _push_pending(db, m, "waiting for push")
-        elif not ready or m.checked_sha != pushed:
-            _push_pending(db, m, f"waiting for CI on {pushed}")
+        else:
+            if judged:   # no landing waits on the person at this head
+                _drop_push_ask(db, m)
+            if waiting:
+                _push_pending(db, m, "waiting for push")
+            elif not ready or m.checked_sha != pushed:
+                _push_pending(db, m, f"waiting for CI on {pushed}")
     if notice:
         _tell_supervisor(db, m.root_id, notice)
     if not ready:
