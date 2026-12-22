@@ -1431,9 +1431,13 @@ def _invalidate_library_listings(account: str) -> None:
         active.access_refused = True
 
 
-def _library_read_status(account: str, signin: str | None, path: str, status: int) -> None:
+def _library_read_status(account: str, signin: str | None, path: str | None, status: int) -> None:
     with _listings_lock:
-        if signin is not None:
+        # A delayed response can still go to its caller, but the sign-in that
+        # replaced it may already have populated this account's cache.
+        if signin != auth.signin_generation_or_none():
+            return
+        if signin is not None and path is not None:
             key = (account, signin, path)
             if status == 200:
                 _read_refusals.pop(key, None)
@@ -1491,8 +1495,7 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         error = e.error if isinstance(e, _RefusedForNow) else e
         if (not active.access_refused and not isinstance(error.__cause__, library_api.Refused)
                 and (error.http_status in library_api.ACCESS_REFUSALS or error.code == "signed_out")):
-            with _listings_lock:
-                _invalidate_library_listings(ent.sub)
+            _library_read_status(ent.sub, signin, None, error.http_status)
         if active.access_refused or not refused_for_now(error) or not same_account():
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         with _listings_lock:

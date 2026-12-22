@@ -183,6 +183,7 @@ def test_busy_warm_library_pin_is_temporary(remote, monkeypatch):
     pytest.param("warm", marks=pytest.mark.variant("the warm daemon store must reject a replaced sign-in")),
     pytest.param("cold-401", marks=pytest.mark.variant("a 401 must not replay the listing with another org's bearer")),
     pytest.param("cold-expiring", marks=pytest.mark.variant("a preflight refresh must not adopt another org's bearer")),
+    pytest.param("late-refusal", marks=pytest.mark.variant("a delayed refusal from the old org must preserve the new org's list")),
 ])
 def test_org_switch_during_read(remote, monkeypatch, mode):
     monkeypatch.setattr(routes_read, "time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
@@ -198,6 +199,7 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
     mine = {"kind": "user", "id": "user_1"}
     busy = (429, {"error": "rate_limited"})
     remote.switches = {"store": "on"}
+    warmed = []
 
     def switch(org):
         with auth.refresh_lock():
@@ -214,13 +216,22 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
             now += 870
         return 200, {"scopes": [mine]}
 
+    def warm_new_org():
+        switch("org_B")
+        warmed.append(_get(path, AUTH))
+
     def list_mine(form, headers):
         org = "A" if headers["Authorization"] == f"Bearer {token_a}" else "B"
+        if mode == "late-refusal" and org == "A":
+            other = threading.Thread(target=warm_new_org)
+            other.start()
+            other.join()
+            return 403, {"error": "forbidden"}
         if mode == "cold-401" and org == "A":
             return 401, {"error": "invalid_token"}
         return 200, {"docs": [{"doc_id": f"doc-of-org-{org}"}]}
 
-    remote.routes[scopes] = read_scopes
+    remote.routes[scopes] = [(200, {"scopes": [mine]})] if mode == "late-refusal" else read_scopes
     remote.routes[MINE] = list_mine
     response = _get(path, AUTH)
     if mode == "cold":
@@ -228,6 +239,12 @@ def test_org_switch_during_read(remote, monkeypatch, mode):
     elif mode == "cold-401":
         assert response[0] == 402
         assert remote.paths().count(MINE) == 1
+    elif mode == "late-refusal":
+        assert response[0] == 403
+        assert warmed == [(200, {"docs": [{"doc_id": "doc-of-org-B"}]})]
+        remote.routes[MINE] = [busy]
+        assert _get(path, AUTH) == warmed[0]
+        return
     else:
         assert response == (200, {"docs": []})
         assert MINE not in remote.paths()
