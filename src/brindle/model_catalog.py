@@ -248,17 +248,20 @@ _HELD: ContextVar[Listed | None] = ContextVar("held_model_list", default=None)
 
 
 def _listed() -> Listed:
+    held = _HELD.get()
+    if held is not None:
+        return held
     from brindle import model_feed
 
-    held = _HELD.get()
-    return model_feed.listed() if held is None else held
+    return model_feed.listed()
 
 
 @contextmanager
-def one_list() -> Iterator[None]:
+def one_list(listed: Listed | None = None) -> Iterator[None]:
     """Every read inside sees the published list as it was on the way in, though
-    a new one arrives meanwhile. For whatever combines two reads; also a decorator."""
-    token = _HELD.set(_listed())
+    a new one arrives meanwhile. For whatever combines two reads; also a decorator.
+    ``listed``: see this instead (NOTHING_LISTED: the built-in catalog alone)."""
+    token = _HELD.set(_listed() if listed is None else listed)
     try:
         yield
     finally:

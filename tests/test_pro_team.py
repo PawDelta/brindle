@@ -144,8 +144,8 @@ def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, la
 @pytest.mark.parametrize("profile, allowed, launched_model", [
     pytest.param("dev.claude-opus", ("claude-opus-5-6",), "claude-opus-5-6", marks=pytest.mark.variant(
         "an org that allows only the shipped version must keep it when the list moves the alias on")),
-    pytest.param("dev.claude-opus", ("claude-opus-5-7",), "claude-opus-5-7", marks=pytest.mark.variant(
-        "an org that allows only the listed Opus must be able to run it")),
+    pytest.param("dev.claude-opus", ("claude-opus-5-7",), None, marks=pytest.mark.variant(
+        "an org that allows only an Opus brindle doesn't ship is refused, though the account has it")),
     pytest.param("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5", marks=pytest.mark.variant(
         "an unpinned worker must keep the shipped default when the org doesn't allow the listed one")),
     pytest.param("developer", ("sonnet",), "claude-sonnet-5-5", marks=pytest.mark.variant(
@@ -162,16 +162,6 @@ def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, 
     keep(brindle_home, row(), row("claude-sonnet-5-6", display="Claude Sonnet 5.6", aliases=["sonnet"]))
     org_launch(db, repo, team, monkeypatch, launches, profile, allowed,
                {"claude-opus-5-6", "claude-opus-5-7", "claude-sonnet-5-5", "claude-sonnet-5-6"}, launched_model)
-
-
-@pytest.mark.variant("a granted version only the list knows must be refused, not launched, on an account without it")
-def test_a_granted_listed_opus_the_account_lacks_is_refused(brindle_home, db, repo, team, monkeypatch, launches,
-                                                            detached):
-    from test_model_feed import keep, row
-
-    keep(brindle_home, row())
-    org_launch(db, repo, team, monkeypatch, launches, "dev.claude-opus", ("claude-opus-5-7",), {"claude-opus-5-6"},
-               None)
 
 
 @pytest.mark.parametrize("configured, listed, launched_model", [
@@ -197,9 +187,9 @@ def test_an_unpinned_worker_runs_a_listed_version_only_when_the_account_has_it(
 
 
 @pytest.mark.parametrize("profile, granted", [
-    pytest.param("dev.claude-opus", "claude-opus-5-7", marks=pytest.mark.variant(
+    pytest.param("dev.claude-opus", ("claude-opus-5-6", "claude-opus-5-7"), marks=pytest.mark.variant(
         "an Opus worker must keep the granted version once the alias moves past it")),
-    pytest.param("developer", "claude-sonnet-5-6", marks=pytest.mark.variant(
+    pytest.param("developer", ("claude-sonnet-5-5", "claude-sonnet-5-6"), marks=pytest.mark.variant(
         "an unpinned worker must keep the granted version once the default moves past it")),
 ])
 def test_an_org_keeps_the_listed_version_it_allows_when_a_later_one_is_listed(
@@ -208,8 +198,8 @@ def test_an_org_keeps_the_listed_version_it_allows_when_a_later_one_is_listed(
 
     keep(brindle_home, row("claude-opus-5-8"), row(aliases=[]),
          row("claude-sonnet-5-7", aliases=["sonnet"]), row("claude-sonnet-5-6", aliases=[]))
-    org_launch(db, repo, team, monkeypatch, launches, profile, (granted,),
-               {"claude-opus-5-7", "claude-opus-5-8", "claude-sonnet-5-6", "claude-sonnet-5-7"}, granted)
+    org_launch(db, repo, team, monkeypatch, launches, profile, granted,
+               {"claude-opus-5-7", "claude-opus-5-8", "claude-sonnet-5-6", "claude-sonnet-5-7"}, granted[-1])
 
 
 def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, launched_model):

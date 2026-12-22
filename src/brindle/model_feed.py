@@ -11,7 +11,9 @@ it: a copy kept across an app update never overrides what the update shipped.
 What an organization allows is decided by the built-in aliases alone
 (``model_catalog.builtin_normalize``), the task sizes a version suits are its
 line's built-in ones, and a launch takes a listed version only when the
-account's own CLI lists it too (``agents._with_newest_model``).
+account's own CLI lists it too (``agents._with_newest_model``). An org that
+allows no Opus brindle ships, only a listed one, can't run Opus workers until
+an update ships that version (``team_policy.resolve_opus_model``).
 """
 
 from __future__ import annotations

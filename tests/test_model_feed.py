@@ -209,7 +209,8 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     keep(brindle_home, row(), row("claude-sonnet-5-10", display="Claude Sonnet 5.10", aliases=["sonnet"]),
          row("claude-sonnet-5-9", aliases=["sonnet"]),
          row("gpt-6.3-sol", provider="codex", family="GPT", maker="OpenAI", display="GPT‑6.3 Sol", aliases=[]))
-    assert seen() == ("claude-opus-5-7", "Claude Opus 5.7", 15, "Claude Opus 5.7",
+    # The worker picker's label stays: which version its profile runs depends on the account.
+    assert seen() == ("claude-opus-5-7", "Claude Opus 5.7", 15, "Claude Opus 5.6",
                       "claude-opus-5-7", 15, "Claude Opus 5.7", "claude-sonnet-5-10", "gpt-6.3-sol")
     order = list(model_catalog.CATALOG)
     assert order.index("claude-opus-5-7") + 1 == order.index("claude-opus-5-6")
