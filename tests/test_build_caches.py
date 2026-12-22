@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -80,9 +81,11 @@ def test_worker_and_check_env_share_build_caches(db, repo, tmp_path, monkeypatch
         sets = dict(a.removeprefix("shell_environment_policy.set.").split("=", 1) for a in argv
                     if a.startswith("shell_environment_policy.set."))
         env = {**agents.agent_env(ws, "w1"), **{k: json.loads(v) for k, v in sets.items()}}
-        [roots] = [a.split("=", 1)[1] for a in argv if a.startswith("sandbox_workspace_write.writable_roots=")]
+        [table] = [a for a in argv if a.startswith(f"permissions.{providers.CODEX_PROFILE}.filesystem=")]
+        files = tomllib.loads(table)["permissions"][providers.CODEX_PROFILE]["filesystem"]
         git_dirs = set(providers._worktree_git_dirs(ws.path))   # so the worker can commit
-        assert set(json.loads(roots)) == {env["UV_CACHE_DIR"], env["CARGO_TARGET_DIR"]} | git_dirs
+        assert {p for p, access in files.items() if access == "write"} == {
+            env["UV_CACHE_DIR"], env["CARGO_TARGET_DIR"]} | git_dirs
     else:
         seen = []
         monkeypatch.setattr(gates, "_run_queued", lambda db, ws, cmd, env, *a, **kw: (seen.append(env), (True, "ok"))[1])

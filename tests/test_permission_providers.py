@@ -736,7 +736,8 @@ def test_codex_launch_trusts_and_passes_the_hook_when_the_policy_is_on(ws, monke
     flag = codex_hook.config_flags()[1]
     assert flag not in launch_argv(ws)  # off: nothing trusted, nothing passed
     assert flag not in launch_argv(ws, mode="review")  # ...not even to a reviewer (#241)
-    assert codex_hook.status() == codex_hook.NEW and FakeAppServer.calls == []
+    # Nothing asked about the hook (config/read is the sandbox check's).
+    assert codex_hook.status() == codex_hook.NEW and {m for m, _ in FakeAppServer.calls} <= {"config/read"}
     turn_on(ws)
     a = launch_argv(ws)  # on: brindle trusts its own hook the first time
     assert a[a.index(flag) - 1] == "-c"
@@ -822,8 +823,9 @@ class SilentAppServer:
 @pytest.mark.parametrize("policy,layer,setting,server", [
     pytest.param("on", None, "", FakeAppServer,
                  marks=pytest.mark.variant("sandbox credential protection must survive this policy source")),
+    ("off", "user", '[sandbox_workspace_write]\nnetwork_access = true\n', FakeAppServer),
     pytest.param("off", "user", 'sandbox_mode = "workspace-write"\n', FakeAppServer,
-                 marks=pytest.mark.variant("sandbox credential protection must survive this policy source")),
+                 marks=pytest.mark.variant("a sandbox that can't deny chat storage is refused with the policy off too")),
     # Codex would ignore brindle's profile (sandbox_mode wins), or run it with
     # full access: the launch is refused, naming the file to change.
     pytest.param("on", "user", 'sandbox_mode = "workspace-write"\n', FakeAppServer,
@@ -841,7 +843,9 @@ def test_codex_sandbox_denies_reading_credentials(ws, tmp_path, monkeypatch, pol
     """With the policy on, Codex's own sandbox refuses every sandboxed command
     (and any shell typed into later) a read of each credential store, for
     this launch only, whatever the hooks see; the build caches stay writable.
-    A config layer that would make Codex ignore that profile refuses the launch."""
+    With it off the profile denies no credential store and keeps the network
+    access the person gave the sandbox. A config layer that would make Codex
+    ignore the profile refuses the launch either way."""
     import tomllib
 
     from brindle import build_caches, providers
@@ -855,30 +859,50 @@ def test_codex_sandbox_denies_reading_credentials(ws, tmp_path, monkeypatch, pol
     if config:
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(setting)
-    if policy == "on" and (layer or server is SilentAppServer):
+    if "network_access" not in setting and (layer or server is SilentAppServer):
         with pytest.raises(providers.CodexSandboxRefused) as refused:
             launch_argv(ws)
         assert str(config or "config/read") in str(refused.value)
         return
     argv = launch_argv(ws)
     flags = dict(a.split("=", 1) for a in argv if a.startswith(("default_permissions=", "permissions.")))
-    assert bool(flags) == (policy == "on")
-    if policy == "off":
-        [flag] = [a for a in argv if a.startswith("sandbox_workspace_write.writable_roots=")]
-        assert_codex_sandbox_never_writes_git_hooks_or_config(json.loads(flag.split("=", 1)[1]), ws.path)
-        return
     name = providers.CODEX_PROFILE
     assert json.loads(flags["default_permissions"]) == name
     assert json.loads(flags[f"permissions.{name}.extends"]) == ":workspace"
+    assert (f"permissions.{name}.network" in flags) == (policy == "off")
     table = tomllib.loads(f"t = {flags[f'permissions.{name}.filesystem']}")["t"]
     home = os.path.realpath(os.environ["BRINDLE_HOME"])
     for path in ("~/.aws", "~/.ssh", "~/.npmrc", "~/.git-credentials", "~/.docker/config.json", "~/.config/gh"):
-        assert table[path] == "deny", path
-    assert {os.path.realpath(p) for p, access in table.items() if access == "deny" and os.path.isabs(p)} >= {
-        os.path.join(home, "daemon.json"), os.path.join(home, "brindle-keys"),
-        os.path.realpath(credentials.FileStore().path.parent)}
+        assert (table.get(path) == "deny") == (policy == "on"), path
+    stores = {os.path.join(home, "daemon.json"), os.path.join(home, "brindle-keys"),
+              os.path.realpath(credentials.FileStore().path.parent)}
+    denied = {os.path.realpath(p) for p, access in table.items() if access == "deny" and os.path.isabs(p)}
+    assert denied & stores == (stores if policy == "on" else set())
     assert table[build_caches.uv_cache_dir()] == "write"
     assert_codex_sandbox_never_writes_git_hooks_or_config([p for p, a in table.items() if a == "write"], ws.path)
+
+
+@pytest.mark.parametrize("user,project", [
+    pytest.param("[sandbox_workspace_write]\nnetwork_access = true\n",
+                 "[sandbox_workspace_write]\nnetwork_access = false\n",
+                 marks=pytest.mark.variant("a project's explicit false must win over the user's true")),
+    pytest.param('default_permissions = ":workspace"\n[sandbox_workspace_write]\nnetwork_access = true\n', "",
+                 marks=pytest.mark.variant("Codex ignores the legacy setting once a permissions profile is chosen")),
+])
+def test_codex_policy_off_opens_no_network_its_config_layers_keep_closed(ws, monkeypatch, user, project):
+    """With the policy off brindle's profile keeps the network access Codex's
+    own layers resolve to, never more: it would open local sockets too."""
+    from brindle import providers
+
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    set_local(ws.repo_root, "permission_policy", "off")
+    for path, text in ((codex_hook.codex_home() / "config.toml", user),
+                       (Path(ws.path, ".codex", "config.toml"), project)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    argv = launch_argv(ws)
+    assert f"default_permissions={json.dumps(providers.CODEX_PROFILE)}" in argv
+    assert not [a for a in argv if a.startswith(f"permissions.{providers.CODEX_PROFILE}.network")]
 
 
 def assert_codex_sandbox_never_writes_git_hooks_or_config(roots, cwd, linked=True):
@@ -1776,7 +1800,7 @@ def test_supervisor_is_told_once_when_brindle_cant_trust_its_hook(db, ws, monkey
     from brindle.profiles import load_profile
     from brindle.providers import Codex, LaunchContext
 
-    # Default-on policy falls back to Codex's approvals; an explicit choice still refuses.
+    # A conflicting sandbox prevents both default-on and explicit policy launches.
     set_user(POLICY_DEFAULT_KEY, "on")
     monkeypatch.setattr(providers, "_codex_layers",
                         lambda cwd: [("/codex/config.toml", {"sandbox_mode": "workspace-write"})])
@@ -1784,14 +1808,9 @@ def test_supervisor_is_told_once_when_brindle_cant_trust_its_hook(db, ws, monkey
     agent = Agent("s1", ws.id, "developer", "codex", None, "interactive", "processing", "@0", None, time.time())
     db.add_agent(agent)
 
-    def launch():
-        argv = Codex().command(LaunchContext(agent.id, load_profile("developer"), None, cwd=ws.path))
-        assert not [a for a in argv if a.startswith(("default_permissions=", "permissions.", "hooks."))]
-        return codex_hook.tell_skipped(db, agent, ws.path)
-
-    assert launch() and not launch()
-    assert db.conn.execute("SELECT count(*) FROM inbox WHERE agent_id='s1'").fetchone()[0] == 1
-    assert codex_hook.launch_warning("codex", ws.path) is None
+    with pytest.raises(providers.CodexSandboxRefused):
+        Codex().command(LaunchContext(agent.id, load_profile("developer"), None, cwd=ws.path))
+    assert not codex_hook.tell_skipped(db, agent, ws.path)
 
     monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])
     monkeypatch.setattr(codex_hook, "ensure", lambda **_: codex_hook.NEW)
