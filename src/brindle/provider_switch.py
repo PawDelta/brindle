@@ -792,26 +792,22 @@ def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False
     lines.extend(("\nWorkers:", *workers))
     tasks = [f"- {t.id} ({t.profile}): {t.task_text}" for t in db.list_tasks(state="pending") if t.caller_id == root_id]
     lines.extend(("\nQueued tasks:", *tasks))
-    generated = {row[0].rsplit(":", 1)[1] for row in db.conn.execute(
-        "SELECT kind FROM agent_marks WHERE agent_id=? AND kind GLOB ?", (root_id, HANDOFF_ARCHIVE + "*"))}
-    if root.task and (db.mark(root_id, HANDOFF_STARTUP) or _switch_predecessor(db, root)):
-        generated.update(preview_digest(prompt) for prompt in (root.task, root.task + agents.RESUME_NOTE))
     messages = db.conn.execute("SELECT sender_id, agent_id, body FROM inbox "
                                "WHERE (agent_id=? OR sender_id=?) AND (NOT ? OR agent_id!=? OR delivered_at IS NOT NULL) "
+                               "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
                                "ORDER BY created_at DESC, id DESC",
                                (root_id, root_id, moving_inbox, root_id))
-    inbox = list(islice((f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}"
-                        for msg in messages if not generated or preview_digest(msg['body']) not in generated),
+    inbox = list(islice((f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}" for msg in messages),
                        RECENT_MESSAGES + 1))
     lines.append("\nRecent inbox messages:")
     if len(inbox) > RECENT_MESSAGES:
         lines.append("[Older inbox messages omitted]")
     lines.extend(reversed(inbox[:RECENT_MESSAGES]))
-    lines.extend(("\nRecent conversation:", *_transcript_tail(db, root, generated)))
+    lines.extend(("\nRecent conversation:", *_transcript_tail(db, root)))
     return "\n".join(lines)
 
 
-def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
+def _transcript_tail(db: DB, root: Agent) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
     from brindle import agents, provider_homes, usage
     from brindle.providers import NO_BROWSER_NOTE
@@ -820,8 +816,10 @@ def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
     tail: deque[str] = deque(maxlen=TRANSCRIPT_TAIL_ENTRIES)
     omitted = ["Transcript tail omitted: no readable conversation transcript verified for this session."]
     startup_prompts = [(root.task or "").strip()]
-    if root.provider == "codex" and (entry := db.mark(root.id, HANDOFF_STARTUP)):
-        if archived := db.mark(root.id, entry):
+    digest = None
+    if (entry := db.mark(root.id, HANDOFF_STARTUP)) and (archived := db.mark(root.id, entry)) is not None:
+        digest = entry.rpartition(":")[2]
+        if root.provider == "codex":
             startup_prompts.append(handoff_preview(archived).strip())
     first_user = True
     truncated = False
@@ -888,10 +886,8 @@ def _transcript_tail(db: DB, root: Agent, generated: set[str]) -> list[str]:
                             task = submitted.removesuffix(agents.RESUME_NOTE)
                             wrapped = root.provider == "codex" and task != text
                             if any(startup and (task == startup or (wrapped and task.endswith(f"\n\n{startup}")))
-                                   for startup in startup_prompts) or (generated and preview_digest(submitted) in generated):
+                                   for startup in startup_prompts) or (digest and preview_digest(submitted) == digest):
                                 continue
-                        if generated and preview_digest(text) in generated:
-                            continue
                         truncated |= len(tail) == TRANSCRIPT_TAIL_ENTRIES
                         tail.append(f"{message['role']}: {text}")
     except OSError:

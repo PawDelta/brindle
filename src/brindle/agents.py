@@ -33,7 +33,7 @@ from brindle import engineering, model_names, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY,
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, PERSON_SENDER,
                         RELAUNCH_WAIT_NOTICE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
@@ -874,8 +874,6 @@ def spawn(
     prompt_sender = parent_id if provider.name == "native" and mode in REPORTING_MODES else None
     if person_prompt and raw_task and parent_id is None and mode == "interactive":
         if provider.name == "native":
-            from brindle.native.supervisor import PERSON_SENDER
-
             prompt_sender = PERSON_SENDER
         else:
             from brindle import visual_offers
@@ -4148,7 +4146,7 @@ def _is_peer(sender: Agent | None, to: Agent | None) -> bool:
 def format_message(db: DB, body: str, sender_id: str | None, to: Agent | None = None) -> str:
     if not sender_id:
         return body
-    if sender_id == "person":
+    if sender_id == PERSON_SENDER:
         return f"<details><summary>Message from the person</summary>\n\n{body}\n</details>"
     sender = db.get_agent(sender_id)
     if _is_peer(sender, to):
@@ -4164,7 +4162,7 @@ def message_lead(db: DB, agent: Agent, sender_id: str | None) -> str | None:
     become part of the command."""
     if agent.provider == "shell":
         return None
-    if sender_id == "person":
+    if sender_id == PERSON_SENDER:
         return "brindle delivered this message from the person running brindle:"
     if not sender_id:
         return "brindle delivered this message:"
@@ -4290,7 +4288,6 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
     """Queue the session's and its asking workers' copies together before dispatch."""
     from brindle import antigravity, identity_lock
-    from brindle.native.supervisor import PERSON_SENDER
     from brindle.service.errors import ServiceError
 
     recipients = []
@@ -4401,13 +4398,11 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
     provider = get_provider(agent.provider)
     text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
     if person and (agent.parent_id or (agent.headless and agent.provider == "native")):
-        from brindle.native.supervisor import PERSON_SENDER
-
         sender_id = PERSON_SENDER
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
         # over if a turn is still running. A native runner tells the person's
-        # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
+        # words from brindle's by the sender (PERSON_SENDER);
         # the text, all its model reads, is the same either way. A native
         # supervisor reads ``fold_visuals`` back when it claims the message.
         db.enqueue(agent.id, text, sender_id, reported_at=reported_at,

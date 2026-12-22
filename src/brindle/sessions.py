@@ -630,6 +630,7 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
         if worker_routes is not None:
             unread = c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                               "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
                                "RETURNING body, sender_id", (new.id, old_root_id)).fetchall()
             # agents._message_text stores the full report as already delivered.
             # Move only the held copy referenced by each transferred one-liner.
