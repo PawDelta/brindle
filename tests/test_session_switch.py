@@ -201,6 +201,66 @@ def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo
     assert db.pop_pending(worker.id) is None
 
 
+def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, world, monkeypatch):
+    import re
+    from dataclasses import replace
+
+    from brindle import mcp_server
+
+    _session(db, repo)
+    worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign",
+                     profile="developer-sonnet", tmux_window="@worker", task="Update the guide")
+    db.add_agent(worker)
+    older = "Original follow-up\n" + "界" * 90_000 + "\nKeep this final condition."
+    oldest = db.enqueue(worker.id, older, "root")
+    db.mark_delivered(oldest)
+    pending = db.enqueue(worker.id, "Send this through the normal queue", "root")
+    for i in range(26):
+        db.mark_delivered(db.enqueue(worker.id, f"Earlier instruction {i}", "root"))
+    another = db.enqueue(worker.id, "Review these sample strings\n" + "é" * 4200, "root")
+    db.mark_delivered(another)
+    latest = "Cover the rewritten example.\n" + "é" * 300
+    db.mark_delivered(db.enqueue(worker.id, latest, "person"))
+    prompts = {}
+
+    def capture(db, agent, ws, **kwargs):
+        prompts[agent.id] = kwargs["prompt"]
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    session_switch.switch(db, "root", "codex", NOW)
+
+    prompt = prompts[worker.id]
+    assert len(prompt.encode()) < 24_000
+    assert latest in prompt
+    guide = re.search(r"read_messages\(history_through=(\d+)\)", prompt)
+    assert guide is not None
+    assert db.pop_pending(worker.id).id == pending
+    monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+    through = int(guide[1])
+    listing = mcp_server.read_messages(history_through=through)
+    assert f"read_messages(message_id={oldest}, history_through={through})" in listing
+    next_page = re.search(r"read_messages\(history_through=(\d+), history_after=(\d+)\)", listing)
+    assert next_page is not None
+    later = mcp_server.read_messages(history_through=int(next_page[1]), history_after=int(next_page[2]))
+    assert f"read_messages(message_id={another}, history_through={through})" in later
+    assert not re.search(rf"message_id={pending}\b", listing + later)
+    parts = []
+    offset = 0
+    while offset < len(older):
+        part = mcp_server.read_messages(message_id=oldest, history_through=through, history_offset=offset)
+        continuation = re.search(r"\n\nContinue .* history_offset=(\d+)\)$", part)
+        if continuation is None:
+            parts.append(part)
+            break
+        parts.append(part[:continuation.start()])
+        next_offset = int(continuation[1])
+        assert next_offset > offset
+        offset = next_offset
+    assert "".join(parts) == older
+
+
 def test_continue_interrupted_handover_requires_recovery_from_either_id(db, repo, world, monkeypatch):
     _session(db, repo)
     monkeypatch.chdir(repo)
@@ -311,6 +371,21 @@ def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, wo
         assert "Preserve the original request" in prompt
         assert "Recent message" in prompt and "truncated" in prompt.lower()
     assert "2027-01-15 08:00:00 UTC" in provider_switch.handoff_note(db, successor, NOW)
+
+
+def test_ordinary_fresh_supervisor_restart_preserves_long_request_and_resume_note(db, repo, world, monkeypatch):
+    _session(db, repo, provider="codex")
+    task = "Keep these examples verbatim:\n" + "🚲" * 8000 + "\nConfirm the last example."
+    db.update_agent("root", task=task, status="paused")
+    prompts = []
+
+    def capture(db, agent, ws, **kwargs):
+        prompts.append(kwargs["prompt"])
+        launch(db, agent, ws, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", capture)
+    agents.resume(db, "root")
+    assert prompts == [task + agents.RESUME_NOTE]
 
 
 def test_pause_after_admission_keeps_task_pending(db, repo, world, monkeypatch):

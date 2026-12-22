@@ -290,9 +290,20 @@ def _worker_routes(db: DB, root_id: str, provider: str, paid_workers: set[str]):
 
 
 MOVED_WORKER = "provider-switch-worker"
+WORKER_INSTRUCTION_HISTORY = "provider-switch-worker-instruction-history"
+WORKER_REPLAY_BYTES = 8 * 1024
+WORKER_PROMPT_BYTES = 20 * 1024
+INSTRUCTION_HISTORY_PAGE = 25
+INSTRUCTION_TEXT_PAGE = 4000
 
 
-def worker_instructions(db: DB, worker: Agent) -> str:
+def _instruction_sender(sender: str | None) -> str:
+    if sender is None:
+        return "the person or brindle"
+    return "the person" if sender == "person" else f"supervisor {sender}"
+
+
+def worker_instructions(db: DB, worker: Agent, prompt: str) -> str:
     """Restore delivered instructions when a moved worker starts a fresh conversation."""
     if not db.mark(worker.id, MOVED_WORKER):
         return ""
@@ -300,22 +311,65 @@ def worker_instructions(db: DB, worker: Agent) -> str:
         "WITH RECURSIVE supervisors(id, parent_id) AS ("
         "SELECT id, parent_id FROM agents WHERE id=? UNION "
         "SELECT a.id, a.parent_id FROM agents a JOIN supervisors s ON a.id=s.parent_id) "
-        "SELECT sender_id, body FROM inbox WHERE agent_id=? AND delivered_at IS NOT NULL "
+        "SELECT id, sender_id, body FROM inbox WHERE agent_id=? AND delivered_at IS NOT NULL "
         "AND (held=1 OR noticed_at IS NULL) "
         "AND (supervisor_context=1 OR sender_id IS NULL OR sender_id='person' "
-        "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY id",
+        "OR sender_id IN (SELECT id FROM supervisors)) ORDER BY id DESC",
         (worker.parent_id, worker.id),
-    ).fetchall()
-    if not messages:
+    )
+    # Reserve space for the instructions on checking the branch and reading the
+    # history. Leave room for the provider's own launch arguments as well.
+    remaining = min(WORKER_REPLAY_BYTES, WORKER_PROMPT_BYTES - len(prompt.encode("utf-8"))) - 512
+    inline, older = [], []
+    for message in messages:
+        line = f"From {_instruction_sender(message['sender_id'])}:\n{message['body']}"
+        remaining -= len(line.encode("utf-8")) + 2
+        if remaining < 0:
+            older = [message["id"], *(row["id"] for row in messages)]
+            break
+        inline.append(line)
+    if not inline and not older:
         return ""
     lines = ["\n\nInstructions delivered after your original task (oldest first). Some may already "
              "be done. Check the branch, including its uncommitted edits, before acting."]
-    for message in messages:
-        sender = message["sender_id"]
-        who = ("the person or brindle" if sender is None else "the person" if sender == "person"
-               else f"supervisor {sender}")
-        lines.append(f"From {who}:\n{message['body']}")
+    if older:
+        # Remember exactly which messages were delivered before this prompt. A
+        # pending message may be delivered normally before the worker reads its history.
+        db.set_mark(worker.id, WORKER_INSTRUCTION_HISTORY, json.dumps(list(reversed(older))))
+        lines.append(f"Read earlier instructions with read_messages(history_through={older[0]}) first. "
+                     "Read the full messages in order before applying any newer instructions below.")
+    lines.extend(reversed(inline))
     return "\n\n".join(lines)
+
+
+def worker_instruction_history(db: DB, worker: Agent, through: int, after: int, *,
+                               message_id: int = 0, offset: int = 0) -> str:
+    """List the worker's recorded overflow with links to its existing inbox messages."""
+    ids = json.loads(db.mark(worker.id, WORKER_INSTRUCTION_HISTORY) or "[]")
+    if not ids or ids[-1] != through:
+        return "No matching instructions from your provider switch."
+    if message_id:
+        message = db.get_message(worker.id, message_id) if message_id in ids else None
+        if message is None or offset < 0 or offset >= len(message.body):
+            return "No matching instruction text."
+        end = offset + INSTRUCTION_TEXT_PAGE
+        text = message.body[offset:end]
+        if end < len(message.body):
+            text += (f"\n\nContinue this instruction with read_messages(message_id={message_id}, "
+                     f"history_through={through}, history_offset={end})")
+        return text
+    remaining = [message_id for message_id in ids if message_id > after]
+    page = remaining[:INSTRUCTION_HISTORY_PAGE]
+    lines = []
+    for message_id in page:
+        if message := db.get_message(worker.id, message_id):
+            args = f"message_id={message.id}"
+            if len(message.body) > INSTRUCTION_TEXT_PAGE:
+                args += f", history_through={through}"
+            lines.append(f"From {_instruction_sender(message.sender_id)}: read_messages({args})")
+    if len(remaining) > len(page):
+        lines.append(f"More instructions: read_messages(history_through={through}, history_after={page[-1]})")
+    return "\n".join(lines) or "No further instructions from your provider switch."
 
 
 def move_paused_workers(db: DB, root_id: str, provider: str, prepared) -> None:

@@ -3830,13 +3830,14 @@ def _fresh_start_prompt(db: DB, a: Agent, ws: Workspace, provider, note: str) ->
         # start needs the same decoration it got the first time. A row
         # from before this change stored the already-decorated text, so
         # it gets decorated a second time here; harmless, if redundant.
-        return decorate_worker_prompt(
+        prompt = decorate_worker_prompt(
             a.task, a.id, ws, a.done_when, provider, bool(a.headless),
             plan_first=bool(a.plan_first) and a.plan_state != "approved",
             supervisor_id=a.parent_id,
             report_only=is_review_profile(a.profile, ws.repo_root, a.agent),
             decisions=knowledge.replay_decisions(db, a.id),
-            chunks=knowledge.replay_chunks(db, a.id)) + note + session_switch.worker_instructions(db, a)
+            chunks=knowledge.replay_chunks(db, a.id)) + note
+        return prompt + session_switch.worker_instructions(db, a, prompt)
     if a.parent_id is None and a.mode == "interactive":
         from brindle import provider_switch
 

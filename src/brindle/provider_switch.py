@@ -706,12 +706,14 @@ def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:
     if not root.task:
         return None
     prompt = root.task + note
+    source = sessions.handover_source(root.task)
+    if not source or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
+        return prompt
     if len(prompt.encode("utf-8")) <= HANDOFF_PROMPT_BYTES:
         return prompt
-    if root.task.startswith(sessions.HANDOVER_PREFIX):
-        prompt = (f"{RECOVERED_HANDOFF}\n" + handoff_note(db, root.id, time.time(), moving_inbox=True)
-                  + "\n[Earlier handoff truncated]" + note)
-    return bounded_text(prompt, HANDOFF_PROMPT_BYTES)
+    prompt = (f"{RECOVERED_HANDOFF}\n" + handoff_note(db, root.id, time.time(), moving_inbox=True)
+              + "\n[Earlier handoff truncated]")
+    return bounded_text(prompt, HANDOFF_PROMPT_BYTES) + note
 
 
 def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False) -> str:
