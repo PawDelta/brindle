@@ -1146,7 +1146,7 @@ describe("Chat screens", () => {
     expect(card.isConnected).toBe(false);
   });
 
-  it("c1 late_dm the suggested channel is created only when accepted, and links the project", async () => {
+  it.each(["success", "conflict", "late success"])("c1 late_dm the suggested channel is created only when accepted, and links the project (suggested_link %s)", async (outcome) => {
     // Two checkouts of one address, and a project with no remote: one card, for the address.
     const { created, daemon, client, store } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
       { repo_root: CLONE, name: "proj-copy" }] }, { "/home/u/scratch": null, [CLONE]: "github.com/acme/proj" });
@@ -1160,19 +1160,28 @@ describe("Chat screens", () => {
     const release = deferred<void>();
     const link = client.chatLinks.bind(client);
     client.chatLinks = async (...args) => {
+      const linked = outcome === "late success" ? await link(...args) : undefined;
       linking.done();
       await release.promise;
-      return link(...args);
+      return linked ?? link(...args);
     };
+    const changed = { name: "renamed", version: outcome === "conflict" ? 2 : 3, links: [{ address: "github.com/acme/other" }] };
+    const activity = { head: 5, unread: true, mentions: 1 };
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Create" }));
       await linking.promise;
-      store.dispatch({ type: "chat_state", state: await client.chatState() });
+      if (outcome !== "success") Object.assign(daemon.data.chat!.state.conversations![0], changed);
+      const state = await client.chatState();
+      store.dispatch({ type: "chat_state", state: { ...state, conversations: [{ ...state.conversations![0], ...activity }] } });
     });
-    expect(store.getState().chat.convs.c_proj.links).toEqual([]);
+    if (outcome === "success") expect(store.getState().chat.convs.c_proj.links).toEqual([]);
     await act(async () => release.done());
     const header = await screen.findByTestId("channel-header");
-    expect(store.getState().chat.convs.c_proj.version).toBe(2);
+    if (outcome !== "success") {
+      expect(store.getState().chat.convs.c_proj).toMatchObject({ ...changed, ...activity });
+      return;
+    }
+    expect(store.getState().chat.convs.c_proj).toMatchObject({ version: 2, ...activity });
     expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
     expect(header.textContent).toContain("github.com/acme · proj");
     const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));
