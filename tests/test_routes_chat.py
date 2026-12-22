@@ -1995,3 +1995,62 @@ def test_verb_read_finds_a_reply_past_the_first_page_of_a_long_thread(db, tmp_pa
     assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:1",
                                                                                   f"chat:{conv}:1:1050"]
     assert chat_cache.thread_head(db, ORG, conv, 1) == 1100     # stop on the page containing the reply
+
+
+@pytest.mark.parametrize(("switched", "sent", "base"), [
+    (None, 1, 2),
+    pytest.param("account", 1, 1, marks=pytest.mark.variant(
+        "another account signs in while the GET is out: its answer is refused after the Library gave it")),
+    pytest.param("relogin", 1, 1, marks=pytest.mark.variant(
+        "the same person signs in again while the GET is out: only the sign-in generation tells")),
+    pytest.param("before", 0, 1, marks=pytest.mark.variant(
+        "the store already holds another account's sign-in: nothing may be sent with it")),
+])
+def test_library_receipt_moves_only_with_an_answer_the_agent_was_given(
+        db, tmp_path, monkeypatch, switched, sent, base):
+    """team_read of a Library doc is sent for the link's own sign-in, and what it pins for the session's next
+    draft (save_draft's base version) is a version the agent received: a refused read leaves the last one."""
+    from types import SimpleNamespace
+
+    from brindle import chat_verbs, knowledge
+    from brindle.pro import analysis_docs, auth, license
+    from brindle.pro.analysis_brief import DOC_ITEM
+
+    _verb_session(db, tmp_path, monkeypatch, [])
+    link = chat_link.active()
+    old, new = link.api, ThreadApi(convs={})
+    new.sub = "usr_new"
+    generation = ["first"]
+    calls: list[tuple] = []
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12,
+                                          "entitlement": "new" if switched == "before" else "old"})
+
+    def call(method, path, form=None, **kw):
+        calls.append((method, form))
+        if method == "GET" and switched == "account":
+            chat_cache.forget_org(db, ORG)
+            signed_in(monkeypatch, new)
+        elif method == "GET" and switched == "relogin":
+            generation[0] = "second"
+        return 200, {"version": 2, "files": [{"name": "d1.md", "md": "version two"}]}
+
+    client = SimpleNamespace(base="https://pro.example", call=call)
+    monkeypatch.setattr(analysis_docs, "_session", lambda *a, **kw: (client, store))
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: None)
+    monkeypatch.setattr(auth, "signin_generation", lambda marker=None: generation[0])
+    monkeypatch.setattr(license, "verify", lambda token, **kw: SimpleNamespace(
+        org_id=ORG, sub=new.sub if token == "new" else old.sub))
+    real = chat_link.ChatApi(ORG, device=lambda: "d1")
+    real.pinned_sub, real.pinned_signin = old.sub, "first"
+    monkeypatch.setattr(old, "library_pin", real.library_pin)
+    knowledge.record_receipt(db, "boss", [(DOC_ITEM, "d1", "1")])
+
+    if switched is None:
+        assert "version two" in chat_verbs.run(db, "boss", "team_read", {"id": "library:d1"})
+    else:
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", "team_read", {"id": "library:d1"})
+    assert [method for method, _ in calls] == ["GET"] * sent
+
+    analysis_docs.save_draft(db, db.get_agent("boss"), "work", "d1", [{"name": "d1.md", "md": "edited"}])
+    assert calls[-1][0] == "PUT" and calls[-1][1]["base_version"] == base

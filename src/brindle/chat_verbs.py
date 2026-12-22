@@ -23,6 +23,7 @@ import os
 import re
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -263,6 +264,8 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
                 ctx.linked = _linked(db, org, root_id)
         if verb not in ("team_search", "team_read", "team_list"):
             return _DAEMON[verb](ctx, args)
+        if verb == "team_read" and str(args.get("id") or "").startswith("library:"):
+            return _read_library(ctx, args)     # checks the account itself, in one step with the receipt
         with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
             return _DAEMON[verb](ctx, args)
     except ServiceError as e:
@@ -457,17 +460,35 @@ def _parse(ident: str) -> tuple[str, int, int | None]:
     return (match[1], int(second), first) if second else (match[1], first, None)
 
 
+def _read_library(ctx: _Ctx, args: Args) -> str:
+    """A Library doc, asked for with the credentials of the link's own person or not at all. The version it
+    pins for the session's edits is recorded only once the answer is accepted: the account and the sign-in
+    are checked last, in one step with the receipt, so no later check can refuse an answer already pinned."""
+    from brindle.daemon.routes_chat import _rule_pin
+    from brindle.pro import analysis_docs, auth
+    from brindle.service.errors import ServiceError
+
+    @contextmanager
+    def accept():
+        with _cache_write(ctx.db, ctx.sub, ctx.link):
+            _rule_pin(ctx.link)     # refuses a sign-in replaced meanwhile, even by the same person's
+            yield
+
+    pin = _rule_pin(ctx.link)
+    try:
+        doc = analysis_docs.read_doc(ctx.db, ctx.root_id, str(args["id"])[len("library:"):], accept=accept, **pin)
+    except auth.AuthError as e:
+        if e.code != "record_changed":
+            raise
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+    files = doc.get("files") if isinstance(doc.get("files"), list) else []
+    return _data([str(f.get("md") or "") for f in files if isinstance(f, dict)] or [json.dumps(doc)[:20000]])
+
+
 def _read(ctx: _Ctx, args: Args) -> str:
     from brindle import chat_cache
 
-    ident = str(args.get("id") or "")
-    if ident.startswith("library:"):
-        from brindle.pro import analysis_docs
-
-        doc = analysis_docs.read_doc(ctx.db, ctx.root_id, ident[len("library:"):])
-        files = doc.get("files") if isinstance(doc.get("files"), list) else []
-        return _data([str(f.get("md") or "") for f in files if isinstance(f, dict)] or [json.dumps(doc)[:20000]])
-    conv, seq, root = _parse(ident)
+    conv, seq, root = _parse(str(args.get("id") or ""))
     if ctx.linked is not None and conv != ctx.linked:
         raise VerbError(LINKED_ONLY)
     row = chat_cache.conv_row(ctx.db, ctx.org, conv)

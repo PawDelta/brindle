@@ -378,7 +378,7 @@ def test_teammates_text_cannot_close_the_data_wrapper_of_a_library_search_reques
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
-    monkeypatch.setattr(analysis_docs, "read_doc", lambda db, root, doc: {"files": [{"md": forged}]})
+    monkeypatch.setattr(analysis_docs, "read_doc", lambda db, root, doc, **kw: {"files": [{"md": forged}]})
     monkeypatch.setattr(api, "search", lambda args: {"hits": [{"id": "library:d1", "snippet": forged}]}, raising=False)
     monkeypatch.setattr(api, "request", lambda ident: {"request": {
         "request": ident, "kind": "task", "state": "accepted", "title": forged, "session": "boss", "conv": CONV,
