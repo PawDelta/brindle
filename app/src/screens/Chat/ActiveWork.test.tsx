@@ -33,6 +33,31 @@ function workStore(conv = "c_general") {
 }
 
 describe("Active work", () => {
+  it("keeps a replacement Tell draft when the dismissed Tell finishes", async () => {
+    const conv = "c_general";
+    const store = workStore(conv);
+    store.dispatch({ type: "chat_open", conv });
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    const api = client();
+    api.chatPost = async (_, send) => {
+      await held;
+      return { client_id: send.client_id, text: send.text };
+    };
+    render(<StoreContext.Provider value={store}><ActiveWorkPanel client={api} conv={conv} navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
+    fireEvent.click(await screen.findByTestId("work-tell"));
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByTestId("tell-send"));
+    fireEvent.keyDown(screen.getByTestId("tell-send"), { key: "Escape" });
+    expect(screen.queryByTestId("tell-sheet")).toBeNull();
+    fireEvent.click(screen.getByTestId("work-tell"));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "second" } });
+    await act(async () => finish());
+    expect(store.getState().chat.open[conv].pending).toHaveLength(1);
+    expect(screen.getByRole("textbox")).toHaveProperty("value", "second");
+  });
+
   it("keeps one queued Tell after a lost response but sends an edited note separately", async () => {
     const conv = "c_general";
     const daemon = new FakeDaemon({ chat: {

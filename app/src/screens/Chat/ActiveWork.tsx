@@ -81,7 +81,8 @@ function AccountPanel({ client, conv, navigate, onClose, focus, account }: Panel
         onTell={(row) => setTelling({ row, owner: ownerOf(row) })}
         onStatus={(row) => setChecking({ row, owner: ownerOf(row) })}
         onOpenLog={openLog} />
-      {telling && <TellSheet key={telling.row.session} client={client} conv={conv} row={telling.row} owner={telling.owner} onClose={() => setTelling(null)} />}
+      {telling && <TellSheet key={telling.row.session} client={client} conv={conv} row={telling.row} owner={telling.owner}
+        onClose={() => setTelling((current) => current === telling ? null : current)} />}
       {checking && <StatusSheet client={client} conv={conv} row={checking.row} owner={checking.owner} onOpenLog={() => openLog(checking.row)} onClose={() => setChecking(null)} />}
     </aside>
   );
