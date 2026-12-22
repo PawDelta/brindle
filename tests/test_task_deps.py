@@ -238,6 +238,83 @@ def dependency_rows(db, tmp_path, monkeypatch):
     return caller, boss, workspace, launched
 
 
+@pytest.fixture
+def task_and_pinned_successor(db, dependency_rows, monkeypatch):
+    from brindle import autopilot, providers
+    from brindle.config import RepoConfig
+
+    caller, ws, _, _ = dependency_rows
+    task = tasks.enqueue(db, caller, ws, "developer-sonnet", "Update files", "assign", isolate=False,
+                         branch=None, done_when=None, files=["private.py"], depends_on=None)
+    successor = fake_spawn(db, ws, "supervisor", mode="interactive")
+    db.conn.execute("INSERT INTO session_provider_pins VALUES (?, 'codex')", (successor.id,))
+    monkeypatch.setattr(providers, "codex_binary", providers.claude_binary)
+    monkeypatch.setattr(autopilot, "load_repo_config", lambda _: RepoConfig(default_agent="developer-codex"))
+    return task, successor
+
+
+@pytest.fixture
+def transferred_task(db, dependency_rows, task_and_pinned_successor):
+    task, successor = task_and_pinned_successor
+    _, _, _, launched = dependency_rows
+    db.update_task(task.id, caller_id=successor.id)
+    return db.get_task(task.id), launched
+
+
+@pytest.mark.variant("The original profile is allowed, but policy denies its pinned replacement for this caller's files")
+def test_pinned_queue_checks_replacement_before_admission(db, transferred_task, monkeypatch):
+    from brindle import policy
+
+    task, launched = transferred_task
+
+    def decision(cfg, repo, profile, task_text, mode, *, files=None, actor=None, **kwargs):
+        if profile == "developer-codex" and files and "private.py" in files and actor and actor.id == task.caller_id:
+            return policy.deny("restricted files")
+        return policy.allow()
+
+    monkeypatch.setattr(policy, "check_assign", decision)
+    tasks.start_with_room_now(db, task)
+    assert db.get_task(task.id).state == "cancelled" and not launched
+
+
+def test_pinned_queue_releases_old_provider_consent(db, transferred_task, monkeypatch):
+    import json
+    from brindle import preflight
+
+    task, launched = transferred_task
+    db.update_task(task.id, waiting=tasks.CLAUDE_CONSENT_WAIT)
+    item = {"id": preflight.CLAUDE_ONBOARDING, "provider": "claude"}
+    db.conn.execute("INSERT INTO task_worker_consents VALUES (?, ?)", (task.id, json.dumps(item)))
+    monkeypatch.setattr("brindle.providers.claude_onboarded", lambda: False)
+    assert tasks.start_with_room_now(db, db.get_task(task.id))
+    assert launched == [db.get_task(task.id).agent_id]
+    assert db.get_task(task.id).waiting is None
+    assert db.get_agent(launched[0]).profile == "developer-codex"
+    assert not db.conn.execute("SELECT 1 FROM task_worker_consents WHERE task_id=?", (task.id,)).fetchone()
+
+
+def test_pinned_requeue_survives_transfer_during_admission(db, dependency_rows, task_and_pinned_successor, monkeypatch):
+    from brindle import policy
+
+    caller, ws, _, launched = dependency_rows
+    task, successor = task_and_pinned_successor
+    dependent = tasks.enqueue(db, caller, ws, "developer", "Follow up", "assign", isolate=False,
+                              branch=None, done_when=None, files=None, depends_on=[task.id])
+
+    def transfer_during_check(*args, actor=None, **kwargs):
+        if actor and actor.id == caller.id:
+            db.update_task(task.id, caller_id=successor.id)
+        return policy.allow()
+
+    monkeypatch.setattr(policy, "check_assign", transfer_during_check)
+    tasks.start_requeued(db, task, "previous task")
+    assert not launched
+    assert db.get_task(task.id).state == db.get_task(dependent.id).state == "pending"
+    assert tasks.sweep(db) == 1
+    worker = db.get_agent(db.get_task(task.id).agent_id)
+    assert (worker.parent_id, worker.profile) == (successor.id, "developer-codex")
+
+
 @pytest.mark.variant("Board incident: bare task IDs must dispatch like pinned task references, even after cleanup")
 @pytest.mark.parametrize("event", ["sweep", "merged", "removed"])
 def test_task_id_dependency_dispatches(db, dependency_rows, event):

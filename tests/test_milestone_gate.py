@@ -460,9 +460,9 @@ def test_milestone_check_keeps_the_merges_place_in_the_check_queue(db, repo, ses
             locked_at.append(time.time())
             yield
 
-    def enqueue(queue, since, limit):
+    def enqueue(queue, since, limit, **kwargs):
         places.append(since)
-        return real_enqueue(queue, since, limit)
+        return real_enqueue(queue, since, limit, **kwargs)
 
     monkeypatch.setattr(pipeline, "base_lock", watched)
     monkeypatch.setattr(gates, "_enqueue", enqueue)

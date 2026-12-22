@@ -44,7 +44,8 @@ import logging
 import os
 import time
 import uuid
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 
 from brindle import provider_health
 from brindle.db import DB, Agent, Workspace
@@ -107,7 +108,8 @@ def of_stop(db: DB, agent_id: str, stop: str) -> Handover | None:
 
 def _in_state(db: DB, *states: str) -> list[Handover]:
     marks = ",".join("?" for _ in states)
-    rows = db.conn.execute(f"SELECT * FROM handovers WHERE state IN ({marks}) ORDER BY created_at, id", states)
+    rows = db.conn.execute(f"SELECT * FROM handovers WHERE state IN ({marks}) AND stop NOT LIKE 'manual:%' "
+                           "ORDER BY created_at, id", states)
     return [Handover(**dict(r)) for r in rows]
 
 
@@ -120,8 +122,8 @@ def chain_of(db: DB, agent_id: str) -> str:
 
 
 def hops(db: DB, chain: str) -> int:
-    """How many times ``chain``'s task was handed over so far."""
-    return int(db.conn.execute("SELECT COUNT(*) FROM handovers WHERE chain=? AND state=?",
+    """Count quota handovers in this chain, excluding manual switches."""
+    return int(db.conn.execute("SELECT COUNT(*) FROM handovers WHERE chain=? AND state=? AND stop NOT LIKE 'manual:%'",
                                (chain, STARTED)).fetchone()[0])
 
 
@@ -148,16 +150,16 @@ def _move(db: DB, h: Handover, state: str, now: float, **fields) -> bool:
     since it was read. Returns whether it did."""
     fields = {"claimed_at": now if state == CLAIMED else None, **fields, "state": state, "updated_at": now}
     cols = ", ".join(f"{k}=?" for k in fields)
-    with db.tx() as c:
-        return bool(c.execute(f"UPDATE handovers SET {cols} WHERE id=? AND state=? AND claimed_at IS ?",
-                              (*fields.values(), h.id, h.state, h.claimed_at)).rowcount)
+    return bool(db.conn.execute(f"UPDATE handovers SET {cols} WHERE id=? AND state=? AND claimed_at IS ?",
+                                (*fields.values(), h.id, h.state, h.claimed_at)).rowcount)
 
 
 def _set(db: DB, h: Handover, now: float, **fields) -> Handover:
     """Record ``fields`` on a row this process holds."""
     cols = ", ".join(f"{k}=?" for k in fields)
-    with db.tx() as c:
-        c.execute(f"UPDATE handovers SET {cols}, updated_at=? WHERE id=?", (*fields.values(), now, h.id))
+    # A single UPDATE also participates in the agent insert transaction when
+    # recording its handover, so the replacement and its link commit together.
+    db.conn.execute(f"UPDATE handovers SET {cols}, updated_at=? WHERE id=?", (*fields.values(), now, h.id))
     return get(db, h.id) or h
 
 
@@ -285,24 +287,45 @@ def _park(db: DB, h: Handover, now: float) -> str | None:
 # -- the replacement -------------------------------------------------------------------------------
 
 
-def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str]) -> str | None:
+def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provider: str | None = None) -> str | None:
     """The cascade's best runnable profile for ``agent``'s task, on none of
     the providers ``after`` (the profiles it ran on) used, as a fresh assign
     of it would be checked (the repo's policy included)."""
-    from brindle import budget, cascade, policy as pol
+    from brindle import agents, autopilot, budget, cascade, policy as pol, profiles, provider_homes, session_switch
     from brindle.config import load_repo_config
 
     cfg = load_repo_config(ws.repo_root)
     tier = _tier(agent, cfg, ws)
 
+    mode = "handoff" if agent.mode == "handoff_detached" else agent.mode
+    resolved = {}
+    task, files, actor = pol.worker_delegation(db, agent.id, agent)
+
+    def role_availability(name: str) -> str | None:
+        try:
+            provider = profiles.load_profile(name, ws.repo_root).provider
+            home = provider_homes.decide(provider)
+            candidate = Agent("preflight", ws.id, name, provider, agent.parent_id, mode, "starting",
+                              "", None, 0, config_home=home, weight=agent.weight, agent=agent.agent)
+            with provider_homes.using(provider, home):
+                profile = agents._profile_for(db, candidate, ws)
+                resolved[name] = profile.provider, profile.model
+                return autopilot._unavailable(name, cfg, ws.repo_root, gate, tier, workspace=ws,
+                                              resolved=resolved[name], profile=profile, agent=candidate)
+        except (agents.AgentError, KeyError, profiles.ProfileError) as exc:
+            return str(exc) or "the worker role cannot run on this profile"
+
     def refusal(name: str) -> str | None:
-        d = pol.assign_decision(cfg, ws.repo_root, name, agent.task or "", "assign", weight=tier,
-                                branch=ws.branch)
+        d = pol.assign_decision(cfg, ws.repo_root, name, task, mode, files=files, actor=actor,
+                                weight=tier, branch=ws.branch, resolved=resolved.get(name))
         return None if d.allowed else (d.reason or "the repo's policy refused it")
 
     # The budgets a fresh assign by its supervisor would be held to (task, goal, month, the org's).
     gate = budget.Gate(db, cfg, ws.repo_root, agent.parent_id)
-    return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal).first
+    pin = provider or session_switch.routing_pin(db, agent.parent_id)
+    return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
+                           availability=role_availability if agent.agent else None,
+                           **({"provider": pin} if pin else {})).first
 
 
 def _tier(agent: Agent, cfg, ws: Workspace) -> str:
@@ -380,7 +403,7 @@ def per_token(profile: str, repo_root: str) -> bool:
         return True
 
 
-def _start(db: DB, h: Handover, ws: Workspace, pick: str, now: float) -> str | None:
+def _start(db: DB, h: Handover, ws: Workspace, pick: str, now: float, *, offer_state: str | None = None) -> str | None:
     """Start ``pick`` in ``h``'s worktree with the brief, and retire the worker."""
     from brindle import agents
 
@@ -390,10 +413,6 @@ def _start(db: DB, h: Handover, ws: Workspace, pick: str, now: float) -> str | N
         return None
     queued = _queued(db, old.id)
     text = brief(db, old, ws, h, queued)
-    # The launch's own identity, recorded before it: a process that dies
-    # mid-launch leaves recovery this one agent to adopt, never another.
-    h = _set(db, h, now, to_profile=pick,
-             launch=json.dumps({"brief": _digest(text), "quoted": [i for i, _ in queued]}))
     old = db.get_agent(h.from_agent)     # once more, right before it is stopped
     if not _still_at(old, h):
         _move(db, h, RELEASED, now, detail="the worker moved on before brindle acted")
@@ -402,6 +421,15 @@ def _start(db: DB, h: Handover, ws: Workspace, pick: str, now: float) -> str | N
         return _park(db, h, now)
     # Checked again at launch: a pick offered on an Inbox card earlier may no longer fit.
     over = over_budget(db, old, ws, pick)
+    old = db.get_agent(h.from_agent)
+    if not _still_at(old, h):
+        _move(db, h, RELEASED, now, detail="the worker moved on before launch")
+        return None
+    if offer_state and not _offered_profile(db, h, old, ws):
+        # The worker's new parent can have a different pin from the one
+        # Continue checked when it claimed the card. Keep Wait and Stop open.
+        _move(db, h, offer_state, now)
+        return None
     if over:
         if agents.is_alive(old):
             agents.pause_worker(db, old)
@@ -414,12 +442,20 @@ def _start(db: DB, h: Handover, ws: Workspace, pick: str, now: float) -> str | N
         return detail
     if agents.is_alive(old):
         agents._stop(db, old)
+
+    def record_launch(agent: Agent) -> None:
+        nonlocal h
+        launch: dict = {"quoted": [i for i, _ in queued]}
+        h = _set(db, h, now, to_agent=agent.id, to_profile=pick,
+                 launch=json.dumps(launch))
+
     # A handoff nobody waits on is still briefed and weighted as a handoff (see agents.spawn).
     detached = old.mode == "handoff_detached"
     try:
         fresh = agents.spawn(db, ws, pick, prompt=text, parent_id=old.parent_id,
                              mode="handoff" if detached else old.mode, detached=detached,
-                             done_when=old.done_when, weight=old.weight, background_setup=True)
+                             agent_name=old.agent, milestone=db.agent_milestone(old.id), infer_milestone=False,
+                             done_when=old.done_when, weight=old.weight, background_setup=True, on_insert=record_launch)
     except Exception as e:  # noqa: BLE001 - its supervisor must hear of it
         log.exception("brindle: couldn't start %s for %s", pick, old.id)
         if old.status != "paused":
@@ -590,6 +626,22 @@ def brief(db: DB, agent: Agent, ws: Workspace, h: Handover, queued: list[tuple[i
 # -- the person's answer ---------------------------------------------------------------------------
 
 
+def _offered_profile(db: DB, h: Handover, worker: Agent | None, ws: Workspace | None) -> str | None:
+    from brindle import profiles, session_switch
+
+    if not h.to_profile or worker is None or ws is None:
+        return None
+    pin = session_switch.routing_pin(db, worker.parent_id)
+    if pin:
+        try:
+            profile = profiles.load_profile(h.to_profile, ws.repo_root)
+        except (KeyError, profiles.ProfileError):
+            return None
+        if profile.provider != pin:
+            return None
+    return h.to_profile
+
+
 def answer(db: DB, handover_id: str, choice: str, now: float | None = None) -> str:
     """The person's answer on a handover's Inbox card: wait (resume the worker
     in place once its provider is back), continue (start the offered
@@ -599,23 +651,25 @@ def answer(db: DB, handover_id: str, choice: str, now: float | None = None) -> s
     if choice not in CHOICES:
         raise ValueError(f"choose one of {', '.join(CHOICES)}")
     h = get(db, handover_id)
-    if h is None:
+    if h is None or h.stop.startswith("manual:"):
         raise KeyError(handover_id)
     if h.state not in OPEN:
         return h.detail or "already answered"
-    if choice == "continue" and not h.to_profile:
-        return "no replacement was offered: choose wait or stop"
-    if not _move(db, h, CLAIMED, now):
-        return (get(db, h.id) or h).detail or "already answered"
+    offer_state = h.state
+    with db.tx():
+        worker = db.get_agent(h.from_agent)
+        ws = db.get_workspace(worker.workspace_id) if worker else None
+        if choice == "continue" and not _offered_profile(db, h, worker, ws):
+            return "no replacement is available: choose wait or stop"
+        if not _move(db, h, CLAIMED, now):
+            return (get(db, h.id) or h).detail or "already answered"
     h = get(db, h.id)
-    worker = db.get_agent(h.from_agent)
-    ws = db.get_workspace(worker.workspace_id) if worker else None
     if choice == "stop" or ws is None:
         _move(db, h, STOPPED, now, detail="the person stopped it: the worker stays paused with its work")
     elif choice == "wait":
         _move(db, h, PARKED, now, detail=f"the person chose to wait: brindle resumes the worker in place "
                                          f"once its provider is back ({_until(h)})")
-    elif _start(db, h, ws, h.to_profile, now) is None:
+    elif _start(db, h, ws, h.to_profile, now, offer_state=offer_state) is None:
         return "the worker moved on meanwhile: nothing was started"
     h = get(db, h.id)
     worker = db.get_agent(h.from_agent)
@@ -697,7 +751,13 @@ def _due(db: DB, h: Handover, now: float) -> str | None:
             _tell(db, worker, done)
         return f"handover of {worker.id}: {done}" if done else None
     root_id = autopilot.root_of(db, worker.id)
-    with agents.resume_lock(root_id):
+    # A session resume can own the root lock and be waiting for our worker lock.
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(agents.resume_lock(root_id, wait=False))
+        except BlockingIOError:
+            _move(db, h, PARKED, now)
+            return None
         if agents.session_paused(db, worker):    # paused since it was read: it waits for that resume
             _move(db, h, PARKED, now)
             return None
@@ -769,28 +829,37 @@ def _recover(db: DB, h: Handover, now: float) -> str | None:
 # -- the Inbox -------------------------------------------------------------------------------------
 
 
-def inbox_items(db: DB, repo_root: str | None) -> list:
+def inbox_workers(db: DB, repo_root: str | None):
     """Handovers waiting on the person, as Inbox cards: KIND, ``request_id``
     the row's id, ``choices`` the answers (continue on <profile> when one was
     offered, wait, stop), each posted to ``action`` (POST /v1/handovers/{id})
     as {"choice": id}. A card whose worker moved on (its session resumed it)
-    isn't shown. Reads only the database."""
+    isn't shown."""
     from brindle import autopilot
     from brindle.service.dto import InboxActionDTO, InboxChoiceDTO, InboxItemDTO
 
-    items = []
     for h in _in_state(db, *OPEN):
         worker = db.get_agent(h.from_agent)
         ws = db.get_workspace(worker.workspace_id) if worker else None
         if (not _still_at(worker, h) or ws is None
                 or (repo_root is not None and ws.repo_root != repo_root)):
             continue
+        if h.to_profile and not _offered_profile(db, h, worker, ws):
+            h = replace(h, to_profile=None, detail=None)
         choices = ([InboxChoiceDTO(id="continue", label=f"Continue on {h.to_profile}")] if h.to_profile else []) \
             + [InboxChoiceDTO(id="wait", label="Wait for its provider"), InboxChoiceDTO(id="stop", label="Stop")]
-        reason = (f"Its provider ran out a third time, after {MAX_HOPS} handovers" if h.state == HELD
-                  else f"Its provider ran out; {h.to_profile} could carry on, billed per token")
-        items.append(InboxItemDTO(kind=KIND, reason=reason, detail=h.detail, choices=choices,
-                                  agent_id=worker.id, workspace_id=ws.id,
-                                  root_id=autopilot.root_of(db, worker.id), request_id=h.id,
-                                  action=InboxActionDTO(method="POST", path=f"/v1/handovers/{h.id}")))
-    return items
+        if h.state == HELD:
+            reason = f"Its provider ran out a third time, after {MAX_HOPS} handovers"
+        elif h.to_profile:
+            reason = f"Its provider ran out; {h.to_profile} could carry on, billed per token"
+        else:
+            reason = "Its provider ran out and the worker is paused"
+        card = InboxItemDTO(kind=KIND, reason=reason, detail=h.detail, choices=choices,
+                            agent_id=worker.id, workspace_id=ws.id,
+                            root_id=autopilot.root_of(db, worker.id), request_id=h.id,
+                            action=InboxActionDTO(method="POST", path=f"/v1/handovers/{h.id}"))
+        yield h, worker, ws, card
+
+
+def inbox_items(db: DB, repo_root: str | None) -> list:
+    return [card for _, _, _, card in inbox_workers(db, repo_root)]

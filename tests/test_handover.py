@@ -82,7 +82,11 @@ def setup(db, repo, monkeypatch):
         a = Agent(f"new{len(spawned)}", ws_.id, profile_name, load_profile(profile_name, ws_.repo_root).provider,
                   parent_id, mode, "processing", f"@{len(spawned) + 1}", None, time.time(), task=prompt,
                   done_when=done_when, weight=kwargs.get("weight"))
-        db_.add_agent(a)      # its row is made before the launch returns
+        db_.add_agent(a, on_insert=kwargs.get("on_insert"))
+        if before_launch := kwargs.get("before_launch"):
+            before_launch(a)
+        if launch_ready := kwargs.get("launch_ready"):
+            launch_ready()
         while during_spawn:
             during_spawn.pop()()
         return a
