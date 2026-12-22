@@ -725,14 +725,20 @@ def _version(value) -> int | None:
         return None
 
 
-def read_doc(db, agent_id: str, doc_id: str, *, client=None, store=None) -> dict:
+def read_doc(db, agent_id: str, doc_id: str, *, client=None, store=None, expect=None, accept=None) -> dict:
     """``doc_id`` at its newest version, pinned: the version is recorded as
-    what ``agent_id`` read (as a brief's citations are)."""
+    what ``agent_id`` read (as a brief's citations are). ``expect``: see
+    ``auth.authed``. ``accept``: makes the context the version is recorded in,
+    which raises on entry when the answer may not be given to the agent: the
+    version it read before then stays pinned."""
+    from contextlib import nullcontext
+
     from brindle import knowledge
     from brindle.pro.analysis_brief import DOC_ITEM
 
-    doc = api("GET", _doc_path(doc_id), client=client, store=store)
-    knowledge.record_receipt(db, agent_id, [(DOC_ITEM, doc_id, str(doc.get("version", "")))])
+    doc = api("GET", _doc_path(doc_id), client=client, store=store, **({} if expect is None else {"expect": expect}))
+    with nullcontext() if accept is None else accept():
+        knowledge.record_receipt(db, agent_id, [(DOC_ITEM, doc_id, str(doc.get("version", "")))])
     return doc
 
 
