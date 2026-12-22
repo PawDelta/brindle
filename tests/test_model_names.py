@@ -94,18 +94,24 @@ def test_gemini_worker_launch_selects_the_catalog_model(monkeypatch):
     assert argv[argv.index("--effort") + 1] == "high"
 
 
-@pytest.mark.parametrize("profile, provider, model, display", [
-    ("review.gpt", "codex", "gpt-6.2-sol", "GPT‑6.2 Sol"),
-    pytest.param("review.opencode", "opencode", "opencode/beam-free", "Beam Free", marks=pytest.mark.variant(
+@pytest.mark.parametrize("profile, provider, model, display, env", [
+    ("review.gpt", "codex", "gpt-6.2-sol", "GPT‑6.2 Sol", {}),
+    pytest.param("review.opencode", "opencode", "opencode/beam-free", "Beam Free", {}, marks=pytest.mark.variant(
         "OpenCode must prefer its merged configured model to the catalog fallback")),
-    pytest.param("developer", "claude", "opus", "Claude Opus 5.6", marks=pytest.mark.variant(
+    pytest.param("developer", "claude", "opus", "Claude Opus 5.6", {}, marks=pytest.mark.variant(
         "a configured Opus alias must reach Claude Code so older accounts can still run it")),
-    pytest.param("developer", "claude", "sonnet", "Claude Sonnet 5.6", marks=pytest.mark.variant(
+    pytest.param("developer", "claude", "sonnet", "Claude Sonnet 5.6", {}, marks=pytest.mark.variant(
         "a configured Sonnet alias must stay floating even when it matches the default model family")),
+    pytest.param("developer", "claude", "claude-sonnet-5-5[1m]", "Claude Sonnet 5.5",
+                 {"ANTHROPIC_MODEL": "sonnet[1m]", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5"},
+                 id="sonnet-context", marks=pytest.mark.variant("a family override must preserve the requested context")),
+    pytest.param("developer", "claude", "claude-opus-5-5[1m]", "Claude Opus 5.5",
+                 {"ANTHROPIC_MODEL": "opus[1m]", "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]"},
+                 id="opus-context", marks=pytest.mark.variant("a context-qualified override must not double the suffix")),
 ])
 @pytest.mark.variant("each provider must show the chosen model for an unpinned profile")
 def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_default_model, launches, detached,
-                                                  profile, provider, model, display):
+                                                  profile, provider, model, display, env):
     from types import SimpleNamespace
 
     from brindle import agents, codex_hook, model_availability, policy, providers, spawn, view, workspaces
@@ -128,7 +134,7 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
     monkeypatch.setattr(providers, "codex_default_model", codex_default_model)
     monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
         discover=lambda request, limit: model_availability.Catalog(frozenset(), "codex", complete=False)))
-    monkeypatch.setattr(agents, "_effective_window_env", lambda *args: {})
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *args: env)
     monkeypatch.setattr(codex_hook, "launch_flags", lambda *args, **kwargs: [])
     monkeypatch.setattr(providers, "trust_codex_project", lambda *args: None)
     if provider == "opencode":
@@ -140,17 +146,20 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
             return read(argv, *args, **kwargs)
 
         monkeypatch.setattr(spawn, "read", configured)
-    if provider == "claude":
+    if env:
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+    elif provider == "claude":
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
         settings = repo / ".claude" / "settings.json"
         settings.parent.mkdir()
         settings.write_text(json.dumps({"model": model}))
     ws = workspaces.adopt_root(db, str(repo))
-    assert policy._profile_fields(profile, ws.repo_root) == (provider, model)
-    assert RoutingPolicy.load(ws.repo_root).runs(profile) == (provider, model)
     agent = agents.spawn(db, ws, profile, mode="assign" if provider == "claude" else "review", background_setup=True)
     [argv] = launches
     assert flag(argv, "--model") == model
+    assert policy._profile_fields(profile, ws.repo_root) == (provider, model)
+    assert RoutingPolicy.load(ws.repo_root).runs(profile) == (provider, model)
     entry = view.agent_entry(db, agent, alive=False)
     assert (entry["model"], entry["model_display"]) == (model, display)
 

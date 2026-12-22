@@ -264,7 +264,10 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         return implicit or fallback
     if model in model_catalog.CLAUDE_FLOATING_ALIASES:
         family = model.removesuffix("[1m]")
-        return effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL") or model
+        override = effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL")
+        if override and model.endswith("[1m]"):
+            return override.removesuffix("[1m]") + "[1m]"
+        return override or model
     if model == "haiku":
         return effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL") or model_catalog.ALIASES.get(model, model)
     return model
