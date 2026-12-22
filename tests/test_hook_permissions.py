@@ -97,7 +97,12 @@ def test_model_choice_needs_person_helper_allowed_on_session_model(db, ws, tmp_p
     payload["tool_input"]["model"] = "sonnet"
     monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-5-5")
     assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-5-6[1m]")
+    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
     monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL")
+    payload["tool_input"]["model"] = "claude-sonnet-5-6[1m]"
+    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    payload["tool_input"]["model"] = "sonnet"
     payload["tool_use_id"] = "tool-2"
     entry["message"]["model"] = "claude-opus-5-6"
     entry["message"]["content"][0]["id"] = "tool-2"

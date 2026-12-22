@@ -160,21 +160,21 @@ def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
 
     from brindle import model_catalog, supervisor_state
 
-    alias = model.removesuffix("[1m]")
+    model_id = model.removesuffix("[1m]")
     path, session = payload.get("transcript_path"), payload.get("session_id")
     if isinstance(path, str) and path and isinstance(session, str) and session:
         current = supervisor_state.claude_tool_model(Path(path), session, payload.get("tool_use_id"))
         if current:
             current = current.strip().lower()
-            if alias in _CLAUDE_HELPER_ALIASES:
-                override = os.environ.get(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL")
+            if model_id in _CLAUDE_HELPER_ALIASES:
+                override = os.environ.get(f"ANTHROPIC_DEFAULT_{model_id.upper()}_MODEL")
                 if override:
-                    same_model = override.strip().lower() == current
+                    same_model = model_catalog.builtin_normalize(override) == model_catalog.builtin_normalize(current)
                 else:
                     current_family = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(current))
-                    same_model = current_family is not None and alias == current_family[1]
+                    same_model = current_family is not None and model_id == current_family[1]
             else:
-                same_model = model == current
+                same_model = model_id == current.removesuffix("[1m]")
             if same_model:
                 return None
 
