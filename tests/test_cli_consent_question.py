@@ -274,6 +274,13 @@ def test_only_a_key_of_its_own_answers_however_the_input_is_split(monkeypatch, t
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
+@pytest.mark.variant("Ctrl-C came as a signal, lost until the next key when it landed just before the read")
+def test_ctrl_c_is_read_as_a_key_even_inside_a_sequence(terminal):
+    with pytest.raises(KeyboardInterrupt):
+        keypress.yes_no(lambda: os.write(terminal, b"\x1b[\x03y"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty: Windows has none")
 @pytest.mark.variant("an error while the question was up left the terminal without echo")
 def test_an_error_at_the_question_restores_the_terminal(terminal):
     import termios

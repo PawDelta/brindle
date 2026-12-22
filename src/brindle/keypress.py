@@ -62,14 +62,20 @@ def yes_no(ask: Callable[[], object]) -> bool | None:
         before, single = termios.tcgetattr(fd), termios.tcgetattr(fd)
     except termios.error:
         return None
-    single[3] = single[3] & ~(termios.ICANON | termios.ECHO) | termios.ISIG    # Ctrl-C stays a signal
+    # Ctrl-C is read as a key too (no ISIG): a signal landing just before the
+    # read blocks would go unnoticed until the next key.
+    single[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
     single[6][termios.VMIN], single[6][termios.VTIME] = 1, 0
     try:
         termios.tcsetattr(fd, termios.TCSAFLUSH, single)    # drops the type-ahead as it switches
         ask()
         keys = _PlainKeys()
         while typed := os.read(fd, 1024):
-            for key in filter(keys.plain, typed.decode("latin-1")):
+            for key in typed.decode("latin-1"):
+                if key == _CTRL_C:      # whatever it follows
+                    raise KeyboardInterrupt
+                if not keys.plain(key):
+                    continue
                 if key in "yYnN":
                     return key in "yY"
                 if key == _CTRL_D:
