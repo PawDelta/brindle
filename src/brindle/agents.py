@@ -7575,6 +7575,23 @@ def pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     """Claude Code's PreToolUse hook: the decision of ``_pre_tool_decision``, plus
     a one-time ``additionalContext`` nudge toward the code map on a broad search.
     The nudge never changes or delays the decision."""
+    tool = payload.get("tool_name")
+    if tool == "Workflow":
+        # The hook payload has no established, structured list of agent models
+        # for a Workflow. Its script would need to be interpreted to know.
+        return None
+    if tool == "Agent":
+        from brindle import model_choice
+
+        why = model_choice.claude_helper_denial(db, agent.id, payload)
+        if why:
+            _note_pre_tool(db, agent, payload, "deny", why)
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": why,
+            }}
+        return None
     out = _pre_tool_decision(db, agent, payload)
     command = _shell_command(payload)
     if command is None or (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":

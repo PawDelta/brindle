@@ -8,8 +8,10 @@ consent. The person can type "Use Opus" instead.
 """
 from __future__ import annotations
 
+import os
 import re
 from functools import lru_cache
+from pathlib import Path
 
 from brindle import autopilot, model_names, profiles, visual_offers, visuals
 from brindle.db import DB, Milestone
@@ -135,6 +137,37 @@ def _current_words(db: DB, root_id: str, profile: str) -> str:
     row = db.conn.execute("SELECT words FROM person_model_grants WHERE root_id=? AND profile=?",
                           (root_id, profile)).fetchone()
     return row["words"] if row else ""
+
+
+_CLAUDE_HELPER_FAMILY = re.compile(r"claude-(?:\d+(?:-\d+)*-)?(fable|opus|sonnet|haiku)(?:-\d+(?:-\d+)*)?")
+
+
+def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
+    """Agent has no field for quoting the person, so read their current grant directly."""
+    tool_input = payload.get("tool_input")
+    model = tool_input.get("model") if isinstance(tool_input, dict) else None
+    if not isinstance(model, str) or model.strip().lower() in ("", "inherit"):
+        return None   # Claude Code uses the agent type's model or inherits the session's
+
+    from brindle import model_catalog, supervisor_state
+
+    key, _ = model_catalog.split_effort(model)
+    path, session = payload.get("transcript_path"), payload.get("session_id")
+    if isinstance(path, str) and path and isinstance(session, str) and session:
+        current = supervisor_state.claude_tool_model(Path(path), session, payload.get("tool_use_id"))
+        if current:
+            alias = os.environ.get(f"ANTHROPIC_DEFAULT_{key.upper()}_MODEL") if key in (
+                "opus", "sonnet", "haiku", "fable") else None
+            if key == model_catalog.split_effort(current)[0] or (
+                    model_catalog.builtin_normalize(alias or model) == model_catalog.builtin_normalize(current)):
+                return None
+
+    match = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(model))
+    family = match[1] if match else None
+    if family and _current_words(db, autopilot.root_of(db, caller_id), f"dev.claude-{family}"):
+        return None
+    how = f" The person can type “Use {family.title()}” in the Brindle app chat for this session." if family else ""
+    return f"Only the person may choose a helper model. Please leave model out.{how}"
 
 
 def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | None,

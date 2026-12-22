@@ -1876,7 +1876,7 @@ def _credential_file_denies() -> list[str]:
 
 
 def _pre_tool_matcher(ctx: "LaunchContext") -> str:
-    """Which tools Claude Code's PreToolUse hook sees: Bash always, the edit
+    """Which tools Claude Code's PreToolUse hook sees: Bash and helper tools always, the edit
     tools for a plan_first worker, every tool the permission policy rules on
     (the file, fetch and MCP tools, by name pattern: agents._pre_tool_policy
     denies or forces the prompt there) when the policy is on, and the file
@@ -1885,6 +1885,7 @@ def _pre_tool_matcher(ctx: "LaunchContext") -> str:
     from brindle import guardrails, permissions
 
     tools = ["Bash", "PowerShell"] if pidctl.WINDOWS else ["Bash"]
+    tools += ["Agent", "Workflow"]
     if ctx.plan_first:
         tools += ["Edit", "Write", "NotebookEdit"]
     if _policy_on(ctx.cwd):
@@ -2153,9 +2154,8 @@ class ClaudeCode(Provider):
                 # allowed_tools is approved here, so `cd sub && pytest`
                 # doesn't prompt (Claude Code's own rules match a compound
                 # command only as a whole). Anything else is left to Claude
-                # Code's permission system. The one thing brindle denies is a
-                # file edit by a plan_first worker whose plan isn't approved,
-                # so only those agents run the hook on edit tools too.
+                # Code's permission system. The hook also checks explicit
+                # helper models and gates edits for plan_first workers.
                 # A profile's write or read scope (brindle Pro guardrails)
                 # puts the file tools it covers under the hook too.
                 "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
