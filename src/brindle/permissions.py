@@ -2049,6 +2049,16 @@ def _program_invocations(command: str, program: str, loose: bool = False, *,
     return calls
 
 
+def _git_globals(args: list[str]) -> tuple[int, list[str]]:
+    """Index of the subcommand and the ordered -C directories before it."""
+    at, folders = 0, []
+    while at < len(args) and args[at].startswith("-"):
+        if args[at] == "-C" and at + 1 < len(args):
+            folders.append(args[at + 1])
+        at += 2 if args[at] in ("-C", "-c") else 1
+    return at, folders
+
+
 def _git_invocations(command: str, loose: bool = False) -> list[tuple[list[str], str, list[str]]]:
     """(its -C folders, subcommand, its arguments) for every git invocation.
 
@@ -2056,11 +2066,8 @@ def _git_invocations(command: str, loose: bool = False) -> list[tuple[list[str],
     """
     calls = []
     for words in _program_invocations(command, "git", loose):
-        rest, j, folders = words[1:], 0, []
-        while j < len(rest) and rest[j].startswith("-"):
-            if rest[j] == "-C" and j + 1 < len(rest):
-                folders.append(rest[j + 1])
-            j += 2 if rest[j] in ("-C", "-c") else 1  # global options
+        rest = words[1:]
+        j, folders = _git_globals(rest)
         if j < len(rest):
             calls.append((folders, rest[j], rest[j + 1:]))
     return calls
@@ -3066,28 +3073,39 @@ _GIT_UNFORCED = frozenset({*READONLY_GIT, "rev-parse", "merge-base", "rev-list",
 _GIT_MESSAGES = frozenset({"commit", "tag", "merge", "notes", "stash"})
 
 
-def _git_options(sub: str, args: list[str]) -> list[str]:
-    """``args`` without the values of a message option (``-m "drop -f"``). In a
-    short cluster the first letter taking a value ends it: the rest is that value
-    (``-mfix`` is -m with "fix"), and with nothing after it the next word is."""
-    if sub not in _GIT_MESSAGES:
-        return args
+def _git_message_args(sub: str, args: list[str]) -> Iterator[tuple[str, str | None]]:
+    """Split options from their values. The first valued letter ends a short
+    cluster and consumes its suffix or, if empty, the next word."""
     valued = "mFsX" if sub == "merge" else "mF"
-    out, skip = [], False
-    for arg in args:
-        if skip:
-            skip = False
-        elif arg == "--":
-            break
-        elif arg in ("--message", "--file"):
-            out.append(arg)
-            skip = True
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            yield arg, None
+            for path in remaining:
+                yield path, None
+            return
+        option, equals, value = arg.partition("=")
+        if option in ("--message", "--file"):
+            yield option, value if equals else next(remaining, None)
         elif re.match(r"-[A-Za-z]", arg):
             at = next((i for i, c in enumerate(arg[1:], 1) if c in valued), None)
-            out.append(arg if at is None else arg[:at + 1])
-            skip = at == len(arg) - 1
+            if at is None:
+                yield arg, None
+            else:
+                yield arg[:at + 1], arg[at + 1:] or next(remaining, None)
         else:
-            out.append(arg)
+            yield arg, None
+
+
+def _git_options(sub: str, args: list[str]) -> list[str]:
+    """``args`` without the values of a message option (``-m "drop -f"``)."""
+    if sub not in _GIT_MESSAGES:
+        return args
+    out = []
+    for option, _ in _git_message_args(sub, args):
+        if option == "--":
+            break
+        out.append(option)
     return out
 
 
@@ -4421,24 +4439,22 @@ def _storage_reader(req: Request) -> _PartReader:
     return reader
 
 
-def _git_storage_args(args: list[str]) -> Iterator[str]:
+def _git_storage_args(sub: str, args: list[str]) -> Iterator[str]:
     """Ignore message text, keeping message files and literal pathspecs."""
-    remaining = iter(args)
-    for arg in remaining:
-        if arg == "--":
-            yield from remaining
-            break
-        if arg in ("--file", "-F"):
-            yield next(remaining, "")
-        elif arg in ("--message", "-m", "-am"):
-            next(remaining, None)
-        elif not arg.startswith(("--message=", "-m", "-am")):
-            yield arg
+    for option, value in _git_message_args(sub, args):
+        if value is None:
+            yield option
+        elif option != "--message" and not option.endswith("m"):
+            yield value
 
 
 def _chat_shell_part(req: Request, part: ShellPart, base: str, depth: int) -> bool:
     """Check file operands and redirections, parsing a shell's code in its own directory."""
     from brindle import chat_storage
+
+    def protected(words: list[str], cwd: str) -> bool:
+        return any(path and chat_storage.protected(_abs_path(path, cwd))
+                   for word in words for path in _argument_paths(word))
 
     words = _wrapped_forms(part.words)[-1]
     operands = [*part.reads, *part.writes]
@@ -4454,11 +4470,14 @@ def _chat_shell_part(req: Request, part: ShellPart, base: str, depth: int) -> bo
             args = [*args[:at], *args[at + 1:]]
         elif program in ("echo", "printf"):
             args = []
-        elif program == "git" and args and args[0] in _GIT_MESSAGES:
-            args = list(_git_storage_args(args[1:]))
+        elif program == "git":
+            at, folders = _git_globals(args)
+            if at < len(args) and args[at] in _GIT_MESSAGES:
+                operands.extend(args[:at])
+                files = list(_git_storage_args(args[at], args[at + 1:]))
+                return protected(operands, base) or protected(files, os.path.join(base, *folders))
         operands.extend(args)
-    return any(path and chat_storage.protected(_abs_path(path, base))
-               for word in operands for path in _argument_paths(word))
+    return protected(operands, base)
 
 
 def _chat_shell(req: Request, depth: int = 0) -> bool:

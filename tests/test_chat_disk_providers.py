@@ -11,6 +11,11 @@ from brindle.db import Agent
 from brindle.profiles import load_profile
 
 
+LONG_MESSAGES = [prefix + "x" * 300 for prefix in (
+    "git commit -m ", "git commit -sm ", "git -c commit.gpgsign=false commit -m ",
+)]
+
+
 def launch(db, repo, provider, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     config.set_local(ws.repo_root, "permission_policy", "off")
@@ -45,7 +50,8 @@ def test_opencode_storage_hook(db, repo, monkeypatch):
         ("apply_patch", {"patchText": f"*** Begin Patch\n*** Add File: {config.db_path()}-journal\n+x\n*** End Patch"}),
         ("bash", {"command": f"cat {config.db_path().name}-wal", "workdir": str(config.db_path().parent)}),
         ("bash", {"command": "bash -c 'cat ../alias.txt'", "workdir": "sub"}),
-        ("bash", {"command": "git commit -m " + "x" * 300}),
+        ("bash", {"command": "git commit -m update -- alias.txt"}),
+        *(("bash", {"command": command}) for command in LONG_MESSAGES),
         ("read", {"filePath": "ordinary.txt"}),
         ("bash", {"command": "git push --force origin main"}),
     ]
@@ -73,7 +79,7 @@ console.log(JSON.stringify(results.map(r => r.status === "rejected")))
     result = spawn.read([node, "--input-type=module", "-e", program],
                         input=json.dumps(dict(source=source, calls=calls, answers=answers)))
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [True, True, True, True, False, False, False]
+    assert json.loads(result.stdout) == [True] * 5 + [False] * (len(LONG_MESSAGES) + 2)
     db.add_agent(Agent("worker", db.get_agent("a1").workspace_id, "developer", "opencode",
                        "a1", "assign", "processing", "@2", None, 2))
     ask = {"permission": "bash", "metadata": {"command": "cat alias.txt"}}
@@ -96,8 +102,9 @@ def test_prompting_agy_storage_hook(db, repo, monkeypatch):
     assert decision("view_file", AbsolutePath=str(repo / "alias.txt")) == "deny"
     assert decision("write_to_file", TargetFile=str(config.db_path()) + "-wal") == "deny"
     assert decision("run_command", CommandLine="cat alias.txt") == "deny"
-    commands = ["bash -c 'cat alias.txt'", "git commit -m " + "x" * 300, "git commit -F alias.txt"]
-    assert [decision("run_command", CommandLine=c) for c in commands] == ["deny", "ask", "deny"]
+    commands = ["bash -c 'cat alias.txt'", "git commit -F alias.txt", "git -C sub commit -sF../alias.txt"]
+    assert [decision("run_command", CommandLine=c) for c in commands] == ["deny"] * len(commands)
+    assert [decision("run_command", CommandLine=c) for c in LONG_MESSAGES] == ["ask"] * len(LONG_MESSAGES)
     script = f"open('{config.db_path()}').read()"
     assert decision("run_command", CommandLine=f'python -c "{script}"') == "deny"
     assert decision("run_command", CommandLine="git push --force origin main") == "ask"
