@@ -1329,6 +1329,8 @@ export interface TeamDestination {
 }
 
 export interface DocsQuery {
+  expected_org?: string;
+  expected_sub?: string;
   repo?: string;
   scope?: string;
   topic?: string;
