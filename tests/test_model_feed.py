@@ -110,6 +110,8 @@ def test_the_list_is_fetched_once_a_day_and_says_nothing_about_the_person(brindl
     pytest.param(200, json.dumps(document(row("claude-opus-5-9"), schema=2)).encode(), marks=pytest.mark.variant(
         "a later schema may mean its rows differently, so none of them may be read")),
     (200, json.dumps(document(models={"claude-opus-5-9": row("claude-opus-5-9")})).encode()),
+    pytest.param(200, json.dumps(document(row("claude-opus-5-9", price=None), "claude-opus-5-9")).encode(),
+                 marks=pytest.mark.variant("a list whose every row is malformed must not replace the good copy")),
     pytest.param(200, b"<html>", marks=pytest.mark.variant("an error page served as the list")),
     pytest.param(302, "http://getbrindle.io/models.json", marks=pytest.mark.variant(
         "a downgrade to plain HTTP would let the network rewrite the list")),
@@ -121,6 +123,18 @@ def test_a_bad_reply_keeps_the_last_good_copy_and_counts_as_todays_check(brindle
         model_feed.refresh(brindle_home)
     assert [r.full_url for r in site.asked] == [model_feed.URL]
     assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+
+
+@pytest.mark.parametrize("rows", [
+    pytest.param([row("claude-opus-5-6")], marks=pytest.mark.variant(
+        "a list with nothing newer than this brindle ships is a good one, not a malformed one")),
+    pytest.param([], marks=pytest.mark.variant("an emptied list withdraws what it listed before")),
+])
+def test_a_list_that_adds_nothing_replaces_the_last_copy(brindle_home, site, rows):
+    keep(brindle_home, row(), checked_at=NOW - model_feed.DAY)
+    site.pages = {model_feed.URL: (200, json.dumps(document(*rows)).encode())}
+    model_feed.refresh(brindle_home)
+    assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
 
 
 @pytest.mark.variant("a process that exits mid-request must not leave the next one to ask again the same day")

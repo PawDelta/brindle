@@ -94,7 +94,10 @@ def refresh(home: Path) -> None:
             except (OSError, ValueError, RecursionError):
                 kept = {}
             private_file.write_text(path, json.dumps({**kept, **checked}))
-            private_file.write_text(path, json.dumps({**_document(_fetch()), **checked}))
+            reply = _document(_fetch())
+            if reply["models"] and not any(map(_well_formed, reply["models"])):
+                raise ValueError("no row of the model list is well formed")
+            private_file.write_text(path, json.dumps({**reply, **checked}))
     except Exception:  # noqa: BLE001 - offline, malformed, the lock is taken, or the home can't be written
         log.debug("brindle: the model list wasn't updated", exc_info=True)
 
@@ -189,10 +192,13 @@ def _overlay(rows: list) -> Listed:
     found: dict[tuple[str, str], dict[tuple[int, ...], tuple[str, Model]]] = {}
     for row in rows:
         try:
-            key, model, version = _row(row)
+            added = _row(row)
         except (KeyError, TypeError, ValueError):
             continue
-        line = model.provider, model_catalog.split_version(key)[0]
+        if added is None:
+            continue
+        key, model, version = added
+        line =model.provider, model_catalog.split_version(key)[0]
         found.setdefault(line, {}).setdefault(version, (key, model))
     out = Listed()
     for line, versions in found.items():
@@ -205,28 +211,37 @@ def _overlay(rows: list) -> Listed:
     return out
 
 
-def _row(row: dict) -> tuple[str, Model, tuple[int, ...]]:
+def _well_formed(row: object) -> bool:
+    try:
+        _row(row)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _row(row: Any) -> tuple[str, Model, tuple[int, ...]] | None:
     """(id, model, version) of a row that adds a newer version to a built-in
-    line; KeyError, TypeError or ValueError for any other."""
-    key = _text(row["id"], _ID)
+    line, or None for one that adds nothing to this brindle's catalog; KeyError,
+    TypeError or ValueError for one that isn't well formed."""
+    key, provider = _text(row["id"], _ID), _text(row["provider"], _EFFORT)
+    name = ModelName(*(_text(row[part], _DISPLAY) for part in ("family", "display", "maker")))
+    price = Price(*(_rate(row["price"][kind]) for kind in ("input", "output", "cache_write", "cache_read")))
+    aliases = _list(row.get("aliases", []))
+    efforts = tuple(_text(effort, _EFFORT) for effort in _list(row.get("efforts", [])))
+
     split = model_catalog.split_version(key)
     if split is None or model_catalog.split_effort(key) != (key, None):
-        raise ValueError("not a plain versioned id")
+        return None
     line, version = split
-    known = _lines()[_text(row["provider"], _EFFORT), line]
-    if version <= known.version:
-        raise ValueError("not newer than the built-in line")
+    known = _lines().get((provider, line))
+    if known is None or version <= known.version:
+        return None
     builtin = model_catalog.BUILTIN[known.newest]
-    if (row["family"], row["maker"]) != (builtin.name.family, builtin.name.maker):
-        raise ValueError("not the built-in line's family")
-    price = row["price"]
-    return key, Model(
-        ModelName(builtin.name.family, _text(row["display"], _DISPLAY), builtin.name.maker),
-        Price(*(_rate(price[kind]) for kind in ("input", "output", "cache_write", "cache_read"))),
-        builtin.tiers, builtin.provider,    # the row's own "tiers" are not read: no saved pick loses a task size
-        aliases=tuple(a for a in _list(row.get("aliases", [])) if _moves(a, builtin.provider, line)),
-        efforts=tuple(_text(effort, _EFFORT) for effort in _list(row.get("efforts", []))),
-    ), version
+    if (name.family, name.maker) != (builtin.name.family, builtin.name.maker):
+        return None
+    # The row's own "tiers" are not read: no saved pick loses a task size.
+    return key, Model(name, price, builtin.tiers, provider, efforts=efforts,
+                      aliases=tuple(a for a in aliases if _moves(a, provider, line))), version
 
 
 def _moves(alias: object, provider: str, line: str) -> bool:

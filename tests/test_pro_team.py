@@ -164,6 +164,16 @@ def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, 
                {"claude-opus-5-6", "claude-opus-5-7", "claude-sonnet-5-5", "claude-sonnet-5-6"}, launched_model)
 
 
+@pytest.mark.variant("a granted version only the list knows must be refused, not launched, on an account without it")
+def test_a_granted_listed_opus_the_account_lacks_is_refused(brindle_home, db, repo, team, monkeypatch, launches,
+                                                            detached):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row())
+    org_launch(db, repo, team, monkeypatch, launches, "dev.claude-opus", ("claude-opus-5-7",), {"claude-opus-5-6"},
+               None)
+
+
 @pytest.mark.parametrize("configured, listed, launched_model", [
     pytest.param(None, {"claude-sonnet-5-5"}, "claude-sonnet-5-5", marks=pytest.mark.variant(
         "the default must stay on the shipped version until the account has the listed one")),

@@ -1381,19 +1381,20 @@ _OPUS_PIN = re.compile(r"(?:arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:in
 
 
 def resolve_opus_model(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None) -> str | None:
-    """Select a compatible launch version under an org's concrete grants."""
-    from brindle.model_catalog import newer_versions
+    """Select a compatible launch version brindle shipped with, under an org's concrete grants."""
+    from brindle.model_catalog import BUILTIN_ALIASES, newer_versions
 
     if model not in ("opus", "opus[1m]") or pinned or model_allowed(allowed, model):
         return model
-    # Start from the oldest compatible grant, of every version brindle shipped
-    # with or the published model list adds: an org keeps the one it allows
-    # however far the alias moves. The launch resolver then tries the newer
-    # allowed ones, newest first, against what the account's CLI lists.
-    for candidate in (_OPUS_55, *reversed(newer_versions(_OPUS_55))):
-        if model_allowed(allowed, candidate):
-            return candidate + model.removeprefix("opus")
-    return model
+    # Start from the oldest compatible grant. The launch resolver can upgrade
+    # it after checking what the account's CLI lists.
+    current = BUILTIN_ALIASES["opus"]
+    start = next((version for version in (_OPUS_55, current) if model_allowed(allowed, version)), None)
+    if start is None and any(model_allowed(allowed, version) for version in newer_versions(current)):
+        # Only a version from the published model list is allowed: that same
+        # upgrade is the one way to it. Without it, the policy refuses this one.
+        start = current
+    return start + model.removeprefix("opus") if start else model
 
 
 def claude_opus_model(repo_root: str, model: str) -> str | None:
