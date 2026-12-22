@@ -1050,7 +1050,8 @@ CREATE TABLE IF NOT EXISTS session_sync (
 -- The pending work from successful upstream syncs in a session checkout.
 -- A null old_sha leaves only the milestone handoff to finish.
 -- The milestone range advances independently when it is handed to autopilot.
--- A launch consumes the release and keeps a claim until its helper exits.
+-- Released is 0 until session use, 1 when first due, then the earliest Unix
+-- second for another dispatch. The claim tracks the live helper independently.
 CREATE TABLE IF NOT EXISTS session_sync_checks (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,

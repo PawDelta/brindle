@@ -4398,22 +4398,32 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
     with db.tx():
         if not claim():
             return False
-        if pull:
-            db.enqueue_held(agent.id, body, None)
-            unread = db.claim_notice(agent.id)
-            if unread is None:
-                return True
-            text = unread_notice(db, unread)
-        else:
-            text = _message_text(db, agent, body, None,
-                                 condensed=agent.mode == "interactive" and agent.provider != "shell")
-        message_id = db.enqueue(agent.id, text, None, notice=pull)
-    if not agent.headless:
+        queued = queue_system_message(db, agent, body, pull=pull)
+    hand_over_system_message(db, agent, queued)
+    return True
+
+
+def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool) -> tuple[int, str] | None:
+    """Save a system message and its delivery notice in the caller's transaction."""
+    if pull:
+        db.enqueue_held(agent.id, body, None)
+        unread = db.claim_notice(agent.id)
+        if unread is None:
+            return None
+        text = unread_notice(db, unread)
+    else:
+        text = _message_text(db, agent, body, None,
+                             condensed=agent.mode == "interactive" and agent.provider != "shell")
+    return db.enqueue(agent.id, text, None, notice=pull), text
+
+
+def hand_over_system_message(db: DB, agent: Agent, queued: tuple[int, str] | None) -> None:
+    if queued is not None and not agent.headless:
+        message_id, text = queued
         try:
             _hand_over(db, agent, message_id, text, None)
         except Exception as e:  # the message is already queued for delivery
             log.warning("brindle: could not hand over queued message %s (%s)", message_id, type(e).__name__)
-    return True
 
 
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,

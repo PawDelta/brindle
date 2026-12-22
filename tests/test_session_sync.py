@@ -27,6 +27,7 @@ def told(monkeypatch):
     """What brindle said to the session's supervisor."""
     said = []
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: said.append((to, body)))
+    monkeypatch.setattr(agents, "_hand_over", lambda *args: None)
     monkeypatch.setattr(session_sync, "_detach", lambda args: said.append(("detached", args)))
     return said
 
@@ -192,6 +193,8 @@ def test_idle_sync_checks_wait_for_use(db, sess, other, told, monkeypatch, use):
     session_sync.run_checks(reopened, *argv[-3:])
     assert checked == [(before, ["first.py", "second.py"])]
     assert rechecked == [(before, git.head(sess.path))]
+    [outcome] = bus.tail(reopened, kinds=("session.sync.checked",))
+    assert outcome["payload"]["ok"] and outcome["payload"]["new_sha"] == git.head(sess.path)
     assert len(told) == 1
 
 
@@ -230,23 +233,52 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
     assert all(recipient == "detached" for recipient, _ in told)
 
 
-def test_idle_sync_checks_failure_reaches_supervisor(db, sess, other, told, monkeypatch):
+@pytest.mark.parametrize("handoff_fails", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("partial settlement also saves the repo result")),
+])
+def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other, told, monkeypatch, handoff_fails):
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
     config.set_local(sess.repo_root, "checks", ["git status"])
     monkeypatch.setattr(gates, "run_checked", lambda *args, **kwargs: (False, "failure from check"))
+    if handoff_fails:
+        def fail_handoff(*args):
+            raise RuntimeError("milestone handoff failed")
+
+        monkeypatch.setattr(autopilot, "recheck_after_merge", fail_handoff)
     session_sync.refresh_idle_sessions(db, {})
     assert not told
     session_sync.on_session_use(db, "lead")
     session_sync.dispatch_released_checks(db)
     [argv] = [argv for recipient, argv in told if recipient == "detached"]
-    session_sync.run_checks(db, *argv[-3:])
-    [failure] = [body for recipient, body in told if recipient == "lead"]
-    assert "failure from check" in failure
+
+    def exit_before_handover(*args, **kwargs):
+        raise SystemExit
+
+    monkeypatch.setattr(agents, "send_message", exit_before_handover)
+    monkeypatch.setattr(agents, "_hand_over", exit_before_handover)
+    with pytest.raises(SystemExit):
+        session_sync.run_checks(db, *argv[-3:])
+
+    reopened = DB(db.path)
+    try:
+        pending = session_sync._pending_check(reopened, sess)
+        if handoff_fails:
+            assert pending["old_sha"] is None and pending["milestone_base"] is not None
+        else:
+            assert pending is None
+        queued = reopened.conn.execute("SELECT body FROM inbox WHERE agent_id=?", ("lead",)).fetchall()
+        assert sum("failure from check" in row["body"] for row in queued) == 1
+        assert reopened.pending_count("lead") == 1
+    finally:
+        reopened.conn.close()
 
 
 @pytest.mark.variant("a temporary branch switch keeps the saved check for later instead of dropping it")
-def test_idle_sync_checks_changed_checkout_waits_for_another_use(db, sess, other, told):
+def test_idle_sync_checks_resume_after_a_temporary_branch_switch(db, sess, other, told, monkeypatch):
+    clock = [1000]
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0], raising=False)
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
     session_sync.refresh_idle_sessions(db, {})
@@ -262,7 +294,7 @@ def test_idle_sync_checks_changed_checkout_waits_for_another_use(db, sess, other
     assert len(told) == 1
 
     sh(f"git checkout -q {sess.branch}", Path(sess.path))
-    session_sync.on_session_use(db, "lead")
+    clock[0] += 120
     session_sync.dispatch_released_checks(db)
     assert len(told) == 2
     session_sync.run_checks(db, *told[-1][1][-3:])
@@ -293,6 +325,8 @@ def test_idle_sync_checks_drop_a_reset_range(db, sess, other, told, monkeypatch)
 
 
 def test_idle_sync_checks_keep_a_failed_milestone_handoff(db, sess, other, told, monkeypatch):
+    clock = [1000]
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0], raising=False)
     before = commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
     config.set_local(sess.repo_root, "checks", ["git status"])
@@ -322,7 +356,7 @@ def test_idle_sync_checks_keep_a_failed_milestone_handoff(db, sess, other, told,
     session_sync.dispatch_released_checks(db)
     assert len(told) == 1
 
-    session_sync.on_session_use(db, "lead")
+    clock[0] += 120
     session_sync.dispatch_released_checks(db)
     assert len(told) == 2
     session_sync.run_checks(db, *told[-1][1][-3:])
@@ -354,11 +388,15 @@ def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, ses
     assert checked == ["git status"] and len(told) == 2
 
 
-def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("direct", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("a direct release survives a failing launch")),
+])
+def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypatch, direct):
     ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
-                    " VALUES (?, ?, ?, ?, ?, 1)", (ws.id, ws.branch, "old", "new", "old"))
+                    " VALUES (?, ?, ?, ?, ?, ?)", (ws.id, ws.branch, "old", "new", "old", int(not direct)))
     monkeypatch.setattr(session_review.ReadinessWatch, "sweep", lambda *args, **kwargs: [])
     monkeypatch.setattr(session_sync.spawn, "room", lambda: 1)
     failed = []
@@ -372,7 +410,10 @@ def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypat
 
     monkeypatch.setattr(session_sync, "_detach", detach)
     watch = session_review.ReadinessWatch()
-    watch.sweep_safely()
+    if direct:
+        session_sync.start_checks(db, ws)
+    else:
+        watch.sweep_safely()
     assert failed and not launched
     assert session_sync._pending_check(db, ws)["claim"] is None
 
@@ -382,6 +423,43 @@ def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypat
     pending = session_sync._pending_check(db, ws)
     assert (pending["claim"], pending["old_sha"], pending["new_sha"], pending["milestone_base"]) == (
         claim, "old", "new", "old")
+
+
+def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatch):
+    clock = [1000]
+    monkeypatch.setattr(session_sync, "_check_clock", lambda: clock[0], raising=False)
+    ws = Workspace("session", str(tmp_path), "sess", "root", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.conn.execute("INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base, released)"
+                    " VALUES (?, ?, ?, ?, ?, 1)", (ws.id, ws.branch, "old", "new", "old"))
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep", lambda *args, **kwargs: [])
+    monkeypatch.setattr(session_sync.spawn, "room", lambda: 1)
+    launched = []
+    monkeypatch.setattr(session_sync, "_detach", launched.append)
+
+    def git_error(path):
+        raise OSError("temporary git failure")
+
+    monkeypatch.setattr(git, "current_branch", git_error)
+    watch = session_review.ReadinessWatch()
+    watch.sweep_safely()
+    [original] = launched
+    with pytest.raises(OSError, match="temporary git failure"):
+        session_sync.run_checks(db, *original[-3:])
+
+    watch.sweep_safely()
+    _, recovered = launched
+    assert recovered[-2] == original[-2] and recovered[-1] != original[-1]
+    pending = session_sync._pending_check(db, ws)
+    assert (pending["claim"], pending["old_sha"], pending["new_sha"], pending["milestone_base"]) == (
+        recovered[-1], "old", "new", "old")
+    with pytest.raises(OSError, match="temporary git failure"):
+        session_sync.run_checks(db, *recovered[-3:])
+    watch.sweep_safely()
+    assert len(launched) == 2
+    clock[0] += 120
+    watch.sweep_safely()
+    assert len(launched) == 3
 
 
 def test_idle_sync_checks_sweep_recovers_a_dead_helper(db, tmp_path, monkeypatch):
