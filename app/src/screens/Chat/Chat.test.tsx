@@ -1146,9 +1146,9 @@ describe("Chat screens", () => {
     expect(card.isConnected).toBe(false);
   });
 
-  it("c1 the suggested channel is created only when accepted, and links the project", async () => {
+  it("c1 late_dm the suggested channel is created only when accepted, and links the project", async () => {
     // Two checkouts of one address, and a project with no remote: one card, for the address.
-    const { created, daemon } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
+    const { created, daemon, client, store } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
       { repo_root: CLONE, name: "proj-copy" }] }, { "/home/u/scratch": null, [CLONE]: "github.com/acme/proj" });
     const card = await screen.findByTestId("suggested-channel");
     expect(card.dataset.address).toBe("github.com/acme/proj");
@@ -1156,8 +1156,23 @@ describe("Chat screens", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
     const form = await screen.findByTestId("create-channel");
     expect(created()).toEqual([]);                                    // the form opens; nothing is made yet
-    fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+    const linking = deferred<void>();
+    const release = deferred<void>();
+    const link = client.chatLinks.bind(client);
+    client.chatLinks = async (...args) => {
+      linking.done();
+      await release.promise;
+      return link(...args);
+    };
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+      await linking.promise;
+      store.dispatch({ type: "chat_state", state: await client.chatState() });
+    });
+    expect(store.getState().chat.convs.c_proj.links).toEqual([]);
+    await act(async () => release.done());
     const header = await screen.findByTestId("channel-header");
+    expect(store.getState().chat.convs.c_proj.version).toBe(2);
     expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
     expect(header.textContent).toContain("github.com/acme · proj");
     const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));

@@ -2164,7 +2164,7 @@ NOTES = [
 
 # c1's screens (and the Inbox filter, UC-83), in the app's own tests beside section c1's steps.
 SCREENS = f"{CHAT}/Chat.test.tsx::"
-SUGGESTED = [SCREENS + "c1 the suggested channel is created only when accepted, and links the project",
+SUGGESTED = [SCREENS + "c1 late_dm the suggested channel is created only when accepted, and links the project",
              SCREENS + "c1 Not now on the suggested channel creates nothing and is remembered on this machine"]
 CREATE = SCREENS + "c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it"
 ELSEWHERE.update({
