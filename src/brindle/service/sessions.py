@@ -179,7 +179,7 @@ def prefetch(repo_root: str) -> Future[str]:
     tip, as just fetched), fetched on a thread of its own under the request's
     deadline, so a start's checks run while it fetches (start's ``fetched``)."""
     done: Future[str] = Future()
-    work = spawn.carry(session_sync.fresh_start)
+    work = spawn.carry_deadline(session_sync.fresh_start)
 
     def run() -> None:
         try:
