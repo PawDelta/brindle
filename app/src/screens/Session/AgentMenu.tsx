@@ -174,7 +174,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const supervisor = agent.id === root;
   const pending = busy || job.busy;
   const switching = supervisor && switchRoot === root;
-  const menuStyle = useNarrowMenuStyle(host, menu && !gone);
+  const popupStyle = useNarrowMenuStyle(host, Boolean((menu && !gone) || open || note));
   const closeMenu = () => (setMenu(false), setSwitchRoot(null));
 
   // Another agent picked: what was open for the last one goes, unless it is still running.
@@ -250,7 +250,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
       )}
       {/* The old root can leave the feed before the switch reply reaches the app. */}
       {menu && (!gone || (switching && busy)) && (
-        <div role="menu" style={menuStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
+        <div role="menu" style={popupStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
           {raw && (
             <button
               type="button"
@@ -312,8 +312,8 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
             <button
               type="button"
               role="menuitem"
-              // Nowrap sizes the menu to the label; the switch form fixes its width, so the label wraps inside it.
-              className={`${item} ${switching ? "" : "whitespace-nowrap"} border-t border-line`}
+              // The switch form and narrow windows cap the menu width, so the label can wrap.
+              className={`${item} ${switching || popupStyle ? "" : "whitespace-nowrap"} border-t border-line`}
               data-testid="close-session"
               disabled={switching && busy}
               onClick={() => (closeMenu(), closeSession.close())}
@@ -324,7 +324,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
         </div>
       )}
       {(open || note) && (
-        <div className={`${panel} absolute right-0 top-full z-10 mt-1 flex w-80 flex-col gap-1 px-s2 py-s1 shadow-lg`} role="dialog" aria-label={open ? `Confirm ${open.action}` : "Result"}>
+        <div className={`${panel} absolute right-0 top-full z-10 mt-1 flex w-80 flex-col gap-1 px-s2 py-s1 shadow-lg`} style={popupStyle} role="dialog" aria-label={open ? `Confirm ${open.action}` : "Result"}>
           {open?.action === "rewind" && (
             <RewindForm
               client={client}
