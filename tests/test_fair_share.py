@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from brindle import config, fair_share, spawn, tasks
+from brindle import agents, bus, config, fair_share, filelock, plans, policy, preflight, procs, spawn, tasks
 from brindle.db import DB, Agent, Task, Workspace
 from platform_marks import no_load_average
 
@@ -41,6 +41,172 @@ def queued(db, root, at, ws="w", depends_on=None):
     return db.get_task(t.id)
 
 
+@pytest.mark.parametrize("guard", [
+    pytest.param(None, marks=pytest.mark.variant("an older launch reserves its slot until its claim ages out")),
+    pytest.param("missing", marks=pytest.mark.variant(
+        "a guard row without its file or a worker must also release the claim")),
+])
+def test_closed_session_slots_dead_launch_frees_slot(rows, guard, monkeypatch):
+    config.set_user("machine_max_workers", 1)
+    session(rows, "a")
+    session(rows, "b")
+    first = queued(rows, "a", at=1.0)
+    now = 100.0
+    monkeypatch.setattr(tasks.time, "time", lambda: now)
+    assert rows.claim_task(first.id, guard=guard)
+    theirs = queued(rows, "b", at=2.0)
+
+    if guard is None:
+        # An installed launcher can still be in preflight before registering its worker.
+        assert fair_share.wait_reason(rows, theirs) is not None
+        assert rows.get_task(first.id).state == "starting"
+        assert tasks.launching_workers(rows, first.repo_root, []) == 1
+        now += 3601
+
+    assert fair_share.wait_reason(rows, theirs) is None
+    assert rows.get_task(first.id).state == "interrupted"
+    assert fair_share.running(rows) == {}
+    assert tasks.launching_workers(rows, first.repo_root, []) == 0
+    assert rows.pending_count("a") == 1
+
+
+@pytest.mark.variant("a held guard protects a claim older than the legacy grace period")
+def test_closed_session_slots_live_launch_keeps_slot(rows):
+    session(rows, "a")
+    first = queued(rows, "a", at=1.0)
+    token = "live-claim"
+    with filelock.locked(tasks._guard_path(rows, token)):
+        assert rows.claim_task(first.id, guard=token)
+        rows.update_task(first.id, started_at=1.0)
+        assert fair_share.running(rows) == {"a": 1}
+        assert rows.get_task(first.id).state == "starting"
+
+    assert fair_share.running(rows) == {}
+
+
+def test_closed_session_slots_registered_launch_keeps_repo_slot(rows, monkeypatch):
+    session(rows, "a")
+    task = queued(rows, "a", at=1.0)
+    token = "registering"
+    monkeypatch.setattr(procs, "agent_pids", lambda ids, **kwargs: {})
+
+    with filelock.locked(tasks._guard_path(rows, token)):
+        assert rows.claim_task(task.id, guard=token)
+        worker = Agent("registering", "w", "developer", "claude", "a", "assign", "starting", "", None, 2.0)
+        rows.add_agent(worker, task_id=task.id)
+        assert policy.running_workers(rows, task.repo_root) == 1
+        assert fair_share.running(rows) == {"a": 1}
+
+    assert policy.running_workers(rows, task.repo_root) == 0
+    assert fair_share.running(rows) == {}
+
+
+def test_closed_session_slots_deleted_queue_takes_no_turn(rows):
+    config.set_user("machine_max_workers", 1)
+    session(rows, "b")
+    orphan = queued(rows, "deleted", at=1.0)
+    abandoned = queued(rows, "deleted", at=1.5)
+    assert rows.claim_task(abandoned.id)
+    theirs = queued(rows, "b", at=2.0)
+
+    assert fair_share.order(rows) == [theirs.id]
+    assert fair_share.wait_reason(rows, theirs) is None
+    assert rows.get_task(orphan.id).state == "cancelled"
+    assert rows.get_task(abandoned.id).state == "interrupted"
+
+
+def test_closed_session_slots_rechecks_queue_ownership_before_cancelling(rows, monkeypatch):
+    session(rows, "b")
+    orphan = queued(rows, "deleted", at=1.0)
+    settle = tasks.settle_orphaned_queue
+
+    def transfer_then_settle(db, t):
+        DB().update_task(t.id, caller_id="b")
+        settle(db, t)
+
+    monkeypatch.setattr(tasks, "settle_orphaned_queue", transfer_then_settle)
+    fair_share.order(rows)
+    transferred = rows.get_task(orphan.id)
+    assert transferred.caller_id == "b" and transferred.state == "pending"
+    assert fair_share.order(rows) == [orphan.id]
+
+
+@pytest.mark.variant("a legacy registration with no pane counts only while its process lives")
+def test_closed_session_slots_legacy_registration_requires_a_process(rows, monkeypatch):
+    session(rows, "a")
+    first = queued(rows, "a", at=1.0)
+    assert rows.claim_task(first.id)
+    worker = Agent("legacy", "w", "developer", "claude", "a", "assign", "starting", "@1", None, 2.0)
+    rows.add_agent(worker, task_id=first.id)
+    live = {worker.id}
+    monkeypatch.setattr(agents, "is_alive", lambda agent: False)
+    monkeypatch.setattr(procs, "agent_pids", lambda ids, **kwargs: {aid: {123} for aid in ids & live})
+
+    assert fair_share.running(rows) == {"a": 1}
+    assert rows.get_task(first.id).state == "starting"
+    live.clear()
+    assert fair_share.running(rows) == {}
+    assert policy.running_workers(rows, first.repo_root) == 0
+    assert rows.get_task(first.id).state == "interrupted"
+    assert rows.get_agent(worker.id) is not None
+
+
+@pytest.mark.parametrize("end", [
+    pytest.param("close", marks=pytest.mark.variant("dismissing a session cancels its queue and frees a workerless claim")),
+    pytest.param("delete", marks=pytest.mark.variant("deleting the owner cancels its descendants' queued work")),
+    pytest.param("workspace", marks=pytest.mark.variant("workspace deletion also releases its running workers' slots")),
+    pytest.param("pause", marks=pytest.mark.variant("pausing preserves a fresh claim and defers queued work until resume")),
+], ids=str)
+def test_closed_session_slots_settles_unstarted_queue(rows, end):
+    session(rows, "a", running=1)
+    worker = next(a for a in rows.list_agents() if a.parent_id == "a")
+    first = queued(rows, worker.id, at=1.0, ws="w2")
+    second = queued(rows, "a", at=2.0)
+    assert rows.claim_task(second.id)
+    if end == "close":
+        plans.close_with_session(rows, "a", dismissed_at=3.0)
+    elif end == "delete":
+        rows.delete_agent("a")
+    elif end == "workspace":
+        rows.delete_workspace("w")
+    else:
+        rows.set_status("a", "paused")
+
+    if end == "pause":
+        assert fair_share.order(rows) == []
+        assert rows.get_task(first.id).state == "pending"
+        assert rows.get_task(second.id).state == "starting"
+        rows.set_status("a", "processing")
+        assert fair_share.order(rows) == [first.id]
+    else:
+        assert rows.get_task(first.id).state == rows.get_task(second.id).state == "cancelled"
+        assert tasks.cancel_reason(rows, first.id) and tasks.cancel_reason(rows, second.id)
+        workers = 0 if end == "workspace" else 1
+        assert sum(fair_share.running(rows).values()) == workers
+        assert policy.running_workers(rows, second.repo_root) == workers
+        assert fair_share.order(rows) == []
+
+
+def test_closed_session_during_preflight_discards_worker_consent(rows, monkeypatch):
+    session(rows, "a")
+    task = queued(rows, "a", at=1.0)
+    item = preflight.Item("consent", preflight.CLAUDE_ONBOARDING, "claude", "Consent", "",
+                          preflight.Action("consent", "POST", "/v1/providers/claude/consent"))
+
+    def close_during_preflight(*args, **kwargs):
+        assert rows.get_task(task.id).state == "starting"
+        plans.close_with_session(DB(), "a", dismissed_at=3.0)
+        assert rows.get_task(task.id).state == "cancelled"
+        raise agents.PreflightBlocked([item])
+
+    monkeypatch.setattr(agents, "delegate", close_during_preflight)
+    with pytest.raises(ValueError):
+        tasks.start_now(rows, rows.get_agent("a"), task.id)
+    assert rows.get_task(task.id).state == "cancelled"
+    assert rows.conn.execute("SELECT 1 FROM task_worker_consents WHERE task_id=?", (task.id,)).fetchone() is None
+    assert not bus.tail(rows, kinds=("inbox.changed",))
+
+
 def _session_capacity(rows, monkeypatch, competing):
     config.forget_user("machine_max_workers")
     busy = [3.0]
@@ -71,8 +237,9 @@ def test_fair_share_claim_decides_again_under_the_machine_lock(rows):
     late = queued(rows, "a", at=1.0)
     assert tasks.task_wait(rows, late) is None
     other = queued(rows, "b", at=2.0, ws="w2")
-    assert tasks._claim_fair(rows, other)[0]
-    claimed, _refused, why = tasks._claim_fair(rows, late)
+    with tasks._guarded_claim(rows, other) as (claimed, _, _):
+        assert claimed
+        claimed, _refused, why = tasks._claim_fair(rows, late)
     assert not claimed and why and rows.get_task(late.id).state == "pending"
 
 
@@ -84,7 +251,6 @@ def test_fair_share_counts_a_claim_as_it_becomes_its_worker(rows, monkeypatch):
     session(rows, "a")
     session(rows, "b")
     first = queued(rows, "a", at=1.0)
-    assert tasks._claim_fair(rows, first)[0]
     theirs = queued(rows, "b", at=2.0, ws="w2")
     read_workers, linked = rows.list_agents, []
 
@@ -98,8 +264,10 @@ def test_fair_share_counts_a_claim_as_it_becomes_its_worker(rows, monkeypatch):
             other.update_task(first.id, agent_id="a-worker", state="started")
         return found
 
-    monkeypatch.setattr(rows, "list_agents", workers_then_link)
-    claimed, _refused, why = tasks._claim_fair(rows, theirs)
+    with tasks._guarded_claim(rows, first) as (claimed, _, _):
+        assert claimed
+        monkeypatch.setattr(rows, "list_agents", workers_then_link)
+        claimed, _refused, why = tasks._claim_fair(rows, theirs)
     assert linked and not claimed and why
 
 

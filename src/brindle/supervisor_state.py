@@ -638,8 +638,12 @@ def _claim(db: DB, root: Agent, now: float) -> str | None:
     """Claim session ``root``'s restart for the session it runs now (its
     ``session_ref``), holding its queue (db.RESTART_HOLD) in the same step.
     The claim's token, or None while another restart holds it."""
+    from brindle import sessions
+
     token = secrets.token_hex(8)
     with db.tx() as c:
+        if db.mark(root.id, sessions.TRANSFERRED_TO):
+            return None
         if _restart_holds(c, root.id, now) or _deliveries_in_flight(c, root.id):
             return None   # mail part way to this session goes in first: a later turn restarts
         c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)"
@@ -809,7 +813,8 @@ def restart(db: DB, root_id: str, token: str, transcript: Path | None = None) ->
     The old ``session_ref`` stays until the fresh session's hooks replace
     it: if the launch fails, the session stays paused and an ordinary resume
     picks the full chat back up, so nothing is lost."""
-    from brindle import agents
+    from brindle import agents, sessions
+    from brindle.tasks import session_queue_lock
 
     try:
         with agents.resume_lock(root_id):
@@ -822,13 +827,14 @@ def restart(db: DB, root_id: str, token: str, transcript: Path | None = None) ->
                 return None
             # No paste into its pane under way, no pause or new turn meanwhile
             # (cancel waits on restart_lock): checked immediately before the stop.
-            with agents.delivery_lock(root_id), restart_lock(root_id):
+            with (session_queue_lock(db, root_id, transfer=True),
+                  agents.delivery_lock(root_id), restart_lock(root_id)):
                 claim = _held_claim(db, root_id, token)
                 if claim is None:
                     return None
                 root = db.get_agent(root_id)
                 if (root is None or root.status != "idle" or root.session_ref != claim.get("ref")
-                        or db.deliveries_in_flight(root_id)):
+                        or db.deliveries_in_flight(root_id) or db.mark(root_id, sessions.TRANSFERRED_TO)):
                     log.info("brindle: supervisor %s's restart no longer applies; left as it is", root_id)
                     return None
                 # Persist before the launch's hooks can replace the transcript.

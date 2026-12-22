@@ -1858,6 +1858,10 @@ def user_spoke(db: DB, agent: Agent) -> None:
     show "has a question" indefinitely. Nothing here re-arms a reminder
     (#209): brindle can't always tell the user from whatever else woke the
     chat."""
+    from brindle import session_sync
+
+    if agent.parent_id is None:
+        session_sync.on_session_use(db, agent.id)
     ap = db.get_autopilot(agent.id)
     if ap and ap.state in ("blocked", "stalled"):
         asked = held(ap)
