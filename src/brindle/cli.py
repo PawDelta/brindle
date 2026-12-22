@@ -4164,7 +4164,8 @@ def sync_settings_cmd() -> None:
 
 @app.command("_cull", hidden=True)
 def cull_cmd(repo: Optional[str] = typer.Option(None, "--repo")) -> None:
-    from brindle import cull, sessions
+    from brindle import cull, model_feed, sessions
+    from brindle.config import brindle_home
 
     db = _helper_db()
     if repo:
@@ -4173,6 +4174,8 @@ def cull_cmd(repo: Optional[str] = typer.Option(None, "--repo")) -> None:
         except Exception:  # noqa: BLE001 -- detached: nobody to report to
             pass
     cull.sweep_quietly(db)
+    # Here rather than in the start that launched this, which can exit before the reply.
+    model_feed.refresh(brindle_home())
 
 
 @app.command("_flush", hidden=True)

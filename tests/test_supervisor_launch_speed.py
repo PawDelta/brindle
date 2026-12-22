@@ -152,7 +152,7 @@ def test_recovery_shares_policy_reads_and_sees_policy_edits(db, supervisor_recov
 
     defaults, pane_reads = [], []
 
-    def default_model(profile, cwd, *, env=None):
+    def default_model(profile, cwd, **kw):
         defaults.append(profile.name)
         return "sonnet-4-6"
 
