@@ -7,6 +7,45 @@ from brindle import config, knowledge, mcp_server, repos, upgrade
 from brindle.db import Agent, Task, Workspace
 
 
+def test_switch_provider_leaves_the_calling_supervisor_up_for_its_reply(db, repo, monkeypatch):
+    from dataclasses import replace
+
+    from brindle import cli, mcp_stdio, session_switch, spawn, workspaces
+
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive",
+                       "processing", "", None, 0))
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+
+    def move(db, root_id, provider, now, *, billing_revision):
+        old = db.get_agent(root_id)
+        db.add_agent(replace(old, id="replacement", provider=provider))
+        db.set_status(root_id, "paused")
+        return {"root_id": "replacement", "workers_moved": 0}
+
+    monkeypatch.setattr(session_switch, "switch", move)
+    monkeypatch.setattr(session_switch, "targets", lambda *_: [
+        {"provider": "codex", "available": True, "billing_revision": "free", "per_token": False}])
+    monkeypatch.setattr(cli, "_outlive_terminal", lambda: None)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: cli.switch_session_cmd(*argv[-3:]) or 0)
+    monkeypatch.setattr(mcp_stdio, "_serving", 1)
+    threads = []
+    spawn = mcp_stdio.spawn_settlement
+    monkeypatch.setattr(mcp_stdio, "spawn_settlement", lambda *a, **kw: threads.append(spawn(*a, **kw)))
+    token = mcp_server._reply_to.set(1)
+    try:
+        anyio.run(mcp_server.switch_provider, "codex")
+        assert db.get_agent("boss").status == "processing"
+        assert db.get_agent("replacement") is None
+        mcp_stdio._settle(1, True)
+        for thread in threads:
+            thread.join()
+        assert db.get_agent("boss").status == "paused"
+        assert db.get_agent("replacement").provider == "codex"
+    finally:
+        mcp_server._reply_to.reset(token)
+
+
 class _FakeConnection:
     """What ``mcp_server._serve`` drives of an mcp_stdio.Connection: the MCP
     server runs on memory streams the test is the client of."""

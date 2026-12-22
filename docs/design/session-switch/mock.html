@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Switch provider mock</title>
+<style>
+:root{--canvas:#080d0b;--surface-2:#121a16;--line:rgba(120,150,135,.16);--line-strong:rgba(130,160,145,.28);--ink:#e8f0eb;--ink-2:#afbfb6;--ink-3:#889a90;--fawn:#34d399;--sap:#e8875a;--sap-soft:rgba(232,135,90,.12)}
+body{margin:0;background:var(--canvas);color:var(--ink);font:13px/1.4 -apple-system,system-ui,sans-serif;padding:24px}
+.wrap{display:flex;gap:32px;align-items:flex-start;flex-wrap:wrap}
+.cap{color:var(--ink-3);font-size:11px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px}
+.menu{width:300px;background:var(--surface-2);border:1px solid var(--line-strong);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.4);overflow:hidden}
+.item{padding:7px 12px;color:var(--ink-2)}
+.item.on{color:var(--ink);background:rgba(255,255,255,.04);border-top:1px solid var(--line)}
+.form{padding:4px 12px 12px;display:flex;flex-direction:column;gap:6px}
+.opt{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;font-size:12px}
+.opt.sel{border-color:var(--fawn)}
+.dot{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--ink-3)}
+.sel .dot{border-color:var(--fawn);background:radial-gradient(var(--fawn) 40%,transparent 45%)}
+.name{flex:1}
+.left{color:var(--ink-3)}
+.badge{font-size:10px;color:var(--sap);background:var(--sap-soft);border-radius:4px;padding:1px 5px}
+.off{opacity:.45}
+.note{color:var(--ink-2);font-size:11.5px;margin-top:2px}
+.btns{display:flex;gap:6px;margin-top:4px}
+.b{border-radius:6px;padding:4px 12px;font-size:12px;border:1px solid var(--line-strong);color:var(--ink-2);background:none}
+.b.p{background:var(--fawn);color:#03160e;border-color:var(--fawn);font-weight:600}
+.line{width:360px;border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--ink-2);font-size:12px}
+.line b{color:var(--ink);font-weight:600}
+</style></head><body>
+<div class="wrap">
+ <div>
+  <div class="cap">Session ⋯ menu</div>
+  <div class="menu">
+   <div class="item">Rename…</div>
+   <div class="item">Hand over…</div>
+   <div class="item on">Switch provider…</div>
+   <div class="form">
+    <div class="opt sel"><span class="dot"></span><span class="name">Codex</span><span class="left">62% left</span></div>
+    <div class="opt"><span class="dot"></span><span class="name">Gemini</span><span class="badge">per token</span><span class="left">90% left</span></div>
+    <div class="opt off"><span class="dot"></span><span class="name">Claude</span><span class="left">current</span></div>
+    <div class="note">Session pauses, then supervisor and 3 workers move.</div>
+    <div class="btns"><button class="b p">Switch</button><button class="b">Cancel</button></div>
+   </div>
+  </div>
+ </div>
+ <div>
+  <div class="cap">Then, in the transcript</div>
+  <div class="line"><b>Switched to Codex</b> · 3 workers moved</div>
+ </div>
+</div>
+</body></html>

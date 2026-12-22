@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from brindle import agents, autopilot, config, preflight, provider_switch, quota, tmux, workspaces
+from brindle import agents, autopilot, config, preflight, provider_switch, quota, session_switch, tmux, workspaces
 from brindle.db import Agent, Task
 
 NOW = 1_800_000_000.0
@@ -394,10 +394,12 @@ def test_switch_offers_opus_when_the_org_allows_its_launch_version(db, repo, wor
     org = team_policy.OrgPolicy(org_id="org", version=1, allowed_models=("claude-opus-5-5",))
     monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: org)
     monkeypatch.setattr(policy, "plugin", lambda *a: team_policy.ProPolicy(ws.repo_root))
-    monkeypatch.setattr(agents, "supervisor_launch_profile", lambda *a: profiles.load_profile("dev.claude-opus"))
+    monkeypatch.setattr(agents, "supervisor_launch_profile", lambda *a, **kw: profiles.load_profile("dev.claude-opus"))
 
     offer = provider_switch.maybe_offer(db, "root", NOW)
     assert offer is not None and offer.to_provider == "claude"
+    # The person's own switch of the whole session judges the same launch version.
+    assert "claude" in {target["provider"] for target in session_switch.targets(db, "root", NOW)}
 
 
 @pytest.mark.variant("a rate-limited target provider is skipped by the switch, via provider_health")
