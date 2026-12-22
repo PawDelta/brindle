@@ -1,5 +1,5 @@
 import { inTestContext, trackedSync as startSync } from "../../test/harness";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { SettingsRail } from "../../components/SettingsRail";
@@ -81,7 +81,7 @@ function setup(data: Partial<DaemonData> = {}, props: Omit<SettingsScreenProps, 
               <Settings />
             </PtyViewsProvider></>, { client, store }, { daemon: true, sessions: true, providers: true }),
   );
-  return { daemon, failing, stop: () => sync.stop() };
+  return { daemon, store, failing, stop: () => sync.stop() };
 }
 
 const patches = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "PATCH" && r.path === "/config");
@@ -89,6 +89,86 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const doctorCalls = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.path === "/doctor");
 
 describe("settings screen", () => {
+  it("disk_member scopes reads to the current account and refreshes custom role access after saving", async () => {
+    const account = { signed_in: true, role: "member", org_id: "org", subject: "sam" };
+    const { daemon, store } = setup({ account });
+    const fetch = daemon.fetch;
+    const reads: string[] = [];
+    const pending: ((response: Response) => void)[] = [];
+    let version = 1;
+    let saved: Response | undefined;
+    daemon.fetch = (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/org-settings")) return fetch(input, init);
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        if (body.previous !== version) return Promise.resolve(Response.json({ error: { code: "conflict" } }, { status: 409 }));
+        saved = Response.json({
+          org_id: body.org_id, actor_sub: body.actor_sub, version: ++version,
+          [body.name]: { ...body.value, authority: "control", can_edit: false },
+        });
+        return Promise.resolve(Response.json({ version }));
+      }
+      reads.push(url.search);
+      if (saved) return Promise.resolve(saved.clone());
+      return new Promise(resolve => pending.push(resolve));
+    };
+    const policy = (actor_sub: string, can_edit = false) => Response.json({
+      org_id: "org", actor_sub, version: 1,
+      agent_disk_policy: { mode: "selected", authority: "control", can_edit,
+        principals: [{ kind: "person", id: "u", label: "Uma" }, { kind: "team", id: "t", label: "Ops" }] },
+    });
+    const switchTo = (subject: string) => act(() => store.dispatch({ type: "account", account: { ...account, subject } }));
+    switchTo("sam");
+    fireEvent.click(document.getElementById("settings-tab-organization")!);
+    expect(reads).toEqual(["?disk=1"]);
+    await act(async () => pending.shift()!(policy("sam")));
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getAllByRole("listitem").map(item => item.textContent)).toEqual(["Uma", "Ops"]);
+    expect(within(panel).queryByRole("button")).toBeNull();
+
+    switchTo("second");
+    expect(within(panel).queryByRole("list")).toBeNull();
+    switchTo("third");
+    await act(async () => pending.pop()!(policy("sam")));
+    await act(async () => pending.shift()!(policy("second")));
+    expect(panel.querySelector('[data-state="blocked"]')).toBeTruthy();
+    expect(within(panel).queryByRole("list")).toBeNull();
+
+    switchTo("controller");
+    await act(async () => pending.shift()!(policy("controller", true)));
+    const setLink = (link: "offline" | "live") => act(() => store.dispatch({
+      type: "chat_state", state: { on: true, org: account.org_id, me: { sub: "controller" }, link, conversations: [] },
+    }));
+    setLink("offline");
+    fireEvent.click(within(panel).getByRole("button"));
+    expect(within(panel).getByRole("group")).toBeTruthy();
+    expect(within(panel).queryByTestId("principal-picker")).toBeNull();
+    setLink("live");
+    expect(within(panel).getByTestId("principal-picker")).toBeTruthy();
+    const saveForEveryone = async () => {
+      fireEvent.click(panel.querySelector('input[value="everyone"]')!);
+      await act(async () => { fireEvent.click(within(panel).getByRole("button", { name: /save/i })); });
+    };
+    await saveForEveryone();
+    expect(panel.querySelector('[data-state="everyone"]')).toBeTruthy();
+    expect(within(panel).queryByRole("button")).toBeNull();
+
+    // A second controller starts with an old version. The conflict read is malformed.
+    saved = undefined;
+    switchTo("other");
+    await act(async () => pending.shift()!(policy("other", true)));
+    fireEvent.click(within(panel).getByRole("button"));
+    saved = Response.json({
+      org_id: account.org_id, actor_sub: "other", version: -1,
+      agent_disk_policy: { mode: "everyone", principals: [], authority: "control", can_edit: true },
+    });
+    await saveForEveryone();
+    expect(panel.querySelector('[data-state="blocked"]')).toBeTruthy();
+    expect(within(panel).queryByRole("button")).toBeNull();
+    expect(reads.every(query => query === "?disk=1")).toBe(true);
+  });
+
   it("keeps the selected tab and panel in sync for a Notifications route with chat off", () => {
     setup({}, { tab: "notifications" });
     const panel = screen.getByRole("tabpanel");

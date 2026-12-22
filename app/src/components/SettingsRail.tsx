@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { SETTINGS_TABS, visibleSettingsTab, type RailPage, type SettingsTab } from "../routes";
 import { useAppState } from "../store/useStore";
+import { memberOrgId } from "../store/store";
 import { initials as personInitials } from "./PersonAvatar";
 
 const ICONS: Record<SettingsTab, string> = {
@@ -50,7 +51,8 @@ export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBac
   // Notifications are Team chat's (c2): shown while chat is on.
   const chat = useAppState((s) => s.chat.on);
   const tab = requested && visibleSettingsTab(requested, chat);
-  const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin")))
+  const orgAdmin = account?.signed_in && (account.role === "owner" || account.role === "admin");
+  const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || orgAdmin || memberOrgId(account))
     && (item.id !== "notifications" || chat));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">

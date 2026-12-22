@@ -97,6 +97,8 @@ import { TeamDestination } from "./TeamDestination";
 import { Integrations } from "./Integrations";
 import { OrgApprovals } from "./OrgApprovals";
 import { Organization } from "./Organization";
+import { MemberDiskPolicy } from "./MemberDiskPolicy";
+import { memberOrgId } from "../../store/store";
 import { ReviewPolicies } from "./ReviewPolicies";
 import { Permissions } from "./Permissions";
 import { ReleaseBuildUpdate } from "./ReleaseBuildUpdate";
@@ -188,7 +190,7 @@ const LEDE: Record<SettingsTab, string> = {
   storage: "What brindle keeps on this machine.",
   privacy: "Manage the active-install count and optional usage counts.",
   project: "This repo's settings: what the team sets, what is just for you, and what follows your own.",
-  organization: "What your organization sets for everyone. Only owners and admins can change it.",
+  organization: "What your organization sets for everyone.",
   about: "The engine's version and health, and this app.",
 };
 
@@ -1188,6 +1190,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   const updateStatus = useAppState((state) => state.appUpdate);
   const account = useAppState((state) => state.account);
   const orgAdmin = account?.signed_in && (account.role === "owner" || account.role === "admin");
+  const memberOrg = memberOrgId(account);
   const pick = useRepo();
   const { repos, setRepo } = pick;
   /* The repo a route names is the one on screen from the first paint, before the repos are known. */
@@ -1668,7 +1671,9 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       </Pane>
 
       <Pane id="organization" {...panes}>
-        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} adminOrgId={account.org_id} /> : <p className="text-sm text-ink-3">Only organization owners and admins can open these settings.</p>}
+        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} adminOrgId={account.org_id} />
+          : memberOrg ? <MemberDiskPolicy key={JSON.stringify([memberOrg, account?.subject])} client={client} org={memberOrg} subject={account?.subject} />
+          : <p className="text-sm text-ink-3">Sign in to an organization to see its settings.</p>}
       </Pane>
       <Pane id="storage" {...panes}>
         <Storage client={client} />

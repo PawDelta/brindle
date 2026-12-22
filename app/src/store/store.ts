@@ -212,6 +212,12 @@ function accountOrg(account: AccountInfo | null) {
   return account?.org_id || account?.orgs?.find((org) => org.current)?.id;
 }
 
+export function memberOrgId(account: AccountInfo | null) {
+  if (!account?.signed_in) return;
+  const id = accountOrg(account);
+  if (id && !account.orgs?.some(org => org.id === id && org.personal)) return id;
+}
+
 function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountInfo): Pick<AppState, "chat" | "chatAccount"> {
   // Chat can verify the person before the account read, or keep that identity through
   // an incomplete account read. Only two known, different IDs establish a switch.
