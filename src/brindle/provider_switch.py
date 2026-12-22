@@ -681,23 +681,21 @@ def original_request(db: DB, root: Agent) -> str:
     from brindle import sessions
 
     seen = set()
-    while root.id not in seen:
+    while True:
         seen.add(root.id)
         saved = db.mark(root.id, ORIGINAL_REQUEST)
         if saved is not None:
             return saved
         prompt = root.task or ""
-        if not prompt.startswith(sessions.HANDOVER_PREFIX):
-            return prompt
-        # Legacy sessions kept only the generated prompt. Follow the recorded
-        # handover to the original row without copying anything from the note.
+        # Follow only a recorded handover with a surviving source. A pasted
+        # header can look like a legacy prompt whose source has since been pruned.
         source = sessions.handover_source(prompt)
-        if not source or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
-            break
-        root = db.get_agent(source)
-        if root is None:
-            break
-    return ""
+        if not source or source in seen or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
+            return prompt
+        previous = db.get_agent(source)
+        if previous is None:
+            return prompt
+        root = previous
 
 
 def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:

@@ -304,15 +304,26 @@ def test_switch_refuses_a_finished_receipt_for_another_provider(db, repo, world,
     assert session_switch.switch(db, "root", "codex", NOW) == moved
 
 
-def test_repeated_switches_keep_the_original_request_once(db, repo, world, monkeypatch, tmp_path):
+@pytest.mark.parametrize("request_kind", [
+    "plain",
+    pytest.param("pasted", marks=pytest.mark.variant("A person can paste a handover header without having received a transfer")),
+    pytest.param("pruned_legacy", marks=pytest.mark.variant("A legacy handover can outlive the row proving where it came from")),
+])
+def test_repeated_switches_keep_the_original_request_once(db, repo, world, monkeypatch, tmp_path, request_kind):
     import re
 
-    from brindle import mcp_server, provider_switch
+    from brindle import mcp_server, provider_switch, sessions
 
     _session(db, repo)
     first_requirement = "Explain why the examples differ."
     last_requirement = "Finish by verifying the fallback examples."
     original = f"{first_requirement}\n" + "界" * 6200 + f"\n{last_requirement}"
+    if request_kind != "plain":
+        _session(db, repo, root_id="source")
+        original = sessions.handover_prompt(db, db.get_agent("source"), original)
+        if request_kind == "pruned_legacy":
+            db.set_mark("source", sessions.TRANSFERRED_TO, "root")
+            db.delete_agent("source")
     db.update_agent("root", task=original)
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
@@ -329,11 +340,12 @@ def test_repeated_switches_keep_the_original_request_once(db, repo, world, monke
                 for role, body in turns))
             db.update_agent(root_id, transcript_path=str(conversation))
         if root_id != "root":
-            assert "[brindle handover]" not in provider_switch.handoff_note(db, root_id, NOW)
+            note = provider_switch.handoff_note(db, root_id, NOW)
+            assert note.count(sessions.HANDOVER_PREFIX) == original.count(sessions.HANDOVER_PREFIX)
         root_id = session_switch.switch(db, root_id, target, NOW)["root_id"]
         prompt = db.get_agent(root_id).task
         assert prompt.count(first_requirement) == 1
-        assert prompt.count("[brindle handover]") == 1
+        assert prompt.count(sessions.HANDOVER_PREFIX) == original.count(sessions.HANDOVER_PREFIX) + 1
         assert len(prompt.encode()) < 24_000
         if source.provider == "claude":
             assert "I checked both examples." in prompt
@@ -420,6 +432,7 @@ def test_oversized_legacy_handoff_can_resume_and_switch_from_paused(db, repo, wo
     assert goal in progress and detail in progress
 
 
+@pytest.mark.variant("An ordinary restart must preserve a long typed request and the resume note beyond the handoff budget")
 def test_ordinary_fresh_supervisor_restart_preserves_long_request_and_resume_note(db, repo, world, monkeypatch):
     _session(db, repo, provider="codex")
     task = "Keep these examples verbatim:\n" + "🚲" * 8000 + "\nConfirm the last example."
