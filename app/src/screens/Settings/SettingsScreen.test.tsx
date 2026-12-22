@@ -125,8 +125,15 @@ describe("settings screen", () => {
 
     switchTo("controller");
     await act(async () => pending.shift()!(policy("controller", true)));
+    const setLink = (link: "offline" | "live") => act(() => store.dispatch({
+      type: "chat_state", state: { on: true, org: account.org_id, me: { sub: "controller" }, link, conversations: [] },
+    }));
+    setLink("offline");
     fireEvent.click(within(panel).getByRole("button"));
     expect(within(panel).getByRole("group")).toBeTruthy();
+    expect(within(panel).queryByTestId("principal-picker")).toBeNull();
+    setLink("live");
+    expect(within(panel).getByTestId("principal-picker")).toBeTruthy();
     expect(reads.every(query => query === "?disk=1")).toBe(true);
   });
 

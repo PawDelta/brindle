@@ -10,7 +10,8 @@ export function MemberDiskPolicy({ client, org, subject }: {
   subject?: string;
 }) {
   const [response, setResponse] = useState<Awaited<ReturnType<DaemonClient["diskPolicy"]>> | null>(null);
-  const chatAvailable = useAppState(({ chat }) => chat.on && chat.org === org && chat.me?.sub === subject);
+  const chatAvailable = useAppState(({ chat }) =>
+    chat.on && chat.link === "live" && chat.org === org && chat.me?.sub === subject);
   useEffect(() => {
     let live = true;
     setResponse(null);
