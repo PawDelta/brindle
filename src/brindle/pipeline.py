@@ -550,7 +550,7 @@ def _review_slot(db: DB, reviewer: Agent) -> str | None:
 def _report_only(worker: Agent, ws: Workspace) -> bool:
     """A review profile's worker, or one whose branch finished with no commits
     and no tracked edits: there is nothing for the pipeline to review or merge."""
-    if agents.is_review_profile(worker.profile, ws.repo_root):
+    if agents.is_review_profile(worker.profile, ws.repo_root, worker.agent):
         return True
     try:
         if git.ahead_behind(ws.path, workspaces.require_base(ws))[1]:
@@ -798,14 +798,19 @@ def _report_fallback(db: DB, worker: Agent, ws: Workspace, result: str, row) -> 
         agents._notify_supervisor(db, parent)
 
 
-def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
+def _review_in_progress(ws_id: str) -> bool:
+    return review_running(ws_id) or gates.marked("checks-running", ws_id)
+
+
+def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool | None:
     """#186/#190: ``worker`` reported and its branch has waited in review
     since ``since`` with nothing at work on it: no check run (stopped with
     its worker, or crashed), no reviewer, no verdict. The caller has seen to
     the last two. Start the review again, once per such wait, unless a check
-    run for it is still at work. Returns whether it was started."""
-    if worker.review_restarted == since or review_running(ws.id):
-        return False
+    run for it is still at work. Return None while work is in progress,
+    otherwise whether the review was restarted."""
+    if _review_in_progress(ws.id):
+        return None
     try:
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
@@ -815,10 +820,15 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
         return False
     with agents.review_dispatch_lock(ws.id):
         current = db.get_agent(worker.id)
+        if _review_in_progress(ws.id):
+            return None
         if (current is None or current.pipeline != "reviewing"
-                or current.reviewing_since != worker.reviewing_since
-                or current.review_restarted == since or review_running(ws.id)):
-            return False
+                or current.reviewing_since != worker.reviewing_since):
+            return None
+        try:
+            sha = gates.head(ws)
+        except git.GitError:
+            return None   # The worktree may have disappeared since the sweep read it.
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
@@ -827,15 +837,16 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
             preferred = agents.default_review_profile(cfg, current, db, ws.repo_root, current.task,
                                                       parent_id=parent_id) if second else None
             first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id) if second else None
-            sha = gates.head(ws)
             request_key = first or ""
             if first is None and not agents._automatic_review_pool(cfg, first):
                 request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
             live = agents._live_reviewer(db, ws, sha, slot="")
             if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
-                return False
+                return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
+        if current.review_restarted == since:
+            return False
         db.update_agent(worker.id, review_restarted=since)
         _start_review(db, cfg, parent, current, ws, current.result or "", current.reviewing_since)
         return True
