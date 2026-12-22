@@ -1224,6 +1224,8 @@ def from_opencode(payload: dict, worktree: str = "", repo_root: str = "", agent:
     kind = OPENCODE_KINDS.get(tool, "other")
     command = path = url = None
     if kind == "bash":
+        if isinstance(args.get("workdir"), str) and args["workdir"]:
+            cwd = _abs_path(args["workdir"], cwd)
         command = args.get("command") if isinstance(args.get("command"), str) else None
     elif kind in PATH_KINDS:
         raw = args.get("filePath") or args.get("path")
@@ -3749,10 +3751,13 @@ def _names_store_in_text(command: str) -> bool:
     or one of brindle's own by its path or, under the home, by ``~/``, ``$HOME/``
     or ``${HOME}/`` (as an interpreter's expanduser would read it)."""
     command = _slashed(command)
+    return (any(_credential_path_text(home).search(command) for home in _every_home())
+            or _names_paths_in_text(command, _brindle_secret_paths()))
+
+
+def _names_paths_in_text(command: str, paths: list[str] | tuple[str, ...]) -> bool:
     for home in _every_home():
-        if _credential_path_text(home).search(command):
-            return True
-        for path in map(_slashed, _brindle_secret_paths()):
+        for path in map(_slashed, paths):
             spellings = [re.escape(path)]
             if path.startswith(home + "/"):
                 spellings.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(path[len(home) + 1:]))
@@ -4394,14 +4399,9 @@ def control_socket(req: Request) -> bool:
     return False
 
 
-def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> bool:
-    """A non-overridable output restriction, independent of grants and policy.
-
-    Keep already read parts when later syntax is unknown: an unreadable tail
-    cannot make an earlier credential dump safe.
-    """
-    if req.kind != "bash" or not req.command or depth > 30:
-        return False
+def _storage_reader(req: Request) -> _PartReader:
+    """Keep already read parts even if later syntax is unknown."""
+    assert req.command
     reader = _PartReader(req, credential_scan=True)
     try:
         reader.read(req.command)
@@ -4411,6 +4411,39 @@ def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> 
         fallback.scan(req.command)
         reader.parts.extend(fallback.parts)
         reader.arrays += fallback.arrays
+    return reader
+
+
+def chat_storage_denial(req: Request | None) -> Decision | None:
+    """The raw storage boundary for provider hooks even with ordinary rules off."""
+    from brindle import chat_storage
+
+    if req is None:
+        return None
+    cwd = req.cwd or req.worktree
+    denied = Decision("deny", "Team chat storage is protected")
+    if req.path and (req.kind in PATH_KINDS or _team_chat_ask(req)) and pathkeys.placeable(req.path):
+        if chat_storage.protected(_abs_path(req.path, cwd)):
+            return denied
+    if req.kind == "bash" and req.command:
+        # Reuse the credential scanner's shell expansion, but leave unrelated
+        # credentials and command approvals to the provider when policy is off.
+        if _names_paths_in_text(_slashed(req.command), chat_storage.denied_paths()):
+            return denied  # includes a path embedded in inline code
+        for part in _storage_reader(req).parts:
+            places = [part.cwd] if part.cwd else part.places or [cwd]
+            operands = [*part.words, *part.reads, *part.writes]
+            if any(path and chat_storage.protected(_abs_path(path, base))
+                   for base in places for word in operands for path in _argument_paths(word)):
+                return denied
+    return None
+
+
+def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> bool:
+    """A non-overridable output restriction, independent of grants and policy."""
+    if req.kind != "bash" or not req.command or depth > 30:
+        return False
+    reader = _storage_reader(req)
     if any(_credential_words(req, part, part.words, depth, plain=plain) for part in reader.parts):
         return True
     # A path only the run resolves (pieces, $1, $(...), an array's pattern, a glob
@@ -4453,11 +4486,8 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     answers the whole decision."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
-    if req.path and (req.kind in PATH_KINDS or _team_chat_ask(req)) and pathkeys.placeable(req.path):
-        from brindle import chat_storage
-
-        if chat_storage.protected(_abs_path(req.path, req.cwd or req.worktree)):
-            return Decision("deny", "Team chat storage is protected")
+    if req.path and (denial := chat_storage_denial(req)):
+        return denial
     if preset_required:
         found = session_preset(session)
         if found is None:
