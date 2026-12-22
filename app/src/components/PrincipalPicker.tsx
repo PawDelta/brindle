@@ -48,35 +48,38 @@ const whoKey = (w: Who) => `${w.kind}:${w.id}`;
    never added here (a session is mentioned, not made a member). */
 export function PrincipalPicker({ value, onChange, load, kinds, label }: PrincipalPickerProps): ReactElement {
   const [q, setQ] = useState("");
-  const [rows, setRows] = useState<ChatPrincipalDTO[]>([]);
+  const [rows, setRows] = useState<ChatPrincipalDTO[] | null>(null);
   const [picked, setPicked] = useState("");
   const [failed, setFailed] = useState(false);
-  const asked = useRef("");
   const names = useRef(new Map<string, string>());
   useEffect(() => {
-    asked.current = q;
+    // Each load has its own lifetime, even when a search is repeated.
+    let current = true;
+    setRows(null);
+    setFailed(false);
     load(q).then(
       (got) => {
-        if (asked.current !== q) return;
-        setFailed(false);
+        if (!current) return;
         setRows(got);
         for (const p of got) if (p.sub) names.current.set(`${p.kind ?? "person"}:${p.sub}`, principalName(p));
       },
-      () => { if (asked.current === q) setFailed(true); },
+      () => { if (current) setFailed(true); },
     );
+    return () => { current = false; };
   }, [q, load]);
 
   const chosen = new Set(value.map(whoKey));
-  const offered = rows.filter((p) => p.sub && kinds.includes(p.kind ?? "person") && p.member !== true
+  const offered = (rows ?? []).filter((p) => p.sub && kinds.includes(p.kind ?? "person") && p.member !== true
     && !chosen.has(`${p.kind ?? "person"}:${p.sub}`));
   const groups = kinds.map((k) => ({ label: GROUP_LABEL[k], rows: offered.filter((p) => (p.kind ?? "person") === k)
     .map((p) => ({ value: `${k}:${p.sub}`, label: principalName(p) + (p.kind === "session" && p.goal ? ` · ${p.goal}`
       : p.kind === "team" && typeof p.size === "number" ? ` · ${p.size} ${p.size === 1 ? "person" : "people"}` : "") })) }));
+  const selected = offered.find((p) => `${p.kind ?? "person"}:${p.sub}` === picked);
+  const candidate: Who | null = selected?.sub && selected.kind !== "session"
+    ? { kind: selected.kind ?? "person", id: selected.sub } : null;
   const add = () => {
-    const [kind, ...rest] = picked.split(":");
-    const id = rest.join(":");
-    if ((kind !== "person" && kind !== "team") || !id) return;
-    onChange([...value, { kind, id }]);
+    if (!candidate) return;
+    onChange([...value, candidate]);
     setPicked("");
   };
 
@@ -84,12 +87,12 @@ export function PrincipalPicker({ value, onChange, load, kinds, label }: Princip
     <div className="grid gap-2" data-testid="principal-picker">
       <div className="flex flex-wrap items-center gap-2">
         <input className={`${field} min-w-40 flex-1`} type="search" value={q} aria-label={`${label}: search`} placeholder="Search people and teams"
-          onChange={(e) => setQ(e.target.value)} />
-        <select className={`${field} min-w-44 flex-1`} aria-label={label} value={picked} onChange={(e) => setPicked(e.target.value)}>
+          onChange={(e) => { setPicked(""); setQ(e.target.value); }} />
+        <select className={`${field} min-w-44 flex-1`} aria-label={label} disabled={!rows} value={selected ? picked : ""} onChange={(e) => setPicked(e.target.value)}>
           <option value="">{offered.length ? "Choose…" : "Nobody to add"}</option>
           <PrincipalOptions groups={groups} />
         </select>
-        <button type="button" className={button} disabled={!picked || picked.startsWith("session:")} onClick={add}>Add</button>
+        <button type="button" className={button} disabled={!candidate} onClick={add}>Add</button>
       </div>
       {failed && <p role="status" data-state="failed" className="text-xs text-sap">Couldn't list people just now.</p>}
       {value.length > 0 && (
