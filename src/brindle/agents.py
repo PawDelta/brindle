@@ -8037,6 +8037,23 @@ def pending_permission(db: DB, agent_id: str) -> str | None:
         return None
 
 
+def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> str | None:
+    if (agent.mode != "interactive" or agent.profile != SUPERVISOR or agent.headless
+            or not db.unread_count(agent.id)):
+        return None
+    ap = db.get_autopilot(agent.id)
+    # Codex's reminder starts a fresh turn. Only a configured goal should
+    # bypass the interval there, since autopilot itself is always enabled.
+    pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
+    # The arrival notice may have been lost. Claim a separate turn-end reminder.
+    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    if not claimed:
+        return None
+    if pilot:
+        return "[brindle autopilot] You have unread messages. Call read_messages before you stop."
+    return unread_notice(db, claimed)
+
+
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                    waiter: bool = False) -> dict | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
@@ -8087,20 +8104,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
         agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
     ):
         return None
-    if (agent.mode == "interactive" and db.unread_count(agent.id)
-            and not payload.get("stop_hook_active")):
-        # Stopping with mail unread, even moments after its notice went out:
-        # that notice may have been lost, and nothing else will wake it.
-        ap = db.get_autopilot(agent.id)
-        pilot = ap is not None and ap.enabled
-        # An autopilot supervisor that would really be blocked doesn't stop
-        # with mail it hasn't read; stop_hook_active caps that.
-        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and not via_inbox)
-        if claimed:
+    if not payload.get("stop_hook_active"):
+        reminder = _claim_unread_reminder(db, agent, repeat_autopilot=not via_inbox)
+        if reminder:
             db.set_status(agent.id, "processing")
-            return {"decision": "block", "reason": (
-                "[brindle autopilot] You have unread messages. Call read_messages "
-                "before you stop." if pilot else unread_notice(db, claimed))}
+            return {"decision": "block", "reason": reminder}
     needs_report = agent.mode in REPORTING_MODES and agent.result is None
     if needs_report and not payload.get("stop_hook_active"):
         db.set_status(agent.id, "processing")
@@ -8692,14 +8700,15 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
-                # What the Stop hook does for Claude Code: an autopilot
-                # supervisor that stops short is told to keep going (capped
-                # by autopilot's own nudge limit), as a typed-in message.
-                from brindle import autopilot as pilot
+                from brindle import autopilot as pilot, chat
 
-                decision = pilot.on_stop(db, agent, payload)
-                if decision:
-                    # Like any message from brindle: one line (or a notice), the rest via read_messages.
+                reminder = None
+                if not chat.queue_snapshot(db, agent_id):
+                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=True)
+                if reminder:
+                    # Flush sends the notice directly, without adding another held message.
+                    db.enqueue(agent_id, reminder, None, notice=True)
+                elif decision := pilot.on_stop(db, agent, payload):
                     try:
                         send_message(db, agent_id, decision["reason"])
                     except AgentError:

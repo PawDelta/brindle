@@ -3,10 +3,13 @@ import time
 
 import pytest
 
-from brindle import agents, tmux, workspaces
+from brindle import agents, quota, tmux, workspaces
 from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import Codex, LaunchContext
+
+
+REAL_PULLS = agents.pulls_messages  # conftest patches it off for other tests
 
 
 # Bottom of a real `tmux capture-pane -p -J -e -t %1234 -S -40` from
@@ -130,6 +133,46 @@ def test_codex_turn_complete_unreported_tells_parent(db, ws, monkeypatch):
     agents.hook_main(db, "c1", "codex-notify", json.dumps({"type": "agent-turn-complete"}))
     assert db.get_agent("c1").status == "idle"
     assert sent == ["boss"]
+
+
+@pytest.mark.parametrize("has_goal", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("autopilot repeats the reminder within the same unread batch")),
+])
+def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypatch, has_goal):
+    db.add_agent(Agent("c1", ws.id, "supervisor", "codex", None, "interactive", "processing",
+                       "@0", None, time.time()))
+    db.add_autopilot("c1")
+    if has_goal:
+        db.update_autopilot("c1", goal="Ship it")
+    held = db.enqueue_held("c1", "Peer update", "peer")
+    assert db.claim_notice("c1")  # The arrival notice has already gone out.
+    monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
+    monkeypatch.setattr(agents, "is_alive", lambda a, *_: True)
+    monkeypatch.setattr(quota, "refresh_codex", lambda: False)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: "")
+    pasted = []
+    monkeypatch.setattr(tmux, "paste", lambda target, body, **k: pasted.append(body))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    event = {"type": "agent-turn-complete"}
+
+    queued = db.enqueue("c1", "Continue with the next step", None)
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert db.message_delivered(queued)
+    assert db.pending_count("c1") == 0
+    pasted.clear()
+
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert len(pasted) == 1
+    assert "read_messages" in pasted[0]
+    assert [m.id for m in db.unread("c1")] == [held]
+
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert len(pasted) == (2 if has_goal else 1)
+    now += db.NOTICE_TTL + 1
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert len(pasted) == (3 if has_goal else 2)
 
 
 def test_autopilot_codex_supervisor_is_told_to_keep_going(db, ws, monkeypatch):
