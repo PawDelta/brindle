@@ -18,8 +18,7 @@ if TYPE_CHECKING:
     from brindle.profiles import Profile
 
 
-MODELS: dict[str, ModelName] = {key: model.name for key, model in model_catalog.CATALOG.items()}
-MODELS.update({alias: MODELS[key] for alias, key in model_catalog.ALIASES.items()})
+MODELS: model_catalog.View[ModelName] = model_catalog.view(lambda model: model.name)
 
 # Per provider: the family a profile with no model pinned is shown as, its
 # maker, and the tool that runs it.

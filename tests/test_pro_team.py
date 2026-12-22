@@ -138,11 +138,37 @@ def test_undeclared_model_is_denied_when_a_list_is_set(team):
 ])
 def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, launches, detached,
                                                  allowed, listed, launched_model):
+    org_launch(db, repo, team, monkeypatch, launches, "dev.claude-opus", allowed, listed, launched_model)
+
+
+@pytest.mark.parametrize("profile, allowed, launched_model", [
+    pytest.param("dev.claude-opus", ("claude-opus-5-6",), "claude-opus-5-6", marks=pytest.mark.variant(
+        "an org that allows only the shipped version must keep it when the list moves the alias on")),
+    ("dev.claude-opus", ("claude-opus-5-7",), "claude-opus-5-7"),
+    ("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5"),
+    pytest.param("developer", ("sonnet",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "a grant of the alias must not come to cover a version only the list knows")),
+    pytest.param("developer", ("claude-sonnet-5-6",), "claude-sonnet-5-6", marks=pytest.mark.variant(
+        "an org that allows only the listed version runs it by default")),
+    pytest.param("dev.claude-sonnet", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
+        "the alias can start the shipped version, so a grant of the listed one alone must not admit it")),
+])
+def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, team, monkeypatch, launches, detached,
+                                                        profile, allowed, launched_model):
+    from test_model_feed import keep, row
+
+    keep(brindle_home, row(), row("claude-sonnet-5-6", display="Claude Sonnet 5.6", aliases=["sonnet"]))
+    org_launch(db, repo, team, monkeypatch, launches, profile, allowed, {"claude-opus-5-6", "claude-opus-5-7"},
+               launched_model)
+
+
+def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, launched_model):
+    """Assign, route and launch ``profile`` for an org that allows ``allowed``, on an account whose
+    Claude Code lists ``listed``: each must come to ``launched_model`` (None: refused)."""
     from brindle import agents, config, model_availability, policy, workspaces
     from brindle.service.routing import RoutingPolicy
 
     ws = workspaces.adopt_root(db, str(repo))
-    profile = "dev.claude-opus"
     team.policy_body["policy"]["allowed_models"] = list(allowed)
     monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: team)
     monkeypatch.setattr(policy, "plugin", lambda cfg, root: plugin(team))

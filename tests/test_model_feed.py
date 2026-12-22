@@ -1,0 +1,201 @@
+"""The published model list: its daily fetch, and what it may add to the built-in catalog."""
+import io
+import json
+import threading
+import urllib.request
+from email.message import Message
+from urllib.response import addinfourl
+
+import pytest
+
+from brindle import (
+    airgap, cli, doctor, filelock, model_catalog, model_feed, model_names, pricing, private_file, updates, worker_models,
+)
+
+NOW = 1_800_000_000.0
+
+
+def row(id="claude-opus-5-7", **changed):
+    return {"id": id, "provider": "claude", "family": "Claude", "display": "Claude Opus 5.7", "maker": "Anthropic",
+            "price": {"input": 3, "output": 15, "cache_write": 3.75, "cache_read": 0.15},
+            "tiers": ["heavy", "advanced"], "aliases": ["opus"], "efforts": ["low", "high"], **changed}
+
+
+def document(*rows, **changed):
+    return {"schema": 1, "updated": "2026-12-22", "models": list(rows), **changed}
+
+
+def keep(home, *rows, checked_at=NOW):
+    home.mkdir(exist_ok=True)
+    private_file.write_text(home / model_feed.FILE, json.dumps({**document(*rows), "checked_at": checked_at}))
+
+
+def finish_fetch():
+    for thread in threading.enumerate():
+        if thread.name == "model-list":
+            thread.join()
+
+
+@pytest.fixture
+def site(monkeypatch):
+    """getbrindle.io as urllib reaches it: ``pages`` by URL, ``asked`` in order."""
+    class Site(urllib.request.HTTPSHandler):
+        pages: dict = {}
+        asked: list = []
+        now = NOW
+
+        def https_open(self, request):
+            Site.asked.append(request)
+            code, value = Site.pages[request.full_url]
+            headers = Message()
+            if code == 302:
+                headers["Location"] = value
+                value = b""
+            response = addinfourl(io.BytesIO(value), headers, request.full_url, code)
+            response.msg = ""
+            return response
+
+    Site.pages, Site.asked = {}, []
+    monkeypatch.delenv("BRINDLE_NO_UPDATE_CHECK")
+    monkeypatch.setattr(model_feed, "build_opener", lambda *handlers: urllib.request.build_opener(*handlers, Site))
+    monkeypatch.setattr(model_feed.time, "time", lambda: Site.now)
+    monkeypatch.setattr(model_feed, "_tried", {})
+    return Site
+
+
+def test_the_list_is_fetched_once_a_day_and_says_nothing_about_the_person(brindle_home, site):
+    moved = "https://getbrindle.io/v1/models.json"
+    site.pages = {model_feed.URL: (302, moved), moved: (200, json.dumps(document(row())).encode())}
+    for _ in range(2):
+        model_feed.refresh(brindle_home)
+    assert [r.full_url for r in site.asked] == [model_feed.URL, moved]
+    assert all(set(r.headers) == {"Accept", "User-agent"} and r.headers["User-agent"] == "brindle" and r.data is None
+               for r in site.asked)
+    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+
+    site.now += model_feed.DAY
+    model_feed.refresh(brindle_home)
+    assert len(site.asked) == 4
+
+
+@pytest.mark.parametrize("code, reply", [
+    (302, "https://example.com/models.json"),
+    (200, json.dumps(document(row("claude-opus-5-9"), padding="x" * model_feed.MAX_BYTES)).encode()),
+    (200, json.dumps(document(row("claude-opus-5-9"), schema=2)).encode()),
+    (200, json.dumps(document(models={"claude-opus-5-9": row("claude-opus-5-9")})).encode()),
+    pytest.param(200, b"<html>", marks=pytest.mark.variant("an error page served as the list")),
+    pytest.param(302, "http://getbrindle.io/models.json", marks=pytest.mark.variant(
+        "a downgrade to plain HTTP would let the network rewrite the list")),
+])
+def test_a_bad_reply_keeps_the_last_good_copy_and_counts_as_todays_check(brindle_home, site, code, reply):
+    keep(brindle_home, row(), checked_at=NOW - model_feed.DAY)
+    site.pages = {model_feed.URL: (code, reply)}
+    for _ in range(2):
+        model_feed.refresh(brindle_home)
+    assert len(site.asked) == 1
+    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+
+
+def test_a_home_that_cannot_be_written_is_not_asked_for_again_all_day(brindle_home, site, monkeypatch):
+    def full(path, text):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(private_file, "write_text", full)
+    site.pages = {model_feed.URL: (200, json.dumps(document(row())).encode())}
+    for _ in range(2):
+        model_feed.refresh(brindle_home)
+    assert len(site.asked) == 1
+
+
+@pytest.mark.parametrize("why", [
+    pytest.param("air-gap", marks=pytest.mark.variant("air-gap mode must make no request")),
+    pytest.param("opted out", marks=pytest.mark.variant("the update opt-out covers this request too")),
+    pytest.param("another process", marks=pytest.mark.variant("a second process must leave a running fetch alone")),
+])
+def test_no_request_is_made(brindle_home, site, monkeypatch, why):
+    brindle_home.mkdir()
+    with (brindle_home / "model-list.lock").open("a") as lock:
+        if why == "air-gap":
+            monkeypatch.setenv(airgap.ENV, "1")
+        elif why == "opted out":
+            monkeypatch.setenv("BRINDLE_NO_UPDATE_CHECK", "")
+        else:
+            filelock.acquire(lock)
+        model_feed.refresh(brindle_home)
+    assert not site.asked
+
+
+@pytest.mark.parametrize("check", [
+    lambda repo: cli._check_updates(str(repo)),
+    lambda repo: doctor._update_check(),
+], ids=["launch", "doctor"])
+@pytest.mark.variant("each place that checks for a release must start the fetch without waiting for it")
+def test_the_daily_update_checks_fetch_the_list_in_the_background(brindle_home, tmp_path, site, monkeypatch, check):
+    monkeypatch.setattr(updates, "newer_version", lambda **kw: None)
+    answer = threading.Event()
+
+    def fetch():
+        answer.wait()
+        return json.dumps(document(row())).encode()
+
+    monkeypatch.setattr(model_feed, "_fetch", fetch)
+    check(tmp_path)
+    assert model_catalog.ALIASES["opus"] == model_catalog.BUILTIN_ALIASES["opus"]
+    answer.set()
+    finish_fetch()
+    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+
+
+def test_a_running_process_follows_the_list_everywhere(brindle_home):
+    def seen():
+        pick = worker_models.find("claude-opus")
+        return (model_catalog.normalize("opus"), model_names.model_name("opus").display, pricing.price_for("opus").output,
+                pick.label, pick.tiers, model_catalog.newer_versions("claude-opus-5-5")[0],
+                pricing.PRICES["opus"].output, model_names.MODELS["opus"].display,
+                model_catalog.default_model("claude"), model_catalog.default_model("codex"))
+
+    shipped, before = seen(), dict(model_catalog.CATALOG)
+    keep(brindle_home, row(), row("claude-sonnet-5-10", display="Claude Sonnet 5.10", aliases=["sonnet"]),
+         row("claude-sonnet-5-9", aliases=["sonnet"]),
+         row("gpt-6.3-sol", provider="codex", family="GPT", maker="OpenAI", display="GPT‑6.3 Sol", aliases=[]))
+    assert seen() == ("claude-opus-5-7", "Claude Opus 5.7", 15, "Claude Opus 5.7", ("heavy", "advanced"),
+                      "claude-opus-5-7", 15, "Claude Opus 5.7", "claude-sonnet-5-10", "gpt-6.3-sol")
+    order = list(model_catalog.CATALOG)
+    assert order.index("claude-opus-5-7") + 1 == order.index("claude-opus-5-6")
+    assert {key: model_catalog.CATALOG[key] for key in before} == before
+
+    keep(brindle_home)
+    assert seen() == shipped
+    (brindle_home / model_feed.FILE).write_text("{")
+    assert seen() == shipped
+
+
+@pytest.mark.parametrize("bad", [
+    row("claude-opus-5-6", price=dict.fromkeys(("input", "output", "cache_write", "cache_read"), 0)),
+    row("claude-opus-5-5-1"),
+    row("claude-epic-6"),
+    row("claude-opus-5-8", provider="codex"),
+    row("claude-opus-5-8", provider="newcomer"),
+    row("claude-opus-5-8-high"),
+    row("claude-opus-5-8", maker="Someone"),
+    row("claude-opus-5-8", tiers=["heavy", "huge"]),
+    row("claude-opus-5-8", price={"input": 3, "output": 15}),
+    row("claude-opus-5-8", price={"input": float("nan"), "output": 1, "cache_write": 1, "cache_read": 1}),
+    row("claude-opus-5-8", price={"input": True, "output": 1, "cache_write": 1, "cache_read": 1}),
+    row("claude-opus-5-8", display="#(touch /tmp/x)"),
+    row("claude-opus-5-8", efforts="high"),
+    "claude-opus-5-8",
+], ids=["built-in", "older", "new line", "other provider", "new provider", "effort", "maker", "tier", "no price", "nan",
+        "bool price", "display", "efforts", "not a row"])
+@pytest.mark.variant("each row breaks a different rule, and must be dropped without the good row beside it")
+def test_a_row_that_breaks_a_rule_is_dropped_alone(brindle_home, bad):
+    keep(brindle_home, bad, row())
+    assert model_catalog.CATALOG.keys() - model_catalog.BUILTIN.keys() == {"claude-opus-5-7"}
+    assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
+    assert model_catalog.CATALOG["claude-opus-5-6"] == model_catalog.BUILTIN["claude-opus-5-6"]
+
+
+def test_an_alias_moves_only_within_its_own_line(brindle_home):
+    keep(brindle_home, row(aliases=["sonnet", "claude-opus-4-0", "newest", 7]))
+    assert "claude-opus-5-7" in model_catalog.CATALOG
+    assert dict(model_catalog.ALIASES) == model_catalog.BUILTIN_ALIASES

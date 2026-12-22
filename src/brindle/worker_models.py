@@ -41,13 +41,22 @@ TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
 @dataclass(frozen=True)
 class Model:
     id: str
-    label: str
     how: str
     provider: str            # CLI name, or "native" for local and hosted
     profile: str             # the profile a pick runs on
-    tiers: tuple[str, ...] = TIERS
     model: str | None = None  # what Ollama pulls, or what a hosted pick's profile asks OpenRouter for
     key_env: str | None = None
+    name: str = ""           # shown for a pick with no model of its own
+    sizes: tuple[str, ...] = TIERS   # its tiers when model_catalog has none for it
+
+    # Read from the catalog each time: an alias can move to a newer version while brindle runs.
+    @property
+    def label(self) -> str:
+        return model_names.model_name(self.model, self.provider).display if self.model else self.name
+
+    @property
+    def tiers(self) -> tuple[str, ...]:
+        return (model_tiers(self.model) if self.model else ()) or self.sizes
 
 
 def model_tiers(model: str) -> tuple[str, ...]:
@@ -57,8 +66,7 @@ def model_tiers(model: str) -> tuple[str, ...]:
 
 def _pick(pick_id: str, model: str, how: str, provider: str, profile: str,
           tiers: tuple[str, ...] = ()) -> Model:
-    return Model(pick_id, model_names.model_name(model, provider).display, how, provider, profile,
-                 model_tiers(model) or tiers, model, OPENROUTER_KEY if how == KEY else None)
+    return Model(pick_id, how, provider, profile, model, OPENROUTER_KEY if how == KEY else None, sizes=tiers)
 
 
 # These are existing profile bindings. Adding model facts never requires
@@ -68,7 +76,7 @@ CATALOG: tuple[Model, ...] = (
     _pick("claude-sonnet", "sonnet", CLI, "claude", "dev.claude-sonnet"),
     _pick("claude-opus", "opus", CLI, "claude", "dev.claude-opus"),
     _pick("claude-fable", "fable", CLI, "claude", "dev.claude-fable"),
-    Model("codex", "Codex", CLI, "codex", "dev.gpt"),
+    Model("codex", CLI, "codex", "dev.gpt", name="Codex"),
     _pick("gpt-6-luna", "gpt-6-luna", CLI, "codex", "dev.gpt-luna"),
     _pick("gpt-6.1-terra", "gpt-6.1-terra", CLI, "codex", "dev.gpt-terra"),
     _pick("gpt-6.2-sol", "gpt-6.2-sol", CLI, "codex", "dev.gpt-sol"),

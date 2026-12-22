@@ -202,7 +202,7 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str |
     """Select the effective config model, then apply the default precedence."""
     from brindle import codex_hook, model_catalog
 
-    fallback = model_catalog.default_model("codex")
+    fallback = _catalog_default("codex", cwd)
     try:
         server = codex_hook._AppServer(codex_binary(), [], cwd=cwd, **({"env": env} if env is not None else {}))
         try:
@@ -238,12 +238,22 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str |
     return fallback
 
 
+def _catalog_default(provider: str, cwd: str) -> str | None:
+    """``provider``'s default model, in a version the org in ``cwd`` allows."""
+    from brindle import model_catalog
+    from brindle.pro.team_policy import permitted_version
+
+    model = model_catalog.builtin_default(provider)
+    return permitted_version(cwd, model) if model else None
+
+
 def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None) -> str | None:
     """Resolve an unpinned CLI profile to the model Brindle can pass explicitly."""
     from brindle import company_login, model_catalog
+    from brindle.pro.team_policy import permitted_version
 
     provider = profile.provider
-    fallback = model_catalog.default_model(provider)
+    fallback = _catalog_default(provider, cwd)
     if not fallback:
         return None
     effective = env if env is not None else {**os.environ, **profile.env}
@@ -265,7 +275,8 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     if model == "opus":
         return effective.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or model
     if model in ("haiku", "sonnet"):
-        return effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL") or model_catalog.ALIASES.get(model, model)
+        return (effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL")
+                or permitted_version(cwd, model_catalog.BUILTIN_ALIASES[model]))
     return model
 
 

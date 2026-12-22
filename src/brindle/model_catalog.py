@@ -4,6 +4,9 @@ Add a priced model here once. Pricing, display and worker metadata are views
 of these rows. Discovery is advisory: an unlisted ID is still described, but
 never inherits another version's price or an assumed capability tier.
 
+``BUILTIN`` is what this brindle shipped with. ``CATALOG`` and ``ALIASES`` also
+show the newer versions of its lines that getbrindle.io lists (model_feed).
+
 Rates are USD/MTok, standard short-context text rates. Sources checked:
 2026-12-21 (Opus 5.6 and 5.5): platform.claude.com/docs/en/about-claude/pricing.
 2026-11-23: platform.claude.com/docs/en/about-claude/pricing (other Claude models),
@@ -16,7 +19,9 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, MutableMapping
+from dataclasses import dataclass, field
+from typing import TypeVar
 
 MTOK = 1_000_000
 
@@ -84,6 +89,13 @@ def normalize(model: str) -> str:
     return ALIASES.get(key, key)
 
 
+def builtin_normalize(model: str) -> str:
+    """:func:`normalize` by this brindle's own aliases, whatever the published
+    list says: for what the list must not decide (an org's allowed models)."""
+    key, _ = split_effort(model)
+    return BUILTIN_ALIASES.get(key, key)
+
+
 def inferred_name(model: str, fallback: ModelName | None = None) -> ModelName:
     """Readable identity for a newly discovered model; no price inference."""
     key, _ = split_effort(model)
@@ -141,7 +153,7 @@ def _model(model: str, price: Price, tiers: tuple[str, ...], *, aliases: tuple[s
 
 # Task-size suitability is separate from cost: a free model is not necessarily
 # suitable for a heavy task. These are metadata, not automatic routing choices.
-CATALOG: dict[str, Model] = dict([
+BUILTIN: dict[str, Model] = dict([
     _model("claude-fable-5-2", _anthropic(8, 40, 0.20), ADVANCED, aliases=("fable",)),
     _model("claude-mythos-5-2", _anthropic(8, 40, 0.20), ADVANCED),
     _model("claude-fable-5-1", _anthropic(10, 50, 0.25), ADVANCED),
@@ -216,7 +228,75 @@ CATALOG: dict[str, Model] = dict([
       )],
 ])
 
-ALIASES = {alias: key for key, model in CATALOG.items() for alias in model.aliases}
+BUILTIN_ALIASES = {alias: key for key, model in BUILTIN.items() for alias in model.aliases}
+
+V = TypeVar("V")
+
+
+@dataclass(frozen=True)
+class Listed:
+    """What the published list adds to ``BUILTIN``, already checked (model_feed)."""
+    models: dict[str, Model] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)       # built-in aliases moved forward
+    ahead: dict[str, list[str]] = field(default_factory=dict)   # a line's newest built-in id -> its new ids, newest first
+
+
+NOTHING_LISTED = Listed()
+
+
+class View(MutableMapping[str, V]):
+    """A table of built-in facts and what the published list adds to it, as the
+    list is at each read: a long-running process follows it with no restart.
+    Writes go to the built-in side."""
+
+    def __init__(self, builtin: dict[str, V], added: Callable[[Listed], dict[str, V]]) -> None:
+        self._builtin = builtin
+        self._added = added
+        self._seen: tuple[Listed, dict[str, V]] | None = None
+
+    def now(self) -> dict[str, V]:
+        """The whole table at this moment (don't change it)."""
+        from brindle import model_feed
+
+        listed, seen = model_feed.listed(), self._seen
+        if seen is None or seen[0] is not listed:
+            added, table = self._added(listed), {}
+            for key, value in self._builtin.items():
+                # A line's new versions come before its older ones, as in BUILTIN.
+                table.update((new, added[new]) for new in listed.ahead.get(key, ()) if new in added)
+                table[key] = added.get(key, value)
+            seen = self._seen = (listed, table)
+        return seen[1]
+
+    def __getitem__(self, key: str) -> V:
+        return self.now()[key]
+
+    def __setitem__(self, key: str, value: V) -> None:
+        self._builtin[key] = value
+        self._seen = None
+
+    def __delitem__(self, key: str) -> None:
+        del self._builtin[key]
+        self._seen = None
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.now())
+
+    def __len__(self) -> int:
+        return len(self.now())
+
+
+def view(fact: Callable[[Model], V]) -> View[V]:
+    """One fact of every model, by id and by alias."""
+    def table(models: dict[str, Model], aliases: dict[str, str]) -> dict[str, V]:
+        return {key: fact(model) for key, model in models.items()} | {
+            alias: fact(models[key]) for alias, key in aliases.items()}
+
+    return View(table(BUILTIN, BUILTIN_ALIASES), lambda listed: table(listed.models, listed.aliases))
+
+
+CATALOG: View[Model] = View(BUILTIN, lambda listed: listed.models)
+ALIASES: View[str] = View(BUILTIN_ALIASES, lambda listed: listed.aliases)
 _PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle"}
 # For unpinned Claude and Codex profiles. Explicit config and managed Claude routes take priority.
 PREFER_CLI_DEFAULTS = False
@@ -224,9 +304,26 @@ PREFER_CLI_DEFAULTS = False
 
 def default_model(provider: str) -> str | None:
     """Catalog default to pass explicitly when a profile leaves its model unset."""
+    model = builtin_default(provider)
+    return newest_listed(model) if model else None
+
+
+def builtin_default(provider: str) -> str | None:
+    """:func:`default_model` before the published list."""
     key = _PROVIDER_DEFAULTS.get(provider)
-    model = ALIASES.get(key, key) if key else None
-    return model if model in CATALOG else None
+    return BUILTIN_ALIASES.get(key, key) if key else None
+
+
+def newest_listed(model: str) -> str:
+    """The version the published list moves ``model`` to: where its alias points
+    now, or for a line with no alias its newest version. ``model`` without one."""
+    from brindle import model_feed
+
+    listed = model_feed.listed()
+    aliases = [a for a in BUILTIN[model].aliases if not split_version(a)] if model in BUILTIN else []
+    if aliases:
+        return listed.aliases.get(aliases[0], model)
+    return listed.ahead.get(model, [model])[0]
 
 
 def lookup(model: str | None) -> Model | None:
@@ -238,17 +335,25 @@ _VERSION = re.compile(r"(?<=-)v?(\d{1,4}(?:[.-]\d{1,4})*)(?=-|$)")
 _SUCCESSORS = {"gemini-4-argon": "gemini-4-neon"}
 
 
-def _versioned_line(model: str) -> tuple[tuple[str, str, str], tuple[int, ...]] | None:
+def split_version(model: str) -> tuple[str, tuple[int, ...]] | None:
+    """A model id's line (the id without its version) and its version, or None without one."""
     match = _VERSION.search(model)
     if match is None:
         return None
-    entry = CATALOG.get(model)
-    identity = entry.name if entry else inferred_name(model)
     line = model[:match.start()].rstrip("-") + model[match.end():]
     parts = [int(part) for part in re.split(r"[.-]", match[1])]
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
-    return (identity.maker, identity.family, line), tuple(parts)
+    return line, tuple(parts)
+
+
+def _versioned_line(model: str, models: dict[str, Model]) -> tuple[tuple[str, str, str], tuple[int, ...]] | None:
+    split = split_version(model)
+    if split is None:
+        return None
+    entry = models.get(model)
+    identity = entry.name if entry else inferred_name(model)
+    return (identity.maker, identity.family, split[0]), split[1]
 
 
 def newer_versions(model: str) -> list[str]:
@@ -256,13 +361,14 @@ def newer_versions(model: str) -> list[str]:
     key, effort = split_effort(model)
     canonical = ALIASES.get(key, key)
     successor = _SUCCESSORS.get(canonical)
-    current = _versioned_line(successor or canonical)
+    models = CATALOG.now()
+    current = _versioned_line(successor or canonical, models)
     if current is None or not _VERSION.search(key):
         return []
     line, version = current
     newer = []
-    for name in CATALOG:
-        candidate = _versioned_line(name)
+    for name in models:
+        candidate = _versioned_line(name, models)
         if candidate is not None and candidate[0] == line and candidate[1] > version:
             newer.append((candidate[1], name))
     if successor:
