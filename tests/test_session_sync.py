@@ -133,6 +133,7 @@ def test_idle_sync_quiet_session(db, repo, sess, other, told, monkeypatch):
     assert not told
 
 
+@pytest.mark.variant("A sync matching upstream's tree must not queue deferred checks")
 def test_idle_sync_checks_identical_tree(db, sess, other, told, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("identical trees need no milestone recheck")
@@ -149,7 +150,7 @@ def test_idle_sync_checks_identical_tree(db, sess, other, told, monkeypatch):
 
 
 @pytest.mark.parametrize("use", [
-    "message",
+    pytest.param("message", marks=pytest.mark.variant("A user message releases saved checks for daemon dispatch")),
     pytest.param("pr", marks=pytest.mark.variant("The PR gate releases saved sync work after its own checks")),
 ])
 def test_idle_sync_checks_wait_for_use(db, sess, other, told, monkeypatch, use):
