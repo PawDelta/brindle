@@ -291,6 +291,10 @@ def _saved(ctx: _Ctx, args: Args) -> str:
     visible: set[str] = set()       # as of the latest check
     shown: set[str] = set()         # what the answer tells of
 
+    def active_home(row: dict) -> bool:
+        return (row["conv"] == ctx.linked and row.get("type") == "channel" and not row.get("ended_at")
+                and row.get("state", "active") == "active")
+
     def permitted(org: str, sub: str) -> bool:
         readable = link.disk_access(org, sub)
         if readable is None:
@@ -303,11 +307,19 @@ def _saved(ctx: _Ctx, args: Args) -> str:
         visible.clear()
         visible.update(c["conv"] for c in boot["conversations"] if c["conv"] in readable
                        and c.get("type") in ("channel", "dm") and not c.get("ended_at") and member(c["conv"]))
-        # The offer that lets this session in is local and can lag too: whatever chat is read, its linked
-        # channel must still be an active one the person is in.
+        # The local offer can lag an unlink even while the person remains in the active channel.
         home = next((c for c in boot["conversations"] if c["conv"] == ctx.linked), None)
-        return (home is not None and home.get("type") == "channel" and not home.get("ended_at")
-                and home.get("state", "active") == "active" and member(home["conv"])
+        if home is None or not active_home(home):
+            return False
+        if "links" not in home:
+            home = link.api.conversation(home["conv"])["conversation"]
+            if not active_home(home):
+                return False
+        root = ctx.db.get_agent(ctx.root_id)
+        ws = ctx.db.get_workspace(root.workspace_id) if root else None
+        address = chat_cache.repo_address(ws.repo_root) if ws else None
+        links = home.get("links")
+        return (bool(address) and isinstance(links, list) and address in links and member(home["conv"])
                 and shown <= visible and epoch is link.disk_epoch
                 and allowed(ctx.db, ctx.root_id) == ctx.root_id and not _request_only(ctx)
                 and _linked(ctx.db, org, ctx.root_id) == ctx.linked)
