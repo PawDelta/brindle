@@ -975,6 +975,25 @@ describe("Chat screens", () => {
     expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
   });
 
+  it("a dismissed DM updates the sidebar without navigating or closing a replacement channel draft", async () => {
+    const { client } = chatApp();
+    const create = deferred<ChatConvDTO>();
+    client.chatCreate = () => create.promise;
+    fireEvent.click(await screen.findByRole("button", { name: "New message" }));
+    const form = within(screen.getByTestId("create-channel"));
+    await choose(form.getByTestId("principal-picker"), "u_maya");
+    fireEvent.click(form.getByRole("button", { name: "Start" }));
+    fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Create a channel" }));
+    const draft = () => within(screen.getByTestId("create-channel")).getByPlaceholderText<HTMLInputElement>("e.g. search");
+    fireEvent.change(draft(), { target: { value: "New project" } });
+    await act(async () => create.done(channelRow("c_maya", { type: "dm" })));
+    await sidebarRow("c_maya");
+    expect(draft().value).toBe("New project");
+    expect(screen.queryByTestId("channel-view")).toBeNull();
+  });
+
   it("c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it", async () => {
     const { daemon, created } = chatApp();
     fireEvent.click(await screen.findByRole("button", { name: "Create a channel" }));
