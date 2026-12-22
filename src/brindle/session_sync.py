@@ -892,7 +892,7 @@ def _detach(args: list[str]) -> None:
         # LockFileEx locks do not transfer to a child. An empty delete-on-close
         # file inherited as stdin stays present until the last handle closes.
         path = gates._marker_file("sync-check-child", claim)
-        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_TEMPORARY, 0o600)
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_TEMPORARY, 0o600)  # mode-ok: always empty, no secret
         try:
             spawn.detach(args, stdin=fd)
         finally:
