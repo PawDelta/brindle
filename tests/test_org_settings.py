@@ -36,12 +36,13 @@ def library(team, monkeypatch):
     return team
 
 
-def test_disk_exceptions_replace_and_clear_with_chat_version(library, monkeypatch):
+def test_disk_modes_replace_and_clear_with_chat_version(library, monkeypatch):
     from brindle.daemon import org_settings
     from brindle.pro.chat_link import ChatError
 
     key = "agent_disk_access_exceptions"
-    chat = {"settings": {"team_chat": True}, "version": 7, key: []}
+    chat = {"settings": {"team_chat": True}, "version": 7, key: [],
+            "agent_disk_conversation_ids": ["private"]}
 
     class Chat:
         def settings(self):
@@ -53,6 +54,8 @@ def test_disk_exceptions_replace_and_clear_with_chat_version(library, monkeypatc
             chat.update(version=chat["version"] + 1)
             if key in body:
                 chat[key] = body[key]
+                chat["agent_disk_policy"] = {"mode": body["agent_disk_access_mode"],
+                                             "principals": body[key], "can_edit": True, "authority": "control"}
             return {"settings": chat["settings"], "version": chat["version"]}
 
     monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
@@ -62,6 +65,8 @@ def test_disk_exceptions_replace_and_clear_with_chat_version(library, monkeypatc
             "previous": state["chat"]["version"], "value": entries}
     code, saved = _send("PUT", "/v1/org-settings", edit)
     assert code == 200 and saved["chat"][key] == entries
+    assert saved["chat"]["agent_disk_policy"]["mode"] == "selected"
+    assert "agent_disk_conversation_ids" not in saved["chat"]
     assert _send("PUT", "/v1/org-settings", {**edit, "value": []})[0] == 409
     assert chat[key] == entries
     edit["previous"] = saved["chat"]["version"]
@@ -71,6 +76,39 @@ def test_disk_exceptions_replace_and_clear_with_chat_version(library, monkeypatc
     chat["settings"]["team_chat"] = False
     code, cleared = _send("PUT", "/v1/org-settings", {**edit, "value": []})
     assert code == 200 and cleared["chat"][key] == []
+    assert cleared["chat"]["agent_disk_policy"]["mode"] == "blocked"
+    edit.update(name="agent_disk_policy", previous=cleared["chat"]["version"])
+    for mode in ("selected", "everyone", "blocked"):
+        value = {"mode": mode, "principals": entries}
+        code, saved = _send("PUT", "/v1/org-settings", {**edit, "value": value})
+        assert code == 200 and saved["chat"]["agent_disk_policy"]["mode"] == mode
+        assert saved["chat"][key] == (entries if mode == "selected" else [])
+        edit["previous"] = saved["chat"]["version"]
+
+
+def test_disk_modes_member_reads_only_live_policy(library, monkeypatch):
+    from brindle.daemon import org_settings
+
+    login(library, team_claims(sub="member"))
+    license.clear_cache()
+    policy = {"mode": "selected", "principals": [{"kind": "team", "id": "ops", "label": "Ops"}],
+              "can_edit": False, "authority": "control"}
+    chat = {"agent_disk_policy": policy, "agent_disk_conversation_ids": ["dm"],
+            "agent_disk_access": {"org_id": ORG, "sub": "member", "allowed": True}}
+
+    class Chat:
+        def settings(self):
+            if switch:
+                login(library, team_claims(sub="other"))
+                license.clear_cache()
+            return chat
+
+    monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
+    switch = False
+    code, result = _send("GET", "/v1/org-settings?disk=1")
+    assert code == 200 and result == {"org_id": ORG, "actor_sub": "member", "agent_disk_policy": policy}
+    switch = True
+    assert _send("GET", "/v1/org-settings?disk=1")[0] == 409
 
 
 def test_policy_settings_identity_at_dispatch(library, monkeypatch):
