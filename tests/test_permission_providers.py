@@ -882,6 +882,29 @@ def test_codex_sandbox_denies_reading_credentials(ws, tmp_path, monkeypatch, pol
     assert_codex_sandbox_never_writes_git_hooks_or_config([p for p, a in table.items() if a == "write"], ws.path)
 
 
+@pytest.mark.parametrize("user,project", [
+    pytest.param("[sandbox_workspace_write]\nnetwork_access = true\n",
+                 "[sandbox_workspace_write]\nnetwork_access = false\n",
+                 marks=pytest.mark.variant("a project's explicit false must win over the user's true")),
+    pytest.param('default_permissions = ":workspace"\n[sandbox_workspace_write]\nnetwork_access = true\n', "",
+                 marks=pytest.mark.variant("Codex ignores the legacy setting once a permissions profile is chosen")),
+])
+def test_codex_policy_off_opens_no_network_its_config_layers_keep_closed(ws, monkeypatch, user, project):
+    """With the policy off brindle's profile keeps the network access Codex's
+    own layers resolve to, never more: it would open local sockets too."""
+    from brindle import providers
+
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    set_local(ws.repo_root, "permission_policy", "off")
+    for path, text in ((codex_hook.codex_home() / "config.toml", user),
+                       (Path(ws.path, ".codex", "config.toml"), project)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    argv = launch_argv(ws)
+    assert f"default_permissions={json.dumps(providers.CODEX_PROFILE)}" in argv
+    assert not [a for a in argv if a.startswith(f"permissions.{providers.CODEX_PROFILE}.network")]
+
+
 def assert_codex_sandbox_never_writes_git_hooks_or_config(roots, cwd, linked=True):
     """Of the common dir, exactly what a commit in linked worktree ``cwd`` writes: never hooks, config, info."""
     from brindle import git

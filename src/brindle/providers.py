@@ -372,9 +372,16 @@ def _codex_layers(cwd: str | None) -> list[tuple[str, dict]] | None:
 
 
 def codex_sandbox_base(cwd: str | None) -> str:
-    """The permissions profile brindle's own builds on for a Codex agent in
-    ``cwd`` (the person's resolved ``default_permissions``, else Codex's
-    workspace sandbox). Raises CodexSandboxRefused when Codex would ignore
+    """The permissions profile brindle's own builds on for a Codex agent in ``cwd``."""
+    return _codex_sandbox_settings(cwd)[0]
+
+
+def _codex_sandbox_settings(cwd: str | None) -> tuple[str, bool]:
+    """What a Codex agent's sandbox in ``cwd`` resolves to, from one read of its
+    config layers: (the permissions profile to build on, whether the legacy
+    settings give it network access). The profile is the person's resolved
+    ``default_permissions``, else Codex's workspace sandbox. Raises
+    CodexSandboxRefused when Codex would ignore
     brindle's profile, or run it with full access: a ``sandbox_mode`` in any
     layer (or the active profile) wins over ``default_permissions``."""
     ignored = "so Codex would ignore the sandbox profile that stops its commands reading protected files"
@@ -394,11 +401,16 @@ def codex_sandbox_base(cwd: str | None) -> str:
                 raise CodexSandboxRefused(f"{where} sets {key} in [profiles.{active}], {ignored}",
                                           f"Remove {key} from [profiles.{active}] in {where}")
     where, base = next(((w, c["default_permissions"]) for w, c in layers if "default_permissions" in c),
-                       ("", ":workspace"))
+                       ("", None))
     if base == ":danger-full-access":
         raise CodexSandboxRefused(f'{where} sets default_permissions = ":danger-full-access", {ignored}',
                                   f"Remove default_permissions from {where}")
-    return base if isinstance(base, str) else ":workspace"
+    # Codex reads sandbox_workspace_write only when no layer chose a permissions
+    # profile, and the highest layer that sets network_access decides it.
+    legacy = [] if where else [c["sandbox_workspace_write"] for _, c in layers
+                               if isinstance(c.get("sandbox_workspace_write"), dict)]
+    network = next((own["network_access"] for own in legacy if "network_access" in own), None) is True
+    return base if isinstance(base, str) else ":workspace", network
 
 
 def _codex_sandbox(ctx: LaunchContext) -> list[str]:
@@ -423,7 +435,7 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     roots = [] if document else _codex_writable_roots(ctx)
     codex_hook.skip_policy(ctx.cwd, None)   # decided afresh each launch: the config may have changed
     policy = document or codex_hook.policy_on(ctx.cwd)
-    base = codex_sandbox_base(ctx.cwd)
+    base, own_network = _codex_sandbox_settings(ctx.cwd)
     if document:
         base = ":read-only"
     supervisor = ctx.mode == "interactive"
@@ -432,10 +444,7 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
         network = supervisor
     else:
         denied = list(chat_storage.denied_paths())
-        # Codex reads sandbox_workspace_write only without a permissions
-        # profile: keep the network access the person gave its sandbox there.
-        own = _codex_config().get("sandbox_workspace_write")
-        network = base == ":workspace" and isinstance(own, dict) and own.get("network_access") is True
+        network = own_network   # brindle's profile would drop it otherwise
     entries = {**{root: "write" for root in roots}, **{path: "deny" for path in denied}}
     table = "{" + ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in entries.items()) + "}"
     flags = ["-c", f"default_permissions={json.dumps(CODEX_PROFILE)}",
