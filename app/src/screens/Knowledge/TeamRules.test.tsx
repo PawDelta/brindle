@@ -11,10 +11,10 @@ afterEach(cleanup);
 
 const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });
 
-function openRules(client: TeamRulesProps["client"]) {
+function openRules(client: TeamRulesProps["client"], repos: string[] = []) {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: signedIn("usr_a") });
-  render(<StrictMode><StoreContext.Provider value={store}><TeamRules client={client} repos={[]} canEdit /></StoreContext.Provider></StrictMode>);
+  render(<StrictMode><StoreContext.Provider value={store}><TeamRules client={client} repos={repos} canEdit /></StoreContext.Provider></StrictMode>);
   return store;
 }
 
@@ -149,7 +149,7 @@ it.each(["Edit", "Remove"])("preserves a teammate's replacement during %s", asyn
   const { client, rules } = library();
   const scope = { kind: "org" } as const;
   await client.chatPutRule("first", { text: "Original", scope });
-  openRules(client);
+  openRules(client, ["team/repo"]);
   const button = await screen.findByRole("button", { name: `${action} first` });
   await client.chatPutRule("first", { text: "Replacement", scope });
   await act(async () => {
@@ -157,10 +157,24 @@ it.each(["Edit", "Remove"])("preserves a teammate's replacement during %s", asyn
   });
   if (action === "Edit") {
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Local edit" } });
+    fireEvent.click(screen.getAllByRole("radio")[1]);
+    fireEvent.click(screen.getByRole("checkbox"));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save rule" })); });
   }
   expect(rules.get("first")?.text).toBe("Replacement");
   expect(screen.getByRole("alert")).toBeTruthy();
+  if (action === "Edit") {
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Local edit");
+    expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
+    expect(screen.getByText("Replacement")).toBeTruthy();
+    await act(async () => { fireEvent.submit(screen.getByRole("form")); });
+    expect(rules.get("first")?.text).toBe("Replacement");
+    fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save rule" })); });
+    expect(rules.get("first")).toMatchObject({ text: "Local edit", scope: { kind: "repos", repos: ["team/repo"] } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })); });
+    expect(rules.get("first")).toMatchObject({ text: "Replacement", scope });
+  }
 });
 
 it.each(["Create", "Undo"])("preserves an intervening edit during %s", async action => {
