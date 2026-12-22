@@ -558,13 +558,16 @@ describe("SessionScreen", () => {
     expect(view.written).toEqual(["\x1b", "\x1b"]);
   });
 
-  it.each([true, false])("observes Codex input only with visuals available (%s), excluding output and permission replies", async (enabled) => {
+  it.each([true, false])("observes Codex submissions with Docs enabled (%s) and typed model input with Docs off", async (enabled) => {
     const submitted: string[] = [];
     let bytesAtRecording: string | null = null;
     let release: () => void = () => {};
     const codex = { ...root, agents: root.agents!.map(a => ({ ...a, provider: "codex" })) };
     const { daemon, term } = mount({ sup1: live }, { workspaces: [codex] }, daemon => async (input, init) => {
-      if (String(input).endsWith("/meta")) return Response.json({ ...(await (await daemon.fetch(input, init)).json()), visuals: enabled });
+      if (String(input).endsWith("/meta")) return Response.json({
+        ...(await (await daemon.fetch(input, init)).json()),
+        visuals: enabled, model_choice_input_terms: ["opus", "default"],
+      });
       if (String(input).endsWith("/visual-input")) {
         if (JSON.parse(String(init?.body)).begin || JSON.parse(String(init?.body)).refresh) return Response.json({ generation: 1 });
         bytesAtRecording = daemon.viewers("sup1")[0].written.join("");
@@ -589,6 +592,18 @@ describe("SessionScreen", () => {
     daemon.print("sup1", "Make a visual\r");
     await waitFor(() => expect(term().written).toContain("Make a visual"));
     expect(submitted).toHaveLength(enabled ? 2 : 0);
+    if (!enabled) {
+      term().type("Use Opus");
+      term().type("\r");
+      await waitFor(() => expect(view.written.join("")).toContain("Use Opus\r"));
+      expect(submitted).toEqual([]);
+
+      for (const key of "Use Opus") term().type(key);
+      term().type("\r");
+      await waitFor(() => expect(submitted).toEqual(["Use Opus"]));
+      expect(bytesAtRecording).toBe("Make a visual\r\ry\rUse Opus\rUse Opus");
+      await act(async () => release());
+    }
   });
 
   it("puts the message box under a Claude Code agent's live pane once the engine says it takes its messages, where a file dropped on the session waits for Send; another CLI's pane has none", async () => {

@@ -6874,7 +6874,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         request_id = uuid.uuid4().hex
         claim = _review_request_file(ws.id, request_key)
         pending = claim.with_suffix("." + request_id)
-        pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
+        pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}\n{profile or ''}")
         pending.replace(claim)
         _detach(processes.orphaned([*argv, "--request-id", request_id]))
     return None
@@ -6912,6 +6912,22 @@ def _review_requested(workspace_id: str, request_key: str, request_id: str | Non
         return _review_request_file(workspace_id, request_key).read_text().split("\n", 1)[0] == request_id
     except FileNotFoundError:
         return False
+
+
+def review_request_matches_model(ws: Workspace, profile: str, request_id: str | None,
+                                 second: bool, slot: str | None, automatic: bool) -> bool:
+    """Whether brindle already scheduled this exact model in the review helper's claim."""
+    from brindle import pipeline
+
+    if request_id is None:
+        return False
+    resolved_slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
+    key = _review_request_key(profile, resolved_slot, automatic, second)
+    try:
+        claim = _review_request_file(ws.id, key).read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    return len(claim) >= 5 and claim[0] == request_id and claim[4] == profile
 
 
 def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None) -> bool:

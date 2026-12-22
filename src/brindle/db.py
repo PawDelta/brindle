@@ -1379,6 +1379,19 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS person_model_grants (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
+    words TEXT NOT NULL,
+    said_at REAL NOT NULL,
+    PRIMARY KEY (root_id, profile)
+);
+CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    PRIMARY KEY (root_id, title, profile)
+);
 -- What the person typed lately, for publish_visual's `asked` to be checked
 -- against. A row is spent by the one publication it allows; the rest go after
 -- visual_offers.FOLD. source: 'grant' when this same message raised the

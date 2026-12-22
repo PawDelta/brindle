@@ -16,7 +16,10 @@ import { ClockIcon, CloseIcon, FileIcon, PaperclipIcon, TextLinesIcon } from "..
 import { button, main } from "../../../components/ui";
 
 export interface ChatBoxProps {
-  client: Pick<DaemonClient, "chatSend" | "chatEnqueue" | "chatRemove" | "chatSendNow">;
+  client: Pick<DaemonClient, "chatRemove" | "chatSendNow"> & {
+    chatSend(id: string, message: ChatMessageDTO, typed?: boolean): ReturnType<DaemonClient["chatSend"]>;
+    chatEnqueue(id: string, message: ChatMessageDTO, typed?: boolean): ReturnType<DaemonClient["chatEnqueue"]>;
+  };
   activityClient?: DaemonClient;
   agentId: string;
   busy: boolean;
@@ -92,8 +95,8 @@ const removeClass = "inline-flex size-5 shrink-0 items-center justify-center rou
 /* The store is the one truth, and every mounted box subscribes to it, so a send that ends while another
    instance of the same agent's box is showing updates that one too. `token` is the request out for the
    agent, if any: it outlives the component, so a remounted box can't send the same draft again. */
-interface Slot { text: string; files: Attached[]; pastes: Pasted[]; token: number | null }
-const EMPTY: Slot = { text: "", files: [], pastes: [], token: null };
+interface Slot { text: string; files: Attached[]; pastes: Pasted[]; token: number | null; hasPaste: boolean }
+const EMPTY: Slot = { text: "", files: [], pastes: [], token: null, hasPaste: false };
 const slots = new Map<string, Slot>();
 const watchers = new Set<() => void>();
 const watch = (tell: () => void) => {
@@ -120,8 +123,10 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
   // Enter submits, Shift+Enter inserts a newline; IME composition never submits.
   // The draft stays on failure; on success only what was sent is cleared, and
   // only if the box is still the same agent's.
-  const { text, files, pastes, token: pending } = useSyncExternalStore(watch, () => slots.get(agentId) ?? EMPTY);
-  const setText = (next: Next<string>) => change(agentId, (s) => ({ ...s, text: resolve(next, s.text) }));
+  const { text, files, pastes, hasPaste, token: pending } = useSyncExternalStore(watch, () => slots.get(agentId) ?? EMPTY);
+  const setText = (next: string, inserted = false) => change(agentId, (s) => ({
+    ...s, text: next, hasPaste: !!next && (s.hasPaste || inserted),
+  }));
   const setFiles = (next: Next<Attached[]>) => change(agentId, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(agentId, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
   const [error, setError] = useState<string | null>(null);
@@ -210,11 +215,13 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
     setError(null);
     try {
       // A busy agent's message waits in brindle's queue; the engine may still queue one sent to an idle agent.
-      const result = await (busy ? client.chatEnqueue(agentId, message) : client.chatSend(agentId, message));
+      const typed = native && !!text.trim() && !hasPaste && !pastes.length && !files.length;
+      const result = await (busy ? client.chatEnqueue(agentId, message, typed) : client.chatSend(agentId, message, typed));
       if (activityClient) void sendActivePingOnUse(activityClient);
       // What was sent leaves the agent's draft, whichever box (if any) is showing it; later edits stay.
       change(started.agentId, (s) => ({
         text: s.text === started.text ? "" : s.text,
+        hasPaste: s.text === started.text ? false : s.hasPaste,
         files: s.files.filter((f) => !started.files.includes(f)),
         pastes: s.pastes.filter((p) => !started.pastes.includes(p)),
         token: s.token === token ? null : s.token,
@@ -345,7 +352,10 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
     const lines = lineCount(pasted);
     const bytes = byteCount(pasted);
     if (lines > PASTE_LINES || bytes > PASTE_BYTES) setPastes((now) => [...now, { id: ++nextChipId, text: pasted, lines, bytes }]);
-    else insert(pasted);
+    else {
+      change(agentId, (s) => ({ ...s, hasPaste: true }));
+      insert(pasted);
+    }
   };
 
   const opened = pastes.find((p) => p.id === preview) ?? null;
@@ -438,7 +448,8 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
           placeholder={dropping ? "Drop to attach…" : `Message ${recipient}`}
           aria-label={`Message ${recipient}`}
           spellCheck
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setText(e.target.value,
+            /^(?:insertFromPaste|insertFromDrop|historyUndo|historyRedo)$/.test((e.nativeEvent as InputEvent).inputType))}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
