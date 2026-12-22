@@ -236,15 +236,15 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
     assert mail[delivered]["body"] in successor.task
 
 
-@pytest.mark.variant("After the source is resumed with a new goal, a second switch must move the new work, not return the earlier successor")
+@pytest.mark.variant("After the source takes on a new goal and resumes, a second switch must move the new work")
 def test_reclaimed_source_switches_new_goal(db, repo, world, monkeypatch):
     _session(db, repo)
     monkeypatch.setattr(agents, "_launch", launch)
     autopilot.set_goal(db, "root", "Original work", [("First milestone", None, None)])
     first = session_switch.switch(db, "root", "codex", NOW)
     assert session_switch.switch(db, "root", "codex", NOW) == first
-    agents.resume(db, "root")
     autopilot.set_goal(db, "root", "New work", [("New milestone", None, None)], replace=True)
+    agents.resume(db, "root")
     following = session_switch.switch(db, "root", "antigravity", NOW)["root_id"]
     assert db.get_agent(following).provider == "antigravity"
     assert db.get_autopilot(following).goal == "New work"
@@ -433,7 +433,7 @@ def test_quota_inbox_preserves_pinned_pending_move(db, repo, world, monkeypatch)
 
 
 @pytest.mark.parametrize("resume", [False, pytest.param(True, marks=pytest.mark.variant(
-    "A concurrent resume must survive process cleanup after the recorded pane exits"))])
+    "A concurrent resume of newly claimed work must survive cleanup after the recorded pane exits"))])
 def test_replay_closes_owned_pane_after_pause_recorded(db, repo, world, monkeypatch, resume):
     from brindle import procs, tmux
 
@@ -506,6 +506,7 @@ def _resume_during_cleanup(db, panes, monkeypatch):
                     pass
             except BlockingIOError:
                 progressed.set()
+            autopilot.set_goal(connection, "root", "New work", [("New milestone", None, None)], replace=True)
             return agents.resume(connection, "root")
         finally:
             progressed.set()
