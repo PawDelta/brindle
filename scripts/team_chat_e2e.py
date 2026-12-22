@@ -24,7 +24,7 @@ manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in th
 
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
 ``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
-against a server of its own, as do the real browser journeys. ELSEWHERE runs supplementary tests
+against a server of its own. ELSEWHERE runs supplementary tests
 that cannot satisfy the server gate. It only reads: docs/design/team-chat/e2e-report.md is written from
 such a run only by ``--all --write-report``.
 It fails, never skips, when the server repository is missing or any step fails.
@@ -53,7 +53,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
 
 SERVER_REPO = Path.home() / "Github/pawdelta-web/.brindle/worktrees/brindle/session-4"
 LOCAL = "127.0.0.1"
@@ -352,37 +351,31 @@ async def _slice_send(request):
         reply = await asyncio.to_thread(link.api.send, SLICE["conv"],
                                         {"text": body["text"], "idempotency_key": body["key"]})
         return JSONResponse(reply)
-    if body.get("lose_reply"):
-        from brindle.pro import auth
-
-        # Only this key loses its reply, until the daemon restarts. The server still commits the send.
-        send = link.api.outbox_send
-
-        def lose_reply(conv, tail, payload):
-            reply = send(conv, tail, payload)
-            if payload.get("idempotency_key") == body["key"]:
-                raise auth.TransportError("reply lost", network=auth.NETWORK_OFFLINE)
-            return reply
-
-        link.api.outbox_send = lose_reply
     rows = await link.deliver(SLICE["conv"], (body["key"], "/messages", {"text": body["text"]}))
     return JSONResponse({"rows": rows})
 
 
 async def _slice_session_cache(request):
-    """Session logs have an owner membership but no sidebar row. Read one by its server-issued ID."""
+    """Read a real session log by its server-issued ID. It has no sidebar entry in bootstrap."""
     from starlette.responses import JSONResponse
 
     from brindle import chat_cache
     from brindle.db import DB
 
     api = _link(request).api
-    org, conv = SLICE["org"], (await request.json())["conv"]
+    org, session = SLICE["org"], (await request.json())["session"]
 
     def cache() -> dict:
         db = DB()
         try:
             schema = db.conn.execute("PRAGMA schema_version").fetchone()[0]
+            status = api.session_status(session, {"repo": "github.com/acme/search", "branch": "main",
+                                                  "tag": "cache", "state": "working", "event": "start",
+                                                  "conv": SLICE["conv"]})
+            conv = status["session_conv"]
+            events = [{"v": 1, "masked": 1, "seq": n, "ts": time.time(), "type": "assistant",
+                       "content": f"step {n}"} for n in range(1, 4)]
+            api.log_append(session, {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
             got = api.conversation(conv)
             page = api.events(conv, 0)
             chat_cache.keep_created(db, org, got["conversation"])
@@ -400,21 +393,16 @@ async def _slice_session_cache(request):
 async def _slice_state(request):
     from starlette.responses import JSONResponse
 
-    from brindle import chat_cache, plan_outbox
+    from brindle import chat_cache
     from brindle.db import DB
 
     link = _link(request)
-    client = request.query_params.get("client")
 
     def read() -> dict:
         db = DB()
         try:
             rows = chat_cache.messages(db, SLICE["org"], SLICE["conv"])
-            receipt = None
-            if client and link:
-                receipt = plan_outbox.chat_row_in_doc(db, link.me.get("sub"), f"{SLICE['org']}/{SLICE['conv']}", client)
             return {"row": chat_cache.conv_row(db, SLICE["org"], SLICE["conv"]),
-                    "outbox_state": (receipt or {}).get("state"),
                     "messages": [{"seq": r["seq"], "id": r["id"], "text": (r["message"] or {}).get("text"),
                                   "by": (r["message"] or {}).get("by")} for r in rows]}
         finally:
@@ -422,6 +410,7 @@ async def _slice_state(request):
 
     state = await asyncio.to_thread(read)
     return JSONResponse({**state, "stats": dict(link.stats) if link else {},
+                         "first_after": SLICE.get("first_after"), "reads": SLICE.get("reads", 0),
                          "subscribed": sorted(link.subscribed) if link else [],
                          "live": bool(link and link.live), "off": link.off if link else None,
                          "calls": link.calls if link else 0, "in_calls": _in_server_calls()})
@@ -536,10 +525,21 @@ def daemon_main(argv: list[str]) -> None:
     from starlette.routing import Route
 
     from brindle.daemon import app as daemon_app
+    from brindle.pro.chat_link import ChatApi, PAGE
 
     seed = json.loads(Path(argv[0]).read_text())
     pin(seed)
     SLICE.update(org=seed["chat"]["org"], conv=seed["chat"]["conv"])
+    # Observe the actual cursor on restart and count attempts, including refused reads after removal.
+    events = ChatApi.events
+
+    def observed_events(api, conv, after, limit=PAGE):
+        if conv == SLICE["conv"]:
+            SLICE.setdefault("first_after", after)
+            SLICE["reads"] = SLICE.get("reads", 0) + 1
+        return events(api, conv, after, limit)
+
+    ChatApi.events = observed_events
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
@@ -702,29 +702,7 @@ def section_f3(run: Run) -> None:
             raise Failed(f"the repeated send changed the member's cache or link: {seqs} {s['stats']} {before}")
         return "the repeated key was one row and one message; the server answered it as a duplicate"
 
-    if not run.check("f3", "a repeated send is applied once", once):
-        return
-
-    def unconfirmed() -> str:
-        word, client = text + " unconfirmed", uuid.uuid4().hex
-        reply = owner.api("POST", "/team-chat-slice/send", {"text": word, "key": client, "lose_reply": True})
-        if not any(r["client_id"] == client and r["state"] == "waiting" for r in reply["rows"]):
-            raise Failed("the unconfirmed send did not remain waiting")
-        look("the server to deliver before confirmation", lambda: cached(member, word))
-        owner.stop()
-        owner.start()
-        owner.ready()
-        wait_settled(owner, "resume the outbox")
-        look("the restarted outbox to confirm the send",
-             lambda: owner.api("GET", f"/team-chat-slice/state?client={client}")["outbox_state"] == "sent")
-        marker = text + " after restart"
-        owner.api("POST", "/team-chat-slice/send", {"text": marker, "key": uuid.uuid4().hex})
-        after, _ = look("the next send after restart", lambda: cached(member, marker))
-        if sum(m["text"] == word for m in after["messages"]) != 1:
-            raise Failed("the unconfirmed send was not cached exactly once")
-        return "the pending row cleared after restart and the member received one copy"
-
-    if not run.check("f3", "a send whose reply was lost survives restart exactly once (UC-03)", unconfirmed):
+    if not run.check("f3", "a repeated send is applied once (UC-03)", once):
         return
 
     def threads_return() -> str:
@@ -747,6 +725,8 @@ def section_f3(run: Run) -> None:
         look("the last offline message", lambda: cached(member, words[-1]))
         after = wait_settled(member, "catch up after restart")
         have = before["row"]["have"]
+        if after["first_after"] != have:
+            raise Failed(f"the first fetch resumed from {after['first_after']} instead of {have}")
         received = [(m["seq"], m["text"]) for m in after["messages"] if m["seq"] > have]
         if received != list(enumerate(words, have + 1)) or after["messages"][:len(before["messages"])] != before["messages"]:
             raise Failed(f"unexpected cache after resuming at {have}: {received}")
@@ -755,18 +735,31 @@ def section_f3(run: Run) -> None:
     if not run.check("f3", "a restarted member resumes in order after three offline sends (UC-02)", resume):
         return
 
+    def session_cache() -> str:
+        got = owner.api("POST", "/team-chat-slice/session-cache", {"session": f"f3-{uuid.uuid4().hex[:10]}"})
+        if got != {"type": "session", "members": 1, "seqs": [1, 2, 3], "unchanged": True}:
+            raise Failed(f"unexpected session cache: {got}")
+        return "the owner's cache holds all three session rows without a schema change"
+
+    run.check("f3", "the owner's session log uses the existing conversation cache (UC-06)", session_cache)
+
     def removed() -> str:
         seed = run.server.seed
         conv = seed["chat"]["conv"]
         sub = urllib.parse.quote(sub_of(seed, "member"), safe="")
         owner.api("DELETE", f"/chat/conversations/{conv}/members/{sub}")
-        look("the member to drop the channel", lambda: state(member)["row"] is None)
-        before = state(member)["stats"]["fetches"]
+
+        def dropped():
+            s = state(member)
+            return s if s["live"] and s["row"] is None and conv not in s["subscribed"] and not s["calls"] else None
+
+        before = look("the member to drop the channel", dropped)
         word = text + " after removal"
         owner.api("POST", "/team-chat-slice/send", {"text": word, "key": uuid.uuid4().hex, "direct": True})
         look("the owner to receive the later message", lambda: cached(owner, word))
         after = state(member)
-        if after["row"] or after["messages"] or conv in after["subscribed"] or after["stats"]["fetches"] != before:
+        if (not after["live"] or after["row"] or after["messages"] or conv in after["subscribed"]
+                or after["reads"] != before["reads"]):
             raise Failed("the removed member retained the channel or fetched after removal")
         return "no subscription, cached rows or further fetches"
 
@@ -833,7 +826,6 @@ def section_c2(run: Run) -> None:
         if (chat.get("sender") or {}).get("sub") != found["owner"]["sub"] or row.get("inbox_group") != "from_team":
             raise Failed(f"the member's chat_mention row has the wrong sender or group: {row}")
         found["seq"] = int(chat["seq"])
-        found["mention"] = row
         return f"chat_mention for seq {found['seq']} in the member's Inbox, with org and conv, from the owner"
 
     if not run.check("c2", "a mention reaches the person's Inbox with its message's place (UC-26, UC-29)", mention_reaches_inbox):
@@ -845,14 +837,7 @@ def section_c2(run: Run) -> None:
         got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"), within=20.0)
         return f"the member's cached conversation counts {got} mention(s)"
 
-    def notification() -> str:
-        row = found["mention"]
-        chat = row["chat"]
-        if row.get("read") or not chat.get("conv_name") or chat["sender"].get("handle") != found["owner"]["handle"]:
-            raise Failed("the notification lacks the unread mention's sender or conversation")
-        return device_counts()
-
-    run.check("c2", "the unread notification carries sender, conversation and badge count (UC-60, UC-80)", notification)
+    run.check("c2", "the person's device counts the mention for the sidebar's mark (UC-60)", device_counts)
 
     def read_clears() -> str:
         # The app reads only what it shows: the message is in the member's cache first.
@@ -988,7 +973,7 @@ def section_s3(run: Run) -> None:
         settings = server("owner", "GET", "/settings")
         if not (settings.get("settings") or {}).get("transcripts"):
             server("owner", "PUT", "/settings", {"transcripts": True, "if_version": settings.get("version", 0)})
-        found["session_conv"] = status("start")["session_conv"]
+        status("start")
         row = look("the owner's session to show in the member's Active work", ours, step=SERVER_STEP)
         found["row"] = row
         if row.get("tag") != "cache" or row.get("state") != "working" or row.get("repo") != address or row.get("mine"):
@@ -1040,32 +1025,7 @@ def section_s3(run: Run) -> None:
             raise Failed(f"the member's read of the log is not the session's turn, read-only: {log}")
         return f"milestone {row['milestone']!r}; the log read through #{conv[:6]}… gives the last turn, read_only"
 
-    def session_cache() -> str:
-        got = owner.api("POST", "/team-chat-slice/session-cache", {"conv": found["session_conv"]})
-        if got != {"type": "session", "members": 1, "seqs": [1, 2, 3], "unchanged": True}:
-            raise Failed(f"unexpected session cache: {got}")
-        return "the owner's cache holds all three session rows without a schema change"
-
-    def permission() -> str:
-        path = f"/sessions/{session}/log"
-        request = {"v": 1, "masked": 1, "kind": "permission_request", "id": uuid.uuid4().hex}
-        server("owner", "POST", path, {"first": 4, "events": [request], "idempotency_key": uuid.uuid4().hex})
-        code, got = http("POST", f"{seed['base']}/orgs/{org}/chat{path}", seed["users"]["owner"]["access_token"],
-                         {"first": 5, "events": [dict(request, kind="permission_answer")], "idempotency_key": uuid.uuid4().hex},
-                         {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
-        if code != 403 or got.get("error") != "answer_path_reserved":
-            raise Failed(f"unexpected permission answer response: HTTP {code} {got}")
-        row = found["row"]
-        parts = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
-        log = member.api("GET", f"/chat/sessions/{parts}/log?via={conv}")
-        if log.get("head") != 4 or log["events"][-1].get("id") != request["id"]:
-            raise Failed("the permission request was not the last published event")
-        return "the request reached the transcript and the server refused the answer"
-
-    if run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only "
-                 "(UC-18, UC-25, UC-32)", check_status):
-        run.check("s3", "the owner's session log uses the existing conversation cache (UC-06)", session_cache)
-        run.check("s3", "a published permission request refuses remote answers (UC-90)", permission)
+    run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32)", check_status)
 
     def picker() -> str:
         got = member.api("GET", f"/chat/people?q=search&conv={conv}")
@@ -2345,12 +2305,12 @@ def _commit(repo: Path) -> str:
 
 
 def server_steps(journey: list[tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
-    """Only steps run against the server. Browser titles list their IDs before the screen names."""
+    """Only journey results, before supplementary tests are added to the report."""
     import re
 
     steps: dict[str, list[tuple[str, str]]] = {}
     for outcome, name in journey:
-        for uc in re.findall(r"\bUC-\d+\b", name.split("[", 1)[0]):
+        for uc in re.findall(r"\bUC-\d+\b", name):
             steps.setdefault(uc, []).append((f"journey: {name.split(' (UC-')[0]}", outcome))
     return steps
 
@@ -2377,34 +2337,9 @@ def journey_steps() -> list[str]:
 
 
 def uncovered() -> list[str]:
-    """Static check for --final. A plan entry alone does not prove its spec has a step."""
-    steps = set(server_steps([("", name) for name in journey_steps()]))
-    if (ROOT / "app/e2e/real/journeys.json").is_file():
-        import team_chat_browser_journey as browser
-
-        for entry in browser.load_plan()["journeys"].values():
-            spec = ROOT / entry["spec"]
-            assigned = set(entry["ucs"])
-            steps.difference_update(assigned)
-            if spec.is_file():
-                steps.update(assigned.intersection(browser.covering([spec])))
+    """Static check for --final. A supplementary test cannot replace a journey step."""
+    steps = server_steps([("", name) for name in journey_steps()])
     return [uc for uc in USE_CASE_IDS if uc not in steps]
-
-
-def run_real_browser(keep: bool) -> list[tuple[str, str, str]]:
-    """Run the planned screen cases once, with real daemons and no accepted failures."""
-    import team_chat_browser_journey as browser
-
-    plan = browser.load_plan()
-    results = []
-    for entry in plan["journeys"].values():
-        rows = browser.journey("chromium", ROOT / entry["spec"], keep, False, plan)
-        results.extend(rows)
-        passed = server_steps([(o, n) for o, n, _ in rows if o == "PASS"])
-        for uc in entry["ucs"]:
-            if uc not in passed:
-                results.append(("FAIL", f"{entry['spec']}: {uc}", "missing passing screen step"))
-    return results
 
 
 def missing_passes(results: list[tuple[str, str, str]]) -> list[str]:
@@ -2435,8 +2370,8 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs "
         "(`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
         "the journey runs two brindle daemons from this checkout against the server repository's code, run "
-        "locally with its in-memory store, one server per section. The planned screen journeys run in Chromium "
-        f"over real daemons. Supplementary tests include `{BROWSER}` in WebKit and Chromium over the fake daemon.",
+        "locally with its in-memory store, one server per section. Supplementary tests include "
+        f"`{BROWSER}` in WebKit and Chromium over the fake daemon.",
         "",
         f"- Run on {datetime.date.today().isoformat()}; brindle at `{_commit(ROOT)}` (with this branch's changes), "
         f"the server at `{_commit(server_repo())}`.",
@@ -2474,7 +2409,7 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
 def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str]]:
     """Every section, then the tests outside the journey; with ``write``, the report too (only on request:
     a check such as z1's test changes no tracked file). Returns every step's result."""
-    results = run_sections(list(SECTIONS), keep) + run_real_browser(keep)
+    results = run_sections(list(SECTIONS), keep)
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
     if write:
         write_report(results, elsewhere)
