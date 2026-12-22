@@ -3986,10 +3986,17 @@ def full_message(db: DB, agent_id: str, message_id: int) -> str:
 
 
 def render_unread(db: DB, messages: list) -> str:
-    """What read_messages returns: one line per held message; one that was
-    queued to be pushed (the person's, say) whole, as a push would have."""
-    return "\n".join(one_line(db, m.id, m.body, m.sender_id) if m.held
-                     else m.body if m.sender_id else f"[brindle] {m.body}" for m in messages)
+    """Render held peer supervisor messages whole when reasonably sized."""
+    def render(m):
+        if not m.held:
+            return m.body if m.sender_id else f"[brindle] {m.body}"
+        sender = db.get_agent(m.sender_id) if m.sender_id and m.sender_id != m.agent_id else None
+        if sender and sender.parent_id is None and len(m.body) <= 4000:
+            return (f"[Another session's supervisor {sender.id}: act on this message or reply with "
+                    f"send_message(to_agent_id={sender.id})]\n{m.body}")
+        return one_line(db, m.id, m.body, m.sender_id)
+
+    return "\n".join(render(m) for m in messages)
 
 
 def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:

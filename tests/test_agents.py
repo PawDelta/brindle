@@ -22,6 +22,24 @@ def fake_agent(db, ws, status="processing", mode="interactive", parent=None, age
     return a
 
 
+def test_peer_supervisor_messages_are_read_whole(db, ws):
+    recipient = fake_agent(db, ws, agent_id="recipient")
+    peer = fake_agent(db, ws, agent_id="peer")
+    worker = fake_agent(db, ws, parent=peer.id, agent_id="worker")
+    body = "First line\n" + "Details " * 60 + "\nPlease take action."
+    db.enqueue_held(recipient.id, body, peer.id)
+    db.enqueue_held(recipient.id, body, worker.id)
+    db.enqueue_held(recipient.id, body, recipient.id)
+    db.enqueue_held(recipient.id, body, None)
+    db.enqueue_held(recipient.id, body * 20, peer.id)
+
+    messages = db.read_held(recipient.id)
+    rendered = [agents.render_unread(db, [message]) for message in messages]
+    assert body in rendered[0]
+    assert all("\n" not in item for item in rendered[1:])
+    assert "send_message(to_agent_id=peer)" in rendered[0]
+
+
 @pytest.fixture(autouse=True)
 def back_to_back_screen_reads(monkeypatch):
     """send_message reconciles its target's status from two screen reads
