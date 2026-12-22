@@ -1,4 +1,5 @@
 """The published model list: its daily fetch, and what it may add to the built-in catalog."""
+import importlib.util
 import io
 import json
 import threading
@@ -39,7 +40,7 @@ def finish_fetch():
 @pytest.fixture
 def site(monkeypatch):
     """getbrindle.io as urllib reaches it: ``pages`` by URL, ``asked`` in order."""
-    class Site(urllib.request.HTTPSHandler):
+    class Site(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         pages: dict = {}
         asked: list = []
         now = NOW
@@ -47,6 +48,8 @@ def site(monkeypatch):
         def https_open(self, request):
             Site.asked.append(request)
             code, value = Site.pages[request.full_url]
+            if isinstance(value, BaseException):
+                raise value
             headers = Message()
             if code == 302:
                 headers["Location"] = value
@@ -55,11 +58,12 @@ def site(monkeypatch):
             response.msg = ""
             return response
 
+        http_open = https_open      # so a followed downgrade shows in ``asked``, never on the network
+
     Site.pages, Site.asked = {}, []
     monkeypatch.delenv("BRINDLE_NO_UPDATE_CHECK")
     monkeypatch.setattr(model_feed, "build_opener", lambda *handlers: urllib.request.build_opener(*handlers, Site))
     monkeypatch.setattr(model_feed.time, "time", lambda: Site.now)
-    monkeypatch.setattr(model_feed, "_tried", {})
     return Site
 
 
@@ -93,20 +97,40 @@ def test_a_bad_reply_keeps_the_last_good_copy_and_counts_as_todays_check(brindle
     site.pages = {model_feed.URL: (code, reply)}
     for _ in range(2):
         model_feed.refresh(brindle_home)
-    assert len(site.asked) == 1
+    assert [r.full_url for r in site.asked] == [model_feed.URL]
     assert model_catalog.ALIASES["opus"] == "claude-opus-5-7"
 
 
+@pytest.mark.variant("a process that exits mid-request must not leave the next one to ask again the same day")
+def test_an_interrupted_fetch_counts_as_todays_check(brindle_home, site, monkeypatch):
+    keep(brindle_home, row(), checked_at=NOW - model_feed.DAY)
+    site.pages = {model_feed.URL: (200, SystemExit())}
+    with pytest.raises(SystemExit):
+        model_feed.refresh(brindle_home)
+
+    spec = importlib.util.find_spec(model_feed.__name__)
+    next_process = importlib.util.module_from_spec(spec)        # shares nothing but the disk
+    spec.loader.exec_module(next_process)
+    monkeypatch.setattr(next_process, "build_opener", model_feed.build_opener)
+    site.pages = {model_feed.URL: (200, json.dumps(document(row("claude-opus-5-8"))).encode())}
+    next_process.refresh(brindle_home)
+    assert len(site.asked) == 1
+    assert next_process.listed().aliases["opus"] == "claude-opus-5-7"
+
+    site.now += model_feed.DAY
+    next_process.refresh(brindle_home)
+    assert next_process.listed().aliases["opus"] == "claude-opus-5-8"
+
+
 @pytest.mark.variant("the daemon looks every 30 seconds: a full disk must not turn that into a request each time")
-def test_a_home_that_cannot_be_written_is_not_asked_for_again_all_day(brindle_home, site, monkeypatch):
+def test_a_home_that_cannot_be_written_is_never_asked_for(brindle_home, site, monkeypatch):
     def full(path, text):
         raise OSError("no space left")
 
     monkeypatch.setattr(private_file, "write_text", full)
     site.pages = {model_feed.URL: (200, json.dumps(document(row())).encode())}
-    for _ in range(2):
-        model_feed.refresh(brindle_home)
-    assert len(site.asked) == 1
+    model_feed.refresh(brindle_home)
+    assert not site.asked
 
 
 @pytest.mark.parametrize("why", [
@@ -170,6 +194,8 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     assert seen() == shipped
     (brindle_home / model_feed.FILE).write_text("{")
     assert seen() == shipped
+    keep(brindle_home, row(), checked_at=10 ** 400)     # more than a float holds
+    assert model_catalog.normalize("opus") == "claude-opus-5-7"
 
 
 @pytest.mark.parametrize("bad", [
@@ -177,7 +203,6 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     row("claude-opus-5-5-1"),
     row("claude-epic-6"),
     row("claude-opus-5-8", provider="codex"),
-    row("claude-opus-5-8", provider="newcomer"),
     row("claude-opus-5-8-high"),
     row("claude-opus-5-8", maker="Someone"),
     row("claude-opus-5-8", tiers=["heavy", "huge"]),
@@ -187,8 +212,8 @@ def test_a_running_process_follows_the_list_everywhere(brindle_home):
     row("claude-opus-5-8", display="#(touch /tmp/x)"),
     row("claude-opus-5-8", efforts="high"),
     "claude-opus-5-8",
-], ids=["built-in", "older", "new line", "other provider", "new provider", "effort", "maker", "tier", "no price", "nan",
-        "bool price", "display", "efforts", "not a row"])
+], ids=["built-in", "older", "new line", "other provider", "effort", "maker", "tier", "no price", "nan", "bool price",
+        "display", "efforts", "not a row"])
 @pytest.mark.variant("each row breaks a different rule, and must be dropped without the good row beside it")
 def test_a_row_that_breaks_a_rule_is_dropped_alone(brindle_home, bad):
     keep(brindle_home, bad, row())

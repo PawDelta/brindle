@@ -54,7 +54,6 @@ class _State(NamedTuple):
 _Stamp = tuple[str, int, int, int]
 _NO_COPY = _State(NOTHING_LISTED, 0.0)
 _loaded: tuple[_Stamp, _State] | None = None
-_tried: dict[Path, float] = {}      # when this process last asked, for a home it can't write to
 
 
 def listed() -> Listed:
@@ -74,9 +73,11 @@ def refresh_async() -> None:
 
 
 def refresh(home: Path) -> None:
-    """Fetch the list now if today's check is due. A failed one counts as
-    today's too, and keeps the last good copy. Another process at it already
-    is left to finish: the lock is never waited for."""
+    """Fetch the list now if today's check is due. The check is recorded, beside
+    the last good copy, before the request: one that fails, or that the process
+    exits in the middle of, counts as today's, and a home that can't be written
+    is never asked for. Another process at it already is left to finish: the
+    lock is never waited for."""
     try:
         if not _due(home):
             return
@@ -85,26 +86,22 @@ def refresh(home: Path) -> None:
             filelock.acquire(lock, blocking=False)
             if not _due(home):
                 return
-            now = _tried[home] = time.time()
+            checked = {"checked_at": time.time()}
             path = home / FILE
             try:
-                kept = _document(_fetch())
-            except Exception:  # noqa: BLE001 - offline or malformed
-                log.debug("brindle: couldn't fetch the model list", exc_info=True)
-                try:
-                    kept = _document(path.read_bytes())
-                except (OSError, ValueError, RecursionError):
-                    kept = {}
-            private_file.write_text(path, json.dumps({**kept, "checked_at": now}))
-    except Exception:  # noqa: BLE001 - the lock is taken, or the home can't be written
-        log.debug("brindle: the model list check didn't run", exc_info=True)
+                kept = _document(path.read_bytes())
+            except (OSError, ValueError, RecursionError):
+                kept = {}
+            private_file.write_text(path, json.dumps({**kept, **checked}))
+            private_file.write_text(path, json.dumps({**_document(_fetch()), **checked}))
+    except Exception:  # noqa: BLE001 - offline, malformed, the lock is taken, or the home can't be written
+        log.debug("brindle: the model list wasn't updated", exc_info=True)
 
 
 def _due(home: Path) -> bool:
     if "BRINDLE_NO_UPDATE_CHECK" in os.environ or airgap.enabled():
         return False
-    last = max(_load(home).checked_at, _tried.get(home, 0.0))
-    return not 0 <= time.time() - last < DAY
+    return not 0 <= time.time() - _load(home).checked_at < DAY
 
 
 class _SameHost(HTTPRedirectHandler):
@@ -162,7 +159,10 @@ def _load(home: Path) -> _State:
 def _checked_at(body: bytes) -> float:
     data = json.loads(body)
     at = data.get("checked_at") if isinstance(data, dict) else None
-    return float(at) if type(at) in (int, float) else 0.0
+    try:
+        return float(at) if type(at) in (int, float) else 0.0
+    except OverflowError:       # an integer past any float
+        return 0.0
 
 
 class _Line(NamedTuple):
