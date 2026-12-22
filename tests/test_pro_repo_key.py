@@ -9,6 +9,7 @@ import pytest
 
 from brindle.learning import Outcome, TaskInfo
 from brindle.pro import auth, credentials, orgkey
+from brindle.pro import learning as cloud
 from brindle.pro.learning import CloudLearner
 from brindle.pro.orgkey import OrgKey, OrgKeys, repo_identity
 from pro_fixtures import (  # noqa: F401 - fixtures
@@ -65,7 +66,10 @@ def test_repo_agent_and_ref_keys_are_domain_separated():
 
 
 @pytest.fixture
-def learning_backend(backend):
+def learning_backend(backend, monkeypatch):
+    # suggest() waits for its request thread: these tests check what the server received, which a
+    # slow machine (a cold git call for the repo identity) could deliver only after suggest() gave up.
+    monkeypatch.setattr(cloud, "SUGGEST_TIMEOUT", None)
     backend.records, backend.suggests = [], []
 
     def record(form, headers):
