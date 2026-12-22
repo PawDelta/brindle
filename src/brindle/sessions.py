@@ -565,6 +565,10 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         if worker_routes is not None:
             session_switch.move_paused_workers(db, old_root_id, new.provider, worker_routes)
         _hand_over_goal(db, old_root_id, new.id)
+        c.execute("UPDATE OR REPLACE person_model_choices SET root_id=? WHERE root_id=?",
+                  (new.id, old_root_id))
+        c.execute("INSERT OR REPLACE INTO agent_milestone_profiles SELECT ?,title,profile "
+                  "FROM agent_milestone_profiles WHERE root_id=?", (new.id, old_root_id))
         # Completed goals and sessions without autopilot have no blocked-goal note.
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (old_root_id, TRANSFERRED_TO, new.id))

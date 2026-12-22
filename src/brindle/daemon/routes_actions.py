@@ -766,7 +766,17 @@ def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | 
 
 
 def message_agent(db: DB, params: dict, body: Body) -> Any:
-    return {"status": svc.send(db, _agent(db, params["id"]).id, _get(body, "text", required=True))}
+    from brindle import model_choice
+    from brindle.native.supervisor import is_native_supervisor
+
+    agent = _agent(db, params["id"])
+    text = _get(body, "text", required=True)
+    if _get(body, "typed", bool) and is_native_supervisor(agent) and agent.parent_id is None:
+        # The native loop can claim the message as soon as it is visible.
+        with db.tx() as c:
+            model_choice.note_person_words(c, agent.id, text, time.time())
+            return {"status": svc.send(db, agent.id, text)}
+    return {"status": svc.send(db, agent.id, text)}
 
 
 # -- chat-send owner: live CLI input; contract in brindle.chat ------------------

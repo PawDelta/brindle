@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from brindle import agents, autopilot, doctor, learning, mcp_server, plugins, quota, workspaces
+from brindle import agents, autopilot, doctor, learning, mcp_server, plugins, quota, visual_offers, workspaces
 from brindle.config import RepoConfig, load_repo_config, user_config_path
 from brindle.db import Agent
 from test_launch_health import detached, flag, launches  # noqa: F401 - fixtures: the real spawn, no CLI process
@@ -247,8 +247,10 @@ def test_assign_reply_names_the_pick_and_stores_the_weight(db, repo, boss, monke
 
     monkeypatch.setattr(spawn, "_load", lambda: 14.0)
     monkeypatch.setattr(spawn, "_cores", lambda: 10)
+    asked = "Use Sonnet for the next task"
+    visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
     queued = asyncio.run(mcp_server.assign(
-        agent_profile="developer-sonnet", task="do B", branch="feat-b"))
+        agent_profile="developer-sonnet", task="do B", branch="feat-b", asked=asked))
     [pending] = db.list_tasks(str(repo), state="pending")
     assert pending.id in queued and pending.agent_id is None
     assert "dev.claude-sonnet" in queued and model_name("sonnet").display in queued
@@ -303,6 +305,89 @@ def test_a_pinned_profile_or_model_runs_as_itself(db, repo, boss, requested):
     assert autopilot.choose_profile(db, "boss", str(repo), requested, "task", None, "light",
                                     None, decision) == (requested, False)
     assert decision["agent"] is None
+
+
+def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkeypatch):
+    from brindle.config import set_user
+
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    config(repo, pipeline=False)
+    set_user("visuals_enabled", "off")
+    asked = "Please use Opus for this work"
+    root = db.get_agent("boss")
+    visual_offers.person_spoke(db, root, asked, typed=True)
+    for branch in ("first", "second"):
+        out = asyncio.run(mcp_server.assign("dev.claude-opus", branch, branch=branch, asked=asked))
+        assert "Started worker" in out and "Requested by the person" in out
+    visual_offers.person_spoke(db, root, "Don't use Opus anymore.", typed=True)
+    out = asyncio.run(mcp_server.assign("dev.claude-opus", "third", asked=asked, dry_run=True))
+    assert not out.startswith("Dry run")
+    assert len(db.list_tasks(str(repo))) == 2
+
+
+def test_model_choice_needs_person_confirmed_terminal_words(db, repo, boss):
+    root = db.get_agent("boss")
+    asked = "Use Opus for this task"
+    message = f"{asked}. Show me a diagram."
+    submitted = time.time()
+    visual_offers.keep_typed(db, root, message, submitted + 60, submitted)
+    out = asyncio.run(mcp_server.assign("dev.claude-opus", "do A", asked=asked, dry_run=True))
+    assert "leave agent_profile out" in out
+
+    visual_offers.person_spoke(db, root, message, cli_prompt=True)
+    out = asyncio.run(mcp_server.assign("dev.claude-opus", "do A", asked=asked, dry_run=True))
+    assert out.startswith("Dry run")
+    with db.tx() as c:
+        assert visual_offers.authorize(c, root.id, "visual", supervisor=True, asked="Show me a diagram.")
+    out = asyncio.run(mcp_server.assign("dev.claude-opus", "do B", asked=asked, dry_run=True))
+    assert out.startswith("Dry run")
+
+
+def test_model_choice_needs_person_native_chat(db, repo, boss, monkeypatch):
+    from brindle.daemon.routes_actions import message_agent
+
+    db.update_agent("boss", provider="native", headless=True)
+    asked = "Please use Sol"
+    monkeypatch.setattr(agents, "is_alive", lambda agent: False)
+    with pytest.raises(agents.AgentError):
+        message_agent(db, {"id": "boss"}, {"text": asked, "typed": True})
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    message_agent(db, {"id": "boss"}, {"text": asked})
+    out = asyncio.run(mcp_server.assign("dev.gpt-sol", "do A", asked=asked, dry_run=True))
+    assert "leave agent_profile out" in out
+    message_agent(db, {"id": "boss"}, {"text": asked, "typed": True})
+    out = asyncio.run(mcp_server.assign("dev.gpt-sol", "do A", asked=asked, dry_run=True))
+    assert out.startswith("Dry run") and "Requested by the person" in out
+
+
+@pytest.mark.parametrize(("message", "asked", "typed"), [
+    ("Why are we using Opus?", "Why are we using Opus?", True),
+    pytest.param("Please use Opus", "Please use Opus", False,
+                 marks=pytest.mark.variant("a pasted or unverified prompt cannot grant a model choice")),
+    pytest.param("Please use Sonnet", "Please use Opus", True,
+                 marks=pytest.mark.variant("the quote has to occur in the person's input")),
+    pytest.param("Please use Sonnet. Why, use Opus?", "use Opus", True,
+                 marks=pytest.mark.variant("a valid directive cannot make the rest of the message a request")),
+    pytest.param("Please use Sonnet", "Please use Sonnet", True,
+                 marks=pytest.mark.variant("the genuine request is for a different model family")),
+])
+def test_model_choice_needs_person_verified_request(db, repo, boss, message, asked, typed):
+    visual_offers.person_spoke(db, db.get_agent("boss"), message, typed=typed)
+    out = asyncio.run(mcp_server.assign("dev.claude-opus", "do A", asked=asked, dry_run=True))
+    assert "leave agent_profile out" in out
+
+
+def test_model_choice_needs_person_allows_agent_and_pinned_profile(db, repo, boss, monkeypatch):
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    config(repo, pipeline=False, routing={"light": ["dev.claude-haiku"]})
+    path = repo / ".brindle" / "agents" / "custom-opus.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nextends: developer\nmodel: opus\n---\nCareful.\n")
+    asyncio.run(mcp_server.assign("qa", "test A", branch="test-a", weight="light"))
+    asyncio.run(mcp_server.assign("custom-opus", "do B", branch="feat-b", weight="light"))
+    assert {t.profile for t in db.list_tasks(str(repo), state="started")} == {
+        "dev.claude-haiku", "custom-opus",
+    }
 
 
 def test_learning_outcomes_carry_the_weight(db, repo, boss, monkeypatch):

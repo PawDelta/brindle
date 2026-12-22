@@ -2216,8 +2216,8 @@ export class DaemonClient {
   }
 
   /* The person's message, queued until the agent is idle. */
-  message(id: string, text: string) {
-    return this.post<MessageResult>(`/agents/${encodeURIComponent(id)}/message`, { text });
+  message(id: string, text: string, typed?: boolean) {
+    return this.post<MessageResult>(`/agents/${encodeURIComponent(id)}/message`, { text, typed });
   }
 
   /* POST /agents/{id}/permission (routes_actions.answer_native_permission): the

@@ -1173,9 +1173,74 @@ def test_repeating_an_assign_queued_for_room_never_starts_a_second_worker(db, re
 # -- dry_run --------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("tool", "dry_run"), [
+    ("assign", False),
+    pytest.param("assign", True, marks=pytest.mark.variant("preview must enforce the same choice rule")),
+    pytest.param("handoff", False, marks=pytest.mark.variant("handoff has a separate admission path")),
+])
+def test_model_choice_needs_person_before_dispatch(db, repo, boss, tool, dry_run):
+    out = asyncio.run(getattr(mcp_server, tool)(
+        "developer-sonnet", "do A", branch="feat-a", dry_run=dry_run))
+    assert "leave agent_profile out" in out and "weight" in out
+    assert not db.list_tasks(str(repo))
+    assert len(db.find_workspaces(str(repo))) == 1
+
+
+def test_model_choice_needs_person_on_goal(db, repo, boss):
+    from brindle import autopilot, visual_offers
+
+    db.add_autopilot("boss")
+    milestones = [{"title": "Implement API", "profile": "dev.gpt-sol"}]
+    mcp_server.set_goal("API", milestones)
+    assert db.milestones("boss") == []
+
+    asked = "Use Sol for the API"
+    visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
+    mcp_server.set_goal("API", milestones, asked=asked)
+    assert [item.profile for item in db.milestones("boss")] == ["dev.gpt-sol"]
+    out = asyncio.run(mcp_server.assign(task="Implement API", dry_run=True))
+    assert "profile: dev.gpt-sol" in out and "Requested by the person" in out
+    visual_offers.person_spoke(db, db.get_agent("boss"), "Go back to the default model.", typed=True)
+    out = asyncio.run(mcp_server.assign(task="Implement API", dry_run=True))
+    assert out.startswith("Dry run") and "profile: dev.gpt-sol" not in out
+
+
+def test_model_choice_needs_person_preserves_persons_goal_file(db, repo, boss):
+    from brindle import autopilot
+
+    (repo / ".brindle" / "goals.md").write_text("# API\n\n## Implement API\nprofile: dev.gpt-sol\n")
+    autopilot.enable(db, "boss", boss)
+    out = asyncio.run(mcp_server.assign(task="Implement API", dry_run=True))
+    assert out.startswith("Dry run") and "profile: dev.gpt-sol" in out
+
+
+def test_model_choice_needs_person_on_rewind_and_review(db, repo, boss, monkeypatch):
+    from typer.testing import CliRunner
+
+    from brindle.cli import app
+
+    out = asyncio.run(mcp_server.assign("developer", "build", branch="feat-a"))
+    worker = db.get_agent(started_worker_id(out))
+    assert "omit agent_profile" in asyncio.run(mcp_server.rewind_agent(worker.id, 1, "dev.claude-opus"))
+    result = CliRunner().invoke(app, ["agent", "rewind", worker.id, "--to", "1", "--profile", "dev.claude-opus"])
+    assert result.exit_code == 1 and "omit --profile" in result.output
+
+    # A worker on another provider inherits the rule from its session.
+    db.update_agent(worker.id, provider="codex")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+    assert "leave agent_profile out" in asyncio.run(mcp_server.assign("dev.gpt-sol", "build"))
+    assert "omit profile" in asyncio.run(mcp_server.request_review(worker.workspace_id, profile="review.gpt"))
+    helper = CliRunner().invoke(app, ["_review-after-checks", worker.workspace_id,
+                                      "--profile", "review.gpt", "--request-id", "no-such-claim"])
+    assert helper.exit_code == 1 and "omit --profile" in helper.output
+    assert len(db.list_tasks(str(repo))) == 1
+
+
 def test_assign_dry_run_starts_and_queues_nothing(db, repo, boss):
+    config = repo / ".brindle" / "config.json"
+    config.write_text('{"default_agent": "developer-sonnet"}')
     out = asyncio.run(mcp_server.assign(
-        "developer-sonnet", "do A", branch="feat-a", files=["app.py", "nope/**", "src/*.py"],
+        task="do A", branch="feat-a", files=["app.py", "nope/**", "src/*.py"],
         dry_run=True))
     assert out.startswith("Dry run")
     assert "dev.claude-sonnet" in out and "developer-sonnet" not in out
