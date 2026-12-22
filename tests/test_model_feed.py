@@ -86,7 +86,8 @@ def test_the_list_is_fetched_once_a_day_and_says_nothing_about_the_person(brindl
     pytest.param(302, "https://example.com/models.json", marks=pytest.mark.variant(
         "a redirect to another host must not be followed")),
     (200, json.dumps(document(row("claude-opus-5-9"), padding="x" * model_feed.MAX_BYTES)).encode()),
-    (200, json.dumps(document(row("claude-opus-5-9"), schema=2)).encode()),
+    pytest.param(200, json.dumps(document(row("claude-opus-5-9"), schema=2)).encode(), marks=pytest.mark.variant(
+        "a later schema may mean its rows differently, so none of them may be read")),
     (200, json.dumps(document(models={"claude-opus-5-9": row("claude-opus-5-9")})).encode()),
     pytest.param(200, b"<html>", marks=pytest.mark.variant("an error page served as the list")),
     pytest.param(302, "http://getbrindle.io/models.json", marks=pytest.mark.variant(
