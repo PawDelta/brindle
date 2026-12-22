@@ -522,7 +522,7 @@ def _bound(db: Any, root_id: str) -> bool:
     person's store holds a preset entry for it. Unknown counts as bound."""
     from brindle import agents, permissions
 
-    if agents.preset_required(db, root_id):      # a lookup that fails reads as yes
+    if agents.preset_required(db, root_id):
         return True
     try:
         return permissions.session_preset(root_id) is not None
