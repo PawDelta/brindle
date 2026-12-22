@@ -1,16 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { needsCountConsent, recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus } from "../api/activePing";
+import {
+  declineActivePingNotice, hasSavedActivePingDecline, migrateActivePingDecline, needsCountConsent,
+  recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus,
+} from "../api/activePing";
 import { DaemonError, type DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { button, quiet } from "./ui";
 
 const NOTICE_EXPOSURE_MS = 3000;
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], dialog[open], [role="menu"], [role="listbox"], [popover], [data-popover]';
-const DECLINED_POLICY = "brindle.privacy.declinedPolicy";
 
 type NoticeError = { policyVersion: string } & (
-  { kind: "wsl" | "turn-on" } | { kind: "app"; message: string }
+  { kind: "wsl" | "turn-on" | "decline" } | { kind: "app"; message: string }
 );
+
+const declineError = "Couldn’t save your choice to keep the active-install count off.";
 
 function noticeRefusal(cause: unknown, policyVersion: string): NoticeError | null {
   if (!(cause instanceof DaemonError)) return null;
@@ -37,6 +41,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<NoticeError | null>(null);
+  const [migrationFailed, setMigrationFailed] = useState<DaemonClient | null>(null);
   const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
   const banner = useRef<HTMLDivElement>(null);
@@ -50,6 +55,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     setNotice(null);
     setSaving(false);
     setError(null);
+    setMigrationFailed(null);
     const showStatus = (status: ActivePingStatus) => {
       held = status.notice_held === true;
       // Once per person and policy: seen on any install of theirs (the engine
@@ -58,22 +64,32 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       // it instead: shown there once, not here as well. A notice held while
       // the sign-in kept changing waits for a status that knows its account's.
       const show = !status.notice_seen && !status.notice_in_terminal && !status.notice_held
-        && (needsCountConsent(status)
-          ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
-          : status.enabled);
+        && !hasSavedActivePingDecline(status.policy_version)
+        && (needsCountConsent(status) || status.enabled);
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
       settingsChanges += 1;
+      setMigrationFailed(null);
       showStatus(status);
     });
     /* Only the latest read counts, and none that a settings save overtook. */
     const read = () => {
       const mine = ++reads;
       const changes = settingsChanges;
-      void client.activePing().read().then((status) => {
-        if (generation.current === current && mine === reads && changes === settingsChanges) showStatus(status);
-      }, () => undefined);
+      const isCurrent = () => generation.current === current && mine === reads && changes === settingsChanges;
+      const migration = migrateActivePingDecline(client);
+      void (migration ?? client.activePing().read()).then((status) => {
+        if (isCurrent()) {
+          setMigrationFailed(null);
+          showStatus(status);
+        }
+      }, () => {
+        if (isCurrent() && migration) {
+          held = true;
+          setMigrationFailed(client);
+        }
+      });
     };
     /* A held notice is asked about again each time the app comes forward:
        by then the sign-in has usually settled, and the engine knows whether
@@ -93,7 +109,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   }, [client]);
 
   useLayoutEffect(() => {
-    if (!notice || covered || notice.client !== client || displayed.current === notice) return;
+    if (!notice || optIn || covered || notice.client !== client || displayed.current === notice) return;
     let frame: number | undefined;
     let visibleSince: number | undefined;
     const isVisible = () => document.visibilityState === "visible" && document.hasFocus();
@@ -120,8 +136,6 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       }
       displayed.current = notice;
       const current = generation.current;
-      // Seen, also where the count waits for an opt-in: no other install of
-      // this person shows it again. That is no consent: nothing is sent then.
       void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
         const refusal = noticeRefusal(cause, notice.status.policy_version);
         if (generation.current === current && refusal) setError(refusal);
@@ -141,22 +155,33 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       window.removeEventListener("blur", onWindowChange);
       document.removeEventListener("visibilitychange", onWindowChange);
     };
-  }, [client, notice, covered]);
+  }, [client, notice, optIn, covered]);
 
-  if (!notice || notice.client !== client) return null;
+  if (!notice || notice.client !== client) {
+    return migrationFailed === client ? <div role="alert" className="px-s3 py-s1 text-xs text-sap">{declineError}</div> : null;
+  }
   const policyVersion = notice.status.policy_version;
   const currentError = error?.policyVersion === policyVersion ? error : null;
   const dismiss = () => setNotice(null);
-  const decline = () => {
-    localStorage.setItem(DECLINED_POLICY, notice.status.policy_version);
-    dismiss();
+  const decline = async () => {
+    const current = generation.current;
+    setSaving(true);
+    setError(null);
+    try {
+      await declineActivePingNotice(client, policyVersion);
+    } catch {
+      if (generation.current === current) setError({ policyVersion, kind: "decline" });
+    } finally {
+      if (generation.current === current) setSaving(false);
+    }
   };
   const turnOn = async () => {
     const current = generation.current;
     setSaving(true);
     setError(null);
     try {
-      const status = await saveActivePingSettings(client, { enabled: true });
+      const status = await saveActivePingSettings(client, { enabled: true },
+        policyVersion === privacyPolicy.version ? { policyVersion, shown: true } : undefined);
       if (generation.current !== current) return;
       if (needsCountConsent(status)) {
         setError({ policyVersion, kind: "turn-on" });
@@ -194,8 +219,9 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       {optIn ? (
         <div className="flex items-center gap-s1">
           {currentError?.kind === "turn-on" && <span role="alert">Couldn’t turn on the active-install count.</span>}
+          {currentError?.kind === "decline" && <span role="alert">{declineError}</span>}
           <button type="button" className={button} disabled={saving} onClick={() => void turnOn()}>Turn on</button>
-          <button type="button" className={quiet} disabled={saving} onClick={decline}>No thanks</button>
+          <button type="button" className={quiet} disabled={saving} onClick={() => void decline()}>No thanks</button>
         </div>
       ) : (
         <button

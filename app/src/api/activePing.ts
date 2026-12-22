@@ -15,7 +15,8 @@ export type ActivePingStatus = Omit<ActivePingStatusDTO, OptionalStatusFields> &
 /* notice_seen goes with the policy_version of the notice actually shown: the
    daemon refuses (409) one that isn't its current policy. */
 type ActivePingSettings = { enabled: boolean } | { usage_stats: boolean };
-type ActivePingUpdate = { notice_seen: true; policy_version: string } | ActivePingSettings;
+type NoticeAcknowledgment = { notice_seen: true; policy_version: string };
+type ActivePingUpdate = NoticeAcknowledgment | ActivePingSettings | ({ enabled: true } & NoticeAcknowledgment);
 
 export function needsCountConsent(status: ActivePingStatus): boolean {
   return status.consent_required === true && status.consent !== "granted";
@@ -23,6 +24,14 @@ export function needsCountConsent(status: ActivePingStatus): boolean {
 
 type SettingsListener = (status: ActivePingStatus) => void;
 const settingsListeners = new WeakMap<DaemonClient, Set<SettingsListener>>();
+// Earlier builds wrote the first key before sending anything to the daemon.
+const LEGACY_DECLINE = "brindle.privacy.declinedPolicy";
+const SAVED_DECLINE = "brindle.privacy.savedDeclinedPolicy";
+const pendingDeclines = new WeakMap<DaemonClient, Promise<ActivePingStatus>>();
+
+export function hasSavedActivePingDecline(policyVersion: string): boolean {
+  return localStorage.getItem(SAVED_DECLINE) === policyVersion;
+}
 
 export function subscribeToActivePingSettings(client: DaemonClient, listener: SettingsListener): () => void {
   const listeners = settingsListeners.get(client) ?? new Set<SettingsListener>();
@@ -31,11 +40,67 @@ export function subscribeToActivePingSettings(client: DaemonClient, listener: Se
   return () => { listeners.delete(listener); };
 }
 
-export async function saveActivePingSettings(client: DaemonClient, update: ActivePingSettings): Promise<ActivePingStatus> {
-  const status = await client.activePing().update(update);
+function publishSettings(client: DaemonClient, status: ActivePingStatus): void {
   settingsListeners.get(client)?.forEach((listener) => listener(status));
-  if ("enabled" in update && update.enabled && status.consent_required && status.consent === "granted"
-    && status.notice_seen && status.enabled) {
+}
+
+function rememberDecline(policyVersion: string): void {
+  localStorage.setItem(SAVED_DECLINE, policyVersion);
+  localStorage.removeItem(LEGACY_DECLINE);
+}
+
+async function persistDecline(client: DaemonClient, policyVersion: string): Promise<ActivePingStatus> {
+  const status = await client.activePing().update({ enabled: false });
+  if (status.enabled || status.active_ping === true) throw new Error("Active-install count is still on");
+  rememberDecline(policyVersion);
+  publishSettings(client, status);
+  return status;
+}
+
+function trackDecline(client: DaemonClient, pending: Promise<ActivePingStatus>): Promise<ActivePingStatus> {
+  const tracked = pending.finally(() => pendingDeclines.delete(client));
+  pendingDeclines.set(client, tracked);
+  return tracked;
+}
+
+export function declineActivePingNotice(client: DaemonClient, policyVersion: string): Promise<ActivePingStatus> {
+  return pendingDeclines.get(client) ?? trackDecline(client, persistDecline(client, policyVersion));
+}
+
+export function migrateActivePingDecline(client: DaemonClient): Promise<ActivePingStatus> | undefined {
+  const pending = pendingDeclines.get(client);
+  if (pending) return pending;
+  const legacy = globalThis.localStorage?.getItem(LEGACY_DECLINE);
+  if (!legacy) return undefined;
+  return trackDecline(client, client.activePing().read().then((status) => {
+    // An explicit turn-on grants consent even in a region that defaults to on.
+    if (status.consent !== "granted") return persistDecline(client, legacy);
+    rememberDecline(legacy);
+    return status;
+  }));
+}
+
+export async function saveActivePingSettings(
+  client: DaemonClient, update: ActivePingSettings, notice?: { policyVersion: string; shown?: true },
+): Promise<ActivePingStatus> {
+  // Let an explicit Settings change take effect after any in-flight decline.
+  const migration = migrateActivePingDecline(client);
+  if ("enabled" in update) await migration?.catch(() => undefined);
+  else await migration;
+  const turnOn = "enabled" in update && update.enabled;
+  const legacy = "enabled" in update ? localStorage.getItem(LEGACY_DECLINE) : null;
+  const acknowledgedPolicy = turnOn && notice && (notice.shown || legacy === notice.policyVersion
+    || hasSavedActivePingDecline(notice.policyVersion)) ? notice.policyVersion : undefined;
+  if (acknowledgedPolicy) await reports.get(client)?.get("opened");
+  const status = await client.activePing().update(acknowledgedPolicy
+    ? { enabled: true, notice_seen: true, policy_version: acknowledgedPolicy }
+    : update);
+  if (legacy && (turnOn ? status.consent === "granted" : !status.enabled && status.active_ping !== true)) {
+    rememberDecline(legacy);
+  }
+  publishSettings(client, status);
+  if (turnOn && (status.consent_required || acknowledgedPolicy)
+    && status.notice_seen && status.enabled && !needsCountConsent(status)) {
     void sendActivePingAfterConsent(client);
   }
   return status;
@@ -61,6 +126,13 @@ export function activePing(
 // Coalesce duplicate in-flight reports (including React's effect replay).
 const reports = new WeakMap<DaemonClient, Map<FunnelStep, Promise<void>>>();
 
+function afterDeclineMigration<T>(client: DaemonClient, send: () => Promise<T>): Promise<T> {
+  // The region can now default to on. Let the engine keep the old choice
+  // before the app starts reporting activity, including its launch.
+  const pending = migrateActivePingDecline(client);
+  return pending ? pending.then(send) : send();
+}
+
 export function reportFunnelStep(client: DaemonClient, step: FunnelStep): Promise<void> {
   let steps = reports.get(client);
   if (!steps) {
@@ -69,7 +141,8 @@ export function reportFunnelStep(client: DaemonClient, step: FunnelStep): Promis
   }
   const pending = steps.get(step);
   if (pending) return pending;
-  const report = client.activePing().funnel(step).then(() => undefined, () => undefined).finally(() => steps.delete(step));
+  const report = afterDeclineMigration(client, () => client.activePing().funnel(step))
+    .then(() => undefined, () => undefined).finally(() => steps.delete(step));
   steps.set(step, report);
   return report;
 }
@@ -83,7 +156,7 @@ const opened = new WeakMap<DaemonClient, Promise<void>>();
 export function sendActivePingOnOpen(client: DaemonClient): Promise<void> {
   const pending = opened.get(client);
   if (pending) return pending;
-  const send = client.activePing().sendPrivacy().then(() => undefined, () => {
+  const send = afterDeclineMigration(client, () => client.activePing().sendPrivacy()).then(() => undefined, () => {
     opened.delete(client);
   });
   opened.set(client, send);
@@ -95,7 +168,7 @@ export function sendActivePingOnUse(client: DaemonClient): Promise<void> {
   const previous = uses.get(client);
   const use: DailyUse = previous?.day === day ? previous : { day };
   uses.set(client, use);
-  return use.send ??= client.activePing().send().then(() => undefined, () => {
+  return use.send ??= afterDeclineMigration(client, () => client.activePing().send()).then(() => undefined, () => {
     delete use.send;
   });
 }
