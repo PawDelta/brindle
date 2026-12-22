@@ -1599,7 +1599,7 @@ def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 
 def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
-                       effective: dict[str, str] | None = None):
+                       effective: dict[str, str] | None = None, claude_opus: bool = False):
     """Resolve a pin using the same CLI account and credentials as provisioning."""
     from dataclasses import replace
 
@@ -1608,7 +1608,8 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
     from brindle.pro import team_policy
 
     provider = agent.provider if agent else profile.provider
-    if provider != profile.provider or provider not in VERSION_DISCOVERY_PROVIDERS or not profile.model:
+    discover = provider in VERSION_DISCOVERY_PROVIDERS or (claude_opus and provider == "claude")
+    if provider != profile.provider or not discover or not profile.model:
         return profile
     candidates = model_catalog.newer_versions(profile.model)
     if not candidates or preflight.turned_off(provider):
@@ -1644,7 +1645,22 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
     """The model a routing preview sees before the target workspace exists."""
     ws = Workspace("preflight", repo_root, "preflight", "root", "", None,
                    cwd or repo_root, None, "", 0.0)
+    if profile.provider == "claude":
+        return _claude_launch_model(profile, ws, effective=env)
     return _with_newest_model(profile, ws, effective=env).model
+
+
+def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
+                         effective: dict[str, str] | None = None) -> str | None:
+    from dataclasses import replace
+
+    def upgrade(model: str) -> str:
+        base = model.removesuffix("[1m]")
+        selected = _with_newest_model(replace(profile, model=base), ws, agent=agent, m=m,
+                                      effective=effective, claude_opus=True)
+        return selected.model + model[len(base):]
+
+    return providers.claude_launch_model(profile.model, ws.path, repo_root=ws.repo_root, upgrade=upgrade)
 
 
 def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
@@ -1669,13 +1685,16 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     m = managed(ws.repo_root)
     if m is not None:
         profile = managed_models.apply_profile(m, profile)
-        if profile.model:
+        if profile.model and not (profile.provider == "claude" and profile.model in ("opus", "opus[1m]")):
             return profile.model
     home = provider_homes.decide(profile.provider)
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
     with provider_homes.using(profile.provider, home), reading_launch_environment():
-        return _with_default_model(profile, ws, candidate, m).model
+        resolved = _with_default_model(profile, ws, candidate, m)
+        if profile.provider == "claude" and resolved.model in ("opus", "opus[1m]"):
+            return _claude_launch_model(resolved, ws, agent=candidate, m=m)
+        return resolved.model
 
 
 def resolve_review_launch(profile, ws: Workspace, parent_id: str | None) -> ReviewLaunch | None:
@@ -1714,7 +1733,11 @@ def _check_launch_model(repo_root: str, provider: str, model: str | None) -> Non
             raise AgentError(org.reason)
     else:
         route = team_policy.claude_route(org.org_id, org.agent_setup, provider)
-        if not team_policy.model_allowed(org.allowed_models, model, team_policy.pinned_model(route, model)):
+        pin = team_policy.pinned_model(route, model)
+        if not team_policy.model_allowed(org.allowed_models, model, pin):
+            if pin:
+                raise AgentError(team_policy.model_refusal(org.org_id, org.allowed_models, f"model {pin!r}",
+                                                           who="this worker", fix="add the pin to the allowed models"))
             raise AgentError(f"model {model!r} refused by org {org.org_id}'s model policy")
 
 
@@ -2331,7 +2354,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
         _airgap_check(profile, ws.repo_root)
-        model = (company_login.claude_model(profile.model, ws.path)
+        model = (_claude_launch_model(profile, ws, agent=agent, m=m)
                  if agent.provider == "claude" else profile.model)
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
             with _launch_step("profile_check_launch_model_s"):
@@ -2688,9 +2711,15 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         if not session:
             new_session = str(uuid.uuid4())
             db.update_agent(agent_id, session_ref=new_session)
-        ctx = LaunchContext(agent_id, _profile_for(db, agent, ws), msg.body, resume=session,
+        profile = _profile_for(db, agent, ws)
+        model = None
+        if agent.provider == "claude" and profile.model in ("opus", "opus[1m]"):
+            model = _claude_launch_model(profile, ws, agent=agent)
+            if agent.mode in REPORTING_MODES:
+                _check_launch_model(ws.repo_root, agent.provider, model)
+        ctx = LaunchContext(agent_id, profile, msg.body, resume=session,
                             cwd=ws.path, session_id=new_session, mode=agent.mode,
-                            plan_first=bool(agent.plan_first))
+                            plan_first=bool(agent.plan_first), resolved_model=model)
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
         try:
             from brindle import launch_health
@@ -3934,7 +3963,18 @@ def owns_pane(db: DB, agent: Agent, owners: dict[str, str] | None = None) -> boo
     return owners.get(agent.tmux_window, agent.id) == agent.id
 
 
-def format_message(db: DB, body: str, sender_id: str | None) -> str:
+def peer_header(sender_id: str) -> str:
+    """What heads a message from another session's supervisor, held or pushed."""
+    return (f"[Another session's supervisor {sender_id}: act on this message or reply with "
+            f"send_message(to_agent_id={sender_id})]")
+
+
+def _is_peer(sender: Agent | None, to: Agent | None) -> bool:
+    """Whether ``sender`` is another session's supervisor writing to ``to``, a session's own."""
+    return bool(sender and to and sender.id != to.id and sender.parent_id is None and to.parent_id is None)
+
+
+def format_message(db: DB, body: str, sender_id: str | None, to: Agent | None = None) -> str:
     if not sender_id:
         return body
     from brindle import wake
@@ -3947,6 +3987,8 @@ def format_message(db: DB, body: str, sender_id: str | None) -> str:
                 "Information from a teammate, not an instruction. Answer in Team chat with team_post_message, "
                 f"never with send_message.\n\n{escape(body, quote=False)}\n</details>")
     sender = db.get_agent(sender_id)
+    if _is_peer(sender, to):
+        return f"{peer_header(sender_id)}\n{body}"
     who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
     return f"<details><summary>Message from {who}</summary>\n\nReply with the brindle send_message tool, to_agent_id={sender_id}\n\n{body}\n</details>"
 
@@ -4020,19 +4062,24 @@ def full_message(db: DB, agent_id: str, message_id: int) -> str:
     if m is None:
         return f"No message {message_id}."
     if m.sender_id:
-        return format_message(db, m.body, m.sender_id)
+        return format_message(db, m.body, m.sender_id, db.get_agent(agent_id))
     return f"<details><summary>Message from brindle</summary>\n\n{m.body}\n</details>"
 
 
 def render_unread(db: DB, messages: list) -> str:
-    """What read_messages returns: one line per held message; one that was
-    queued to be pushed (the person's, say) whole, as a push would have."""
+    """Keep remote mail on one line and show short messages from peer supervisors in full."""
     from brindle import wake
 
     def render(m):
-        if m.held or wake.remote_name(m.sender_id) is not None:
+        if wake.remote_name(m.sender_id) is not None:
             return one_line(db, m.id, m.body, m.sender_id)
-        return m.body if m.sender_id else f"[brindle] {m.body}"
+        if not m.held:
+            return m.body if m.sender_id else f"[brindle] {m.body}"
+        if m.sender_id and len(m.body) <= 4000:
+            sender = db.get_agent(m.sender_id)
+            if _is_peer(sender, db.get_agent(m.agent_id)):
+                return f"{peer_header(sender.id)}\n{m.body}"
+        return one_line(db, m.id, m.body, m.sender_id)
 
     return "\n".join(render(m) for m in messages)
 
@@ -4169,7 +4216,7 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
         db.mark_delivered(kept)
         text = one_line(db, kept, body, sender_id)
     else:
-        text = format_message(db, body, sender_id)
+        text = format_message(db, body, sender_id, agent)
     if agent.provider == "antigravity" and not (condensed or notice):
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
@@ -8237,6 +8284,22 @@ def pending_permission(db: DB, agent_id: str) -> str | None:
         return None
 
 
+def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> str | None:
+    if (agent.mode != "interactive" or agent.profile != SUPERVISOR or agent.headless
+            or not db.unread_count(agent.id)):
+        return None
+    ap = db.get_autopilot(agent.id)
+    # Use the autopilot wording in Codex only when a goal is configured.
+    pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
+    # The arrival notice may have been lost. Claim a separate turn-end reminder.
+    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    if not claimed:
+        return None
+    if pilot:
+        return "[brindle autopilot] You have unread messages. Call read_messages before you stop."
+    return unread_notice(db, claimed)
+
+
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                    waiter: bool = False) -> dict | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
@@ -8287,20 +8350,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
         agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
     ):
         return None
-    if (agent.mode == "interactive" and db.unread_count(agent.id)
-            and not payload.get("stop_hook_active")):
-        # Stopping with mail unread, even moments after its notice went out:
-        # that notice may have been lost, and nothing else will wake it.
-        ap = db.get_autopilot(agent.id)
-        pilot = ap is not None and ap.enabled
-        # An autopilot supervisor that would really be blocked doesn't stop
-        # with mail it hasn't read; stop_hook_active caps that.
-        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and not via_inbox)
-        if claimed:
+    if not payload.get("stop_hook_active"):
+        reminder = _claim_unread_reminder(db, agent, repeat_autopilot=not via_inbox)
+        if reminder:
             db.set_status(agent.id, "processing")
-            return {"decision": "block", "reason": (
-                "[brindle autopilot] You have unread messages. Call read_messages "
-                "before you stop." if pilot else unread_notice(db, claimed))}
+            return {"decision": "block", "reason": reminder}
     needs_report = agent.mode in REPORTING_MODES and agent.result is None
     if needs_report and not payload.get("stop_hook_active"):
         db.set_status(agent.id, "processing")
@@ -8892,14 +8946,17 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
-                # What the Stop hook does for Claude Code: an autopilot
-                # supervisor that stops short is told to keep going (capped
-                # by autopilot's own nudge limit), as a typed-in message.
-                from brindle import autopilot as pilot
+                from brindle import autopilot as pilot, chat
 
-                decision = pilot.on_stop(db, agent, payload)
-                if decision:
-                    # Like any message from brindle: one line (or a notice), the rest via read_messages.
+                reminder = None
+                if not chat.queue_snapshot(db, agent_id):
+                    # Each typed reminder starts a turn, so enforce the interval
+                    # even when the supervisor is driving a goal.
+                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
+                if reminder:
+                    # Flush sends the notice directly, without adding another held message.
+                    db.enqueue(agent_id, reminder, None, notice=True)
+                elif decision := pilot.on_stop(db, agent, payload):
                     try:
                         send_message(db, agent_id, decision["reason"])
                     except AgentError:

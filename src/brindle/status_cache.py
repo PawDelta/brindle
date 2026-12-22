@@ -141,8 +141,7 @@ def _resolve(private: Path, common: Path, value: str) -> str | None:
             try:
                 value = path.read_text().strip()
             except FileNotFoundError:
-                value = next((line.partition(" ")[0] for line in (common / "packed-refs").read_text().splitlines()
-                              if line.partition(" ")[2] == ref), "")
+                value = git.packed_refs(common).get(ref, "")
         return value if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) else None
     except (OSError, ValueError, IndexError):
         return None
