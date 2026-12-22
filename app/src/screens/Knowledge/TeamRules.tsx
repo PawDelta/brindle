@@ -86,7 +86,7 @@ function RuleForm({ rule, repos, busy, onSave, onCancel, onKeep, deleted }: {
       )}
       <label className="flex flex-col gap-0.5 text-sm font-medium">
         The rule
-        <textarea className={`${field} min-h-16 resize-y font-normal`} aria-label="Rule" maxLength={2000} required readOnly={deleted} value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea className={`${field} min-h-16 resize-y font-normal`} aria-label="Rule" maxLength={2000} required readOnly={busy || deleted} value={text} onChange={(e) => setText(e.target.value)} />
       </label>
       <fieldset className="flex flex-col gap-1 text-sm" disabled={busy || deleted}>
         <legend className="font-medium">Applies to</legend>

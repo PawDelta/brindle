@@ -1146,7 +1146,7 @@ describe("Chat screens", () => {
     expect(card.isConnected).toBe(false);
   });
 
-  it.each(["success", "conflict", "late success"])("c1 late_dm the suggested channel is created only when accepted, and links the project (suggested_link %s)", async (outcome) => {
+  async function checkSuggestedLink(outcome: string) {
     // Two checkouts of one address, and a project with no remote: one card, for the address.
     const { created, daemon, client, store } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
       { repo_root: CLONE, name: "proj-copy" }] }, { "/home/u/scratch": null, [CLONE]: "github.com/acme/proj" });
@@ -1187,7 +1187,10 @@ describe("Chat screens", () => {
     const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));
     expect(writes.map((r) => r.query)).toEqual(Array(2).fill({ expected_org: "o_acme", expected_sub: "u_me" }));
     expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its address has a channel now, the copy's too
-  });
+  }
+
+  it("c1 late_dm the suggested channel is created only when accepted, and links the project", () => checkSuggestedLink("success"));
+  it.each(["conflict", "late success"])("c1 late_dm suggested_link preserves newer changes on %s", checkSuggestedLink);
 
   it("c1 Not now on the suggested channel creates nothing and is remembered on this machine", async () => {
     const clones = { repos: [{ repo_root: REPO, name: "proj" }, { repo_root: CLONE, name: "proj-copy" }] };

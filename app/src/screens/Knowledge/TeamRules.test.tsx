@@ -52,12 +52,19 @@ it("keeps Add unavailable during a delayed read and after failure", async () => 
 
 it("adds without overwriting a colliding name missing from the list and undoes only the new rule", async () => {
   const { client, rules } = library();
-  openRules(client);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  openRules({ ...client, chatPutRule: async (...args) => {
+    await pending;
+    return client.chatPutRule(...args);
+  } });
   await waitFor(() => expect(screen.getByTestId("team-rules").dataset.state).toBe("loaded"));
   await client.chatPutRule("check-tests", { text: "Original", scope: { kind: "org" } });
   fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check tests" } });
   fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).readOnly).toBe(true);
+  release();
   const undo = await screen.findByRole("button", { name: "Undo" });
   expect([...rules.values()].map(r => r.text)).toEqual(["Original", "Check tests"]);
   fireEvent.click(undo);
