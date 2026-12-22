@@ -1092,7 +1092,7 @@ def _attachment(body: Body) -> tuple[str, bytes]:
         source = Path(os.path.abspath(os.path.expanduser(body["path"])))
         rewritten = attachments._system_path(source)
         if attachments._denied(source, Path.home()) or attachments._denied(rewritten, Path.home()):
-            raise ServiceError("forbidden", f"{name} is a credential file and cannot be attached.", 403)
+            raise ServiceError("forbidden", f"{name} is protected and cannot be attached.", 403)
         data = attachments._read_file(rewritten, name)
     else:
         data = attachments.decode_clipboard(name, body["data_base64"])
