@@ -24,8 +24,9 @@ manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in th
 
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
 ``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
-against a server of its own; then the tests of ELSEWHERE (the use cases no journey step reaches, the
-browser journey among them) run once. It only reads: docs/design/team-chat/e2e-report.md is written from
+against a server of its own, as do the screen journeys in app/e2e/real/journeys.json. Only the plan
+ownership and Inbox filter cases can qualify through ELSEWHERE alone (spec section 1).
+It only reads: docs/design/team-chat/e2e-report.md is written from
 such a run only by ``--all --write-report``.
 It fails, never skips, when the server repository is missing or any step fails.
 """
@@ -53,6 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 SERVER_REPO = Path.home() / "Github/pawdelta-web/.brindle/worktrees/brindle/session-4"
 LOCAL = "127.0.0.1"
@@ -355,6 +357,41 @@ async def _slice_send(request):
     return JSONResponse({"rows": rows})
 
 
+async def _slice_session_cache(request):
+    """Read a real session log by its server-issued ID. It has no sidebar entry in bootstrap."""
+    from starlette.responses import JSONResponse
+
+    from brindle import chat_cache
+    from brindle.db import DB
+
+    api = _link(request).api
+    org, session = SLICE["org"], (await request.json())["session"]
+
+    def cache() -> dict:
+        db = DB()
+        try:
+            schema = db.conn.execute("PRAGMA schema_version").fetchone()[0]
+            status = api.session_status(session, {"repo": "github.com/acme/search", "branch": "main",
+                                                  "tag": "cache", "state": "working", "event": "start",
+                                                  "conv": SLICE["conv"]})
+            conv = status["session_conv"]
+            events = [{"v": 1, "masked": 1, "seq": n, "ts": time.time(), "type": "assistant",
+                       "content": f"step {n}"} for n in range(1, 4)]
+            api.log_append(session, {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
+            got = api.conversation(conv)
+            page = api.events(conv, 0)
+            chat_cache.keep_created(db, org, got["conversation"])
+            chat_cache.apply_events(db, org, conv, page["events"], head=page["head"])
+            row = chat_cache.conv_row(db, org, conv) or {}
+            return {"type": row.get("type"), "members": got["members"],
+                    "seqs": [m["seq"] for m in chat_cache.messages(db, org, conv)],
+                    "unchanged": schema == db.conn.execute("PRAGMA schema_version").fetchone()[0]}
+        finally:
+            db.conn.close()
+
+    return JSONResponse(await asyncio.to_thread(cache))
+
+
 async def _slice_state(request):
     from starlette.responses import JSONResponse
 
@@ -375,6 +412,7 @@ async def _slice_state(request):
 
     state = await asyncio.to_thread(read)
     return JSONResponse({**state, "stats": dict(link.stats) if link else {},
+                         "first_after": SLICE.get("first_after"), "reads": SLICE.get("reads", 0),
                          "subscribed": sorted(link.subscribed) if link else [],
                          "live": bool(link and link.live), "off": link.off if link else None,
                          "calls": link.calls if link else 0, "in_calls": _in_server_calls()})
@@ -489,13 +527,25 @@ def daemon_main(argv: list[str]) -> None:
     from starlette.routing import Route
 
     from brindle.daemon import app as daemon_app
+    from brindle.pro.chat_link import ChatApi, PAGE
 
     seed = json.loads(Path(argv[0]).read_text())
     pin(seed)
     SLICE.update(org=seed["chat"]["org"], conv=seed["chat"]["conv"])
+    # Observe the actual cursor on restart and count attempts, including refused reads after removal.
+    events = ChatApi.events
+
+    def observed_events(api, conv, after, limit=PAGE):
+        if conv == SLICE["conv"]:
+            SLICE.setdefault("first_after", after)
+            SLICE["reads"] = SLICE.get("reads", 0) + 1
+        return events(api, conv, after, limit)
+
+    ChatApi.events = observed_events
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
+        Route("/v1/team-chat-slice/session-cache", _slice_session_cache, methods=["POST"]),
         Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
         Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
         Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
@@ -666,6 +716,57 @@ def section_f3(run: Run) -> None:
 
     run.check("f3", "the daemons' worker threads return (real transport)", threads_return)
 
+    def resume() -> str:
+        before = wait_settled(member, "catch up before going offline")
+        member.stop()
+        words = [f"{text} offline {n}" for n in range(3)]
+        for word in words:
+            owner.api("POST", "/team-chat-slice/send", {"text": word, "key": uuid.uuid4().hex, "direct": True})
+        member.start()
+        member.ready()
+        look("the last offline message", lambda: cached(member, words[-1]))
+        after = wait_settled(member, "catch up after restart")
+        have = before["row"]["have"]
+        if after["first_after"] != have:
+            raise Failed(f"the first fetch resumed from {after['first_after']} instead of {have}")
+        received = [(m["seq"], m["text"]) for m in after["messages"] if m["seq"] > have]
+        if received != list(enumerate(words, have + 1)) or after["messages"][:len(before["messages"])] != before["messages"]:
+            raise Failed(f"unexpected cache after resuming at {have}: {received}")
+        return f"three consecutive messages after {have}, each cached once"
+
+    if not run.check("f3", "a restarted member resumes in order after three offline sends (UC-02)", resume):
+        return
+
+    def session_cache() -> str:
+        got = owner.api("POST", "/team-chat-slice/session-cache", {"session": f"f3-{uuid.uuid4().hex[:10]}"})
+        if got != {"type": "session", "members": 1, "seqs": [1, 2, 3], "unchanged": True}:
+            raise Failed(f"unexpected session cache: {got}")
+        return "the owner's cache holds all three session rows without a schema change"
+
+    run.check("f3", "the owner's session log uses the existing conversation cache (UC-06)", session_cache)
+
+    def removed() -> str:
+        seed = run.server.seed
+        conv = seed["chat"]["conv"]
+        sub = urllib.parse.quote(sub_of(seed, "member"), safe="")
+        owner.api("DELETE", f"/chat/conversations/{conv}/members/{sub}")
+
+        def dropped():
+            s = state(member)
+            return s if s["live"] and s["row"] is None and conv not in s["subscribed"] and not s["calls"] else None
+
+        before = look("the member to drop the channel", dropped)
+        word = text + " after removal"
+        owner.api("POST", "/team-chat-slice/send", {"text": word, "key": uuid.uuid4().hex, "direct": True})
+        look("the owner to receive the later message", lambda: cached(owner, word))
+        after = state(member)
+        if (not after["live"] or after["row"] or after["messages"] or conv in after["subscribed"]
+                or after["reads"] != before["reads"]):
+            raise Failed("the removed member retained the channel or fetched after removal")
+        return "no subscription, cached rows or further fetches"
+
+    run.check("f3", "removing a member clears the channel and stops fetches (UC-04)", removed)
+
 
 def section_c2(run: Run) -> None:
     """J1, c2: a mention reaches the person's Inbox through the existing feed with its message's place;
@@ -727,6 +828,7 @@ def section_c2(run: Run) -> None:
         if (chat.get("sender") or {}).get("sub") != found["owner"]["sub"] or row.get("inbox_group") != "from_team":
             raise Failed(f"the member's chat_mention row has the wrong sender or group: {row}")
         found["seq"] = int(chat["seq"])
+        found["mention"] = row
         return f"chat_mention for seq {found['seq']} in the member's Inbox, with org and conv, from the owner"
 
     if not run.check("c2", "a mention reaches the person's Inbox with its message's place (UC-26, UC-29)", mention_reaches_inbox):
@@ -738,7 +840,14 @@ def section_c2(run: Run) -> None:
         got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"), within=20.0)
         return f"the member's cached conversation counts {got} mention(s)"
 
-    run.check("c2", "the person's device counts the mention for the sidebar's mark (UC-60)", device_counts)
+    def notification() -> str:
+        row = found["mention"]
+        chat = row["chat"]
+        if row.get("read") or not chat.get("conv_name") or chat["sender"].get("handle") != found["owner"]["handle"]:
+            raise Failed("the notification lacks the unread mention's sender or conversation")
+        return device_counts()
+
+    run.check("c2", "the unread notification carries sender, conversation and badge count (UC-60, UC-80)", notification)
 
     def read_clears() -> str:
         # The app reads only what it shows: the message is in the member's cache first.
@@ -926,7 +1035,25 @@ def section_s3(run: Run) -> None:
             raise Failed(f"the member's read of the log is not the session's turn, read-only: {log}")
         return f"milestone {row['milestone']!r}; the log read through #{conv[:6]}… gives the last turn, read_only"
 
-    run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32)", check_status)
+    def permission() -> str:
+        path = f"/sessions/{session}/log"
+        request = {"v": 1, "masked": 1, "kind": "permission_request", "id": uuid.uuid4().hex}
+        server("owner", "POST", path, {"first": 4, "events": [request], "idempotency_key": uuid.uuid4().hex})
+        code, got = http("POST", f"{seed['base']}/orgs/{org}/chat{path}", seed["users"]["owner"]["access_token"],
+                         {"first": 5, "events": [dict(request, kind="permission_answer")], "idempotency_key": uuid.uuid4().hex},
+                         {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
+        if code != 403 or got.get("error") != "answer_path_reserved":
+            raise Failed(f"unexpected permission answer response: HTTP {code} {got}")
+        row = found["row"]
+        parts = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
+        log = member.api("GET", f"/chat/sessions/{parts}/log?via={conv}")
+        if log.get("head") != 4 or log["events"][-1].get("id") != request["id"]:
+            raise Failed("the permission request was not the last published event")
+        return "the request reached the transcript and the server refused the answer"
+
+    if run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only "
+                 "(UC-18, UC-25, UC-32)", check_status):
+        run.check("s3", "a published permission request refuses remote answers (UC-90)", permission)
 
     def picker() -> str:
         got = member.api("GET", f"/chat/people?q=search&conv={conv}")
@@ -1903,7 +2030,7 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
     return results
 
 
-# -- z1: the use cases no journey step reaches, and the report ------------------------------------------
+# -- z1: supplementary tests and the report ------------------------------------------------------------
 
 DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
 SPEC = DESIGN / "spec.md"
@@ -1913,6 +2040,8 @@ USE_CASE_IDS = tuple(
     for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
     for number in range(first, last + 1)
 )
+# Section 1 assigns these to existing plan ownership tests and a device-only component test.
+SUPPLEMENTARY_ONLY = {"UC-50", "UC-83"}
 BROWSER = "app/e2e/chat.e2e.ts"
 B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
 B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
@@ -2029,8 +2158,8 @@ NOTES = [
     "plan-ownership work already in the app, so it is reported through that work's test. UC-89: the settings rail "
     "and an inline status line stand where the mock-up draws tabs and toasts. No other built screen was found to "
     "differ.",
-    "**Not reached by any test** (the gaps table below): these use cases have no journey step and no test of "
-    "their own. Their screens and routes are built, but nothing in this run exercises them.",
+    "**Required results.** UC-50 uses the plan ownership test and UC-83 uses the Inbox filter component test. "
+    "Every other use case requires a passing real-server journey step.",
 ]
 
 # c1's screens (and the Inbox filter, UC-83), in the app's own tests beside section c1's steps.
@@ -2205,16 +2334,21 @@ def _commit(repo: Path) -> str:
     return got.stdout.strip() or "unknown"
 
 
-def covering(journey: list[tuple[str, str]], elsewhere: dict[str, tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
-    """Each use case and the steps that cover it, ``(step, result)``: the journey steps (``(outcome, name)``)
-    whose name gives its id, then its tests in ELSEWHERE with their result in ``elsewhere``. The report's
-    table is built from this, and so is the final gate's coverage check (``uncovered``)."""
+def server_steps(journey: list[tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    """Only journey results, before supplementary tests are added to the report."""
     import re
 
     steps: dict[str, list[tuple[str, str]]] = {}
     for outcome, name in journey:
-        for uc in re.findall(r"UC-\d+", name):
+        # Browser titles declare their IDs before the screen list. Ignore references in their prose.
+        for uc in re.findall(r"\bUC-\d+\b", name.split("[", 1)[0]):
             steps.setdefault(uc, []).append((f"journey: {name.split(' (UC-')[0]}", outcome))
+    return steps
+
+
+def covering(journey: list[tuple[str, str]], elsewhere: dict[str, tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    """The report also shows supplementary results, including tests over the fake daemon."""
+    steps = server_steps(journey)
     for uc, entries in ELSEWHERE.items():
         for entry in entries:
             steps.setdefault(uc, []).append((f"{'browser' if _kind(entry) == 'playwright' else 'test'}: `{entry}`",
@@ -2234,26 +2368,65 @@ def journey_steps() -> list[str]:
 
 
 def uncovered() -> list[str]:
-    """The use cases of section 1 with no journey step and no test: the report's "Not covered by any step",
-    known without a run. ``scripts/team_chat_check.py --final`` fails on each."""
-    steps = covering([("", name) for name in journey_steps()], {})
-    return [uc for uc in USE_CASE_IDS if uc not in steps]
+    """Static check for --final against the kind of step section 1 requires."""
+    steps = set(server_steps([("", name) for name in journey_steps()]))
+    if (ROOT / "app/e2e/real/journeys.json").is_file():
+        import team_chat_browser_journey as browser
+
+        for entry in browser.load_plan()["journeys"].values():
+            spec = ROOT / entry["spec"]
+            assigned = set(entry["ucs"])
+            steps.difference_update(assigned)
+            if spec.is_file():
+                steps.update(assigned.intersection(browser.covering([spec])))
+    return [uc for uc in USE_CASE_IDS if not (ELSEWHERE.get(uc) if uc in SUPPLEMENTARY_ONLY else uc in steps)]
+
+
+def run_real_browser(keep: bool) -> list[tuple[str, str, str]]:
+    """Run each planned screen journey once. A daemon-only step cannot hide a missing screen result."""
+    import team_chat_browser_journey as browser
+
+    plan = browser.load_plan()
+    results = []
+    for entry in plan["journeys"].values():
+        spec = ROOT / entry["spec"]
+        rows = browser.journey("chromium", spec, keep, False, plan)
+        results.extend(rows)
+        passed = {name.removeprefix("chromium: ") for outcome, name, _ in rows if outcome == "PASS"}
+        declared = browser.covering([spec])
+        for uc in entry["ucs"]:
+            if uc not in SUPPLEMENTARY_ONLY and not any(title in passed for _, title in declared.get(uc, [])):
+                results.append(("FAIL", f"{entry['spec']}: {uc}", "missing passing screen step"))
+    return results
+
+
+def missing_passes(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
+    """Only the two standalone cases can qualify through supplementary results."""
+    passed = server_steps([(o, n) for o, n, _ in results if o == "PASS"])
+    missing = []
+    for uc in USE_CASE_IDS:
+        if uc in SUPPLEMENTARY_ONLY:
+            entries = ELSEWHERE.get(uc)
+            if not entries or any(elsewhere.get(e, ("FAIL", ""))[0] != "PASS" for e in entries):
+                missing.append(uc)
+        elif uc not in passed:
+            missing.append(uc)
+    return missing
 
 
 def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
     """docs/design/team-chat/e2e-report.md: each use case of section 1, the steps that cover it and their
-    results from this run, then every journey step. Returns the use cases no step covers."""
+    results from this run, then every journey step. Returns IDs missing their required pass."""
     import datetime
 
     steps = covering([(outcome, name) for outcome, name, _ in results], elsewhere)
-    rows, gaps = [], []
+    rows, gaps = [], missing_passes(results, elsewhere)
     for uc, title in use_cases():
         covered = steps.get(uc, [])
         if not covered:
-            gaps.append(uc)
             rows.append(f"| {uc} | {title} | none | not covered |")
             continue
-        verdict = "PASS" if all(o == "PASS" for _, o in covered) else "FAIL"
+        verdict = "PASS" if uc not in gaps and all(o == "PASS" for _, o in covered) else "FAIL"
         rows.append(f"| {uc} | {title} | {'<br>'.join(f'{s} ({o})' for s, o in covered)} | {verdict} |")
     passed = sum(1 for o, _, _ in results if o == "PASS") + sum(1 for o, _ in elsewhere.values() if o == "PASS")
     total = len(results) + len(elsewhere)
@@ -2264,13 +2437,14 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs "
         "(`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
         "the journey runs two brindle daemons from this checkout against the server repository's code, run "
-        "locally with its in-memory store, one server per section; the tests outside the journey run beside it, "
-        f"the browser journey (`{BROWSER}`) in WebKit and Chromium over the fake daemon.",
+        "locally with its in-memory store, one server per section. The planned screen journeys run in Chromium "
+        "over real daemons. Supplementary tests include "
+        f"`{BROWSER}` in WebKit and Chromium over the fake daemon.",
         "",
         f"- Run on {datetime.date.today().isoformat()}; brindle at `{_commit(ROOT)}` (with this branch's changes), "
         f"the server at `{_commit(server_repo())}`.",
         f"- {passed} of {total} steps passed: {len(results)} journey steps and {len(elsewhere)} tests outside it.",
-        f"- {len(rows) - len(gaps)} of {len(rows)} use cases are covered by at least one step; {len(gaps)} are not "
+        f"- {len(USE_CASE_IDS) - len(gaps)} of {len(USE_CASE_IDS)} use cases have their required pass; {len(gaps)} do not "
         "(listed at the end).",
         "- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all "
         "--write-report`.",
@@ -2291,7 +2465,7 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "|---|---|---|",
         *[f"| {o} | {n} | {d.replace('|', '/')} |" for o, n, d in results],
         "",
-        "## Not covered by any step",
+        "## Missing required passes",
         "",
         ", ".join(gaps) if gaps else "None.",
         "",
@@ -2303,11 +2477,13 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
 def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str]]:
     """Every section, then the tests outside the journey; with ``write``, the report too (only on request:
     a check such as z1's test changes no tracked file). Returns every step's result."""
-    results = run_sections(list(SECTIONS), keep)
+    results = run_sections(list(SECTIONS), keep) + run_real_browser(keep)
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
     if write:
         write_report(results, elsewhere)
-    return results + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
+    gaps = [("FAIL", f"coverage: {uc}", "missing supplementary pass" if uc in SUPPLEMENTARY_ONLY
+             else "no passing real-server step") for uc in missing_passes(results, elsewhere)]
+    return results + gaps + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
 
 
 def report(results: list[tuple[str, str, str]]) -> int:
