@@ -504,7 +504,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 # brindle's own push confirmation: an explicit choice (choose_answer), as a menu question offers.
                 asked = autopilot.push_question(db, a["id"])
                 choices = ([InboxChoiceDTO(id=c, label=label) for c, label in autopilot.PUSH_CHOICES]
-                           if asked and asked[2] == request_id else None)
+                           if asked and asked[3] == request_id else None)
                 out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=ap.question,
                                         request_id=request_id, choices=choices))
             if ap and autopilot.proposing(ap):
@@ -621,7 +621,7 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
     if (choice is None) == (text is None or not text.strip()):
         raise ServiceError("invalid", "give one of choice or text")
     asked = autopilot.push_question(db, agent_id)
-    if asked and asked[2] == token:
+    if asked and asked[3] == token:
         # brindle's push confirmation: its own words go to the supervisor and confirm nothing.
         if text is not None:
             return answer_question(db, agent_id, text, token)

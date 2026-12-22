@@ -828,6 +828,7 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: told.append((to, body)))
     monkeypatch.setattr(agents, "send_answer", lambda *args, **kw: "delivered")
+    monkeypatch.setattr(autopilot, "check_in_background", lambda *args, **kw: None)
 
     session = "boss"
 
@@ -873,33 +874,114 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     assert verify().status == "passed" and autopilot.inbox_question(db, session) is None
 
 
-@pytest.mark.variant("Several milestones waiting on one changed push must not keep replacing the open question")
-def test_after_push_changed_fix_one_question_at_a_time(db, root, monkeypatch):
+@pytest.fixture
+def changed_push(db, root, monkeypatch):
+    """A fix landed under CI milestones ``titles`` and was edited again before the push."""
+    from brindle.service import inbox
+
     _, ws = root
     path = Path(ws.path)
-    (path / "a.py").write_text("bug\n")
-    git.run(["add", "a.py"], ws.path)
-    git.run(["commit", "-qm", "base"], ws.path)
-    base = git.head(ws.path)
-    (path / "a.py").write_text("fix\n")
-    git.run(["commit", "-qam", "fix"], ws.path)
-    landed = git.head(ws.path)
-    (path / "a.py").write_text("fix, improved\n")
-    git.run(["commit", "-qam", "later edit"], ws.path)
-    pushed = git.head(ws.path)
-    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
+    state = {"told": [], "checks": []}
+
+    def commit(files, message):
+        for name, text in files.items():
+            (path / name).write_text(text)
+        git.run(["add", *files], ws.path)
+        git.run(["commit", "-qm", message], ws.path)
+        state["pushed"] = git.head(ws.path)
+        return state["pushed"]
+
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: state["pushed"])
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(agents, "send_message", lambda *args, **kw: "queued")
-    autopilot.set_goal(db, "boss", "Publish", [(f"CI check number {n} " + "with a long title " * 4, "gh pr checks 678",
-                                                None, None, None, None, "678") for n in range(4)])
-    for m in db.milestones("boss"):
-        autopilot.wait_for_push(db, m, "678", landed, base)
-    asked = []
-    for _ in range(2):
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: state["pushed"])
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    monkeypatch.setattr(autopilot, "check_in_background", lambda db, root_id, ws, position, **kw:
+                        state["checks"].append(position))
+    monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: state["told"].append(body))
+
+    def setup(*titles):
+        base = commit({"a.py": "bug\n"}, "base")
+        landed = commit({"a.py": "fix\n"}, "fix")
+        autopilot.set_goal(db, "boss", "Publish", [(t, "gh pr checks 678", None, None, None, None, "678")
+                                                   for t in titles])
         for m in db.milestones("boss"):
+            autopilot.wait_for_push(db, m, "678", landed, base)
+        commit({"a.py": "fix, improved\n"}, "later edit")
+
+    def verify(*rows):
+        for m in rows or db.milestones("boss"):
             autopilot._verify_push(db, m, ws, RepoConfig(), "678")
-        asked.append(autopilot.inbox_question(db, "boss")[0])
-    assert asked[0] == asked[1] and all(m.status == "pending" for m in db.milestones("boss"))
+        return db.milestones("boss")
+
+    def card():
+        found, = [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
+        return found
+
+    def choose(token, choice):
+        return inbox.choose_answer(db, "boss", token, choice=choice)
+
+    return SimpleNamespace(setup=setup, commit=commit, verify=verify, card=card, choose=choose, state=state)
+
+
+@pytest.mark.variant("A card left open across a new push must not confirm the newer, unseen head")
+def test_after_push_stale_card_after_a_new_push(db, changed_push):
+    from brindle.service.errors import ServiceError
+
+    changed_push.setup("CI")
+    changed_push.verify()
+    old = changed_push.card().request_id
+    changed_push.commit({"a.py": "something else entirely\n"}, "overwrite the fix")
+    changed_push.verify()
+    with pytest.raises(ServiceError):
+        changed_push.choose(old, "kept")
+    assert changed_push.verify()[0].status == "pending" and changed_push.card().request_id != old
+
+
+@pytest.mark.variant("Another open question must not leave a changed fix waiting on an Inbox question nobody asked")
+def test_after_push_changed_fix_behind_another_question(db, changed_push):
+    changed_push.setup("CI")
+    autopilot.need_user(db, "boss", "Which DB should I use?", ask=True)   # the supervisor's own question
+    changed_push.verify()
+    changed_push.verify()
+    m, = db.milestones("boss")
+    assert autopilot.push_question(db, "boss") is None and len(changed_push.state["told"]) == 1
+    autopilot.answered(db, "boss")
+    assert changed_push.verify()[0].state_why != m.state_why and autopilot.push_question(db, "boss")
+
+
+@pytest.mark.variant("Several milestones waiting on one changed push are asked one at a time, each answer rechecking them")
+def test_after_push_changed_fix_one_question_at_a_time(db, changed_push):
+    changed_push.setup(*(f"CI check number {n} " + "with a long title " * 4 for n in range(3)))
+    asked = [changed_push.verify() and changed_push.card().request_id for _ in range(2)]
+    assert asked[0] == asked[1]
+    changed_push.choose(asked[0], "kept")
+    assert changed_push.state["checks"] == [1, 2, 3]   # the answered one, then the two still waiting
+    first, second, _ = changed_push.verify()
+    assert first.status == "passed" and autopilot.push_question(db, "boss")[:2] == [second.position, second.title]
+
+
+@pytest.mark.variant("A goal edit that clears the open question must leave the changed fix asked again")
+def test_after_push_changed_fix_after_goal_edit(db, changed_push):
+    changed_push.setup("CI")
+    changed_push.verify()
+    autopilot.set_goal(db, "boss", "Publish", [("Local", "true", None)])   # keeps CI, clears the question
+    changed_push.verify(next(m for m in db.milestones("boss") if m.title == "CI"))
+    assert autopilot.push_question(db, "boss")
+
+
+@pytest.mark.variant("Two milestones with one title must confirm only the row the person was asked about")
+def test_after_push_changed_fix_duplicate_titles(db, changed_push):
+    changed_push.setup("CI", "CI")
+    first, second = db.milestones("boss")
+    changed_push.verify(first)
+    asked_head = changed_push.state["pushed"]
+    changed_push.commit({"z.py": "z\n"}, "another head")
+    changed_push.verify(second)
+    changed_push.choose(changed_push.card().request_id, "kept")
+    assert db.mark("boss", f"{autopilot.PUSH_CONFIRMED}{first.id}") == asked_head
+    assert db.mark("boss", f"{autopilot.PUSH_CONFIRMED}{second.id}") is None
 
 
 @pytest.fixture

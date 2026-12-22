@@ -2277,11 +2277,12 @@ class ChangedAfterFix:
         more = f", +{len(self.files) - 2} more" if len(self.files) > 2 else ""
         return ", ".join(self.files[:2]) + more or "its files"
 
-    def why(self, pushed: str) -> str:
+    def why(self, pushed: str, asked: bool) -> str:
         fix = ("the fix for " + ", ".join(f"\"{s}\"" for s in self.sources)) if self.sources else "its fix"
         files = ", ".join(self.files) or "its files"
         return (f"{CHANGED_AFTER_FIX}{fix} was changed after it merged ({files}) before push {pushed[:12]}; "
-                "waiting for the person to say in the Inbox whether the work is still there")
+                + ("asked in the Inbox whether the work is still there" if asked
+                   else "not asked yet: another question is open in the Inbox"))
 
 
 def _lost_why(files: Iterable[str]) -> str:
@@ -2295,8 +2296,8 @@ CHANGED_AFTER_FIX = "changed after the fix: "
 PUSH_CONFIRMED = "push_confirmed:"   # the head the person said still has the work
 PUSH_LOST = "push_lost:"             # the head the person said lost it
 PUSH_CONFIRM_KINDS = (PUSH_CONFIRMED, PUSH_LOST)
-# The session's open question, if brindle asked it: [milestone title, head,
-# Inbox occurrence, files]. A new session asks afresh, so it never moves.
+# The session's open question, if brindle asked it: [milestone position, title,
+# head, Inbox occurrence, files]. A new session asks afresh, so it never moves.
 PUSH_QUESTION = "push_question"
 PUSH_KEPT = "kept"
 PUSH_CHOICES = ((PUSH_KEPT, "Still there"), ("lost", "It's lost"))
@@ -2307,37 +2308,50 @@ def _short_title(m: Milestone) -> str:
 
 
 def push_question(db: DB, root_id: str) -> list | None:
-    """``[title, head, occurrence, files]`` while the open Inbox question is brindle's push confirmation."""
+    """``[position, title, head, occurrence, files]`` while the open Inbox question is brindle's push confirmation."""
     value = db.mark(root_id, PUSH_QUESTION)
     question = inbox_question(db, root_id) if value else None
     asked = json.loads(value) if question else None
-    return asked if asked and asked[2] == question[0] else None
+    return asked if asked and asked[3] == question[0] else None
+
+
+def _asks_about(asked: list | None, m: Milestone) -> bool:
+    return bool(asked) and asked[:2] == [m.position, m.title]
 
 
 def _ask_to_confirm_push(db: DB, m: Milestone, pushed: str, changed: ChangedAfterFix) -> str | None:
     """In the caller's transaction: ask the person whether ``m``'s changed fix is
-    still there, unless that is asked already or another block is open (another
-    milestone's question included). Returns the supervisor's notice when asked."""
+    still there at ``pushed``, unless that is asked already. While another
+    block is open (another milestone's question included) it is not asked yet,
+    and its reason says so. Returns the supervisor's notice when this is news."""
     asked = push_question(db, m.root_id)
-    if asked and asked[0] == m.title and asked[1] == pushed:
+    if _asks_about(asked, m) and asked[2] == pushed:
+        _push_pending(db, m, changed.why(pushed, True))
         return None
     ap = db.get_autopilot(m.root_id)
-    if not (asked and asked[0] == m.title) and ap and ap.state == "blocked":
-        return None
-    need_user(db, m.root_id, f"Milestone {m.position} \"{_short_title(m)}\": its fix was changed after it merged "
-              f"({changed.few_files()}). Is the work still there?", ask=True)
+    title, files = f"Milestone {m.position} \"{_short_title(m)}\"", changed.few_files()
+    if not _asks_about(asked, m) and ap and ap.state == "blocked":
+        why = changed.why(pushed, False)
+        was, = db.conn.execute("SELECT state_why FROM milestones WHERE id=?", (m.id,)).fetchone()
+        _push_pending(db, m, why)
+        return None if was == why else (
+            f"[brindle autopilot] {title}: its fix was changed after it merged ({files}). It isn't asked about "
+            "yet because another question is open in the Inbox; brindle asks once that one is answered.")
+    # The pushed commit is in the words, so a new push is a new question: an older card can't answer it.
+    need_user(db, m.root_id, f"{title}: its fix was changed after it merged ({files}). Pushed as {pushed[:7]}. "
+              "Is the work still there?", ask=True)
     db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                    (m.root_id, PUSH_QUESTION,
-                     json.dumps([m.title, pushed, inbox_question(db, m.root_id)[0], list(changed.files)])))
-    return (f"[brindle autopilot] Milestone {m.position} \"{_short_title(m)}\": its fix was changed after it merged "
-            f"({changed.few_files()}). It waits for the person to say in the Inbox whether the work is still there. "
-            "Don't answer for them.")
+                    (m.root_id, PUSH_QUESTION, json.dumps([m.position, m.title, pushed,
+                                                          inbox_question(db, m.root_id)[0], list(changed.files)])))
+    _push_pending(db, m, changed.why(pushed, True))
+    return (f"[brindle autopilot] {title}: its fix was changed after it merged ({files}). It waits for the "
+            "person to say in the Inbox whether the work is still there. Don't answer for them.")
 
 
 def _close_push_question(db: DB, m: Milestone) -> None:
     """In the caller's transaction: ``m`` no longer waits on the person, so close brindle's question about it."""
     asked = push_question(db, m.root_id)
-    if asked and asked[0] == m.title:
+    if _asks_about(asked, m):
         db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (m.root_id, PUSH_QUESTION))
         answered(db, m.root_id)
 
@@ -2345,13 +2359,15 @@ def _close_push_question(db: DB, m: Milestone) -> None:
 def choose_push_answer(db: DB, root_id: str, occurrence: str, choice: str) -> None:
     """The person's choice on brindle's push question ``occurrence``: "still
     there" lets the milestone go on to CI at that head; "lost" leaves it
-    waiting for a push that restores the work. The supervisor is told either way."""
+    waiting for a push that restores the work. Either way the supervisor is
+    told, and that milestone and any other waiting on the person are checked again."""
     with db.tx():
         asked = push_question(db, root_id)
-        if not asked or asked[2] != occurrence:
+        if not asked or asked[3] != occurrence:
             raise AutopilotError("that question is no longer waiting for this answer")
-        title, head, _, files = asked
-        m = next((x for x in db.milestones(root_id) if x.title == title and push_target(db, x)), None)
+        position, title, head, _, files = asked
+        m = next((x for x in db.milestones(root_id) if [x.position, x.title] == [position, title]
+                  and push_target(db, x)), None)
         if m is None or choice not in dict(PUSH_CHOICES):
             raise AutopilotError("that question no longer matches the goal" if m is None else "unknown choice")
         kept = choice == PUSH_KEPT
@@ -2363,8 +2379,19 @@ def choose_push_answer(db: DB, root_id: str, occurrence: str, choice: str) -> No
         db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, PUSH_QUESTION))
         settle_question(db, root_id, occurrence)
     _tell_supervisor(db, root_id, f"[brindle autopilot] The person says the work of milestone {m.position} "
-                     f"\"{_short_title(m)}\" is " + ("still there. Its CI check goes on." if kept else
+                     f"\"{_short_title(m)}\" is " + ("still there; brindle checks it again." if kept else
                                                      "lost. Restore it and push again; the milestone lists the files."))
+    waiting = [x.position for x in db.milestones(root_id)
+               if x.id != m.id and (x.state_why or "").startswith(CHANGED_AFTER_FIX)]
+    _recheck(db, root_id, [m.position, *waiting])
+
+
+def _recheck(db: DB, root_id: str, positions: list[int]) -> None:
+    """Queue these milestones' checks, as check_milestone does."""
+    root = db.get_agent(root_id)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    for position in dict.fromkeys(positions) if ws else ():
+        check_in_background(db, root_id, ws, position, queue=True)
 
 
 def _tell_supervisor(db: DB, root_id: str, body: str) -> None:
@@ -2503,10 +2530,11 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                                (m.id, pushed, pushed)).fetchone():
                 _push_pending(db, m, f"waiting for CI on {pushed}" if pushed else "waiting for remote verification")
         elif waiting and changed is not None:
-            if db.mark(m.root_id, f"{PUSH_LOST}{m.id}") == pushed:
+            if db.mark(m.root_id, f"{PUSH_CONFIRMED}{m.id}") == pushed:
+                _push_pending(db, m, f"waiting for CI on {pushed}")   # answered while this check ran
+            elif db.mark(m.root_id, f"{PUSH_LOST}{m.id}") == pushed:
                 _push_pending(db, m, _lost_why(changed.files))
             else:
-                _push_pending(db, m, changed.why(pushed))
                 notice = _ask_to_confirm_push(db, m, pushed, changed)
         else:
             if judged:   # no landing waits on the person at this head
