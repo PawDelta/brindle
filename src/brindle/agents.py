@@ -1672,6 +1672,10 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
             return profile
     else:
         candidates = [model for model in candidates if team_policy.model_allowed(org.allowed_models, model)]
+        # An org that allows only versions the published list added has to wait for the update that ships one.
+        if not (team_policy.model_allowed(org.allowed_models, profile.model)
+                or any(model_catalog.builtin_normalize(model) in model_catalog.BUILTIN for model in candidates)):
+            return profile
     if not candidates:
         return profile
     if effective is None:

@@ -152,8 +152,8 @@ def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, la
         "an unpinned worker must keep the shipped default when the org doesn't allow the listed one")),
     pytest.param("developer", ("sonnet",), "claude-sonnet-5-5", marks=pytest.mark.variant(
         "a grant of the alias must not come to cover a version only the list knows")),
-    pytest.param("developer", ("claude-sonnet-5-6",), "claude-sonnet-5-6", marks=pytest.mark.variant(
-        "an org that allows only the listed version runs it by default")),
+    pytest.param("developer", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
+        "the default starts at the shipped version, so a grant of the listed one alone must not move it on")),
     pytest.param("dev.claude-sonnet", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
         "the alias can start the shipped version, so a grant of the listed one alone must not admit it")),
 ])
