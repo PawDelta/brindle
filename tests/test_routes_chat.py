@@ -381,11 +381,19 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
-def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch):
+def test_ask_resend_requires_current_recipient_and_keeps_refusal_until_resent_or_discarded(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
     api = ThreadApi(convs={"c_general": [first]})
     signed_in(monkeypatch, api)
-    api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
+    jon = {"sub": "usr_jon", "former": False}
+    offline = False
+
+    def members(conv):
+        if offline:
+            raise chat_link.ChatError(503, "unavailable", "offline")
+        return {"members": [jon]}
+
+    api.members = members
     db = DB()
     synced(db, "c_general", [first])
     client = TestClient(Starlette(routes=CHAT_ROUTES))
@@ -408,6 +416,16 @@ def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch)
     outbox = f"/v1/chat/outbox/{K1}"
     assert client.post(f"/v1/chat/outbox/{K2}/send", params={"conv": "c_general"}, json={}).status_code == 409
     assert client.delete(f"/v1/chat/outbox/{K2}", params={"conv": "c_general"}).status_code == 409
+    jon["former"] = True
+    refused = pending()
+    reply = client.post(f"{outbox}/send", json={})
+    assert reply.status_code == 403 and reply.json()["error"]["code"] == "recipient_not_a_member"
+    assert pending() == refused
+    jon["former"] = False
+    offline = True
+    assert client.post(f"{outbox}/send", json={}).status_code == 503
+    assert pending() == refused
+    offline = False
     assert client.post(f"{outbox}/send", json={}).status_code == 202
     assert pending() == [row]
     plan_outbox.refuse_chat(db.conn, doc)

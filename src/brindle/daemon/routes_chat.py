@@ -688,9 +688,18 @@ def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
 def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _expected_account(db, params)
     memberships = link.write_memberships()
+    checked = _outbox_row(db, org, sub, params)
+    conv = checked["doc"].split("/", 1)[1]
+    # Sending a refused plan Ask again starts another delivery with the original key.
+    # Look up its stored recipient without holding the cache write transaction.
+    if checked["kind"] == "request" and checked["body"].get("about", {}).get("plan"):
+        recipient = checked["body"].get("to", {}).get("sub")
+        if not recipient or not _is_member(link, conv, recipient):
+            raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
     with _cache_write(db, sub, link, transaction=True):
         row = _outbox_row(db, org, sub, params)
-        conv = row["doc"].split("/", 1)[1]
+        if row != checked:
+            raise ServiceError("conflict", "the refused item changed", 409)
         _conv(db, org, {"conv": conv})
         if not memberships(conv):
             raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
