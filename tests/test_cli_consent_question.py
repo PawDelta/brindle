@@ -306,8 +306,47 @@ def test_an_answer_given_while_another_brindle_holds_the_state(person, monkeypat
     assert config.active_ping_setting() is (answer == "y\n")
 
 
+@pytest.mark.variant("a no held the command up behind a forget request being sent, or sent one itself")
+def test_a_no_leaves_the_forget_requests_to_the_background_helper(person, monkeypatch):
+    base, old, current = "https://pro.example", "a" * 32, "b" * 32
+    config.brindle_home().mkdir(parents=True, exist_ok=True)
+    config._replace_json(active_ping._state_path(), {
+        "install": current, active_ping.SENT_TO: {"install": current, "bases": [base]},
+        active_ping.FORGET_PENDING: [{"install": old, "base": base}]})
+    launched, waits = [], []
+    monkeypatch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: launched.append(_state()))
+    acquire, within = filelock.acquire, filelock.acquire_within
+
+    def acquired(fd, *, blocking=True, **kwargs):
+        try:
+            acquire(fd, blocking=False, **kwargs)
+        except BlockingIOError:
+            if blocking:        # it would wait for as long as the lock is held
+                waits.append(float("inf"))
+            raise
+
+    def acquired_within(fd, seconds):
+        waits.append(seconds)
+        return within(fd, seconds)
+
+    # Another brindle is sending a forget request.
+    sending = os.open(active_ping._forget_dispatch_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    acquire(sending)
+    monkeypatch.setattr(filelock, "acquire", acquired)
+    monkeypatch.setattr(filelock, "acquire_within", acquired_within)
+    person.answers = ["n\n"]
+    try:
+        _command()
+    finally:
+        os.close(sending)
+    assert max(waits) <= active_ping.LOCK_WAIT
+    assert config.active_ping_setting() is False
+    [state] = launched
+    assert [entry["install"] for entry in active_ping._pending_forgets(state)] == [old, current]
+
+
 @pytest.mark.parametrize("failing", [
-    pytest.param("state", marks=pytest.mark.variant("the notice was shared as seen though the state wasn't written")),
+    pytest.param("state",marks=pytest.mark.variant("the notice was shared as seen though the state wasn't written")),
     pytest.param("settings", marks=pytest.mark.variant("... though the switch wasn't written")),
     pytest.param("app", marks=pytest.mark.variant("... by the app's turn-on, whose state wasn't written")),
 ])
@@ -341,8 +380,10 @@ def test_an_answer_that_could_not_be_saved_is_asked_for_again(person, monkeypatc
 
 # Runs one command as a terminal's foreground job, and reports the terminal's mode before and after it.
 IN_A_TERMINAL = """
-import fcntl, json, sys, termios
+import fcntl, json, signal, sys, termios
 from pathlib import Path
+# As a person's shell starts it: tests run from a script's background job inherit an ignored Ctrl-C.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 from brindle import cli, telemetry_region
 from brindle.pro import auth
@@ -367,6 +408,8 @@ Path(sys.argv[2]).write_text(json.dumps({"code": code, "same_mode": termios.tcge
         "Enter alone or a y inside a command line was an answer, or the question wasn't asked again")),
     pytest.param([b"\x04"], 0, False, True, id="ctrl-d", marks=pytest.mark.variant(
         "the end of the input stopped the command, or was an answer")),
+    pytest.param([b"y\x04"], 0, False, True, id="y-ctrl-d", marks=pytest.mark.variant(
+        "a line ended by one Ctrl-D was waited on until another key, or its y gave consent")),
     pytest.param([b"\x03"], 130, False, True, id="ctrl-c", marks=pytest.mark.variant(
         "Ctrl-C went on with the command, or recorded an answer")),
 ])

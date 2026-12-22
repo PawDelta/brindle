@@ -449,13 +449,13 @@ class _Busy(Exception):
 
 
 @contextmanager
-def _disabling(disables: bool = True):
+def _disabling(disables: bool = True, *, wait: float | None = None):
     """The state's lock, for a write that turns something off (``disables``):
     taken after the dispatch lock, so a request already checked and on its way
     finishes first, and every one checked after sees the disable. A disable
-    waits for them DISABLE_WAIT at most, never for good: past that, _Busy,
-    and its caller records the opt-out without them (_record_opt_out)."""
-    until = time.monotonic() + DISABLE_WAIT if disables else None
+    waits for them ``wait`` seconds (DISABLE_WAIT) at most, never for good: past
+    that, _Busy, and its caller records the opt-out without them (_record_opt_out)."""
+    until = time.monotonic() + (DISABLE_WAIT if wait is None else wait) if disables else None
     with ExitStack() as held:
         try:
             if disables:
@@ -2188,12 +2188,13 @@ def _keep_answer(yes: bool, shown: str, signin: str | None) -> bool:
     meanwhile: the switch goes off on this install, for any region and policy
     version until the person turns it on, and a yes given in another terminal
     is withdrawn. It is written though another brindle holds the state (forget),
-    and isn't a notice seen: the person's other installs ask for themselves."""
+    its forget requests are left to the command's helper (cli_trigger), and it
+    isn't a notice seen: the person's other installs ask for themselves."""
     try:
         if yes:
             return _granted(_record_shown(OPT_IN, shown, signin, opted_in=True)) and config.active_ping_setting()
         try:
-            forget(turn_off=True)
+            forget(turn_off=True, send=False)
         except (OSError, ValueError):   # the switch is written before all else (mark_opt_outs)
             pass
         return not config.active_ping_setting()
@@ -2253,6 +2254,7 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
                     _record_shown(kind, shown, signin)
                 state = config._read_json(path)
                 send = switched = _switched_on()
+                forget = _forget_due(state, today) or _queued_forget()     # a no queues this install's
             else:
                 with _locked(path):
                     state = config._read_json(path)
@@ -3532,19 +3534,19 @@ def _forget_targets(state: dict, old: str) -> list[dict]:
     return [{"install": old, "base": base} for base in bases or []]
 
 
-def forget(*, turn_off: bool = False, app: bool = False) -> str:
+def forget(*, turn_off: bool = False, app: bool = False, send: bool = True) -> str:
     """:func:`_forget`; "busy" when the switch-off didn't get its locks in
     time (_disabling): the ping's switch is written off all the same, and
     its purge and forget request are queued for the next holder of the
     state's lock (_record_opt_out), sent from there as any waiting forget."""
     try:
-        return _forget(turn_off=turn_off, app=app)
+        return _forget(turn_off=turn_off, app=app, send=send)
     except _Busy:
         _record_opt_out(enabled=False, usage_stats=None, forget=True)
         return "busy"
 
 
-def _forget(*, turn_off: bool = False, app: bool = False) -> str:
+def _forget(*, turn_off: bool = False, app: bool = False, send: bool = True) -> str:
     """Ask the server to forget this install, then give it a new id, which
     never creates an install record (FORGET_ROTATED). ``turn_off`` first
     turns the ping off (purging as any disable does). The request goes to
@@ -3553,9 +3555,11 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
     (``app``: the daemon's, see _airgapped), and from CI only from a privacy
     command (not ``app``). The old id waits in ``forget_pending`` until each
     of its requests gets a 204. A ping claimed for the old id that hasn't
-    written its request yet sends nothing (_send_claimed). Returns
-    "forgotten", "pending" (it couldn't be sent now) or "nothing" (the id
-    was never sent, and no older one waits)."""
+    written its request yet sends nothing (_send_claimed). ``send`` False:
+    for a command that goes on (_keep_answer), the requests are only queued,
+    for its background helper to send, and a switch-off waits LOCK_WAIT for
+    its locks. Returns "forgotten", "pending" (it couldn't be sent now, or
+    wasn't to be) or "nothing" (the id was never sent, and no older one waits)."""
     from brindle import usage_events
 
     if turn_off:
@@ -3563,7 +3567,7 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
     today = _today()
     if turn_off:
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
-    with _disabling(turn_off):
+    with _disabling(turn_off, wait=None if send else LOCK_WAIT):
         # The switch-off (its purge, and the air gap it keeps for the forget)
         # and the forget request it queues: one transaction.
         if turn_off:
@@ -3573,6 +3577,8 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
         targets, pending = _queue_forget_locked(today)
     if not targets and not pending:
         return "nothing"
+    if not send:
+        return "pending"
     # Older ids still waiting go too (an id this one replaced, a daemon's
     # forget held in CI), even when this one was never sent.
     return "forgotten" if send_forgets(force=True, app=app) else "pending"

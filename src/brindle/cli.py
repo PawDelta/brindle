@@ -1113,13 +1113,14 @@ def _show_privacy_notice(notice: str) -> bool:
     return True
 
 
-def _wait_for_line() -> None:
-    # Return once stdin has a line to read, or its end. A read alone can miss
-    # Ctrl-C until the next key: one that lands just before the read blocks
-    # doesn't wake it. Here the signal also writes a byte to a pipe this waits
-    # on, whenever it lands, and Python then raises its KeyboardInterrupt.
+def _terminal_line() -> str:
+    # The next line typed, as the terminal hands it over: with no newline when
+    # Ctrl-D ended it, which readline would go on to read past. A read alone
+    # can miss Ctrl-C until the next key: one that lands just before the read
+    # blocks doesn't wake it. Here the signal also writes a byte to a pipe this
+    # waits on, whenever it lands, and Python then raises its KeyboardInterrupt.
     if os.name != "posix":
-        return
+        return sys.stdin.readline()
     import select
     import signal
 
@@ -1128,8 +1129,15 @@ def _wait_for_line() -> None:
     try:
         os.set_blocking(wake, False)
         signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
-        while keyboard not in (ready := select.select([keyboard, woken], [], [])[0]):
-            os.read(ready[0], 1)    # a signal that ends nothing: wait on
+        while True:
+            # Blocks nothing: it raises for a signal from before the pipe was
+            # set (or this wait's), which Python may not have noticed yet.
+            signal.pthread_sigmask(signal.SIG_BLOCK, ())
+            ready = select.select([keyboard, woken], [], [])[0]
+            if keyboard in ready:
+                break
+            os.read(woken, 1)
+        return os.read(keyboard, 65536).decode(errors="replace")     # one line at most, longer than any can be
     finally:
         signal.set_wakeup_fd(-1)    # no command has one of its own here; clearing it can't fail
         os.close(woken)
@@ -1139,8 +1147,7 @@ def _wait_for_line() -> None:
 def _read_answer() -> str:
     """Read a terminal line, returning "\\n" for Enter or "" at EOF."""
     try:
-        _wait_for_line()
-        return sys.stdin.readline()
+        return _terminal_line()
     except (EOFError, OSError, ValueError):
         return ""
 
@@ -1171,8 +1178,8 @@ def _prompt_line(prompt: str) -> str | None:
     # mode; None at EOF. Ctrl-C aborts the command.
     if not _drop_typeahead():
         return None
-    typer.echo(prompt, err=True, nl=False)
     try:
+        typer.echo(prompt, err=True, nl=False)
         line = _read_answer()
     except KeyboardInterrupt:
         typer.echo("", err=True)
