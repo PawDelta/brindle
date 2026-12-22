@@ -427,10 +427,19 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     ent = require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
-    status, resp = auth.authed(client, store, method, path, sent)
+    reported = False
+
+    def report_refusal() -> None:
+        nonlocal reported
+        if not reported:
+            reported = True
+            for hook in _access_refusal_hooks:
+                hook(ent.sub)
+
+    with auth.observe_cold_unauthorized(report_refusal if method == "GET" else None):
+        status, resp = auth.authed(client, store, method, path, sent)
     if method == "GET" and status in ACCESS_REFUSALS:
-        for hook in _access_refusal_hooks:
-            hook(ent.sub)
+        report_refusal()
     return status, resp if isinstance(resp, dict) else {}
 
 

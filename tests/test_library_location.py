@@ -139,16 +139,20 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     assert remote.paths().count("GET /analysis-docs/scopes") == 1
 
 
-@pytest.mark.parametrize("warm", [
-    pytest.param(False, marks=pytest.mark.variant("cold reads must carry the original bearer into the fan-out")),
-    pytest.param(True, marks=pytest.mark.variant("the warm daemon store must reject a replaced sign-in")),
+@pytest.mark.parametrize("mode", [
+    pytest.param("cold", marks=pytest.mark.variant("cold reads must carry the original bearer into the fan-out")),
+    pytest.param("warm", marks=pytest.mark.variant("the warm daemon store must reject a replaced sign-in")),
+    pytest.param("cold-401", marks=pytest.mark.variant("a 401 must not replay the listing with another org's bearer")),
+    pytest.param("cold-expiring", marks=pytest.mark.variant("a preflight refresh must not adopt another org's bearer")),
 ])
-def test_org_switch_during_read(remote, monkeypatch, warm):
+def test_org_switch_during_read(remote, monkeypatch, mode):
     monkeypatch.setattr(routes_read, "time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
     sign_in(remote, org="org_A", plan="team")
     store = credentials.default_store()
     token_a = store.load()["access_token"]
-    if warm:
+    if mode == "warm":
         monkeypatch.setattr(auth, "_warm", warm_token.WarmToken(store, remote))
     path = "/v1/analysis-docs"
     scopes = "GET /analysis-docs/scopes"
@@ -162,32 +166,41 @@ def test_org_switch_during_read(remote, monkeypatch, warm):
             sign_in(remote, org=org, plan="team")
 
     def read_scopes(form, headers):
+        nonlocal now
         # The switch is another request, outside this request's pinned credentials.
         other = threading.Thread(target=switch, args=("org_B",))
         other.start()
         other.join()
+        if mode == "cold-expiring":
+            now += 870
         return 200, {"scopes": [mine]}
 
     def list_mine(form, headers):
         org = "A" if headers["Authorization"] == f"Bearer {token_a}" else "B"
+        if mode == "cold-401" and org == "A":
+            return 401, {"error": "invalid_token"}
         return 200, {"docs": [{"doc_id": f"doc-of-org-{org}"}]}
 
     remote.routes[scopes] = read_scopes
     remote.routes[MINE] = list_mine
     response = _get(path, AUTH)
+    if mode == "cold":
+        assert response == (200, {"docs": [{"doc_id": "doc-of-org-A"}]})
+    elif mode == "cold-401":
+        assert response[0] == 402
+        assert remote.paths().count(MINE) == 1
+    else:
+        assert response == (200, {"docs": []})
+        assert MINE not in remote.paths()
     switch("org_A")
     remote.routes[scopes] = remote.routes[MINE] = [busy]
     assert _get(path, AUTH)[0] == 429
-    if warm:
-        assert response == (200, {"docs": []})
-        assert MINE not in remote.paths()
-    else:
-        assert response == (200, {"docs": [{"doc_id": "doc-of-org-A"}]})
 
 
 @pytest.mark.parametrize("refusal", [
     pytest.param("listing", marks=pytest.mark.variant("a scoped list refusal clears topic and aggregate fallbacks")),
     pytest.param("detail", marks=pytest.mark.variant("opening a refused document invalidates the listing cache")),
+    pytest.param("detail-401-busy", marks=pytest.mark.variant("a failed token refresh must not hide the first 401")),
     pytest.param("topics", marks=pytest.mark.variant("topic refusals must also clear kept listings")),
     pytest.param("signed-out", marks=pytest.mark.variant("an upstream 401 is translated to a daemon 402")),
     pytest.param("fanout", marks=pytest.mark.variant("a refused team is skipped when the personal scope answers")),
@@ -219,10 +232,33 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
     elif refusal == "detail":
         remote.routes["GET /analysis-docs/team-secret"] = [forbidden]
         assert _get(f"{path}/team-secret", AUTH)[0] == 403
+    elif refusal == "detail-401-busy":
+        remote.routes["GET /analysis-docs/team-secret"] = [(401, {"error": "invalid_token"})]
+        remote.routes["POST /token/refresh"] = [(503, {"error": "unavailable"})]
+        assert _get(f"{path}/team-secret", AUTH)[0] == 502
     elif refusal == "topics":
         remote.routes[team_topics] = [(404, {"error": "not_found"})]
         assert _get(f"{path}/topics", AUTH, query)[0] == 404
     elif refusal == "signed-out":
+        def rotated_elsewhere(form, headers):
+            # Another process can rotate this sign-in without changing its generation.
+            with auth.refresh_lock():
+                store = credentials.default_store()
+                pair = remote.issue()
+                store.save({**store.load(), "access_token": pair["access_token"],
+                            "refresh_token": pair["refresh_token"], "access_expires_at": time.time() + 900})
+
+            def list_with_rotated_bearer(form, headers):
+                if headers["Authorization"] == f"Bearer {pair['access_token']}":
+                    return 200, {"docs": [doc]}
+                return 401, {"error": "invalid_token"}
+
+            remote.routes[team_docs] = list_with_rotated_bearer
+            return 401, {"error": "invalid_token"}
+
+        remote.routes[team_docs] = rotated_elsewhere
+        assert _get(path, AUTH, query) == (200, {"docs": [doc]})
+        assert "POST /token/refresh" not in remote.paths()
         remote.routes["POST /token/refresh"] = lambda form, headers: (200, remote.issue())
         remote.routes["GET /entitlement"] = [(200, {"entitlement": sign(
             remote.key, claims(features=["analysis_docs"]))})]

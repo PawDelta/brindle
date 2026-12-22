@@ -1112,7 +1112,10 @@ def refresh(client: Client, store, seen: dict | None = None, *, now: float | Non
     its result is used instead of spending a refresh token again. ``explicit``:
     a person asked for it, so no wait after a failure holds it back (see
     :func:`_fetch_entitlement`)."""
+    from brindle.pro import credentials
+
     with refresh_lock():
+        credentials.check_request_signin(store)
         cur = store.load() or {}
         if not cur.get("refresh_token"):
             raise AuthError("not logged in to brindle Pro", code="invalid_grant", revoked=True)
@@ -1401,6 +1404,19 @@ def _invalidate_signin() -> None:
         pass
 
 
+_unauthorized: ContextVar[Callable[[], None] | None] = ContextVar("auth_unauthorized", default=None)
+
+
+@contextmanager
+def observe_cold_unauthorized(observe: Callable[[], None] | None):
+    """Observe the initial 401 from a cold call before its token refresh."""
+    token = _unauthorized.set(observe)
+    try:
+        yield
+    finally:
+        _unauthorized.reset(token)
+
+
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
            *, now: float | None = None, headers: dict | None = None) -> tuple[int, dict]:
     """Call a Bearer endpoint (with extra ``headers``), refreshing the access
@@ -1432,6 +1448,8 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
         cur = credentials.request_load(store) or {}
     status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
     if status == 401:
+        if (observe := _unauthorized.get()) is not None:
+            observe()
         refresh(client, store, cur, now=now, force=True)
         cur = credentials.request_load(store) or {}
         status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
