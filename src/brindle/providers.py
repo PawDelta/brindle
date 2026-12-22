@@ -3258,9 +3258,8 @@ class Codex(Provider):
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
     WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
-    # A narrow pane wraps model · path · title onto two-space rows, and the
-    # hint row under them loses "? for shortcuts" or changes altogether.
-    STATUS_WRAP = re.compile(r"^  \S")
+    # A narrow pane wraps model · path · title, and the hint row under them
+    # loses "? for shortcuts" or changes altogether.
     HINT_ROW = re.compile(r"^  (?:← for agents|tab to queue message)(?=\s*(?:⚠|$))")
     # Codex draws its status line in 256 or true colour, a draft in neither.
     STATUS_COLOUR = re.compile(r"\x1b\[[0-9;]*38;[25];")
@@ -3290,18 +3289,14 @@ class Codex(Provider):
             has_input = start >= 0 and lines[start].strip() != "›"
             rows = lines[footer_start + 1:block_end]
             warnings_only = all(self.WARNING_ROW.fullmatch(line) for line in rows)
-            # Wrapped rows look like draft text. They need a nonempty prompt
-            # (an empty box shows its placeholder there, and typed text there
-            # blocks a paste whatever follows it) and proof they are Codex's:
-            # a shortcuts, hint or warning row below them, or else (a draft
-            # with no warning has none) colour on every one of them.
-            status = (styled or [])[footer_start:block_end]
-            wrapped = (not warnings_only and has_input
-                       and all(self.WARNING_ROW.fullmatch(line) or self.STATUS_WRAP.match(line) for line in rows)
-                       and bool(end < len(lines)
-                                or self.WARNING_ROW.fullmatch(rows[-1]) or self.HINT_ROW.match(rows[-1])
-                                or (status and all(self.STATUS_COLOUR.search(line) for line in status))))
-            if footer_start > start + 1 and (wrapped or (warnings_only and (end < len(lines) or has_input))):
+            # A wrapped status line reads like draft text, so only Codex's
+            # colour on every row of it proves what it is. The hint row under
+            # it can be plain.
+            hint = bool(rows) and bool(self.HINT_ROW.match(rows[-1]))
+            status = (styled or [])[footer_start:block_end - hint]
+            coloured = bool(status) and all(self.STATUS_COLOUR.search(line) for line in status)
+            if footer_start > start + 1 and (coloured and has_input
+                                             or warnings_only and (end < len(lines) or has_input)):
                 end = footer_start
         return start, end
 

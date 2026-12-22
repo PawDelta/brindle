@@ -120,49 +120,35 @@ def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, mo
     assert db.pending_count("c1") == 0
 
 
-# Real Codex 0.171 screens (capture-pane -p -J -e) at 80, 49 and 34 columns,
-# where the status line wraps; colours left only on the prompt row.
-EMPTY = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n"
-FOOTER_80 = (
-    "  GPT-6.3-Astra default · ~/Projects/brindle/.brindle/worktrees/fix/codex-\n"
-    "  wrapped-footer · Check long footer title wrapping\n"
-)
-FOOTER_49 = (
-    "  GPT-6.3-Astra default · ~/Projects/\n"
-    "  brindle/.brindle/worktrees/fix/codex-wrapped-\n"
-    "  footer · Check long footer title wrapping\n"
-)
-FOOTER_34 = (
-    "  GPT-6.3-Astra default · ~/\n"
-    "  Projects/brindle/.brindle/\n"
-    "  worktrees/fix/codex-wrapped-…\n"
-)
+# Real Codex 0.171 rows (capture-pane -p -J -e): the status line at 80, 49 and
+# 34 columns, where it wraps. Codex colours it, never a draft.
+MODEL = "  \x1b[38;2;246;226;183mGPT-6.3-Astra default\x1b[39m · \x1b[38;2;171;223;167m"
+WRAP = "\x1b[39m  \x1b[38;2;171;223;167m"
+TITLE = "\x1b[39m · \x1b[38;2;245;224;220mCheck long footer title"
+EMPTY = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\n\x1b[0m\n"
+FOOTER_80 = (f"{MODEL}~/Projects/brindle/.brindle/worktrees/fix/codex-\n"
+             f"{WRAP}wrapped-footer{TITLE} wrapping\n")
+FOOTER_49 = (f"{MODEL}~/Projects/\n{WRAP}brindle/.brindle/worktrees/fix/codex-wrapped-\n"
+             f"{WRAP}footer{TITLE} wrapping\n")
+FOOTER_34 = (f"{MODEL}~/\n{WRAP}Projects/brindle/.brindle/\n"
+             f"{WRAP}worktrees/fix/codex-wrapped-…\n")
 
 
 @pytest.mark.parametrize("screen,blocked,draft", [
-    pytest.param(EMPTY + FOOTER_80 + "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view\n",
+    pytest.param(EMPTY + FOOTER_80 + "\x1b[39m  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts"
+                 "                       ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view\n",
                  None, "Ask Codex to do anything", id="wrapped_footer-empty-shortcuts",
                  marks=pytest.mark.variant("the reported bug: wrapped title rows above the shortcuts row held every message")),
-    pytest.param(EMPTY + FOOTER_34 + "  ← for agents           ⚠ 1 · f2\n",
+    pytest.param(EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
+                 "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
                  None, "Ask Codex to do anything", id="wrapped_footer-empty-short-hint",
                  marks=pytest.mark.variant("a narrow hint row drops '? for shortcuts', which launch_ready looked for")),
-    pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "                        ⚠ 1 warning · f2 to view\n",
-                 "typing", "half a request", id="wrapped_footer-draft",
-                 marks=pytest.mark.variant("delivery reads its own typed text back with the shortcuts row hidden")),
-    # No warning, so no row under a draft: only the status line's colour tells it apart.
-    pytest.param("\x1b[1m›\x1b[0m half a request\n\n"
-                 "  \x1b[38;2;246;226;183mGPT-6.3-Astra default\x1b[39m · \x1b[38;2;171;223;167m~/Projects/\n"
-                 "\x1b[39m  \x1b[38;2;171;223;167mbrindle/.brindle/worktrees/fix/codex-wrapped-\n"
-                 "\x1b[39m  \x1b[38;2;171;223;167mfooter\x1b[39m · \x1b[38;2;245;224;220mCheck long footer title wrapping\n"
-                 "\x1b[39m\n",
-                 "typing", "half a request", id="wrapped_footer-draft-no-hint",
-                 marks=pytest.mark.variant("with no warning or hint row, delivery still reads its own text back")),
-    pytest.param("› half a request\n\n  notes · /tmp/project\n  keep this draft\n",
+    pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "\x1b[39m  \x1b[1mtab\x1b[0m to queue message\n",
+                 "typing", "half a request", id="wrapped_footer-mid-turn-draft",
+                 marks=pytest.mark.variant("delivery reads its own text back above the uncoloured mid-turn hint")),
+    pytest.param("› half a request\n\n  notes · /tmp/project\n  keep this draft\n  ← for agents\n",
                  "typing", None, id="wrapped_footer-lookalike-paragraph",
-                 marks=pytest.mark.variant("a later draft paragraph is never clipped as a footer, stalling delivery")),
-    pytest.param("›\n\n  notes · /tmp/project\n  keep this draft\n  ? for shortcuts\n",
-                 "typing", "\n\n  notes · /tmp/project\n  keep this draft", id="wrapped_footer-lookalike-draft",
-                 marks=pytest.mark.variant("draft rows under an empty prompt are never taken for wrapped status rows")),
+                 marks=pytest.mark.variant("uncoloured text is never clipped as a footer, whatever its last row says")),
 ])
 def test_codex_wrapped_footer_paste_guard(screen, blocked, draft):
     codex = Codex()
