@@ -24,8 +24,9 @@ manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in th
 
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
 ``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
-against a server of its own. Only the plan ownership and Inbox filter cases rely solely on tests in
-ELSEWHERE (spec section 1). It only reads: docs/design/team-chat/e2e-report.md is written from
+against a server of its own, as do the screen journeys in app/e2e/real/journeys.json. Only the plan
+ownership and Inbox filter cases can qualify through ELSEWHERE alone (spec section 1).
+It only reads: docs/design/team-chat/e2e-report.md is written from
 such a run only by ``--all --write-report``.
 It fails, never skips, when the server repository is missing or any step fails.
 """
@@ -53,6 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 SERVER_REPO = Path.home() / "Github/pawdelta-web/.brindle/worktrees/brindle/session-4"
 LOCAL = "127.0.0.1"
@@ -826,6 +828,7 @@ def section_c2(run: Run) -> None:
         if (chat.get("sender") or {}).get("sub") != found["owner"]["sub"] or row.get("inbox_group") != "from_team":
             raise Failed(f"the member's chat_mention row has the wrong sender or group: {row}")
         found["seq"] = int(chat["seq"])
+        found["mention"] = row
         return f"chat_mention for seq {found['seq']} in the member's Inbox, with org and conv, from the owner"
 
     if not run.check("c2", "a mention reaches the person's Inbox with its message's place (UC-26, UC-29)", mention_reaches_inbox):
@@ -837,7 +840,14 @@ def section_c2(run: Run) -> None:
         got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"), within=20.0)
         return f"the member's cached conversation counts {got} mention(s)"
 
-    run.check("c2", "the person's device counts the mention for the sidebar's mark (UC-60)", device_counts)
+    def notification() -> str:
+        row = found["mention"]
+        chat = row["chat"]
+        if row.get("read") or not chat.get("conv_name") or chat["sender"].get("handle") != found["owner"]["handle"]:
+            raise Failed("the notification lacks the unread mention's sender or conversation")
+        return device_counts()
+
+    run.check("c2", "the unread notification carries sender, conversation and badge count (UC-60, UC-80)", notification)
 
     def read_clears() -> str:
         # The app reads only what it shows: the message is in the member's cache first.
@@ -1025,7 +1035,25 @@ def section_s3(run: Run) -> None:
             raise Failed(f"the member's read of the log is not the session's turn, read-only: {log}")
         return f"milestone {row['milestone']!r}; the log read through #{conv[:6]}… gives the last turn, read_only"
 
-    run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32)", check_status)
+    def permission() -> str:
+        path = f"/sessions/{session}/log"
+        request = {"v": 1, "masked": 1, "kind": "permission_request", "id": uuid.uuid4().hex}
+        server("owner", "POST", path, {"first": 4, "events": [request], "idempotency_key": uuid.uuid4().hex})
+        code, got = http("POST", f"{seed['base']}/orgs/{org}/chat{path}", seed["users"]["owner"]["access_token"],
+                         {"first": 5, "events": [dict(request, kind="permission_answer")], "idempotency_key": uuid.uuid4().hex},
+                         {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
+        if code != 403 or got.get("error") != "answer_path_reserved":
+            raise Failed(f"unexpected permission answer response: HTTP {code} {got}")
+        row = found["row"]
+        parts = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
+        log = member.api("GET", f"/chat/sessions/{parts}/log?via={conv}")
+        if log.get("head") != 4 or log["events"][-1].get("id") != request["id"]:
+            raise Failed("the permission request was not the last published event")
+        return "the request reached the transcript and the server refused the answer"
+
+    if run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only "
+                 "(UC-18, UC-25, UC-32)", check_status):
+        run.check("s3", "a published permission request refuses remote answers (UC-90)", permission)
 
     def picker() -> str:
         got = member.api("GET", f"/chat/people?q=search&conv={conv}")
@@ -2312,7 +2340,8 @@ def server_steps(journey: list[tuple[str, str]]) -> dict[str, list[tuple[str, st
 
     steps: dict[str, list[tuple[str, str]]] = {}
     for outcome, name in journey:
-        for uc in re.findall(r"\bUC-\d+\b", name):
+        # Browser titles declare their IDs before the screen list. Ignore references in their prose.
+        for uc in re.findall(r"\bUC-\d+\b", name.split("[", 1)[0]):
             steps.setdefault(uc, []).append((f"journey: {name.split(' (UC-')[0]}", outcome))
     return steps
 
@@ -2340,8 +2369,35 @@ def journey_steps() -> list[str]:
 
 def uncovered() -> list[str]:
     """Static check for --final against the kind of step section 1 requires."""
-    steps = server_steps([("", name) for name in journey_steps()])
-    return [uc for uc in USE_CASE_IDS if not (ELSEWHERE.get(uc) if uc in SUPPLEMENTARY_ONLY else steps.get(uc))]
+    steps = set(server_steps([("", name) for name in journey_steps()]))
+    if (ROOT / "app/e2e/real/journeys.json").is_file():
+        import team_chat_browser_journey as browser
+
+        for entry in browser.load_plan()["journeys"].values():
+            spec = ROOT / entry["spec"]
+            assigned = set(entry["ucs"])
+            steps.difference_update(assigned)
+            if spec.is_file():
+                steps.update(assigned.intersection(browser.covering([spec])))
+    return [uc for uc in USE_CASE_IDS if not (ELSEWHERE.get(uc) if uc in SUPPLEMENTARY_ONLY else uc in steps)]
+
+
+def run_real_browser(keep: bool) -> list[tuple[str, str, str]]:
+    """Run each planned screen journey once. A daemon-only step cannot hide a missing screen result."""
+    import team_chat_browser_journey as browser
+
+    plan = browser.load_plan()
+    results = []
+    for entry in plan["journeys"].values():
+        spec = ROOT / entry["spec"]
+        rows = browser.journey("chromium", spec, keep, False, plan)
+        results.extend(rows)
+        passed = {name.removeprefix("chromium: ") for outcome, name, _ in rows if outcome == "PASS"}
+        declared = browser.covering([spec])
+        for uc in entry["ucs"]:
+            if uc not in SUPPLEMENTARY_ONLY and not any(title in passed for _, title in declared.get(uc, [])):
+                results.append(("FAIL", f"{entry['spec']}: {uc}", "missing passing screen step"))
+    return results
 
 
 def missing_passes(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
@@ -2381,7 +2437,8 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs "
         "(`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
         "the journey runs two brindle daemons from this checkout against the server repository's code, run "
-        "locally with its in-memory store, one server per section. Supplementary tests include "
+        "locally with its in-memory store, one server per section. The planned screen journeys run in Chromium "
+        "over real daemons. Supplementary tests include "
         f"`{BROWSER}` in WebKit and Chromium over the fake daemon.",
         "",
         f"- Run on {datetime.date.today().isoformat()}; brindle at `{_commit(ROOT)}` (with this branch's changes), "
@@ -2420,7 +2477,7 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
 def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str]]:
     """Every section, then the tests outside the journey; with ``write``, the report too (only on request:
     a check such as z1's test changes no tracked file). Returns every step's result."""
-    results = run_sections(list(SECTIONS), keep)
+    results = run_sections(list(SECTIONS), keep) + run_real_browser(keep)
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
     if write:
         write_report(results, elsewhere)

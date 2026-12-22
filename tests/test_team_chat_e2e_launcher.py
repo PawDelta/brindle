@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import team_chat_e2e  # noqa: E402
+import team_chat_browser_journey as browser  # noqa: E402
 
 
 def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeypatch):
@@ -19,6 +20,7 @@ def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeyp
     monkeypatch.setattr(e2e, "run_elsewhere", lambda entries: supplementary)
     journey = [("PASS", "delivery (UC-01)", "")]
     monkeypatch.setattr(e2e, "run_sections", lambda cards, keep: journey)
+    monkeypatch.setattr(browser, "load_plan", lambda: {"journeys": {}})
     monkeypatch.setattr(e2e, "journey_steps", lambda: [name for _, name, _ in journey])
 
     assert e2e.report(e2e.run_all()) == 1
@@ -33,6 +35,31 @@ def test_real_server_gate_rejects_a_supplementary_pass_without_a_journey(monkeyp
     assert e2e.missing_passes(journey, supplementary) == ["UC-50", "UC-83"]
     supplementary["filter"] = ("PASS", "")
     assert e2e.report(e2e.run_all()) == 1
+
+
+def test_real_server_screen_gate_requires_the_assigned_step_to_run(monkeypatch, tmp_path):
+    e2e = team_chat_e2e
+    spec = tmp_path / "screen.real.ts"
+    title = "UC-13 [thread] open a reply"
+    spec.write_text(f'test("{title}", async () => {{}})')
+    plan = {"journeys": {"screen": {"spec": str(spec), "ucs": ["UC-13", "UC-14"]}}}
+    monkeypatch.setattr(browser, "load_plan", lambda: plan)
+    rows = [("PASS", f"chromium: {title}", "")]
+    monkeypatch.setattr(browser, "journey", lambda *args: rows)
+    monkeypatch.setattr(e2e, "USE_CASE_IDS", ("UC-13", "UC-14"))
+    # Even a passing daemon check cannot stand in for the planned screen checkpoint.
+    daemon = "thread metadata (UC-14)"
+    monkeypatch.setattr(e2e, "journey_steps", lambda: [daemon])
+    monkeypatch.setattr(e2e, "run_sections", lambda cards, keep: [("PASS", daemon, "")])
+    monkeypatch.setattr(e2e, "run_elsewhere", lambda entries: {})
+
+    assert e2e.uncovered() == ["UC-14"]
+    second = "UC-14 [inbox] follow the thread"
+    spec.write_text(f'test("{title}", async () => {{}})\ntest("{second}", async () => {{}})')
+    assert e2e.uncovered() == []
+    assert e2e.report(e2e.run_all()) == 1
+    rows.append(("PASS", f"chromium: {second}", ""))
+    assert e2e.report(e2e.run_all()) == 0
 
 
 @pytest.mark.variant("SERVER_LAUNCHER is a string the server's interpreter executes, so coverage can't see its lines; "
