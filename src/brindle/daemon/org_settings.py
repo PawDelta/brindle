@@ -9,7 +9,8 @@ from brindle.service.errors import ServiceError
 # settings route (server.md, "Routes: settings, rules, findings, order (r1)"). Each is one row here.
 CHAT_SWITCHES = ("team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "private_channels")
 CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
-CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES)
+DISK_EXCEPTIONS = "agent_disk_access_exceptions"
+CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES, DISK_EXCEPTIONS)
 
 
 def _require_identity(ent, org, sub):
@@ -55,7 +56,18 @@ def _save_chat(repo, ent, name, value, previous):
     from brindle.pro.chat_link import ChatError
 
     api = _chat_api(ent)
-    if name in CHAT_SWITCHES:
+    if name == DISK_EXCEPTIONS:
+        seen = set()
+        for entry in value:
+            if (not isinstance(entry, dict) or entry.keys() != {"kind", "id"}
+                    or entry["kind"] not in ("person", "team") or not isinstance(entry["id"], str)
+                    or not entry["id"].strip() or "*" in entry["id"] or "?" in entry["id"]):
+                raise ServiceError("invalid", "Choose specific people or teams.", 422)
+            seen.add((entry["kind"], entry["id"]))
+        if len(seen) != len(value) or len(seen) > 50:
+            raise ServiceError("invalid", "Choose up to 50 distinct people or teams.", 422)
+        want = value
+    elif name in CHAT_SWITCHES:
         if value not in ("on", "off"):
             raise ServiceError("invalid", "A chat switch is on or off.")
         want = value == "on"
@@ -86,6 +98,11 @@ def save(body):
     _require_identity(ent, org, actor)
     name = _get(body, "name", required=True)
     if name in CHAT_SETTINGS:
+        if name == DISK_EXCEPTIONS:
+            if (body.get("group") is not None or not isinstance(body.get("value"), list)
+                    or type(body.get("previous")) is not int or body["previous"] < 0):
+                raise ServiceError("invalid", "Disk exceptions require an organization-wide list.", 422)
+            return _save_chat(repo, ent, name, body["value"], body["previous"])
         return _save_chat(repo, ent, name, _get(body, "value", str, required=True), _get(body, "previous", (str, int), required=True))
     value = _get(body, "value", dict if name == provider_updates.SETTING else str, required=True)
     group = _get(body, "group")

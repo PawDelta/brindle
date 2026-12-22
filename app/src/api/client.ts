@@ -1217,7 +1217,9 @@ export type ChatSwitchName = "team_chat" | "transcripts" | "slack" | "outside_ag
 export type ChatSettingName = ChatSwitchName | "create_channels";
 export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
 export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
+export const DISK_EXCEPTIONS = "agent_disk_access_exceptions";
 export interface ChatOrgSettings {
+  agent_disk_access_exceptions?: Who[];
   settings: Partial<Record<ChatSwitchName, boolean>> & { create_channels?: "everyone" | "admins" };
   version: number;
   available?: boolean;
@@ -3452,8 +3454,8 @@ export class DaemonClient {
     return this.get<OrgSettings>("/org-settings");
   }
 
-  setOrgSetting(state: OrgSettings, name: OrgSettingName, value: string | ProviderUpdatePolicy, group?: string) {
-    if (isChatSetting(name)) return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous: state.chat?.version ?? 0 });
+  setOrgSetting(state: OrgSettings, name: OrgSettingName | typeof DISK_EXCEPTIONS, value: string | ProviderUpdatePolicy | Who[], group?: string) {
+    if (name === DISK_EXCEPTIONS || isChatSetting(name)) return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous: state.chat?.version });
     const switches = group ? state.policy.groups[group].switches : state.policy.switches;
     const previous = name === "provider_cli_updates" ? state.policy.provider_cli_updates ?? { mode: "automatic", locked: false }
       : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? ((name === "store" || name === "share") && "plan" in state && (state.plan === "team" || state.plan === "enterprise") ? "default_on" : "off");

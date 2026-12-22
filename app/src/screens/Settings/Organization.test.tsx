@@ -14,6 +14,51 @@ function chatStore(state: OrgSettings) {
   return store;
 }
 
+it("reconciles disk exceptions after a conflict and saves exact people and teams", async () => {
+  const key = "agent_disk_access_exceptions";
+  const chat = { settings: { team_chat: true }, available: true, version: 3, [key]: [] as { kind: string; id: string }[] };
+  const state = { org_id: "org", actor_sub: "admin", can_edit_org: false, can_edit_groups: true,
+    policy: { switches: {}, groups: {} }, chat };
+  const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: async (url, init) => {
+    if (String(url).includes("/chat/people")) return Response.json({ people: [
+      { kind: "person", sub: "u", name: "Uma" }, { kind: "team", sub: "t", name: "Ops" },
+    ] });
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      if (chat.version === 3) {
+        chat.version++;
+        chat[key] = [{ kind: "team", id: "t" }];
+      }
+      if (body.previous !== chat.version) return Response.json({ error: { code: "conflict" } }, { status: 409 });
+      chat.version++;
+      chat[body.name as typeof key] = body.value;
+      chat.settings.team_chat = false;
+    }
+    return Response.json(state);
+  } });
+  render(<Organization client={client} />);
+  const row = await screen.findByTestId(`org-setting-${key}`);
+  const edit = async () => {
+    fireEvent.click(within(row).getByRole("button"));
+    const picker = within(within(row).getByTestId("principal-picker"));
+    await picker.findByRole("option", { name: "Uma" });
+    fireEvent.change(picker.getByRole("combobox"), { target: { value: "person:u" } });
+    fireEvent.click(picker.getByRole("button", { name: "Add" }));
+    fireEvent.click(within(row).getByRole("button", { name: /Save/ }));
+  };
+  await edit();
+  await screen.findByRole("alert");
+  expect(chat[key]).toEqual([{ kind: "team", id: "t" }]);
+  await edit();
+  await waitFor(() => expect(row.dataset.state).toBe("reading"));
+  expect(chat[key]).toEqual([{ kind: "team", id: "t" }, { kind: "person", id: "u" }]);
+  fireEvent.click(within(row).getByRole("button"));
+  expect(within(row).queryByRole("combobox")).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: /Clear/ }));
+  fireEvent.click(within(row).getByRole("button", { name: /Save/ }));
+  await waitFor(() => expect(chat[key]).toEqual([]));
+});
+
 it("org_settings_error_plain", async () => {
   const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: vi.fn(async () =>
     Response.json({ error: { code: "not_found", message: "no route /org-settings" } }, { status: 404 }),
@@ -174,6 +219,7 @@ it("r2 the chat switches save", async () => {
   render(<Organization client={client} />);
 
   const requests = within(await screen.findByTestId("org-setting-agent_work_requests"));
+  expect(screen.queryByTestId("org-setting-agent_disk_access_exceptions")).toBeNull();
   fireEvent.click(requests.getByRole("button", { name: "Change Agent work requests" }));
   expect(requests.queryByRole("checkbox")).toBeNull();       // the org's own setting: members never choose it
   fireEvent.click(requests.getByRole("radio", { name: /^On/ }));
