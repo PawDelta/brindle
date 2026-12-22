@@ -282,7 +282,11 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         after = git.head(root.path)
         session_sync._record_checks(db, root, session_sync.Outcome("synced", old_sha=before, new_sha=after),
                                     checks=True)
-        session_sync.run_checks(db, root.id, after)
+        detached = []
+        monkeypatch.setattr(session_sync, "_detach", detached.append)
+        session_sync.start_checks(db, root)
+        [argv] = detached
+        session_sync.run_checks(db, *argv[-3:])
 
     if without_map:
         expected = check if ran is None else f"{base_check} {quoted(ran.split())}"

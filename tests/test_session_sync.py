@@ -184,10 +184,10 @@ def test_idle_sync_checks_wait_for_use(db, sess, other, told, monkeypatch, use):
         session_review.ReadinessWatch().sweep_safely()
     [(recipient, argv)] = told
     assert recipient == "detached"
-    session_sync.run_checks(reopened, *argv[-2:])
+    session_sync.run_checks(reopened, *argv[-3:])
     session_sync.on_session_use(reopened, "lead")
     session_sync.dispatch_released_checks(reopened)
-    session_sync.run_checks(reopened, *argv[-2:])
+    session_sync.run_checks(reopened, *argv[-3:])
     assert checked == [(before, ["first.py", "second.py"])]
     assert rechecked == [(before, git.head(sess.path))]
     assert len(told) == 1
@@ -217,13 +217,13 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
         return True, ""
 
     monkeypatch.setattr(gates, "run_checked", check)
-    assert session_sync.run_checks(db, *argv[-2:]) is None
+    assert session_sync.run_checks(db, *argv[-3:]) is None
     assert len(told) == 1
     session_sync.on_session_use(db, "lead")
     session_sync.dispatch_released_checks(db)
     latest = told[-1][1]
-    session_sync.run_checks(db, *argv[-2:])
-    session_sync.run_checks(db, *latest[-2:])
+    session_sync.run_checks(db, *argv[-3:])
+    session_sync.run_checks(db, *latest[-3:])
     assert checked == [(before, ["first.py"]), (before, ["first.py", "second.py"])]
     assert all(recipient == "detached" for recipient, _ in told)
 
@@ -238,9 +238,55 @@ def test_idle_sync_checks_failure_reaches_supervisor(db, sess, other, told, monk
     session_sync.on_session_use(db, "lead")
     session_sync.dispatch_released_checks(db)
     [argv] = [argv for recipient, argv in told if recipient == "detached"]
-    session_sync.run_checks(db, *argv[-2:])
+    session_sync.run_checks(db, *argv[-3:])
     [failure] = [body for recipient, body in told if recipient == "lead"]
     assert "failure from check" in failure
+
+
+def test_idle_sync_checks_changed_checkout_waits_for_another_use(db, sess, other, told):
+    commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    sh("git checkout -qb other-branch", Path(sess.path))
+
+    session_sync.dispatch_released_checks(db)
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [argv] = [body for recipient, body in told if recipient == "detached"]
+    assert session_sync.run_checks(db, *argv[-3:]) is None
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 1
+
+    sh(f"git checkout -q {sess.branch}", Path(sess.path))
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
+    session_sync.run_checks(db, *told[-1][1][-3:])
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    assert len(told) == 2
+
+
+def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, sess, other, told, monkeypatch):
+    commit(Path(sess.path), "own.py", "own\n")
+    commit(other, "hot.py", "fix\n", push=True)
+    config.set_local(sess.repo_root, "checks", ["git status"])
+    checked = []
+    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (checked.append(cmd) or True, ""))
+    session_sync.refresh_idle_sessions(db, {})
+    session_sync.on_session_use(db, "lead")
+    session_sync.dispatch_released_checks(db)
+    [original] = [body for recipient, body in told if recipient == "detached"]
+
+    watch = session_review.ReadinessWatch()
+    watch.sweep_safely()
+    assert len(told) == 2
+    assert session_sync.run_checks(db, *original[-3:]) is None
+    assert not checked
+    session_sync.run_checks(db, *told[-1][1][-3:])
+    watch.sweep_safely()
+    assert checked == ["git status"] and len(told) == 2
 
 
 @pytest.mark.variant("the idle git storm measured live: 14 git calls per session every 5 s")
@@ -379,7 +425,7 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
     check_jobs = [a for to, a in told if to == "detached"]
     if diverged:
         [args] = check_jobs
-        assert session_sync.run_checks(db, *args[-2:]).startswith("The checks passed")
+        assert session_sync.run_checks(db, *args[-3:]).startswith("The checks passed")
     else:
         assert not check_jobs
 

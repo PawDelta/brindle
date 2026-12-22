@@ -1763,6 +1763,7 @@ class ReadinessWatch:
         self._tracked: dict[str, tuple[tuple[str, int], list[str] | None]] = {}
         self.announce: set[str] = set()    # became ready while GitHub's first look at its PR was pending
         self._swept_roots: tuple[tuple, ...] | None = None
+        self._recovered_sync_checks = False
 
     def _pr_work_pending(self, db: DB) -> bool:
         if self.ready is None or self.announce or self.fingerprints or any(self.ready.values()):
@@ -1941,6 +1942,9 @@ class ReadinessWatch:
     def sweep_safely(self) -> None:
         db = DB()
         try:
+            if not self._recovered_sync_checks:
+                session_sync.recover_dispatched_checks(db)
+                self._recovered_sync_checks = True
             roots = tuple(tuple(row) for row in db.conn.execute(
                 "SELECT id, workspace_id, status FROM agents"
                 " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))

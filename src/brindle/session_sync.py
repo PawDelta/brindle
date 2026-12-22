@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -887,7 +888,7 @@ def _detach(args: list[str]) -> None:
 
 
 def _pending_check(db: DB, ws: Workspace):
-    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, released FROM session_sync_checks"
+    return db.conn.execute("SELECT old_sha, new_sha, milestone_base, claim FROM session_sync_checks"
                            " WHERE workspace_id=? AND branch=?",
                            (ws.id, ws.branch)).fetchone()
 
@@ -900,7 +901,7 @@ def _record_checks(db: DB, ws: Workspace, out: Outcome, *, checks: bool) -> None
         db.conn.execute(
             "INSERT INTO session_sync_checks (workspace_id, branch, old_sha, new_sha, milestone_base)"
             " VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, released=0,"
+            " ON CONFLICT(workspace_id, branch) DO UPDATE SET new_sha=excluded.new_sha, released=0, claim=NULL,"
             " milestone_base=COALESCE(session_sync_checks.milestone_base, excluded.milestone_base)",
             (ws.id, ws.branch, out.old_sha, out.new_sha, out.old_sha))
 
@@ -927,15 +928,28 @@ def on_session_use(db: DB, root_id: str) -> None:
         "SELECT c.workspace_id, c.branch, c.new_sha FROM session_sync_checks c"
         " JOIN workspaces w ON w.id=c.workspace_id AND w.branch=c.branch"
         " JOIN agents a ON a.workspace_id=w.id WHERE a.id=? AND a.parent_id IS NULL"
-        " AND c.released=0"
+        " AND c.released=0 AND c.claim IS NULL"
         " UNION SELECT c.workspace_id, c.branch, c.new_sha FROM session_sync_checks c"
         " JOIN workspaces w ON w.id=c.workspace_id AND w.branch=c.branch"
         " JOIN session_repos r ON path_key(r.repo_root)=path_key(w.repo_root)"
         " JOIN session_repo_branches b ON b.root_id=r.root_id AND b.alias=r.alias AND b.branch=w.branch"
-        " WHERE r.root_id=? AND c.released=0", (root_id, root_id)).fetchall()
+        " WHERE r.root_id=? AND c.released=0 AND c.claim IS NULL", (root_id, root_id)).fetchall()
     if rows:
         db.conn.executemany(
-            "UPDATE session_sync_checks SET released=1 WHERE workspace_id=? AND branch=? AND new_sha=?", rows)
+            "UPDATE session_sync_checks SET released=1"
+            " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL", rows)
+
+
+def recover_dispatched_checks(db: DB) -> None:
+    """On daemon startup, release claims without a helper marker."""
+    from brindle import gates
+
+    rows = db.conn.execute("SELECT workspace_id, branch, claim FROM session_sync_checks"
+                           " WHERE claim IS NOT NULL").fetchall()
+    for row in rows:
+        if not gates.marked("sync-check-job", row["claim"]):
+            db.conn.execute("UPDATE session_sync_checks SET released=1, claim=NULL"
+                            " WHERE workspace_id=? AND branch=? AND claim=?", row)
 
 
 def dispatch_released_checks(db: DB) -> None:
@@ -950,26 +964,50 @@ def dispatch_released_checks(db: DB) -> None:
 
 
 def start_checks(db: DB, ws: Workspace, *, released_sha: str | None = None) -> None:
-    from brindle import gates
     from brindle.providers import own_invocation
 
     try:
-        if (job := _pending_check(db, ws)) is not None:
+        if (job := _pending_check(db, ws)) is not None and job["claim"] is None:
             sha = job["new_sha"]
-            if released_sha is not None and (sha != released_sha or not job["released"]):
+            if released_sha is not None and sha != released_sha:
                 return
-            if not gates.marked("sync-check-job", f"{ws.id}:{sha}"):
-                _detach([*own_invocation(), "_session-sync-checks", ws.id, sha])
+            claim = secrets.token_hex(16)
+            changed = db.conn.execute(
+                "UPDATE session_sync_checks SET released=0, claim=?"
+                " WHERE workspace_id=? AND branch=? AND new_sha=? AND claim IS NULL AND (? OR released=1)",
+                (claim, ws.id, ws.branch, sha, released_sha is None)).rowcount
+            if changed:
+                try:
+                    _detach([*own_invocation(), "_session-sync-checks", ws.id, sha, claim])
+                except Exception:
+                    _clear_check_claim(db, ws.id, claim)
+                    raise
     except Exception:
         log.exception("couldn't start sync checks for %s", ws.branch)
 
 
-def run_checks(db: DB, ws_id: str, new_sha: str) -> str | None:
+def _clear_check_claim(db: DB, ws_id: str, claim: str) -> None:
+    db.conn.execute("UPDATE session_sync_checks SET claim=NULL WHERE workspace_id=? AND claim=?", (ws_id, claim))
+
+
+def run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
+    """Consume one dispatch, keeping the range if this helper cannot finish."""
+    from brindle import gates
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(gates.marker("sync-check-job", claim))
+            return _run_checks(db, ws_id, new_sha, claim)
+        finally:
+            _clear_check_claim(db, ws_id, claim)
+
+
+def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
     """Check the current sync range. A superseded helper gives up its own check."""
     from brindle import autopilot, check_share, gates, pipeline, workspaces
 
     ws = db.get_workspace(ws_id)
-    if ws is None or (job := _pending_check(db, ws)) is None or job["new_sha"] != new_sha:
+    if ws is None or (job := _pending_check(db, ws)) is None or (job["new_sha"], job["claim"]) != (new_sha, claim):
         return None
     owner = check_share.owning_session(db, ws)
 
@@ -977,11 +1015,10 @@ def run_checks(db: DB, ws_id: str, new_sha: str) -> str | None:
         # Re-read the checkout and its current job before gates stops this command.
         current = db.get_workspace(ws_id)
         pending = _pending_check(db, ws)
-        return current != ws or pending is None or pending["new_sha"] != new_sha
+        return current != ws or pending is None or (pending["new_sha"], pending["claim"]) != (new_sha, claim)
 
     old_sha = job["old_sha"]
     with ExitStack() as held:
-        held.enter_context(gates.marker("sync-check-job", f"{ws_id}:{new_sha}"))
         held.enter_context(gates.marker("sync-check", ws_id, shared=False))
         if owner:
             held.enter_context(gates.marker("sync-check-session", owner, shared=False))
@@ -1007,8 +1044,8 @@ def run_checks(db: DB, ws_id: str, new_sha: str) -> str | None:
             if superseded() or git.current_branch(ws.path) != ws.branch:
                 return None
             _schedule_milestone_rechecks(db, ws, new_sha)
-            db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND new_sha=?",
-                            (ws_id, ws.branch, new_sha))
+            db.conn.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND claim=?",
+                            (ws_id, ws.branch, claim))
     if not cfg.checks:
         return None
     if failed:

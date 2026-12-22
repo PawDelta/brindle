@@ -963,8 +963,7 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
     keeps_up = session_sync.keeps_up(db, ws)
     with ExitStack() as held:
         if keeps_up:
-            # The PR gate has its own milestone claim. Release deferred sync
-            # checks after that gate and its branch locks have finished.
+            # Release deferred sync checks after the PR gate has used its milestone claim.
             held.callback(session_sync.start_checks, db, ws)
         try:
             try:
