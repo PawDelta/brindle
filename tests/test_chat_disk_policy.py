@@ -1,6 +1,8 @@
+import asyncio
+
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
-from test_routes_chat import ME, ORG, _verb_session
+from test_routes_chat import ME, ORG, ThreadApi, _verb_session, signed_in
 
 from brindle import chat_cache, permissions
 from brindle.daemon import holds, peer
@@ -94,9 +96,54 @@ def test_agent_cache_dispatch_checks_live_policy_and_signin(db, tmp_path, monkey
         assert read().status_code == 409
     link.api.members[conv] = True
     assert read().status_code == 200
+
+    def settings_event(*args, **kwargs):
+        page = window(*args, **kwargs)
+        asyncio.run(link.settings_changed())
+        return page
+
+    async def same_bootstrap():
+        pass    # membership and links are unchanged: only the settings event can refuse the read
+
+    with monkeypatch.context() as patch:
+        patch.setattr(link, "refresh", same_bootstrap)
+        patch.setattr(chat_cache, "window", settings_event)
+        assert read().status_code == 409    # begun under settings that have since changed
+    assert read().status_code == 200
     monkeypatch.setattr(auth, "signin_generation", lambda: "new login")
     assert read().status_code == 409
     monkeypatch.setattr(auth, "signin_generation", lambda: "login")
     session_log.record_request(db, "boss", "req1", conv, ORG, "restricted", seq=1, sub=ME["sub"])
     permissions.set_session_preset("boss", "restricted")
     assert read().status_code == 409
+
+
+def test_disk_policy_is_read_again_on_a_settings_event_and_on_the_interval(monkeypatch):
+    link = signed_in(monkeypatch, ThreadApi(convs={}))
+    link.expected_sub = ME["sub"]
+
+    async def scenario():
+        loop, reads = asyncio.get_running_loop(), asyncio.Queue()
+
+        def settings():
+            loop.call_soon_threadsafe(reads.put_nowait, True)
+            raise OSError("offline")        # a failed read must not end the monitor
+
+        async def next_read():
+            assert await asyncio.wait_for(reads.get(), 5)
+
+        link.api.settings = settings
+        monitor = loop.create_task(link._monitor_disk_access())
+        try:
+            await next_read()
+            await link.settings_changed()
+            await next_read()
+            monkeypatch.setattr(chat_link, "RECHECK", 0)
+            await link.settings_changed()   # wakes the wait begun with the long interval
+            await next_read()
+            await next_read()               # no event since: the interval alone
+        finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+
+    asyncio.run(scenario())
