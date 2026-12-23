@@ -1322,13 +1322,15 @@ def _notice_current(state: dict) -> bool:
     return account is not None and (_account_seen(account) or "") >= POLICY_VERSION
 
 
-def _notice_due(state: dict) -> bool:
-    """Whether a command is to show the notice: unseen, or seen without the
+def _notice_due(state: dict, *, seen: bool | None = None) -> bool:
+    """Whether to show the notice: unseen, or seen without the
     question this region's opt-in needs (the 2026-12-02 notice came before
     it), which the person is then asked once. Only a yes given to the
     question or the app's notice is an answer (PERSON_ANSWERED), never a
     notice seen; a no is this install's switch, off (_switched_on)."""
-    return not _notice_current(state) or (_notice_kind(state) == OPT_IN and not _person_answered())
+    if seen is None:
+        seen = _notice_current(state)
+    return not seen or (_notice_kind(state) == OPT_IN and not _person_answered())
 
 
 # The person's own record of the policy whose notice they saw, apart from any
@@ -1724,10 +1726,10 @@ def status(*, app: bool = False) -> dict:
     except Exception:  # noqa: BLE001 - unreadable: shown off, as enabled() takes it
         setting = False
     return {"notice_seen": seen, "enabled": on,
-            # The notice is to show: unseen, and nothing but the region's
-            # opt-in (if anything) holds the sends. Seeing it is no consent.
-            "notice_due": not seen and not held and (on or (required and not granted
-                                                            and _may_send(app, consent=False))),
+            # Use the same notice and opt-in eligibility as the terminal.
+            # The app still observes its own send blockers.
+            "notice_due": not held and _notice_due(state, seen=seen)
+            and (on or (required and not granted and _may_send(app, consent=False))),
             "notice_held": held and not seen,
             # The person's own switch (Settings › Privacy, `brindle privacy
             # on|off`), apart from what holds the sends off elsewhere: the
@@ -1939,7 +1941,11 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         _usage_off_locked()
     state = config._read_json(path)
     changed = dict(state)
-    acknowledged = notice_seen and not _notice_current(changed)
+    # A yes this install didn't have yet, given in the app's notice, starts the wait before
+    # the first send (NOT_BEFORE) as a command's does, though the notice was seen before or
+    # another install's yes came first.
+    acknowledged = notice_seen and (not _notice_current(changed) or (
+        enabled is True and _notice_kind(changed) == OPT_IN))
     if acknowledged:
         _acknowledge(changed)
     if clear_environment_opt_out:
