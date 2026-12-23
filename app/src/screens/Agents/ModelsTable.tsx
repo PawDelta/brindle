@@ -174,7 +174,7 @@ function RulePopover({ name, row, info, onSave, onClose }: {
           className={field}
           aria-label="Primary model"
           value={primary}
-          onFocus={() => setMode("always")}
+          onClick={() => setMode("always")}
           onChange={(e) => {
             setMode("always");
             setPrimary(e.target.value);
@@ -187,7 +187,7 @@ function RulePopover({ name, row, info, onSave, onClose }: {
           className={field}
           aria-label="Backup model"
           value={backup}
-          onFocus={() => setMode("always")}
+          onClick={() => setMode("always")}
           onChange={(e) => {
             setMode("always");
             setBackup(e.target.value);

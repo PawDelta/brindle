@@ -211,6 +211,17 @@ describe("agents page: plan, token use, models and preference issues", () => {
     expect(screen.queryByTestId("saved")).toBeNull();
   });
 
+  it("moving focus through a rule's popover leaves the choice alone; clicking a model picks Always use", async () => {
+    await scenario("plan-pro");
+    await screen.findByTestId("size-medium");
+    const dialog = within(openRule("medium"));
+    const chosen = () => dialog.getAllByRole("radio").map((radio) => (radio as HTMLInputElement).checked);
+    for (const name of ["Primary model", "Backup model"]) fireEvent.focus(dialog.getByRole("combobox", { name }));
+    expect(chosen()).toEqual([true, false, false]);
+    fireEvent.click(dialog.getByRole("combobox", { name: "Primary model" }));
+    expect(chosen()).toEqual([false, true, false]);
+  });
+
   it("starts the time to Undo only once the reloaded row shows the rule", async () => {
     const daemon = await scenario("plan-pro");
     await screen.findByTestId("size-medium");
