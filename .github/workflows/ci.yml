@@ -66,11 +66,18 @@ jobs:
       # Bytecode for the dependencies, and once for brindle's own src/ and tests/, before the workers start.
       - run: uv sync --compile-bytecode
       - run: uv run --no-sync python -m compileall -q -j 0 src tests scripts/windows
+      # The download has failed runs, so it happens only when the cache has no copy.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\psmux.zip
+          key: psmux-v3.4.0-windows-x64-a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721
       - name: Install psmux 3.4.0
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\psmux.zip"
-          Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          if (-not (Test-Path -LiteralPath $zip)) {
+            Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          }
           $got = (Get-FileHash $zip -Algorithm SHA256).Hash
           if ($got -ne "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721") { throw "psmux checksum is $got" }
           Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
@@ -205,9 +212,10 @@ jobs:
   # one pytest run under xdist, a worker per core, then its serial tests without workers; psmux and
   # node installed, no bash on PATH), but leaving out the hangs tests/windows_known_failures.txt lists.
   # When no test finishes for 60 seconds, the tests in progress are recorded as hung and their
-  # workers stopped, and the rest still run (scripts/windows/suite_triage.py). test-windows then holds the results to that list: a failure
-  # it doesn't list fails the job, and so does a listed test that passes now or is gone (delete its
-  # line). Each attempt of a part uploads its own artifact, and the check reads only a part's newest attempt.
+  # workers stopped, and the rest still run (scripts/windows/suite_triage.py). Each part then holds its
+  # own results to that list, and that is its verdict: a failure it doesn't list fails the part, and so
+  # does a listed test that passes now or is gone (delete its line). test-windows passes when every part did.
+  # The result artifacts decide nothing, so a failed upload fails nothing; a re-run part replaces its own.
   # To make the list anew from a run: download the windows-results-* artifacts into one folder and run `python scripts/windows/known_failures.py write <folder>`.
   test-windows-part:
     needs: changes
@@ -233,11 +241,18 @@ jobs:
       # As in windows-suite: bytecode compiled once, before the workers start.
       - run: uv sync --compile-bytecode
       - run: uv run --no-sync python -m compileall -q -j 0 src tests scripts/windows
+      # As in windows-suite: downloaded only when the cache has no copy.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\psmux.zip
+          key: psmux-v3.4.0-windows-x64-a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721
       - name: Install psmux 3.4.0
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\psmux.zip"
-          Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          if (-not (Test-Path -LiteralPath $zip)) {
+            Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          }
           $got = (Get-FileHash $zip -Algorithm SHA256).Hash
           if ($got -ne "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721") { throw "psmux checksum is $got" }
           Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
@@ -255,10 +270,19 @@ jobs:
             $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
           }) -join ';'
           uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/$env:PARTS" --stall 60
+      # A file of the part that did not finish has no result, which the check names.
+      - name: Every failure is a known one, and every known one still fails
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
+        run: uv run --no-sync python scripts/windows/known_failures.py check "$env:RUNNER_TEMP\suite" --part "$env:PART/$env:PARTS"
       - uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true
         with:
-          name: windows-results-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          name: windows-results-${{ matrix.part }}
+          overwrite: true
           path: |
             ${{ runner.temp }}\suite\*.json
             ${{ runner.temp }}\suite\*.log
@@ -271,23 +295,17 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CODE: ${{ needs.changes.outputs.code }}
+      PARTS_RESULT: ${{ needs.test-windows-part.result }}
     steps:
       - name: Docs-only change
         if: env.CODE != 'true'
         run: echo "Only docs changed; tests skipped."
-      - uses: actions/checkout@v7
+      # success only when every part's own verdict was.
+      - name: Every Windows part passed
         if: env.CODE == 'true'
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        if: env.CODE == 'true'
-        with:
-          pattern: windows-results-*
-          path: ${{ runner.temp }}/results
-      # A part that did not finish leaves test files with no result, which the check names.
-      - name: Every failure is a known one, and every known one still fails
-        if: env.CODE == 'true'
-        run: python3 scripts/windows/known_failures.py check "$RUNNER_TEMP/results"
+        run: |
+          echo "test-windows-part: $PARTS_RESULT"
+          test "$PARTS_RESULT" = success
 
   # The repo's own static checks, once, on Linux (they read the source, not the platform), beside the
   # test shards instead of in front of each of them.
@@ -408,10 +426,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # The checkout is the pull request merged into main as it is now: its first parent.
-          # The event's base.sha can be the older commit the branch started from, which would
-          # count every test merged into main since then as this pull request's own.
-          BASE_SHA=$(git rev-parse HEAD^1)
           # The label is read live (not from the event), so labelling the pull
           # request and re-running this job is enough; only the labeller counts.
           approver=""
@@ -419,4 +433,7 @@ jobs:
             approver=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/events" \
               -q '.[] | select(.event == "labeled" and .label.name == "tests-approved") | .actor.login' | tail -1)
           fi
-          uv run python scripts/check_new_tests.py --base "$BASE_SHA" --approved-by "$approver"
+          # A pull request is checked out merged into its base as it is now (HEAD^1), while
+          # BASE_SHA can be the older base the PR last saw: judging from it would count every test
+          # merged into main since as this PR's own.
+          uv run python scripts/check_new_tests.py --base "$(git rev-parse HEAD^1)" --approved-by "$approver"
