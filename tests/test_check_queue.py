@@ -188,7 +188,13 @@ def test_a_warm_run_waiting_for_room_yields_its_slot_to_a_milestone(db, session,
     assert order == [*before, "milestone", "suite"]
 
 
-def test_a_warm_duration_rerun_gives_its_tree_lock_to_a_milestone(db, session, one_slot, monkeypatch):
+@pytest.mark.parametrize("first, extra", [
+    pytest.param(21.0, {}, id="duration rerun",
+                 marks=pytest.mark.variant("a rerun of over-limit tests waits for a quiet machine in code of its own")),
+    pytest.param(1.0, {"timed_out": 1}, id="timeout rerun",
+                 marks=pytest.mark.variant("a timed-out run's second run is another caller of the waits")),
+])
+def test_a_warm_run_keeps_its_tree_lock_once_its_command_has_run(db, session, one_slot, monkeypatch, first, extra):
     from brindle import spawn
 
     _, ws = session
@@ -198,8 +204,8 @@ def test_a_warm_duration_rerun_gives_its_tree_lock_to_a_milestone(db, session, o
         kinds.extend(t.kind for t in check_share.running_tickets())
         load[0] = 1000.0 if n == 1 else 0.0
 
-    fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)},
-                      on_run=first_run_leaves_the_machine_busy)
+    fake = FakePytest(monkeypatch, {SLOW: ("passed", first)}, {SLOW: ("passed", 1.0)},
+                      on_run=first_run_leaves_the_machine_busy, **extra)
     monkeypatch.setattr(autopilot, "run_check", fake)
     monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
     monkeypatch.setattr(spawn, "_load", lambda: load[0])
@@ -210,8 +216,8 @@ def test_a_warm_duration_rerun_gives_its_tree_lock_to_a_milestone(db, session, o
 
     milestone = threading.Thread(daemon=True, target=lambda: check(DB(db.path), "milestone", at_lock.set))
 
-    def polled():   # the rerun waits for a quiet machine: the milestone wants the same result, then it is quiet
-        if not load[0]:
+    def polled():   # the second run is waiting: the milestone wants the same result, then the machine is quiet
+        if not fake.envs:
             return
         if milestone.ident is None:
             milestone.start()
@@ -221,7 +227,7 @@ def test_a_warm_duration_rerun_gives_its_tree_lock_to_a_milestone(db, session, o
 
     check(db, "warm", polled)
     milestone.join(10)
-    assert kinds == ["warm", "milestone"]   # the milestone ran it, and the warm run reused the pass
+    assert kinds == ["warm", "warm"]   # the warm run finished its own, and the milestone reused the pass
     assert results == [True, True]
 
 

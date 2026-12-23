@@ -600,13 +600,15 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
             # A timeout under load says nothing about the code: run once more when
             # there is room, and if it times out again report it as a timeout.
             # That second run is this check's one extra run: no duration rerun follows it.
+            # The command has run, so a warm run keeps its tree lock (no ``lock_key``):
+            # giving it up would throw the result away.
             ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, kind=kind,
-                                session_id=session_id, lock_key=lock_key, timeout_rerun=True)
+                                session_id=session_id, timeout_rerun=True)
             if not ok and autopilot.TIMED_OUT in out:
                 out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
         elif not ok and report is not None:
             ok, out = _rerun_over_limit(ws, cmd, env, timeout, cancel, slots, report, revision, out,
-                                        kind=kind, session_id=session_id, lock_key=lock_key)
+                                        kind=kind, session_id=session_id)
         return ok, out
     finally:
         if reports is not None:
@@ -648,8 +650,7 @@ def _quiet(ws: Workspace, cancel) -> bool:
 
 def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int, cancel, slots: int,
                       report: str, revision: str | None, out: str, *,
-                      kind: check_share.CheckKind = "review", session_id: str | None = None,
-                      lock_key: str | None = None) -> tuple[bool, str]:
+                      kind: check_share.CheckKind = "review", session_id: str | None = None) -> tuple[bool, str]:
     """A failed run whose report (``duration_rerun``) says only test durations
     failed it: once the machine is quiet, run ``cmd`` once more over exactly
     the over-limit tests, without xdist, under the same limit, environment,
@@ -673,7 +674,7 @@ def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int
         return False, out
     again = os.path.join(folder, "rerun.jsonl")
     rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
-    slot_cancel, room_cancel = _wait_cancels(cancel, kind, session_id, slots, lock_key)
+    slot_cancel, room_cancel = _wait_cancels(cancel, kind, session_id, slots, None)   # the run is done: keep the lock
     quiet = _quiet(ws, slot_cancel)   # before taking a slot, so the wait holds up no other check
     # Without xdist the rerun is one worker: its ticket says so, so the CPU
     # budget and the session order count it like any other check run.
