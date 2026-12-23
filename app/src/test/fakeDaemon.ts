@@ -774,8 +774,8 @@ const BODIES: [method: string, path: RegExp, body: Check][] = [
     repo: isName, definition: isDefinition, expected_version: nullable(isName), source: isOneOf("create", "edit", "import", "update"),
     rules: isStrings, accept_warning: isFlag, dispositions: listOf(isDisposition), restore: isName,
   }, ["repo", "definition", "expected_version", "source", "rules", "accept_warning", "dispositions"])],
-  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null }>(
-    { repo: isName, scope: isScope, rule: nullable(isRule) }, ["repo", "rule"])],
+  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null; base?: RoutingRule }>(
+    { repo: isName, scope: isScope, rule: nullable(isRule), base: isRule }, ["repo", "rule"])],
   ["PUT", /^\/v1\/routing$/, shaped<RoutingPut>({
     repo: isName, scope: isScope, tiers: recordOf(isStrings), reviewer: isText, exclude_providers: isStrings,
     kinds: recordOf(isRecord), agents: recordOf(shaped<{ models: object }>({ models: recordOf(nullable(isModelPick)) }, ["models"])),

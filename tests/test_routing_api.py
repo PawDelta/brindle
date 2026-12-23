@@ -37,6 +37,20 @@ def test_rule_update_and_undo(routing_client, tmp_path):
     assert (restored["pick"], restored["rule"]) == ("dev.claude-opus", initial)
 
 
+@pytest.mark.parametrize("stale", [None, {"always": "dev.claude-sonnet"}], ids=["undo", "save"])
+def test_rule_write_against_an_older_rule_is_refused(routing_client, tmp_path, stale):
+    def put(rule, base):
+        return routing_client.put("/v1/routing/rules/medium",
+                                  json={"repo": str(tmp_path), "scope": "user", "rule": rule, "base": base})
+
+    first, newer = {"always": "dev.claude-opus"}, {"always": "dev.claude-haiku"}
+    assert put(first, {}).status_code == 200
+    assert put(newer, first).status_code == 200
+    refused = put(stale, first)
+    assert refused.status_code == 409, refused.text
+    assert config.load_repo_config(tmp_path, user_only=True).routing_rules["medium"] == newer
+
+
 @pytest.mark.variant("Avoid must refuse removing every eligible model even when none is pinned")
 def test_avoid_refuses_to_leave_no_model(routing_client, tmp_path):
     response = routing_client.put("/v1/routing/rules/light", json={

@@ -203,10 +203,11 @@ describe("agents page: plan, token use, models and preference issues", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(ruleCell("medium").dataset.rule).toBe("always"));
-    expect(writes).toEqual([{ path: "/routing/rules/medium", body: { repo: REPO, scope: "user", rule: { always: "dev.claude-sonnet" } } }]);
+    // Each write names the rule it was made against, so the daemon refuses it over a newer one.
+    expect(writes).toEqual([{ path: "/routing/rules/medium", body: { repo: REPO, scope: "user", rule: { always: "dev.claude-sonnet" }, base: {} } }]);
     fireEvent.click(within(screen.getByTestId("saved")).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(ruleCell("medium").dataset.rule).toBe("none"));
-    expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", rule: null });
+    expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", rule: null, base: { always: "dev.claude-sonnet" } });
     expect(screen.queryByTestId("saved")).toBeNull();
   });
 

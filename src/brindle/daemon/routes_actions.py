@@ -2059,7 +2059,9 @@ def dismiss_routing_migration(db: DB, params: dict, body: Body) -> Any:
 
 @agents.reading_launch_environment()
 def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
-    """Set one scoped rule, or drop that scope's override with a null rule."""
+    """Set one scoped rule, or drop that scope's override with a null rule.
+    ``base``: the rule in effect for this scope when the caller made the change
+    ({} for none); if it has changed since, nothing is written (409)."""
     from brindle import config, keystore, profiles
     from brindle.pro import license
     from brindle.service.dto import RoutingRuleUpdateDTO
@@ -2073,6 +2075,7 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
     if "rule" not in body:
         raise ServiceError("invalid", "rule is required")
     rule = _get(body, "rule", dict)
+    base = _get(body, "base", dict)
     workspace = db.workspace_by_path(repo)
     if workspace:
         repo = workspace.repo_root
@@ -2095,6 +2098,11 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
 
     def save(value):
         nonlocal previous
+        if base is not None:
+            # Read under the writer lock, as the rows the caller saw were computed.
+            current = config.load_repo_config(repo, **layers).routing_rules
+            if (current.get(size, {}) if current else {}) != base:
+                raise ServiceError("conflict", "This rule has changed since, so nothing was saved. Open it again to see the newer one.", 409)
         rules = dict(value) if isinstance(value, dict) else {}
         previous = rules.get(size)
         if rule is None:

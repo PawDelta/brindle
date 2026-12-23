@@ -125,8 +125,9 @@ class Journey:
         self.call("GET", "/v1/profiles")
         return self.call("GET", ROUTING), self.call("GET", DOCTOR)["findings"]
 
-    def put_rule(self, size, rule):
-        return self.call("PUT", f"/v1/routing/rules/{size}", {"repo": "demo", "scope": "user", "rule": rule})
+    def put_rule(self, size, rule, base):
+        return self.call("PUT", f"/v1/routing/rules/{size}",
+                         {"repo": "demo", "scope": "user", "rule": rule, "base": base})
 
     def register_scanner(self):
         """Name the fake scanner in the settings the last ``load`` wrote, and register it as that plugin."""
@@ -228,12 +229,13 @@ def test_j2_rule_changes_the_pick_and_undo_restores_it(record):
     with record("J2") as j:
         j.load("plan-pro")
         before, _ = j.page_load()
-        saved = j.put_rule("medium", {"always": "dev.claude-opus", "if_busy": "dev.gpt-sol"})
+        rule = {"always": "dev.claude-opus", "if_busy": "dev.gpt-sol"}
+        saved = j.put_rule("medium", rule, before["sizes"]["medium"]["rule"])
         after, _ = j.page_load()
         assert before["sizes"]["medium"]["pick"] != "dev.claude-opus"
         assert picks(after)["medium"] == ("dev.claude-opus", "rule")
         assert after["sizes"]["medium"]["fallback"] == "dev.gpt-sol"
-        j.put_rule("medium", saved["previous"])
+        j.put_rule("medium", saved["previous"], rule)
         assert j.page_load()[0] == before
         assert j.page_load()[0] == before   # a reload of the app
 
@@ -251,7 +253,7 @@ def test_j3_avoid_cannot_remove_the_last_model_or_a_pin(record):
         offered = [row["name"] for row in runnable if row["kind"] != "agent" and row["provider"] not in ("native", "subagent")
                    and (row["role"] == "developer" or not row["builtin"]) and row["name"] not in skipped]
         avoid = [name for name in offered if name != last]
-        j.put_rule("light", {"avoid": avoid})
+        j.put_rule("light", {"avoid": avoid}, routing["sizes"]["light"]["rule"])
         only, _ = j.page_load()
         # The built-in developer is never offered to avoid, so routing still has it to fall back to.
         assert (only["sizes"]["light"]["pick"], only["sizes"]["light"]["fallback"]) == (last, "developer")

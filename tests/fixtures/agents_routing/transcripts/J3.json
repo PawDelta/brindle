@@ -4289,7 +4289,8 @@
             "dev.gpt-terra",
             "review.gpt-luna"
           ]
-        }
+        },
+        "base": {}
       }
     },
     "reply": {

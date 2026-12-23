@@ -4281,7 +4281,8 @@
         "rule": {
           "always": "dev.claude-opus",
           "if_busy": "dev.gpt-sol"
-        }
+        },
+        "base": {}
       }
     },
     "reply": {
@@ -8573,7 +8574,11 @@
       "body": {
         "repo": "demo",
         "scope": "user",
-        "rule": null
+        "rule": null,
+        "base": {
+          "always": "dev.claude-opus",
+          "if_busy": "dev.gpt-sol"
+        }
       }
     },
     "reply": {

@@ -100,11 +100,13 @@ function RulePopover({ name, row, info, onSave, onClose }: {
   row: ModelRow;
   info(id: string): Choice;
   /* Resolves to what stopped it, or null once saved. */
-  onSave(rule: RoutingRule): Promise<string | null>;
+  onSave(rule: RoutingRule, base: RoutingRule): Promise<string | null>;
   onClose(): void;
 }) {
   const { size, pick, pins } = row;
   const { rule } = pick;
+  /* The rule this popover's choices started from, whatever a reload shows since. */
+  const [base] = useState(rule);
   const ids = row.choices.map((c) => c.id);
   const [mode, setMode] = useState<Mode>(ruleKind(rule));
   const [primary, setPrimary] = useState(rule.always ?? ids[0] ?? "");
@@ -127,7 +129,7 @@ function RulePopover({ name, row, info, onSave, onClose }: {
           : {};
     setBusy(true);
     setError(null);
-    const failed = await onSave(next);
+    const failed = await onSave(next, base);
     setBusy(false);
     if (failed) setError(failed);
     else onClose();
@@ -257,7 +259,7 @@ function RuleButton({ name, row, info, disabled, onSave }: {
   row: ModelRow;
   info(id: string): Choice;
   disabled: boolean;
-  onSave(rule: RoutingRule): Promise<string | null>;
+  onSave(rule: RoutingRule, base: RoutingRule): Promise<string | null>;
 }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -308,7 +310,7 @@ export function ModelsTable({ rows, info, frozen, singleProvider, onSave, feedba
   /* The org's policy can't be read: nothing may change. */
   frozen: boolean;
   singleProvider: boolean;
-  onSave(size: string, rule: RoutingRule): Promise<string | null>;
+  onSave(size: string, rule: RoutingRule, base: RoutingRule): Promise<string | null>;
   /* What goes under a size's row: its preference issue, or how that was resolved. */
   feedback(size: string): ReactNode;
 }) {
@@ -362,7 +364,7 @@ export function ModelsTable({ rows, info, frozen, singleProvider, onSave, feedba
                     <RuleText rule={pick.rule} info={info} />
                   </td>
                   <td className="py-2.5 text-right">
-                    <RuleButton name={t.name} row={row} info={info} disabled={frozen} onSave={(rule) => onSave(t.key, rule)} />
+                    <RuleButton name={t.name} row={row} info={info} disabled={frozen} onSave={(rule, base) => onSave(t.key, rule, base)} />
                   </td>
                 </tr>
                 {under && (

@@ -191,26 +191,31 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
   };
 
   /* Saves a size's rule; resolves to what stopped it, or null. */
-  const saveRule = async (size: string, rule: RoutingRule): Promise<string | null> => {
+  const saveRule = async (size: string, rule: RoutingRule, base: RoutingRule): Promise<string | null> => {
     if (!repo) return null;
     setBusy(true);
     setSaveError(null);
     setToast(null);
     try {
-      const { previous } = await client.putRoutingRule(repo, size, rule, "user");
+      const { previous } = await client.putRoutingRule(repo, size, rule, "user", base);
       setOutcome(null);
       // The reload can take seconds: the time to Undo starts once the row shows the new rule.
       await load();
       setToast({
         text: `${taskName(size)}: ${ruleSummary(rule, info)} · saved`,
         undo: () => void write(async () => {
-          await client.putRoutingRule(repo, size, previous ?? null, "user");
-          setToast(null);
-          await load();
+          // Refused over a newer change: either way the row then shows what is saved.
+          try {
+            await client.putRoutingRule(repo, size, previous ?? null, "user", rule);
+            setToast(null);
+          } finally {
+            await load();
+          }
         }),
       });
       return null;
     } catch (e) {
+      void load();
       return message(e);
     } finally {
       setBusy(false);
@@ -225,8 +230,9 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     if (!f.agent) {
       const size = f.sizes[0];
       // An empty rule, not null: a null only drops this scope's override.
-      const { previous } = await client.putRoutingRule(root, size, choose.kind === "auto" ? {} : { always: choose.model }, "user");
-      return async () => void (await client.putRoutingRule(root, size, previous ?? null, "user"));
+      const next: RoutingRule = choose.kind === "auto" ? {} : { always: choose.model };
+      const { previous } = await client.putRoutingRule(root, size, next, "user", full?.sizes?.[size]?.rule);
+      return async () => void (await client.putRoutingRule(root, size, previous ?? null, "user", next));
     }
     const agent = f.agent;
     const pinned = routing?.agents?.[agent]?.models ?? {};
@@ -257,7 +263,10 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     write(async () => {
       setOutcome(null);
       setToast(null);
-      const putBack = await replacePreference(f, choose);
+      const putBack = await replacePreference(f, choose).catch(async (e: unknown) => {
+        await load();
+        throw e;
+      });
       const now = await load();
       if (!now) return;
       if (now.findings.some((x) => findingKey(x) === findingKey(f))) {
@@ -280,9 +289,12 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
             ? `${owner} · Preference removed. Still waiting for an eligible model for ${waiting.map(taskName).join(", ")}. Connect a provider or review task rules.`
             : `✓ Resolved · ${owner}. ${result}`,
         undo: () => void write(async () => {
-          await putBack();
-          setOutcome(null);
-          await load();
+          try {
+            await putBack();
+            setOutcome(null);
+          } finally {
+            await load();
+          }
         }),
       });
     });
