@@ -42,6 +42,7 @@ import http.server
 import json
 import logging
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -560,6 +561,34 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+        self._close_after_refusal()
+
+    def send_error(self, code, message=None, explain=None) -> None:
+        super().send_error(code, message, explain)
+        self._close_after_refusal()
+
+    def _close_after_refusal(self) -> None:
+        # Send the response and FIN before draining. A full close with unread
+        # upload data can reset the connection and discard the response.
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            limit = self.connection.gettimeout()
+            deadline = time.monotonic() + (IDLE_TIMEOUT if limit is None else limit)
+            remaining = MAX_REQUEST_BYTES
+            # Drain through rfile, including bytes buffered while parsing the
+            # headers. Refused requests may have missing or invalid framing.
+            while remaining:
+                time_left = deadline - time.monotonic()
+                if time_left <= 0:
+                    break
+                self.connection.settimeout(time_left)
+                chunk = self.rfile.read1(min(remaining, CHUNK))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass   # the peer disconnected or stopped sending
 
 
 for _m in METHODS:
