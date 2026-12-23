@@ -597,7 +597,7 @@ def preview_markdown(repo: str, text: str, *, update: str | None = None) -> Prev
         raise
 
 
-def _stage(repo, draft, old, dispositions, rules=None):
+def _stage(repo, draft, old, dispositions, rules=None, *, keep_provider=False):
     fields = {"name": draft.name, "description": json.dumps(draft.description, ensure_ascii=False)}
     if rules is not None and rules != _own_rules(old or ""):
         fields["rules"] = json.dumps(rules, ensure_ascii=False)
@@ -613,6 +613,8 @@ def _stage(repo, draft, old, dispositions, rules=None):
             fields.update(model=draft.model, provider=model_catalog.CATALOG[draft.model].provider)
         else:     # clearing the pin: any of these left behind would keep the agent pinned
             fields.update(model=None, provider=None, effort=None)
+            if keep_provider:    # a file update changes no provider, even one that names no model
+                del fields["provider"]
     if dispositions:
         ignored = ignored_suggestions(repo, draft.name)
         for item in dispositions:
@@ -807,7 +809,7 @@ def save_definition(repo: str, draft: Definition, *, expected_version: str | Non
             raise ValueError("The active definition changed; reopen it before saving")
         if source == "update":
             _file_update(repo, draft)
-        text = _stage(repo, draft, old, dispositions, rules)
+        text = _stage(repo, draft, old, dispositions, rules, keep_provider=source == "update")
         resolve_policy = resolve_policy or (lambda: current_review_policy(repo))
         resolved = resolve_policy()
         ent = _entitlement()
