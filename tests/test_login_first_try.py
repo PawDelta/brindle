@@ -23,6 +23,8 @@ def store(tmp_path):
     return credentials.FileStore(tmp_path / "pro")
 
 
+@pytest.mark.variant("the output is a real, buffered pipe: every other login writes to a StringIO, which shows "
+                     "an unflushed line at once")
 def test_the_code_reaches_a_pipe_while_the_login_waits(store, backend, local_terminal):
     """Run from another tool, stdout is a pipe: the address and code must be readable
     while the login polls, not once it ends."""

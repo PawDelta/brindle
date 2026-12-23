@@ -73,6 +73,8 @@ def test_a_full_disk_never_spends_the_token(store, backend, client, monkeypatch)
     assert spent(backend) == ["cpr_1"] and store.load()["refresh_token"] == "cpr_2"
 
 
+@pytest.mark.variant("the store refuses once and then works: the refresh itself must succeed, where a store that "
+                     "keeps refusing only has its pair kept for later")
 def test_one_failed_save_is_made_good_at_once(store, backend, client, monkeypatch):
     seed(store, backend)
     monkeypatch.setattr(private_file, "replace", refused("replace", times=1)[0])
@@ -97,6 +99,8 @@ def test_a_pair_that_could_not_be_saved_is_kept_and_saved_later(store, backend, 
     assert store.load()["refresh_token"] == "cpr_2"
 
 
+@pytest.mark.variant("logout with a pair held in memory: revoking the stored, spent token instead runs the same "
+                     "lines and leaves the live one valid")
 def test_logout_revokes_the_pair_that_could_not_be_saved(store, backend, client, monkeypatch):
     seed(store, backend)
     replace, ends = refused("replace")
@@ -126,6 +130,8 @@ def losing_replies(backend, lost):
     backend.routes["POST /token/refresh"] = refresh
 
 
+@pytest.mark.variant("one lost reply is recovered within the same refresh; the test below reaches these lines "
+                     "with every reply lost, and recovers in the next refresh")
 def test_a_lost_reply_is_asked_for_again_at_once(store, backend, client):
     seed(store, backend)
     losing_replies(backend, lost=1)
@@ -190,6 +196,7 @@ def test_a_record_too_long_for_security_never_replaces_the_stored_one(keychain):
     assert keychain == ["-i"] and store.load() == {"refresh_token": "cpr_1"}
 
 
+@pytest.mark.variant("a signal lands during the save: every rotation runs these lines, none other is interrupted")
 @pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="no signal masks on Windows")
 def test_ctrl_c_between_the_reply_and_the_save_waits_for_the_save(store, backend, client, monkeypatch):
     seed(store, backend)
