@@ -13,6 +13,9 @@ import { savePlanDraft } from "./planDrafts";
 import { SharedDesignReader } from "./SharedDesignReader";
 import type { PlanDocClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 import { atPhase, versionReply, versionSteps } from "../../../test/planSteps";
+// PlanReader loads its editor lazily. Load it with this file, or the first test in a shuffled run to open a
+// suggestion spends its query's wait compiling CodeMirror, and fails on a busy machine.
+import "./DocEditor";
 
 afterEach(() => {
   cleanup();
