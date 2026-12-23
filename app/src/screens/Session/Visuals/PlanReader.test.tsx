@@ -555,6 +555,17 @@ it("sends a typed reply on a plan already sent back, where it is all there is to
   expect(sent).toEqual(["reply And this.", "verdict"]);
 });
 
+it("starts Send back's new draft on an approved version from what is on screen", async () => {
+  const plan = atPhase(doc(1, "Read this"), "approved", 2);
+  const started: unknown[] = [];
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    startPlanDraft: async (id: string, onScreen?: object) => { started.push([id, onScreen]); return versionReply(plan); } };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-send-back");
+  await sendBackNow();
+  expect(started).toEqual([[plan.id, { rev: 1, on_screen_version: 2 }]]);
+});
+
 it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-maya"],
