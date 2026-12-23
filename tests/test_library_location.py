@@ -547,6 +547,64 @@ def test_removed_member_noticed_by_scopes_only(remote, read):
     assert _get(path, AUTH, "scope=team:team_2") == (200, {"docs": [other_doc]})
 
 
+@pytest.mark.variant("a team with no list of its own, omitted by a scopes read the daemon's own scope cache never saw")
+@pytest.mark.parametrize("read", ["kept", pytest.param("in-flight", marks=pytest.mark.variant(
+    "a combined read in flight must not answer or keep the omitted team's docs"))])
+def test_combined_listing_alone_forgets_an_omitted_team(remote, read):
+    path, scopes = "/v1/analysis-docs", "GET /analysis-docs/scopes"
+    team = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
+    own_doc, doc = {"doc_id": "mine"}, {"doc_id": "team-secret"}
+    remote.switches = {"store": "on"}
+    remote.routes[scopes] = [(200, {"scopes": SHARED})]
+    remote.routes[MINE] = [(200, {"docs": [own_doc]})]
+    remote.routes[team] = [(200, {"docs": [doc]})]
+
+    def omit_team():
+        remote.routes[scopes] = [(200, {"scopes": SHARED[:1]})]
+        ad.api("GET", "/analysis-docs/scopes")      # as a brief's read of the scopes does
+
+    if read == "kept":
+        assert _get(path, AUTH) == (200, {"docs": [own_doc, doc]})
+        omit_team()
+    else:
+        def omitted_meanwhile(form, headers):
+            other = threading.Thread(target=omit_team)
+            other.start()
+            other.join()
+            return 200, {"docs": [doc]}
+
+        remote.routes[team] = omitted_meanwhile
+        assert _get(path, AUTH) == (200, {"docs": [own_doc]})
+    remote.routes[MINE] = remote.routes[team] = [(429, {"error": "rate_limited"})]
+    assert _get(path, AUTH)[0] == 429
+
+
+@pytest.mark.variant("a combined read forgotten by a refusal naming no scope still learns of a later leave")
+def test_forgotten_combined_read_drops_a_team_left_afterwards(remote):
+    path, scopes = "/v1/analysis-docs", "GET /analysis-docs/scopes"
+    team = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
+    own_doc = {"doc_id": "mine"}
+    remote.switches = {"store": "on"}
+    remote.routes[scopes] = [(200, {"scopes": SHARED})]
+    remote.routes[MINE] = [(200, {"docs": [own_doc]})]
+    remote.routes["GET /analysis-docs/gone"] = [(403, {"error": "forbidden"})]
+
+    def refused_then_left(form, headers):
+        def act():
+            assert _get(f"{path}/gone", AUTH)[0] == 403
+            remote.routes[scopes] = [(200, {"scopes": SHARED[:1]})]
+            routes_actions.forget_docs_scopes()
+            assert _get(f"{path}/scopes", AUTH)[0] == 200
+
+        other = threading.Thread(target=act)
+        other.start()
+        other.join()
+        return 200, {"docs": [{"doc_id": "team-secret"}]}
+
+    remote.routes[team] = refused_then_left
+    assert _get(path, AUTH) == (200, {"docs": [own_doc]})
+
+
 @pytest.mark.parametrize("action", [
     "switch-org",
     pytest.param("logout", marks=pytest.mark.variant("sign-out must discard both caches even after signing back in")),

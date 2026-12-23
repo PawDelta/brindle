@@ -217,7 +217,8 @@ LISTINGS_KEPT = 64
 # A list is answered from what was kept for this long at most: access lost while the server can't say so
 # (an outage) has no refusal to clear it.
 LISTINGS_KEPT_SECONDS = 180
-_listings: dict[tuple, tuple[float, Any, str]] = {}     # key: (time kept, the answer, sign-in generation)
+# key: (time kept, the answer, sign-in generation, the teams a combined answer covers)
+_listings: dict[tuple, tuple[float, Any, str, frozenset[str]]] = {}
 _listings_lock = threading.Lock()
 # Scopes refused since they last answered, as (sub, org, scope kind, scope id). Some scopes always refuse
 # (a team without the feature): such a refusal, met again, says nothing new and clears nothing.
@@ -242,7 +243,8 @@ class _ListingRead:
     def __init__(self, key: tuple):
         self.key = key
         self.scope_denials: list[ServiceError] = []
-        # Scopes the person left while this combined read was in flight.
+        # The teams a combined read covers, and the scopes the person left while it was in flight.
+        self.teams: set[str] = set()
         self.left: set[str] = set()
         self.start()
         _active.add(self)
@@ -255,6 +257,14 @@ class _ListingRead:
 
 _active: WeakSet[_ListingRead] = WeakSet()
 _current: ContextVar[_ListingRead | None] = ContextVar("library_read", default=None)
+
+
+def covering(specs: list[str]) -> None:
+    """The listing being read, if any, asks each of ``specs``: a team left out of the server's scopes later
+    is one it covers, though that team has no list of its own."""
+    if current := _current.get():
+        with _listings_lock:
+            current.teams.update(spec for spec in specs if _server_scope(spec)[0] == "group")
 
 
 def _listing_scope(key: tuple) -> str:
@@ -284,16 +294,19 @@ def _invalidate(account: tuple[str, str], scopes: set[str], error: ServiceError,
                 continue
             _listings.pop(key, None)
             if left and not scope:
-                for read in _active:
-                    # The aggregate discovering the loss reads only the remaining scopes.
-                    if read.key == key and read is not current:
-                        read.left |= scopes
-                continue
+                continue        # a combined read in flight drops the left scopes' answers itself
             if pending := _pending.pop(key, None):
                 pending.denied = error
                 # The aggregate discovering the loss reads only the remaining scopes.
                 if not scope and "" not in scopes and current and current.reads is pending:
                     current.start()
+        if left:
+            # Every combined read in flight, not only those still pending: one forgotten meanwhile (a 401,
+            # a refusal naming no scope) still answers its caller. The aggregate discovering the loss reads
+            # only the remaining scopes.
+            for read in _active:
+                if read is not current and read.key[1:3] == account and not _listing_scope(read.key):
+                    read.left |= scopes
 
 
 def _left(account: tuple[str, str], scopes: set[str]) -> None:
@@ -367,10 +380,17 @@ def _scope_refused(sub: str, org: str, scope: tuple[str, str]) -> None:
 
 
 def _teams_omitted(account: tuple[str, str], scopes: list) -> set[str]:
-    """The teams with a list kept or being read for ``account`` that the server's ``scopes`` leave out."""
+    """The teams that a list kept or being read for ``account``, its own or a combined one, covers and the
+    server's ``scopes`` leave out."""
     listed = {("group", s.get("id")) for s in scopes if isinstance(s, dict) and s.get("kind") == "group"}
     with _listings_lock:
         specs = {_listing_scope(k) for k in set(_listings).union(_pending) if k[1:3] == account}
+        for key, kept in _listings.items():
+            if key[1:3] == account:
+                specs |= kept[3]
+        for read in _active:
+            if read.key[1:3] == account:
+                specs |= read.teams
     return {f"team:{i}" for kind, i in (_server_scope(spec) for spec in specs if spec)
             if kind == "group" and (kind, i) not in listed}
 
@@ -539,7 +559,7 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
             if signin is None:
                 return got  # No sign-in generation to keep it under.
             _listings.pop(key, None)
-            _listings[key] = (time.monotonic(), copy.deepcopy(got), signin)
+            _listings[key] = (time.monotonic(), copy.deepcopy(got), signin, frozenset(active.teams))
             reads.latest_success = sequence
             while len(_listings) > LISTINGS_KEPT:
                 _listings.pop(next(iter(_listings)))

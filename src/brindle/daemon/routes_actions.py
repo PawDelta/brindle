@@ -3005,6 +3005,8 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
 
+    from brindle.daemon.library_listings import covering
+
     def ask(spec: str) -> tuple[Any, ServiceError | None, bool]:
         from brindle.daemon.library_listings import denied_scope
 
@@ -3015,6 +3017,7 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
             return None, e, known
 
     specs = list(dict.fromkeys(scope_spec(s) for s in docs_scopes(repo)))
+    covering(specs)
     # One server round trip per scope: all at once, not one after another (answers kept in scope order).
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
         pending = [pool.submit(copy_context().run, ask, spec) for spec in specs]
