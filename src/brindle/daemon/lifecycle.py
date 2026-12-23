@@ -531,14 +531,15 @@ def _saving_path() -> Path:
 def say_saving(under_way: bool) -> None:
     """Tell whoever stops this daemon that a sign-in refresh is ``under_way`` (auth.on_rotation),
     or over: killed between the server's answer and its save, it would sign the person
-    out, so they give it longer (_save_grace). Said while it lasts, the daemon stopping or not."""
+    out, so they give it longer (_save_grace). Said while it lasts, the daemon stopping or not. OSError when it can't
+    be said: no token is spent then."""
+    if under_way:
+        _write_private(_saving_path(), f"{os.getpid()}\n")
+        return
     try:
-        if under_way:
-            _write_private(_saving_path(), f"{os.getpid()}\n")
-        else:
-            _saving_path().unlink(missing_ok=True)
-    except OSError:
-        log.warning("brindle: couldn't say whether the sign-in is being saved", exc_info=True)
+        _saving_path().unlink(missing_ok=True)
+    except OSError:     # at worst, a stop gives this daemon longer than it needs
+        log.warning("brindle: couldn't say that the sign-in is saved", exc_info=True)
 
 
 @contextmanager

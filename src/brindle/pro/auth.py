@@ -1070,13 +1070,20 @@ _claims: dict[tuple[str, str], int] = {}
 # (backend, refresh token) -> when (time.monotonic) it was first sent without an answer.
 _unanswered: dict[tuple[str, str], float] = {}
 # Told when a rotation starts (True) and is over (False), for whoever may end this process
-# meanwhile (the daemon: lifecycle.say_saving).
+# meanwhile (the daemon: lifecycle.say_saving). OSError when they can't be told it starts.
 on_rotation: Callable[[bool], None] = lambda under_way: None
 
 
 @contextmanager
-def _announced():
-    on_rotation(True)
+def _announced(*, spends: bool):
+    """Around a rotation that ``spends`` a token, or only saves a pair already bought: the
+    first doesn't start unless whoever may end this process knows, the second always does."""
+    try:
+        on_rotation(True)
+    except OSError as e:
+        if spends:
+            raise AuthError("the brindle Pro sign-in wasn't refreshed, as brindle's home can't be written: "
+                            f"{_sanitize(e.strerror)}", code=NOT_SAVED) from e
     try:
         yield
     finally:
@@ -1092,6 +1099,10 @@ def finish_rotation(limit: float) -> bool:
 def _claim_path(key: tuple[str, str]) -> Path:
     """Named by a digest, which says nothing of the token; the file stays empty."""
     return lock_path().parent / f"spent-{hashlib.sha256(chr(10).join(key).encode()).hexdigest()[:32]}.lock"
+
+
+# What flock says of a folder where it can't lock one (EBADF: NFS wants it open for writing).
+_NO_FOLDER_LOCKS = {errno.EBADF, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 def _claim(key: tuple[str, str]) -> bool:
@@ -1111,10 +1122,11 @@ def _claim(key: tuple[str, str]) -> bool:
         if not private_file.WINDOWS:
             try:
                 folder = _lock_now(path.parent.resolve(), os.O_RDONLY)
-            except BlockingIOError:
-                raise
-            except OSError:     # a file system that locks no folder (NFS), for anyone
-                pass
+            except OSError as e:
+                # Only a file system that locks no folder, for anyone, rules a holder out. A
+                # folder this process can't open may well be another's claim.
+                if e.errno not in _NO_FOLDER_LOCKS:
+                    raise
         try:
             _claims[key] = _lock_now(path, os.O_RDWR | os.O_CREAT)
             return True
@@ -1288,7 +1300,7 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
     key = (client.base, old)
     _forget_replaced(old)
     if key in _unsaved:
-        with _announced():
+        with _announced(spends=False):
             new = _keep(client.base, store, cur, _unsaved[key])
             _unclaim(key)
         if new["access_expires_at"] > now + ACCESS_SLACK:
@@ -1298,7 +1310,7 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         held = _backoff_wait(client.base, now, (ROTATION,))
         if held is not None:
             raise held
-    with _announced():
+    with _announced(spends=True):
         own_file = _claim(key)
         try:
             _check_room(store, own_file)

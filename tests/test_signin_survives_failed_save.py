@@ -267,19 +267,50 @@ def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, 
     assert not lifecycle._says_saving(os.getpid())
 
 
-@pytest.mark.parametrize("denied", [
-    pytest.param((), id="none"),
-    pytest.param(("daemon", "cli"), id="both", marks=pytest.mark.variant(
+def test_no_token_is_spent_unless_a_stop_would_wait_for_its_save(store, backend, client, monkeypatch):
+    """The daemon's home can't be written, though the store and the refresh lock, kept
+    elsewhere, can: whoever stops the daemon couldn't be told to wait. A pair already
+    bought is saved all the same."""
+    seed(store, backend)
+    real, silent = lifecycle._write_private, [True]
+
+    def write(path, text):
+        if silent[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, text)
+
+    monkeypatch.setattr(lifecycle, "_write_private", write)
+    monkeypatch.setattr(auth, "on_rotation", lifecycle.say_saving, raising=False)      # as serve() sets it
+    with pytest.raises(AuthError) as e:
+        auth.refresh(client, store)
+    assert not e.value.revoked and spent(backend) == []
+    silent[0] = False
+    replace, ends = refused("replace")
+    monkeypatch.setattr(private_file, "replace", replace)
+    with pytest.raises(AuthError):
+        auth.refresh(client, store)
+    ends()
+    silent[0] = True
+    assert auth.refresh(client, store).plan == "pro"
+    assert spent(backend) == ["cpr_1"] and store.load()["refresh_token"] == "cpr_2"
+
+
+@pytest.mark.parametrize("denied, blind", [
+    pytest.param((), (), id="none"),
+    pytest.param(("daemon",), ("cli",), id="unreadable", marks=pytest.mark.variant(
+        "the CLI may make a claim file but not open the folder: it can't see the daemon's claim, so must not spend")),
+    pytest.param(("daemon", "cli"), (), id="both", marks=pytest.mark.variant(
         "neither may make a claim file: a folder lock only the ones that may write look at would miss this")),
-    pytest.param(("daemon",), id="daemon", marks=pytest.mark.variant(
+    pytest.param(("daemon",), (), id="daemon", marks=pytest.mark.variant(
         "the holder has only the folder's lock: a CLI that makes its own claim file must look at that lock too")),
-    pytest.param(("cli",), id="cli"),
+    pytest.param(("cli",), (), id="cli"),
 ])
-def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, backend, client, monkeypatch, denied):
+def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(
+        store, backend, client, monkeypatch, denied, blind):
     """The daemon spent the token, can't save the pair and keeps it. A CLI that shares the
     store still reads the spent token: sending it would end the session for both. ``denied``:
     who may make no file beside the refresh lock, which is there already (a sandbox, a
-    folder that is read-only)."""
+    folder that is read-only). ``blind``: who may not open that folder, until the pair is saved."""
     if denied and private_file.WINDOWS:
         pytest.skip("Windows locks no folder: nothing is spent there")
     seed(store, backend)
@@ -287,6 +318,8 @@ def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, bac
 
     def open_as_allowed(path, flags, mode=0o600):
         if now[0] in denied and flags & os.O_CREAT and "spent-" in str(path):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        if now[0] in blind and os.path.isdir(path):
             raise PermissionError(errno.EACCES, "Permission denied")
         return open_no_link(path, flags, mode)
 
@@ -311,6 +344,7 @@ def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, bac
     running(daemon)
     assert auth.refresh(client, store).plan == "pro"
     running(cli)
+    blind = ()
     assert auth.refresh(client, store, force=True).plan == "pro"
     assert spent(backend) == ["cpr_1", "cpr_2"] and not backend.revoked
     assert not list(auth.lock_path().parent.glob("spent-*"))
