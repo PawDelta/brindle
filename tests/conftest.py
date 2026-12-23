@@ -613,6 +613,32 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 @pytest.fixture(autouse=True)
+def no_first_code_graph(monkeypatch):
+    """Where graphify is installed, a test's repo with no graph would start a real
+    first build (and agents' prompts would differ by whether it finished). Tests of
+    the first build ask for the first_code_graph fixture."""
+    from brindle import codemap
+
+    monkeypatch.setattr(codemap, "_first_build_ready", lambda repo_root: False)
+
+
+@pytest.fixture
+def first_code_graph(monkeypatch):
+    from brindle import codemap
+
+    monkeypatch.setattr(codemap, "_first_build_ready", _REAL_FIRST_BUILD_READY)
+
+
+def _real_first_build_ready():
+    from brindle import codemap
+
+    return codemap._first_build_ready
+
+
+_REAL_FIRST_BUILD_READY = _real_first_build_ready()
+
+
+@pytest.fixture(autouse=True)
 def no_real_agent_cli(tmp_path, monkeypatch, _claude_stub_dir):
     """A test must never start the real claude/codex, in a tmux pane (it would
     outlive the run as an orphan) or as a subprocess: any process launch whose
