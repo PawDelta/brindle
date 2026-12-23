@@ -274,7 +274,7 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
 
 
 @pytest.mark.parametrize("interruption", [
-    "delivery",
+    pytest.param("delivery", marks=pytest.mark.variant("exit at inbox handover must leave the settled job cleared")),
     pytest.param("handoff_failed", marks=pytest.mark.variant("partial settlement also saves the repo result")),
     pytest.param("handoff_committed", marks=pytest.mark.variant("an identical-tree sync can erase an unsettled result")),
 ])
@@ -333,7 +333,7 @@ def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other,
 
 
 @pytest.mark.parametrize("unavailable", [
-    "finished",
+    pytest.param("finished", marks=pytest.mark.variant("a finished supervisor is ineligible even with a live pane")),
     pytest.param("locked", marks=pytest.mark.variant("a locked supervisor cannot receive the failure yet")),
     pytest.param("switched", marks=pytest.mark.variant("a locked supervisor hands delivery to a new account")),
     pytest.param("replaced", marks=pytest.mark.variant("the recipient changes while preparing the notice")),
@@ -509,7 +509,7 @@ def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, ses
 
 
 @pytest.mark.parametrize("use_while_busy", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("the idle sync sweep must recover the range before session use")),
     pytest.param(True, marks=pytest.mark.variant("a used session can recover the merge while too busy to sync")),
 ])
 def test_idle_sync_keeps_check_range_when_the_daemon_exits_after_merge(db, sess, other, told, monkeypatch,
@@ -544,6 +544,8 @@ def test_idle_sync_keeps_check_range_when_the_daemon_exits_after_merge(db, sess,
         session_sync.refresh_idle_sessions(reopened, {})
         session_sync.dispatch_released_checks(reopened)
         assert not told
+        if not use_while_busy:
+            assert session_sync._pending_check(reopened, sess)["new_sha"] == target
         session_sync.on_session_use(reopened, "lead")
         session_sync.dispatch_released_checks(reopened)
         [(_, argv)] = told
@@ -673,7 +675,7 @@ def test_idle_sync_checks_sweep_recovers_failed_dispatch(db, tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("explicit", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("the daemon must redispatch after backoff expires without a user action")),
     pytest.param(True, marks=pytest.mark.variant("an explicit use can dispatch during the sweep's backoff")),
 ])
 def test_idle_sync_checks_sweep_recovers_a_helper_error(db, tmp_path, monkeypatch, explicit):
