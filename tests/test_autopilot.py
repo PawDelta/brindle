@@ -1088,6 +1088,22 @@ def test_after_push_retarget_while_old_target_stays(db, root, scoped_push, besid
     assert db.milestones("boss")[0].status == "pending"
 
 
+@pytest.mark.parametrize("before, after", [
+    pytest.param([("678", "A")], [("679", "A"), ("678", "B")], id="new-row-on-old-target", marks=pytest.mark.variant(
+        "A new same-title row on the old target must not be taken for the one that stayed")),
+    pytest.param([("678", "A"), ("679", "B")], [("679", "A"), ("678", "B")], id="swapped", marks=pytest.mark.variant(
+        "Rows that trade targets stay on old targets, but neither keeps its fix")),
+])
+def test_after_push_ambiguous_move_is_refused(db, root, scoped_push, before, after):
+    def goal(rows):
+        autopilot.set_goal(db, "boss", "Publish", [
+            ("CI", "gh pr checks", None, None, None, None, target, [source]) for target, source in rows])
+
+    goal(before)
+    with pytest.raises(autopilot.AutopilotError):
+        goal(after)
+
+
 @pytest.mark.variant("A retargeted row with nothing landed must not keep the old target's baseline")
 def test_after_push_retarget_without_parts(db, root, scoped_push, monkeypatch):
     _, ws = root

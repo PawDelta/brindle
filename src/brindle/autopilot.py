@@ -865,32 +865,36 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
 
 
 def _retargeted(db: DB, previous: list[Milestone], milestones: list[tuple]) -> dict[int, Milestone]:
-    """The after-push rows of a goal edit that only changed their ``after_push``
+    """The after-push rows of a goal edit that changed their ``after_push``
     target, as {index in ``milestones``: the old row}. A row is its title and
-    repo, whatever else now uses its old target: the rows that keep theirs
-    are paired off first, and of the rest one old and one new row are the one
-    that moved. More than one possible match is refused."""
-    old_rows = [(m, target) for m in previous if (target := push_target(db, m))]
-    new_rows = [(i, item) for i, item in enumerate(milestones) if len(item) > 6 and item[6]]
-    for same_scope in (True, False):
-        for row in list(new_rows):
-            _, item = row
-            kept = next((o for o in old_rows if (o[0].title, o[1], o[0].repo) == (item[0], item[6], item[4])
-                         and (not same_scope or _same_push_scope(push_follows(db, o[0]),
-                                                                 item[7] if len(item) > 7 else None))), None)
-            if kept:
-                old_rows.remove(kept)
-                new_rows.remove(row)
+    repo, whatever else now uses its old target. Rows with the same target and
+    ``follows`` stay. The rest only edit their ``follows`` when each is still
+    on one of their targets and none took another's ``follows`` to a different
+    one; else one old and one new row are the one that moved, and more than
+    that is refused."""
+    old_rows = [(m, target, push_follows(db, m)) for m in previous if (target := push_target(db, m))]
+    new_rows = [(i, item, item[7] if len(item) > 7 else None)
+                for i, item in enumerate(milestones) if len(item) > 6 and item[6]]
+    for row in list(new_rows):
+        _, item, follows = row
+        kept = next((o for o in old_rows if (o[0].title, o[1], o[0].repo) == (item[0], item[6], item[4])
+                     and _same_push_scope(o[2], follows)), None)
+        if kept:
+            old_rows.remove(kept)
+            new_rows.remove(row)
     found: dict[int, Milestone] = {}
-    for title, repo in {(m.title, m.repo) for m, _ in old_rows}:
-        old = [m for m, _ in old_rows if (m.title, m.repo) == (title, repo)]
-        new = [i for i, item in new_rows if (item[0], item[4]) == (title, repo)]
-        if not new:
+    for title, repo in {(m.title, m.repo) for m, _, _ in old_rows}:
+        old = [o for o in old_rows if (o[0].title, o[0].repo) == (title, repo)]
+        new = [n for n in new_rows if (n[1][0], n[1][4]) == (title, repo)]
+        targets = {target for _, target, _ in old}
+        if all(item[6] in targets and not any(item[6] != target and _same_push_scope(scope, follows)
+                                              for _, target, scope in old)
+               for _, item, follows in new):
             continue
         if len(old) > 1 or len(new) > 1:
             raise AutopilotError(f"Not set: which after-push milestone {title!r} moves to which target is ambiguous. "
                                  "Change one after_push target at a time, or give the milestones different titles.")
-        found[new[0]] = old[0]
+        found[new[0][0]] = old[0][0]
     return found
 
 
@@ -2652,7 +2656,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
             confirmed = git.out(["rev-parse", "--verify", f"refs/heads/{checkout.branch}"], checkout.path) == session
         except git.GitError:
             confirmed = False
-    out =prefix + tail(report) if out.startswith(prefix) else tail(out)
+    out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
         if db.mark(m.root_id, key) != snapshot:
             return False, False
