@@ -1388,15 +1388,10 @@ API_ERROR_GRACE = 60.0
 
 
 def note_api_errors(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
-    """A Claude Code worker whose pane shows its last turn ended on an API
-    error (529 Overloaded, a 5xx, ...) and has printed nothing since for
-    API_ERROR_GRACE, and whose supervisor hasn't been told about this stop:
-    its StopFailure hook never ran, so it would sit there forever. It may
-    still say 'processing', or a screen read (agents.reconcile, which the
-    dashboard runs) may have moved it to 'idle' already. Mark it idle (the
-    screen shows its prompt) and tell its supervisor once per stop
-    (agents.tell_parent_api_error). A model the account refuses is
-    note_model_refused's."""
+    """Mark a worker idle and tell its supervisor once when a turn ends on
+    a provider error without a hook. Codex records the end in its rollout.
+    Claude Code shows the API error on its pane, which must stay quiet for
+    API_ERROR_GRACE. Model refusals are handled by note_model_refused."""
     from brindle import model_access
     from brindle.providers import ClaudeCode
 
@@ -1404,36 +1399,51 @@ def note_api_errors(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     owners = agents.pane_owners(db, panes)
     for a in db.list_agents():
         if (a.mode not in agents.FORWARDING_MODES or not a.parent_id or a.result is not None
-                or a.dismissed_at is not None or a.provider != "claude" or a.headless
+                or a.dismissed_at is not None or a.provider not in ("claude", "codex") or a.headless
                 or a.status not in ("processing", "idle")
-                or (a.status == "idle" and db.mark(a.id, agents.API_ERROR_MARK) == agents.api_error_stop(a))
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
                 or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
             continue
-        # The window's last output from the sweep's pane listing; asked of tmux only when it lacks it.
-        activity = getattr(panes, "activity", {}).get(a.tmux_window)
-        if activity is None:
-            activity = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
-        if activity is None or now - activity < API_ERROR_GRACE:
-            continue
-        key = _screen_key(a, panes)
-        if _screen_unchanged(db, a, "api", key):
-            continue
-        try:
-            screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
-        except tmux.TmuxError:
-            continue
-        error = ClaudeCode.api_error(screen)
-        if not error or model_access.classify(error):
-            _screen_read(db, a, "api", key)
-            continue
-        if a.status == "processing":
-            db.set_status(a.id, "idle", only_if="processing")
+        is_codex = a.provider == "codex"
+        told_stop = a.status == "idle" and db.mark(a.id, agents.API_ERROR_MARK) == agents.api_error_stop(a)
+        if is_codex:
+            failed = agents.codex_turn_error(db, a)
+            if failed is None:
+                continue
+            ended_at, error = failed
+            if a.status != "idle" or a.status_since != ended_at:
+                if not db.record_errored_turn(a, ended_at):
+                    continue
+            elif told_stop:
+                continue
+        else:
+            if told_stop:
+                continue
+            # Ask tmux for the window's last output only if the listing lacks it.
+            activity = getattr(panes, "activity", {}).get(a.tmux_window)
+            if activity is None:
+                activity = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
+            if activity is None or now - activity < API_ERROR_GRACE:
+                continue
+            key = _screen_key(a, panes)
+            if _screen_unchanged(db, a, "api", key):
+                continue
+            try:
+                screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
+            except tmux.TmuxError:
+                continue
+            error = ClaudeCode.api_error(screen)
+            if not error or model_access.classify(error):
+                _screen_read(db, a, "api", key)
+                continue
+            if a.status == "processing":
+                db.set_status(a.id, "idle", only_if="processing")
         current = db.get_agent(a.id)
-        if current is None or current.status != "idle":
+        if current is None or current.status != "idle" or (is_codex and current.status_since != ended_at):
             continue   # a hook moved it first
-        if agents.tell_parent_api_error(db, current, error):
-            done.append(f"told {a.parent_id} that worker {a.id} stopped on an API error")
+        if agents.tell_parent_api_error(db, current, error, provider_message=is_codex):
+            reason = "a provider error" if is_codex else "an API error"
+            done.append(f"told {a.parent_id} that worker {a.id} stopped on {reason}")
     return done
 
 
