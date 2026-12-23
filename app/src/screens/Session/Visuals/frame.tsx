@@ -46,8 +46,8 @@ export function frameMessage(data: unknown): FrameMessage | null {
 /* Export fidelity. A snapshot is the page's outerHTML, and the daemon's sanitiser (visual_export.py)
    keeps only literal presentation values: no var(), and only colour-scheme @media. So before it
    goes, the host renders the snapshot inert (no script, nothing fetched) in a hidden frame, reads
-   each element's computed presentation values in the light and in the dark scheme, and writes them
-   as literal classes behind a prefers-color-scheme switch. The page's own declarations of those
+   each element's computed presentation values in the requested app theme, and writes them
+   as literal classes. The page's own declarations of those
    properties are removed, so what's left (layout) can't contradict them. */
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -56,7 +56,7 @@ const CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"];
 /* Inherited text values: written for every element, so no user-agent default can differ. */
 const TEXT = ["color", "font-family", "font-size", "font-weight", "font-style", "font-variant-numeric", "line-height",
   "letter-spacing", "text-transform", "text-align", "white-space"];
-/* Box values, written only when they aren't the initial value in either scheme. */
+/* Box values, written only when they aren't the initial value. */
 const BOX = ["background-color", "background-image", ...SIDES.flatMap((side) => ["style", "width", "color"].map((part) => `border-${side}-${part}`)),
   ...CORNERS.map((corner) => `border-${corner}-radius`), "box-shadow", "opacity", "text-decoration-line"];
 /* SVG references (a gradient, an arrowhead) go back as attributes, and only to the page's own #id. */
@@ -72,7 +72,8 @@ const LAYOUT = ["display", "position", "box-sizing", "overflow-x", "overflow-y",
   "border-collapse", "border-spacing", "list-style-type", "text-overflow", "word-break", "overflow-wrap", "visibility", "aspect-ratio"];
 /* Layout values the browser answers in pixels for this window. The page's own declarations of them
    stay (a percentage or an auto margin keeps working at any width), and a literal is written only
-   where the export wouldn't otherwise reproduce them: see inlineStyles. */
+   where the export wouldn't otherwise reproduce them: see inlineStyles. Rows keep their authored
+   rules so text can wrap without pinning the resulting row heights. */
 const SIZED = [...SIDES.flatMap((side) => [`margin-${side}`, `padding-${side}`]), ...SIDES, "grid-template-columns"];
 /* What visual_export.py keeps of the page's own layout CSS: a subset of its property allowlist and
    its value and selector rules, so what counts as kept here is kept there too. */
@@ -87,7 +88,6 @@ const KEPT_FUNCTIONS = new Set(["repeat", "minmax", "rgb", "rgba", "hsl", "hsla"
   "repeating-linear-gradient", "repeating-radial-gradient"]);
 const FLAT = /^[A-Za-z0-9_#., >+~*-]+$/;
 const PSEUDO_ELEMENT = /::?(?:before|after)(?=$|[\s,>+~])/g;
-const SCHEME_MEDIA = /^\(\s*prefers-color-scheme\s*:\s*(?:light|dark)\s*\)$/i;
 const INITIAL: Record<string, string[]> = {
   "background-color": ["rgba(0, 0, 0, 0)", "transparent"], "background-image": ["none"], "box-shadow": ["none"],
   opacity: ["1"], "text-decoration-line": ["none"], ...Object.fromEntries(CORNERS.map((corner) => [`border-${corner}-radius`, ["0px"]])),
@@ -108,7 +108,7 @@ const UA_BOXED = new Set(["a", "u", "s", "ins", "del", "hr", "mark", "abbr"]);
 const REPLACED = new Set([...TEXT, ...BOX, ...PAINT, ...STOP, ...LAYOUT, "content", "background", "border", "border-color", "border-style",
   "border-width", "border-radius", ...SIDES.map((side) => `border-${side}`), "font", "text-decoration", "text-decoration-color",
   "text-decoration-style", "marker", "overflow", "flex", "flex-flow", "gap", "place-items", "place-content", "place-self",
-  "grid-column", "grid-row", "grid-area"]);
+  "grid-column", "grid-row", "grid-area", "color-scheme"]);
 const NOT_STYLED = new Set(["head", "style", "script", "template", "noscript"]);
 const FETCHES = /url\s*\(|image-set|image\(|\\|</i;
 const QUOTED = /^"[^"\\]*"$/;
@@ -286,8 +286,7 @@ const values = (style: ReturnType<StyleReader>, list: string[]): Captured =>
 /* Whether an element takes part in the page's layout (an SVG shape inside a drawing doesn't). */
 const laidOut = (element: Element) => element.namespaceURI !== SVG || element.localName === "svg";
 
-/* An element and its ::before and ::after. A pseudo-element that isn't there is `content: none`,
-   so a scheme that has one and a scheme that doesn't can be told apart. */
+/* An element and its ::before and ::after. */
 function capture(element: Element, read: StyleReader): Captured[] {
   const paint = element.namespaceURI !== SVG ? [] : element.localName === "stop" ? STOP : PAINT;
   const parts = [values(read(element), [...TEXT, ...BOX, ...paint, ...(laidOut(element) ? [...LAYOUT, ...SIZED] : [])])];
@@ -310,29 +309,24 @@ export function localReference(value: string | undefined, doc: Document): string
   return id;
 }
 
-/* The declarations to write for one element part: every light value, then what differs in dark
-   (including a value only one scheme has). */
-function declarations(tag: string, light: Captured, dark: Captured): [string, string] {
+/* The declarations to write for one element or pseudo-element. */
+function declarations(tag: string, captured: Captured): string {
   const omitted = new Set<string>();
   for (const side of SIDES) {
     const style = `border-${side}-style`;
-    if (!UA_BOXED.has(tag) && [light[style], dark[style]].every((value) => !value || value === "none" || value === "hidden")) {
+    if (!UA_BOXED.has(tag) && (!captured[style] || captured[style] === "none" || captured[style] === "hidden")) {
       for (const part of ["style", "width", "color"]) omitted.add(`border-${side}-${part}`);
     }
   }
-  const lit: string[] = [];
-  const dim: string[] = [];
-  for (const name of new Set([...Object.keys(light), ...Object.keys(dark)])) {
-    if (omitted.has(name)) continue;
-    const usable = (value?: string) => !!value && !FETCHES.test(value)
-      && (name !== "background-image" || /gradient\(/.test(value)) && (name !== "content" || value === "none" || QUOTED.test(value));
-    const [l, d] = [light[name], dark[name]].map((value) => usable(value) ? value : "");
+  const out: string[] = [];
+  for (const [name, value] of Object.entries(captured)) {
+    if (omitted.has(name) || !value || FETCHES.test(value)
+      || (name === "background-image" && !/gradient\(/.test(value))
+      || (name === "content" && value !== "none" && !QUOTED.test(value))) continue;
     const initial = UA_BOXED.has(tag) && name !== "content" ? undefined : INITIAL[name];
-    if (initial && [l, d].every((value) => !value || initial.includes(value))) continue;
-    if (l) lit.push(`${name}:${l}`);
-    if (d && d !== l) dim.push(`${name}:${d}`);
+    if (!initial?.includes(value)) out.push(`${name}:${value}`);
   }
-  return [lit.join(";"), dim.join(";")];
+  return out.join(";");
 }
 
 /* Remove the declarations the captured values replace from a declaration block. */
@@ -342,11 +336,21 @@ function strip(style: CSSStyleDeclaration | undefined) {
   for (const name of REPLACED) style.removeProperty(name);
 }
 
-function stripRules(rules: CSSRuleList) {
-  for (const rule of Array.from(rules)) {
-    strip((rule as CSSStyleRule).style);
-    if ("cssRules" in rule) stripRules((rule as CSSGroupingRule).cssRules);
-  }
+const unconditionallyOn = (media: string) => /(?:^|,)\s*(?:all|screen)\s*(?:,|$)/i.test(media);
+
+/* Keep flat rules and lift rules whose theme condition is satisfied. Other conditional rules
+   would be dropped by the sanitiser, so capture their effects in the rendered values. */
+function snapshotCss(rules: CSSRuleList, scheme: ColorScheme): string {
+  return Array.from(rules).flatMap((rule) => {
+    const { selectorText, style } = rule as CSSStyleRule;
+    if (typeof selectorText === "string" && style) {
+      strip(style);
+      return [rule.cssText];
+    }
+    const media = (rule as CSSMediaRule).media?.mediaText ?? "";
+    return /prefers-color-scheme/i.test(media) && unconditionallyOn(rewriteSchemeMedia(media, scheme))
+      ? [snapshotCss((rule as CSSMediaRule).cssRules, scheme)] : [];
+  }).join("\n");
 }
 
 /* Whether visual_export.py keeps a value (its value rules: no url(), escapes or unlisted functions). */
@@ -366,102 +370,48 @@ function keptDeclarations(style: CSSStyleDeclaration): string {
   return kept.join(";");
 }
 
-/* The layout part of the page's own CSS that the export keeps: flat rules, and flat rules behind a
-   colour-scheme @media. */
-function keptCss(rules: CSSRuleList, nested = false): string {
+/* The layout part of the page's own CSS that the export keeps. */
+function keptCss(rules: CSSRuleList): string {
   let out = "";
   for (const rule of Array.from(rules)) {
     const { selectorText, style } = rule as CSSStyleRule;
     if (typeof selectorText === "string" && style) {
       const body = keptDeclarations(style);
       if (body && FLAT.test(selectorText.replace(PSEUDO_ELEMENT, ""))) out += `${selectorText}{${body}}`;
-      continue;
     }
-    const media = (rule as CSSMediaRule).media?.mediaText ?? "";
-    const inner = !nested && SCHEME_MEDIA.test(media) ? keptCss((rule as CSSMediaRule).cssRules, true) : "";
-    if (inner) out += `@media ${media}{${inner}}`;
   }
   return out;
 }
 
-/* A paint or marker value as an SVG attribute the sanitiser keeps (no parentheses): none or hex. */
-function attributeValue(value: string | undefined): string | null {
-  if (value === "none") return "none";
-  const rgb = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(value ?? "");
-  if (!rgb) return null;
-  const hex = (n: number) => Math.round(n).toString(16).padStart(2, "0");
-  return `#${hex(+rgb[1])}${hex(+rgb[2])}${hex(+rgb[3])}${rgb[4] === undefined ? "" : hex(+rgb[4] * 255)}`;
-}
-
-/* An element's references that differ by scheme: the attributes its light and its dark copy carry. */
-type Split = Record<ColorScheme, [string, string | null][]>;
-
 /* SVG paint and markers that point at the page's own #id become attributes (CSS can't carry them
-   through the sanitiser); any other url() is dropped. Where light and dark differ, the returned
-   split says what each scheme's copy of the element carries (see splitBySchemes). */
-function settleReferences(element: Element, light: Captured, dark: Captured): Split | null {
-  const doc = element.ownerDocument;
-  const references = REFERENCES.map((name) => [name, localReference(light[name], doc), localReference(dark[name], doc)] as const);
-  const differs = element.localName !== "svg" && references.some(([, lit, dim]) => lit !== dim);
-  const split: Split = { light: [], dark: [] };
-  for (const [name, lit, dim] of references) {
-    if (!lit && !dim) continue;
-    if (lit === dim || !differs) {
-      if (lit) element.setAttribute(name, `url(#${lit})`);
-    } else {
-      split.light.push([name, lit ? `url(#${lit})` : attributeValue(light[name])]);
-      split.dark.push([name, dim ? `url(#${dim})` : attributeValue(dark[name])]);
+   through the sanitiser); another document's reference is dropped. */
+function settleReferences(element: Element, captured: Captured) {
+  for (const name of REFERENCES) {
+    const value = captured[name];
+    const id = localReference(value, element.ownerDocument);
+    if (id) {
+      element.setAttribute(name, `url(#${id})`);
+      delete captured[name];
+    } else if (value && /url\s*\(/i.test(element.getAttribute(name) ?? "")) {
+      element.removeAttribute(name);
     }
-    delete light[name];
-    delete dark[name];
-  }
-  return differs ? split : null;
-}
-
-/* Each outermost split element becomes a light copy and a dark copy, each shown only in its scheme.
-   Run on the finished elements (classes on, the page's declarations stripped), so a copy carries
-   nothing the original no longer has. Inside a copied subtree every split descendant takes its
-   own scheme's attributes, so the dark copy is dark all the way down. */
-function splitBySchemes(splits: Map<Element, Split>) {
-  const nested = (element: Element) => {
-    for (let parent = element.parentElement; parent; parent = parent.parentElement) if (splits.has(parent)) return true;
-    return false;
-  };
-  const apply = (target: Element, attributes: [string, string | null][]) => {
-    for (const [name, value] of attributes) value === null ? target.removeAttribute(name) : target.setAttribute(name, value);
-  };
-  for (const element of splits.keys()) {
-    if (nested(element)) continue;
-    const copy = element.cloneNode(true) as Element;
-    const copies = [copy, ...Array.from(copy.querySelectorAll("*"))];
-    [element, ...Array.from(element.querySelectorAll("*"))].forEach((node, i) => {
-      const split = splits.get(node);
-      if (split) { apply(node, split.light); apply(copies[i], split.dark); }
-    });
-    for (const node of copies) node.removeAttribute("id");
-    element.classList.add("brindle-light");
-    copy.classList.add("brindle-dark");
-    element.after(copy);
   }
 }
 
-/* One class per distinct set of declarations ([light, dark] per part: the element, ::before, ::after). */
-function classFor(classes: Map<string, string>, prefix: string, parts: [string, string][], light: string[], dark: string[]): string {
+/* One class per distinct set of declarations (the element, ::before, ::after). */
+function classFor(classes: Map<string, string>, prefix: string, parts: string[], rules: string[]): string {
   const key = JSON.stringify(parts);
   let name = classes.get(key);
   if (!name) {
     name = `${prefix}${classes.size}`;
     classes.set(key, name);
-    parts.forEach(([lit, dim], i) => {
+    parts.forEach((body, i) => {
       const selector = `.${name}${["", "::before", "::after"][i]}`;
-      if (lit) light.push(`${selector}{${lit}}`);
-      if (dim) dark.push(`${selector}{${dim}}`);
+      if (body) rules.push(`${selector}{${body}}`);
     });
   }
   return name;
 }
-
-const sheetText = (light: string[], dark: string[]) => light.join("") + (dark.length ? `@media (prefers-color-scheme: dark){${dark.join("")}}` : "");
 
 type Width = "narrow" | "wide" | "viewed";
 type SnapshotPresentation = {
@@ -469,64 +419,81 @@ type SnapshotPresentation = {
   replace?(doc: Document): ReadonlyMap<Element, Element>;
 };
 
-/* Write each element's computed presentation and layout as literal classes (light, then the dark
-   differences), remove the page's own declarations of those properties, and return the document's
-   HTML. The caller can update app-owned colours after each scheme is forced and replace elements
+/* Computed grid columns are used track widths. Keep the viewed proportions for tracks that
+   change with the viewport and preserve fixed tracks when they match at every probe. */
+function responsiveColumns(measured: string[]): string {
+  // The export's CSS allowlist drops line names.
+  const tracks = measured.map((value) => value.replace(/\[[^\]]*\]/g, "").trim().split(/\s+/));
+  const [viewed] = tracks;
+  if (!viewed.every((track) => /^(?:\d*\.)?\d+px$/.test(track))) return measured[0];
+  const sameCount = tracks.every((probe) => probe.length === viewed.length);
+  return viewed.map((track, index) => sameCount && tracks.every((probe) => probe[index] === track)
+    ? track : `minmax(0, ${track.slice(0, -2)}fr)`).join(" ");
+}
+
+/* Write each element's computed presentation and layout as literal classes, remove the page's
+   own declarations of those properties, and return the document's HTML. The caller can update
+   app-owned colours after the scheme is forced and replace elements
    between capture and rehearsal, when their new tags can be measured against the originals.
 
    Sized values (margins, padding, offsets, grid columns) keep the page's own declarations, which
    still work at any width. To know where those don't survive the sanitiser (a selector or a var()
    it refuses), the export is rehearsed: with only what visual_export.py keeps, plus the classes
-   written here, each sized value is measured again, in both schemes and (with `resize`) at a
-   narrower and a wider frame, and wherever the rehearsal differs from the page the viewed value
-   is written as a literal, per scheme, above anything the page kept. */
-export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo) => doc.defaultView!.getComputedStyle(element, pseudo),
+   written here, each sized value is measured again at the viewed width and (with `resize`) at a
+   narrower and a wider frame. Wherever the rehearsal differs, the viewed value is written as a
+   literal above anything the page kept. */
+export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleReader = (element, pseudo) => doc.defaultView!.getComputedStyle(element, pseudo),
   resize?: (width: Width) => void, presentation?: SnapshotPresentation): string {
   const elements = [doc.documentElement, ...(doc.body ? [doc.body, ...Array.from(doc.body.querySelectorAll("*"))] : [])]
     .filter((element) => !NOT_STYLED.has(element.localName));
   const styles = Array.from(doc.querySelectorAll("style"));
-  const seen = {} as Record<ColorScheme, Captured[][]>;
-  for (const scheme of ["light", "dark"] as const) {
-    const undo = forceScheme(doc, scheme);
-    try {
-      presentation?.paint?.(doc);
-      seen[scheme] = elements.map((element) => capture(element, read));
-    } finally { undo(); }
-  }
-  const probes: [ColorScheme, Width][] = [["light", "viewed"], ["dark", "viewed"]];
-  if (resize) probes.push(["light", "narrow"], ["light", "wide"]);
+  const probes: Width[] = resize ? ["viewed", "narrow", "wide"] : ["viewed"];
   const dimensions = ["width", "height"];
-  const measure = (nodes: Element[], properties: string[]) => probes.map(([scheme, width]) => {
-    const undo = forceScheme(doc, scheme);
+  const measure = (nodes: Element[], properties: string[]) => probes.map((width) => {
+    if (width !== "viewed") resize!(width);
     try {
-      if (width !== "viewed") resize!(width);
-      try {
-        return nodes.map((element) => element.isConnected && laidOut(element) ? values(read(element), properties) : null);
-      } finally { if (width !== "viewed") resize!("viewed"); }
-    } finally { undo(); }
+      return nodes.map((element) => element.isConnected && laidOut(element) ? values(read(element), properties) : null);
+    } finally { if (width !== "viewed") resize!("viewed"); }
   });
-  const page = measure(elements, presentation?.replace ? [...SIZED, ...dimensions] : SIZED);
+  const undo = forceScheme(doc, scheme);
+  let seen: Captured[][];
+  let page: ReturnType<typeof measure>;
+  try {
+    presentation?.paint?.(doc);
+    seen = elements.map((element) => capture(element, read));
+    page = measure(elements, presentation?.replace ? [...SIZED, ...dimensions] : SIZED);
+    const root = seen[0][0];
+    const body = seen[1]?.[0];
+    const transparent = (part?: Captured) => !part?.["background-color"] || INITIAL["background-color"].includes(part["background-color"]);
+    // The sanitiser drops color-scheme. Materialise the browser's canvas when the page leaves
+    // it exposed, while allowing a painted body to keep supplying the canvas as usual.
+    if (transparent(root) && transparent(body) && !/gradient\(/.test(body?.["background-image"] ?? "")) {
+      const probe = doc.createElement("span");
+      probe.style.cssText = "all:initial!important;color-scheme:inherit!important;background-color:Canvas!important";
+      doc.documentElement.append(probe);
+      try {
+        const canvas = read(probe).getPropertyValue("background-color");
+        const dark = read(doc.documentElement).getPropertyValue("color-scheme").trim() === "dark";
+        root["background-color"] = /^(?:rgb|color)\(/i.test(canvas) ? canvas : dark ? "#121212" : "#fff";
+      } finally { probe.remove(); }
+    }
+  } finally { undo(); }
 
   const classes = new Map<string, string>();
-  const light: string[] = [];
-  const dark: string[] = [];
-  const splits = new Map<Element, Split>();
+  const rules: string[] = [];
   const unsized = (captured: Captured) => Object.fromEntries(Object.entries(captured).filter(([name]) => !SIZED.includes(name)));
   elements.forEach((element, index) => {
-    const parts = seen.light[index].map((part, i) => [unsized(part), unsized(seen.dark[index][i])] as const);
-    const split = element.namespaceURI === SVG ? settleReferences(element, parts[0][0], parts[0][1]) : null;
-    if (split) splits.set(element, split);
-    element.classList.add(classFor(classes, "brindle-s", parts.map(([lit, dim]) => declarations(element.localName, lit, dim)), light, dark));
+    const parts = seen[index].map(unsized);
+    if (element.namespaceURI === SVG) settleReferences(element, parts[0]);
+    element.classList.add(classFor(classes, "brindle-s", parts.map((part) => declarations(element.localName, part)), rules));
   });
-  if (splits.size) {
-    light.push(".brindle-dark{display:none}");
-    dark.push(".brindle-light{display:none}.brindle-dark{display:inline}");
-  }
   for (const sheet of styles) {
     try {
-      if (!sheet.sheet) continue;
-      stripRules(sheet.sheet.cssRules);
-      sheet.textContent = Array.from(sheet.sheet.cssRules).map((rule) => rule.cssText).join("\n");
+      const media = sheet.getAttribute("media") ?? "";
+      const themed = /prefers-color-scheme/i.test(media);
+      sheet.textContent = sheet.sheet && (!themed || unconditionallyOn(rewriteSchemeMedia(media, scheme)))
+        ? snapshotCss(sheet.sheet.cssRules, scheme) : "";
+      if (themed) sheet.removeAttribute("media");
     } catch { sheet.remove(); }
   }
   for (const element of elements) {
@@ -534,7 +501,7 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
     if (element.getAttribute("style")?.trim() === "") element.removeAttribute("style");
   }
   const generated = doc.createElement("style");
-  generated.textContent = sheetText(light, dark);
+  generated.textContent = rules.join("");
   (doc.head ?? doc.documentElement).append(generated);
 
   // Rehearse with the exported markup and only what the sanitiser keeps of the CSS.
@@ -551,12 +518,14 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
   const literals = new Map<string, string>();
   const writeLiterals = (element: Element, index: number, names: string[]) => {
     if (!names.length) return;
-    const [lit, dim] = [page[0][index]!, page[1][index]!];
-    const declared = (from: Captured, properties: string[]) => properties.map((name) =>
-      `${name === "height" ? "min-height" : name}:${from[name]} !important`).join(";");
-    const parts: [string, string][] = [[declared(lit, names.filter((name) => lit[name] && keptValue(lit[name]))),
-      declared(dim, names.filter((name) => dim[name] && dim[name] !== lit[name] && keptValue(dim[name])))]];
-    element.classList.add(classFor(literals, "brindle-z", parts, light, dark));
+    const viewed = page[0][index]!;
+    const declared = names.flatMap((name) => {
+      const value = name === "grid-template-columns"
+        ? responsiveColumns(page.map((probe) => probe[index]?.[name] ?? ""))
+        : viewed[name];
+      return value && keptValue(value) ? [`${name === "height" ? "min-height" : name}:${value} !important`] : [];
+    }).join(";");
+    if (declared) element.classList.add(classFor(literals, "brindle-z", [declared], rules));
   };
   try {
     const exported = measure(rendered, SIZED);
@@ -571,11 +540,11 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
     if (replaced.length) {
       // Lost spacing can affect a replacement's used width and height. Measure with that spacing
       // restored, and leave dimensions that move with the viewport to the replacement's layout.
-      generated.textContent = sheetText(light, dark);
+      generated.textContent = rules.join("");
       const resized = measure(replaced.map(({ element }) => element), dimensions);
       replaced.forEach(({ element, index }, i) => {
         writeLiterals(element, index, dimensions.filter((name) =>
-          probes.every(([, width], p) => width === "viewed" || page[p][index]?.[name] === page[0][index]?.[name])
+          probes.every((width, p) => width === "viewed" || page[p][index]?.[name] === page[0][index]?.[name])
           && probes.some((_, p) => page[p][index]?.[name] !== resized[p][i]?.[name])));
       });
     }
@@ -583,8 +552,7 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
     styles.forEach((sheet, i) => { sheet.textContent = kept[i]; });
     rendered.forEach((element, i) => { const style = inline[i]; if (style === null) element.removeAttribute("style"); else element.setAttribute("style", style); });
   }
-  splitBySchemes(splits);
-  generated.textContent = sheetText(light, dark);
+  generated.textContent = rules.join("");
   return doc.documentElement.outerHTML;
 }
 
@@ -614,7 +582,7 @@ export function inertSource(html: string): { source: string; empty: boolean } {
 /* Render the snapshot inert in a hidden, script-free frame of `size` and inline its computed
    presentation. If the frame can't render it, the snapshot goes as it came (the sanitiser still
    makes it safe; it just loses the variables). */
-export async function computedSnapshot(html: string, size: { width: number; height: number }, presentation?: SnapshotPresentation): Promise<string> {
+export async function computedSnapshot(html: string, size: { width: number; height: number }, scheme: ColorScheme, presentation?: SnapshotPresentation): Promise<string> {
   const { source, empty } = inertSource(html);
   const width = Math.max(320, Math.round(size.width) || 1024);
   const height = Math.max(240, Math.round(size.height) || 768);
@@ -630,9 +598,14 @@ export async function computedSnapshot(html: string, size: { width: number; heig
     await loaded;
     const doc = frame.contentDocument;
     if (!doc?.body || (doc.body.childNodes.length === 0 && !empty)) return html;
+    // The native page serialises the rewritten media attributes alongside their authored values.
+    for (const style of doc.querySelectorAll("style[data-brindle-media]")) {
+      style.setAttribute("media", style.getAttribute("data-brindle-media")!);
+      style.removeAttribute("data-brindle-media");
+    }
     // Far enough either side that a centred column's auto margins or a share of the width can't stay put.
     const widths = { narrow: Math.min(Math.round(0.6 * width), 640), wide: Math.max(2 * width, 2400), viewed: width };
-    return inlineStyles(doc, undefined, (to) => { frame.style.width = `${widths[to]}px`; }, presentation);
+    return inlineStyles(doc, scheme, undefined, (to) => { frame.style.width = `${widths[to]}px`; }, presentation);
   } catch {
     return html;
   } finally {

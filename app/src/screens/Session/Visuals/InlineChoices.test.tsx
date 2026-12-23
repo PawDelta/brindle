@@ -366,16 +366,21 @@ function stubSystemScheme(system: () => Scheme) {
   }));
 }
 
-it("exports literal colours in both schemes with the current choice state", async () => {
+it.each([
+  { app: "dark", system: "light", body: "24, 24, 26", panel: "32, 32, 35", small: "46, 46, 50", width: "360px" },
+  { app: "light", system: "dark", body: "251, 251, 250", panel: "255, 255, 255", small: "29, 29, 31", width: "420px" },
+] as const)("exports literal colours with app $app and system $system", async ({ app, system, body, panel, small, width }) => {
   const row = {
     ...visual,
     choices: [visual.choices![0]],
     inline_html: themedPageHtml.replace("Option A", "Option A <small>my pick</small>")
       + '<style>fieldset { margin-top: 14px; } button { padding: 12px 16px; width: 240px; height: 48px; }</style>'
-      + '<style media="(prefers-color-scheme: dark)">small { color: var(--line); }</style>'
+      + '<style media="(prefers-color-scheme: dark)">small { color: var(--line); } body { width: 360px; }</style>'
+      + '<style>@media (prefers-color-scheme: light) { body { width: 420px; } }</style>'
       + '<script>document.body.remove()</script>',
   };
-  document.documentElement.dataset.theme = "light";
+  document.documentElement.dataset.theme = app;
+  stubSystemScheme(() => system);
   const snapshots: string[] = [];
   const picks = { first: "B" };
   const page = (snapshotRequest: number) => (
@@ -387,7 +392,7 @@ it("exports literal colours in both schemes with the current choice state", asyn
     const parsed = new DOMParser().parseFromString(frame.srcdoc, "text/html");
     doc.documentElement.innerHTML = parsed.documentElement.innerHTML;
     for (const attr of parsed.documentElement.attributes) doc.documentElement.setAttribute(attr.name, attr.value);
-    installBrowserStyles(doc, () => "light");
+    installBrowserStyles(doc, () => system);
     fireEvent.load(frame);
     return doc;
   };
@@ -395,41 +400,50 @@ it("exports literal colours in both schemes with the current choice state", asyn
   const visible = screen.getByTitle<HTMLIFrameElement>(row.title);
   await act(async () => { load(visible); });
   const live = visible.contentDocument!;
-  const before = live.documentElement.outerHTML;
+  const beforeRequest = live.documentElement.outerHTML;
 
   rerender(page(1));
+  expect(live.documentElement.outerHTML).toBe(beforeRequest);
   const hidden = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]');
-  if (hidden) await act(async () => { load(hidden); });
+  if (hidden) await act(async () => {
+    // A theme change after the request must not recolour the copy being rendered.
+    document.documentElement.dataset.theme = system;
+    load(hidden);
+    await Promise.resolve();
+    document.documentElement.dataset.theme = app;
+  });
 
   expect(snapshots).toHaveLength(1);
   const result = new DOMParser().parseFromString(snapshots[0], "text/html");
-  const [light, dark] = result.head.lastElementChild!.textContent!.split("@media (prefers-color-scheme: dark){");
-  const rule = (css: string | undefined, selector: string, prefix = "brindle-s") => {
+  const css = result.head.lastElementChild!.textContent!;
+  const rule = (selector: string, prefix = "brindle-s") => {
     return Array.from(result.querySelector(selector)!.classList)
       .filter(name => name.startsWith(prefix))
-      .map(name => new RegExp(`\\.${name}\\{([^}]*)\\}`).exec(css ?? "")?.[1] ?? "")
+      .map(name => new RegExp(`\\.${name}\\{([^}]*)\\}`).exec(css)?.[1] ?? "")
       .join(";");
   };
-  expect(rule(light, "body")).toContain("background-color:rgb(251, 251, 250)");
-  expect(rule(dark, "body")).toContain("background-color:rgb(24, 24, 26)");
+  expect(rule("body")).toContain(`background-color:rgb(${body})`);
+  expect(snapshots[0]).not.toContain("prefers-color-scheme");
+  const sheets = Array.from(result.querySelectorAll("style"), style => style.textContent).join("");
+  expect(sheets).toMatch(new RegExp(`width:\\s*${width}`));
+  expect(sheets).not.toContain(app === "dark" ? "420px" : "360px");
   const group = result.querySelector('div[role="group"]');
   const picked = 'span[aria-label="Option B"]';
   expect(group?.querySelector(`${picked} svg path`)).toBeTruthy();
   expect(group?.querySelector(picked)?.textContent).toBe(row.choices[0].options[1].label);
   expect(group?.querySelector('span[aria-label="Option A"] svg')).toBeNull();
   expect(result.querySelector("fieldset, legend, button, [data-choice], [data-option]")).toBeNull();
-  expect(rule(light, picked)).toContain("background-color:rgb(255, 255, 255)");
-  expect(rule(dark, picked)).toContain("background-color:rgb(32, 32, 35)");
-  expect(rule(light, 'div[role="group"]', "brindle-z")).toContain("margin-top:14px !important");
-  const pickedSize = rule(light, picked, "brindle-z");
+  expect(rule(picked)).toContain(`background-color:rgb(${panel})`);
+  expect(rule('div[role="group"]', "brindle-z")).toContain("margin-top:14px !important");
+  const pickedSize = rule(picked, "brindle-z");
   expect(pickedSize).toContain("padding-top:12px !important");
   expect(pickedSize).toContain("padding-left:16px !important");
   expect(pickedSize).toContain("width:240px !important");
   expect(pickedSize).toContain("min-height:48px !important");
-  expect(rule(dark, "small")).toContain("color:rgb(46, 46, 50)");
+  expect(rule("small")).toContain(`color:rgb(${small})`);
   expect(group?.querySelector('span[aria-label="Option A"] small')?.textContent).toBe("my pick");
   expect(result.querySelector("script")).toBeNull();
-  expect(live.documentElement.outerHTML).toBe(before);
+  expect(live.documentElement.outerHTML).toBe(beforeRequest);
   expect(document.querySelector('iframe[aria-hidden="true"]')).toBeNull();
 });
 
