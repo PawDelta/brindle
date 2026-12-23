@@ -463,6 +463,7 @@ def test_idle_sync_checks_keep_a_failed_milestone_handoff(db, sess, other, told,
     assert len(told) == 2
 
 
+@pytest.mark.variant("a claim whose helper never started has no marker at all, unlike one whose helper died")
 def test_idle_sync_checks_restart_recovers_a_dispatch_that_never_started(db, sess, other, told, monkeypatch):
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
