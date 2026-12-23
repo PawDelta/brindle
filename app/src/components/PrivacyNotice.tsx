@@ -68,7 +68,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       const unanswered = optIn && status.notice_seen && status.notice_due === true;
       const show = !status.notice_in_terminal && !status.notice_held && !declined
         && (unanswered || (!status.notice_seen && (optIn ? status.notice_due !== false : status.enabled)));
-      refreshOnForeground = status.notice_held === true || declined || (show && unanswered);
+      refreshOnForeground = status.notice_held === true || declined || (show && optIn);
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
@@ -206,27 +206,33 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       if (generation.current === current) setSaving(false);
     }
   };
+  const policyLink = (
+    <a
+      href="#privacy-policy"
+      className="text-pass underline underline-offset-2"
+      onClick={(event) => {
+        event.preventDefault();
+        if (!optIn) dismiss();
+        onOpenPolicy();
+      }}
+    >
+      privacy policy
+    </a>
+  );
+  const message = currentError?.kind === "wsl" ? (
+    <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
+      ? "to turn on the active-install count."
+      : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
+  ) : currentError?.kind === "app" ? (
+    <span role="alert">{currentError.message}</span>
+  ) : optIn ? "Anonymous counts are off unless you turn them on." : null;
   return (
     <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span className="min-w-56 flex-1">
-        {"brindle’s "}
-        <a
-          href="#privacy-policy"
-          className="text-pass underline underline-offset-2"
-          onClick={(event) => {
-            event.preventDefault();
-            if (!optIn) dismiss();
-            onOpenPolicy();
-          }}
-        >
-          privacy policy
-        </a>{" has changed."} {currentError?.kind === "wsl" ? (
-          <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
-            ? "to turn on the active-install count."
-            : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
-        ) : currentError?.kind === "app" ? (
-          <span role="alert">{currentError.message}</span>
-        ) : optIn ? "Anonymous counts are off unless you turn them on." : null}
+        {/* A person asked only for the missing opt-in has seen this policy: it hasn't changed. */}
+        {optIn && notice.status.notice_seen
+          ? <>{message} See brindle’s {policyLink}.</>
+          : <>{"brindle’s "}{policyLink}{" has changed."} {message}</>}
       </span>
       {optIn ? (
         <div className="flex items-center gap-s1">

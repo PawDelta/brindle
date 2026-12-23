@@ -121,11 +121,11 @@ it("resumes the daily ping after a notice held it and hides the notice on dismis
 
 it.each([
   { optIn: false },
-  // An older engine reports no notice due if it was already seen.
+  // An older engine sends no notice_due at all: it never asks about a seen notice.
   { optIn: true },
 ])("hides the notice once the daemon marks the policy seen (opt-in: $optIn)", async ({ optIn }) => {
   const { client } = daemon(true, optIn ? {
-    enabled: false, active_ping: false, consent_required: true, consent: null, notice_due: false,
+    enabled: false, active_ping: false, consent_required: true, consent: null, notice_due: undefined,
   } : {});
   await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
 
@@ -155,6 +155,27 @@ it("records the notice and consent on a fresh regional install without pinging b
   expect(status.notice_seen).toBe(true);
   await advanceFrames();
   expect(noticeSeenAtSend).toEqual([]);
+});
+
+it("keeps a pending Turn on click through a reread on return to the app", async () => {
+  const { client, status, pauseCountUpdate } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, consent: null, notice_due: true,
+  });
+  let release = () => {};
+  pauseCountUpdate(() => new Promise((resolve) => { release = resolve; }));
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const turnOn = await screen.findByRole("button", { name: "Turn on" });
+  await act(async () => { fireEvent.click(turnOn); });
+  const requests = vi.spyOn(client, "activePing");
+
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(requests).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Turn on" })).toBe(turnOn);
+  expect(turnOn).toHaveProperty("disabled", true);
+
+  await act(async () => { release(); });
+  expect(status.consent).toBe("granted");
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it.each([

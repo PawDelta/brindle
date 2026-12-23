@@ -1941,7 +1941,9 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         _usage_off_locked()
     state = config._read_json(path)
     changed = dict(state)
-    acknowledged = notice_seen and not _notice_current(changed)
+    # A first yes to the app's notice starts the wait before the first send
+    # (NOT_BEFORE), though the notice was seen before, as a command's yes does.
+    acknowledged = notice_seen and (_notice_due(changed) if enabled is True else not _notice_current(changed))
     if acknowledged:
         _acknowledge(changed)
     if clear_environment_opt_out:

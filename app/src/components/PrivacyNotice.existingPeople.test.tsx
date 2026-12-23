@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { activePingStatus } from "../test/fixtures";
@@ -6,9 +6,12 @@ import { PrivacyNotice } from "./PrivacyNotice";
 
 afterEach(cleanup);
 
-it("asks for the missing opt-in after reopening and clears it after a terminal answer", async () => {
+it.each([
+  { seen: true },
+  { seen: false },
+])("asks for the missing opt-in after reopening and clears it after a terminal answer (notice seen: $seen)", async ({ seen }) => {
   const status = {
-    ...activePingStatus, notice_seen: true, notice_due: true,
+    ...activePingStatus, notice_seen: seen, notice_due: true,
     enabled: false, active_ping: false, consent_required: true,
   };
   const client = new FakeDaemon({ activePing: status }).client();
@@ -20,6 +23,9 @@ it("asks for the missing opt-in after reopening and clears it after a terminal a
   render(notice);
   const banner = await screen.findByRole("status");
   expect(banner.querySelectorAll("button")).toHaveLength(2);
+  // Someone who saw the current policy isn't told that it changed.
+  expect(banner.textContent?.includes("has changed")).toBe(!seen);
+  expect(within(banner).getByRole("link", { name: "privacy policy" })).toBeTruthy();
   expect(status.enabled).toBe(false);
   expect(status.consent).toBeNull();
 
