@@ -2317,13 +2317,17 @@ def _held(path: str, parent: str, merged: str, tip: str, touched: set[str]) -> b
     if git.is_ancestor(path, merged, tip):
         return True
     commits = git.out_once(["rev-list", "--full-history", tip, f"^{parent}", "--", *sorted(touched)], path)
-    for commit in commits.splitlines():
-        held = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", commit, merged], path, check=False)
-        if held.returncode not in (0, 1):
-            raise git.GitError(f"couldn't compare {commit} with the landing {merged}")
-        if not held.returncode and held.stdout.strip() == git.out_once(["rev-parse", f"{commit}^{{tree}}"], path):
-            return True
-    return False
+    return any(_has_changes(path, parent, commit, merged) for commit in commits.splitlines())
+
+
+def _has_changes(path: str, base: str, tip: str, commit: str) -> bool:
+    """Whether commit ``tip`` already has everything ``commit`` changed from ``base``."""
+    from brindle import git
+
+    applied = git.run(["merge-tree", "--write-tree", f"--merge-base={base}", tip, commit], path, check=False)
+    if applied.returncode not in (0, 1):
+        raise git.GitError(f"couldn't compare {tip} with {commit}")
+    return not applied.returncode and applied.stdout.strip() == git.out_once(["rev-parse", f"{tip}^{{tree}}"], path)
 
 
 def _entry(path: str, commit: str, name: str) -> list[str] | None:
@@ -2420,11 +2424,16 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list, sess
             if branch and not _held(path, parent, merged, head, touched):
                 found = git.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
                                 path, check=False)
-                ours = found.stdout.strip() or head
-            if _same_lines(path, parent, merged, ours, pushed, names):
-                continue
+                ours = found.stdout.strip() or merged   # that branch is gone: the fix as it landed
+            same = _same_lines(path, parent, merged, ours, pushed, names)
             if not _held(path, parent, merged, pushed, touched):
+                # The push never had the fix, and the session may have moved it from the lines compared: it
+                # delivers only with everything the session has changed since.
+                if same and _has_changes(path, parent, pushed, ours):
+                    continue
                 return False
+            if same:
+                continue
             # The push may only be behind: it then has these lines as the session once did.
             later = git.out_once(["rev-list", ours, f"^{parent}", "--", *names], path).splitlines()
             if any(_same_lines(path, parent, merged, version, pushed, names) for version in [merged, *later]):

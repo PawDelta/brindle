@@ -388,8 +388,13 @@ def test_after_push_check_during_landing(db, session, monkeypatch):
     assert milestone(db, "CI").status == "pending"
 
 
-@pytest.mark.variant("A checkout switched to a branch without the fix must not pass a push that lacks it")
-def test_after_push_checkout_switched(db, session, monkeypatch):
+@pytest.mark.parametrize("deleted", [
+    pytest.param(False, id="kept", marks=pytest.mark.variant(
+        "A checkout switched to a branch without the fix must not pass a push that lacks it")),
+    pytest.param(True, id="deleted", marks=pytest.mark.variant(
+        "With the landing branch gone, the checkout's branch must still not stand in for it")),
+])
+def test_after_push_checkout_switched(db, session, monkeypatch, deleted):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
@@ -404,6 +409,8 @@ def test_after_push_checkout_switched(db, session, monkeypatch):
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     assert pipeline.merge(db, boss, ws).startswith("Merged")
     git.run(["checkout", "-qb", "elsewhere", old], home.path)
+    if deleted:
+        git.run(["branch", "-qD", ws.base_branch], home.path)
     autopilot._verify_push(db, milestone(db, "CI"), workspaces.refresh_branch(db, home), RepoConfig(), "678")
     assert milestone(db, "CI").status == "pending"
 

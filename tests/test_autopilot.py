@@ -830,6 +830,29 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     assert verify().status == "passed"
 
 
+@pytest.mark.parametrize("fixed, moved", [
+    pytest.param({"new.py": "fix\n"}, {"new.py": None, "moved.py": "fix\n"}, id="renamed-file",
+                 marks=pytest.mark.variant("A renamed fix is absent at its old name in the session and in an old push")),
+    pytest.param({"a.py": "fix\n" + REST}, {"a.py": REST + "fix\n"}, id="moved-block",
+                 marks=pytest.mark.variant("A moved block is absent at its old place in the session and in an old push")),
+])
+def test_after_push_moved_fix_never_pushed(repo, monkeypatch, fixed, moved):
+    def commit(files):
+        for name, text in files.items():
+            (repo / name).unlink() if text is None else (repo / name).write_text(text)
+        git.run(["add", "-A"], repo)
+        git.run(["commit", "-qm", "change"], repo)
+        return git.head(repo)
+
+    base = commit({"a.py": REST})
+    landed = commit(fixed)
+    session = commit(moved)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    parts = [[base, landed, "Fix"]]
+    assert autopilot._push_contains_merges(str(repo), "678", base, parts, session) is False
+    assert autopilot._push_contains_merges(str(repo), "678", session, parts, session) is True
+
+
 def test_after_push_branch_edited_directly(db, root, monkeypatch):
     """The fix was pushed, then its line edited on the PR itself: it waits, naming the fix, until the session
     has that edit."""
