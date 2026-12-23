@@ -405,8 +405,10 @@ it("exports literal colours in both schemes with the current choice state", asyn
   const result = new DOMParser().parseFromString(snapshots[0], "text/html");
   const [light, dark] = result.head.lastElementChild!.textContent!.split("@media (prefers-color-scheme: dark){");
   const rule = (css: string | undefined, selector: string, prefix = "brindle-s") => {
-    const name = Array.from(result.querySelector(selector)!.classList).find(value => value.startsWith(prefix));
-    return new RegExp(`\\.${name}\\{([^}]*)\\}`).exec(css ?? "")?.[1] ?? "";
+    return Array.from(result.querySelector(selector)!.classList)
+      .filter(name => name.startsWith(prefix))
+      .map(name => new RegExp(`\\.${name}\\{([^}]*)\\}`).exec(css ?? "")?.[1] ?? "")
+      .join(";");
   };
   expect(rule(light, "body")).toContain("background-color:rgb(251, 251, 250)");
   expect(rule(dark, "body")).toContain("background-color:rgb(24, 24, 26)");
@@ -423,7 +425,7 @@ it("exports literal colours in both schemes with the current choice state", asyn
   expect(pickedSize).toContain("padding-top:12px !important");
   expect(pickedSize).toContain("padding-left:16px !important");
   expect(pickedSize).toContain("width:240px !important");
-  expect(pickedSize).toContain("height:48px !important");
+  expect(pickedSize).toContain("min-height:48px !important");
   expect(rule(dark, "small")).toContain("color:rgb(46, 46, 50)");
   expect(group?.querySelector('span[aria-label="Option A"] small')?.textContent).toBe("my pick");
   expect(result.querySelector("script")).toBeNull();

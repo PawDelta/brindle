@@ -1807,6 +1807,59 @@ describe("visuals", () => {
 });
 
 describe("export snapshot", () => {
+  it("keeps replaced choices responsive after restoring their spacing", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      doc.documentElement.innerHTML = `<head><style>
+        .opts button { display: grid; padding: 14px 18px; }
+        button.fixed { width: 240px; height: 48px; }
+      </style></head><body><div class="opts"><button class="fluid">Fluid</button>
+        <button class="fixed">Fixed</button></div></body>`;
+      let width: "narrow" | "viewed" | "wide" = "viewed";
+      const html = inlineStyles(doc, (element, pseudo) => {
+        const original = element.localName === "button";
+        const style = doc.defaultView!.getComputedStyle(element);
+        const fixed = element.classList.contains("fixed");
+        const fluid = element.classList.contains("fluid");
+        const available = { narrow: 390, viewed: 852, wide: 1400 }[width];
+        return { getPropertyValue: (name) => {
+          if (pseudo) return "";
+          if ((fixed || fluid) && name === "width") {
+            if (!original) return `${available - 4}px`;
+            return fixed ? "240px" : `${available}px`;
+          }
+          if ((fixed || fluid) && name === "height") {
+            if (original && fixed) return "48px";
+            return original || style.paddingTop === "14px" ? "40px" : "12px";
+          }
+          return style.getPropertyValue(name);
+        } };
+      }, (to) => { width = to; }, {
+        replace: (snapshot) => new Map(Array.from(snapshot.querySelectorAll("button"), (button) => {
+          const span = snapshot.createElement("span");
+          span.className = button.className;
+          span.textContent = button.textContent;
+          button.replaceWith(span);
+          return [button, span];
+        })),
+      });
+      const result = new DOMParser().parseFromString(html, "text/html");
+      const rules = result.head.lastElementChild!.textContent!;
+      const literals = (selector: string) => Array.from(result.querySelector(selector)!.classList)
+        .flatMap((name) => [...rules.matchAll(new RegExp(`\\.${name}\\{([^}]*)\\}`, "g"))].map((match) => match[1]))
+        .join(";");
+      expect(literals(".fluid")).toContain("padding-top:14px !important");
+      expect(literals(".fluid")).not.toMatch(/(?:^|;)(?:width|(?:min-)?height):/);
+      const fixed = literals(".fixed");
+      expect(fixed).toMatch(/(?:^|;)width:240px !important/);
+      expect(fixed).toMatch(/(?:^|;)min-height:48px !important/);
+      expect(fixed).not.toMatch(/(?:^|;)height:/);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("writes computed light values and dark differences as shared literal classes, replacing the page's own", () => {
     // A frame's document, as in computedSnapshot (jsdom only parses stylesheets in a browsing context).
     const frame = document.body.appendChild(document.createElement("iframe"));
