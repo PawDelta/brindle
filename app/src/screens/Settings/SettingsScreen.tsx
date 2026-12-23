@@ -1497,7 +1497,6 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       </Pane>
       <Pane id="general" {...panes}>
         {tab === "general" && <ProviderUpdatesSetting key={account?.org_id ?? ""} client={client} />}
-        {tab === "general" && <PausedSessionRetention client={client} />}
         <VisualsSetting client={client} field="visuals_enabled" />
         <VisualsSetting client={client} />
       <div className="border-t border-line">
@@ -1509,6 +1508,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         <Section id="your-settings" title="Your settings" blurb="Saved to ~/.brindle/config.json and applied to every project, unless a repo sets one itself." testId="your-settings">
           {common.map(yourRow)}
           <QuotaSwitchSetting client={client} />
+          <PausedSessionRetention client={client} />
           {more && others.map(yourRow)}
           <div className="flex flex-col gap-1 px-s2 py-1">
             <div className="flex flex-wrap items-center gap-s2">
