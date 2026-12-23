@@ -731,9 +731,12 @@ const pathOf = (path: string): string => path.split("?")[0];
 /* The sidebar footer's forecast read, made again whenever the app reads usage: a journey can't count these. */
 const POLLED = /^\/v1\/routing\?repo=[^&]*&learned=0$/;
 
-// Maps, so a scenario name is never read as an object property.
-const scenarioFiles = new Map(Object.entries(import.meta.glob("../../../tests/fixtures/agents_routing/*/{routing,doctor}.json", { import: "default" })));
-const recordings = new Map(Object.entries(import.meta.glob<RecordedExchange[]>("../../../tests/fixtures/agents_routing/transcripts/*.json", { import: "default" })));
+const scenarioFiles = Object.entries(import.meta.glob("../../../tests/fixtures/agents_routing/*/{routing,doctor}.json", { import: "default" }));
+const recordings = Object.entries(import.meta.glob<RecordedExchange[]>("../../../tests/fixtures/agents_routing/transcripts/*.json", { import: "default" }));
+/* The loader of the fixture at ``path``, found by comparing paths: a name is never read as a property. */
+function fixture<T>(files: [string, () => Promise<T>][], path: string): (() => Promise<T>) | undefined {
+  return files.find(([file]) => file === path)?.[1];
+}
 const fixtureRoot = "../../../tests/fixtures/agents_routing/";
 
 // Each field must narrow to its wire type (schema.ts). Unsupported mutation routes and fields fail closed.
@@ -818,7 +821,7 @@ export class FakeDaemon {
   async loadScenario(name: string): Promise<void> {
     const replies = new Map<string, unknown>();
     for (const [route, file] of [["/v1/routing", "routing"], ["/v1/agents/doctor", "doctor"]]) {
-      const load = scenarioFiles.get(fixtureRoot + name + "/" + file + ".json");
+      const load = fixture(scenarioFiles, fixtureRoot + name + "/" + file + ".json");
       if (!load) throw new Error(`Unknown routing scenario ${name}`);
       replies.set(route, await load());
     }
@@ -829,7 +832,7 @@ export class FakeDaemon {
   async replayTranscript(recording: string | readonly RecordedExchange[], options: ReplayOptions = {}): Promise<void> {
     let steps = recording;
     if (typeof steps === "string") {
-      const load = recordings.get(fixtureRoot + "transcripts/" + steps + ".json");
+      const load = fixture(recordings, fixtureRoot + "transcripts/" + steps + ".json");
       if (!load) throw new Error(`Unknown transcript ${steps}`);
       steps = await load();
     }
