@@ -1265,8 +1265,9 @@ def _save(store, record: dict, tries: int = SAVE_TRIES) -> bool:
     The deadline of the request this runs for doesn't apply: what the server did can't be
     undone, so a keychain write that never starts would lose it.
 
-    A record too long for the store is saved without its entitlement, which can be fetched
-    again, where the tokens can't; the answer is False then."""
+    A record too long for the store, which couldn't keep the entitlement in a file either
+    (credentials.KeychainStore), is saved without it: it can be fetched again, where the
+    tokens can't; the answer is False then."""
     whole, began = True, time.monotonic()
     for left in reversed(range(tries)):
         try:

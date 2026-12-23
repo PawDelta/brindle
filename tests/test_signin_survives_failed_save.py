@@ -22,6 +22,7 @@ from brindle.daemon import lifecycle
 from brindle.pro import auth, credentials, license
 from brindle.pro.auth import AuthError, TransportError
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
+from test_pro_auth import device_backend
 
 
 @pytest.fixture(autouse=True)
@@ -332,14 +333,17 @@ def test_a_recovery_whose_connection_takes_too_long_sends_nothing(store, backend
 
 @pytest.fixture
 def keychain(monkeypatch):
-    """The login keychain, faked behind ``security``: what each command wrote."""
-    items, commands = [""], []
+    """The login keychain, faked behind ``security``: the commands it was given."""
+    items, commands = {}, []
 
     def security(argv, input=None, **kw):
         commands.append(argv[1])
+        account = input.split('"')[1] if argv[1] == "-i" else argv[argv.index("-a") + 1]
         if argv[1] == "-i":
-            items[0] = input.split('"')[-2]
-        return subprocess.CompletedProcess(argv, 0 if items[0] else 44, items[0], "")
+            items[account] = input.split('"')[-2]
+        elif argv[1] == "delete-generic-password":
+            return subprocess.CompletedProcess(argv, 0 if items.pop(account, None) else 44, "", "")
+        return subprocess.CompletedProcess(argv, 0 if account in items else 44, items.get(account, ""), "")
 
     monkeypatch.setattr(keystore, "_keychain_reads", {})
     monkeypatch.setattr(subprocess, "run", security)
@@ -375,33 +379,149 @@ def test_a_record_too_long_for_security_never_replaces_the_stored_one(keychain):
     store = credentials.KeychainStore()
     store.save({"refresh_token": "cpr_1"})
     with pytest.raises(keystore.CredentialError):
-        store.save({"refresh_token": "cpr_2", "entitlement": "e" * 4096})
+        store.save({"refresh_token": "cpr_2" * 1024, "entitlement": "e"})
     assert keychain == ["-i"] and store.load() == {"refresh_token": "cpr_1"}
 
 
 @pytest.mark.variant("a rotation outgrows the store, and the next read must not take its own fetch for a changed "
                      "login: the login's too long record runs the same lines before anyone reads it back")
-def test_a_longer_pair_is_stored_without_the_entitlement_that_no_longer_fits(keychain, backend, client, monkeypatch):
+@pytest.mark.parametrize("no_room_for", [
+    "the file",
+    pytest.param("its name", marks=pytest.mark.variant(
+        "the pair fits the keychain and the file's name no longer does: refused once the file is written")),
+])
+def test_a_longer_pair_is_stored_without_the_entitlement_that_no_longer_fits(
+        keychain, backend, client, monkeypatch, no_room_for):
     """The new tokens are longer, and the record passes what the keychain takes: the pair
     alone still fits. The entitlement, which can't be kept, is fetched whenever it is needed."""
     store = credentials.KeychainStore()
-    seed(store, backend)
-    rotate = backend.routes["POST /token/refresh"]
+    record = seed(store, backend)
+    rotate, create = backend.routes["POST /token/refresh"], private_file.create
+    alone = len(keystore._encode({k: v for k, v in record.items() if k != "entitlement"}))
+    pad = 2500 if no_room_for == "the file" else (keystore.MAX_SECURITY_LINE - 150 - alone) * 3 // 4
+
+    def full(path):
+        if no_room_for == "the file" and ".jwt" in str(path):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return create(path)
 
     def longer(form, headers):
         status, body = rotate(form, headers)
-        access = body["access_token"] + "x" * 2500
+        access = body["access_token"] + "x" * pad
         backend.access_tokens.add(access)
         return status, {**body, "access_token": access}
 
+    monkeypatch.setattr(private_file, "create", full)
     backend.routes["POST /token/refresh"] = longer
     assert auth.refresh(client, store).plan == "pro"
-    assert store.load()["refresh_token"] == "cpr_2"
+    assert store.load()["refresh_token"] == "cpr_2" and "entitlement" not in store.load()
     monkeypatch.setattr(credentials, "default_store", lambda *a: store)
     monkeypatch.setattr(auth, "UrllibTransport", lambda *a, **k: backend)
     license.clear_cache()       # another brindle, which has only the store
     assert license.current().plan == "pro"
     assert spent(backend) == ["cpr_1"]
+
+
+@pytest.fixture
+def long_policy(keychain, backend, monkeypatch):
+    """An organization whose entitlement alone is longer than the keychain takes, signed in."""
+    def entitlement(**over):
+        return lambda form, headers: (200, {"entitlement": sign(backend.key, claims(policy="p" * 3500, **over))})
+
+    monkeypatch.setattr(credentials, "default_store", lambda account="default": credentials.KeychainStore(account=account))
+    monkeypatch.setattr(auth, "_signed_in_providers", lambda: [])
+    monkeypatch.setattr("brindle.model_availability.reportable_models", lambda names: None)
+    monkeypatch.setattr(auth, "UrllibTransport", lambda *a, **k: backend)
+    backend.routes["GET /entitlement"] = entitlement()
+    backend.routes["GET /entitlement?org_id=org_2"] = entitlement(org_id="org_2")
+    device_backend(backend, ["ISSUE"])
+    auth.login(auth.Client(BASE, backend), credentials.default_store(), show=lambda text: None)
+
+
+def restart(monkeypatch):
+    """What the next brindle process knows: the keychain and brindle's home, no cache."""
+    monkeypatch.setattr(keystore, "_keychain_reads", {})
+    license.clear_cache()
+
+
+def signed_in_org(monkeypatch):
+    """The org the app's account route reads after a restart, without a refresh."""
+    restart(monkeypatch)
+    return license.current(refresh=False).org_id
+
+
+def entitlement_files():
+    return list(credentials.file_store_dir().glob("*.jwt"))
+
+
+@pytest.mark.parametrize("change, org", [
+    (None, "org_1"),
+    pytest.param(lambda client, store: auth.refresh(client, store, force=True), "org_1", marks=pytest.mark.variant(
+        "two saves in one refresh, the first with the entitlement of before: the last one's file must be the one left")),
+    pytest.param(lambda client, store: auth.switch_org(client, store, "org_2"), "org_2", marks=pytest.mark.variant(
+        "the old org's file must not be the one read back")),
+], ids=["login", "refresh", "switch"])
+def test_a_sign_in_too_long_for_the_keychain_is_still_there_after_a_restart(
+        long_policy, client, monkeypatch, change, org):
+    if change:
+        change(client, credentials.default_store())
+    assert signed_in_org(monkeypatch) == org
+    record = credentials.default_store().load()
+    assert credentials.ENTITLEMENT_FILE not in record and len(entitlement_files()) == 1
+
+
+def test_a_failed_keychain_write_leaves_the_old_long_sign_in_whole(long_policy, client, monkeypatch):
+    before, security = credentials.default_store().load(), subprocess.run
+
+    def refuses(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "") if argv[1] == "-i" else security(argv, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "run", refuses)
+        with pytest.raises(AuthError):
+            auth.switch_org(client, credentials.default_store(), "org_2")
+    assert signed_in_org(monkeypatch) == "org_1" and credentials.default_store().load() == before
+
+
+def test_another_process_saving_a_long_sign_in_does_not_sign_this_one_out(long_policy, client, monkeypatch):
+    """The record this process has cached names a file the other one's save removed."""
+    ours = credentials.default_store()
+    assert ours.load()["entitlement"]
+    with monkeypatch.context() as m:
+        m.setattr(keystore, "_keychain_reads", {})
+        auth.switch_org(client, credentials.default_store(), "org_2")
+    assert license.verify(ours.load()["entitlement"], issuer=BASE).org_id == "org_2"
+
+
+@pytest.mark.parametrize("damage", [
+    lambda path: path.unlink(),
+    pytest.param(lambda path: path.write_bytes(path.read_bytes()[:-1] + b"!"), marks=pytest.mark.variant(
+        "the file opens and reads: only its hash tells")),
+], ids=["missing", "altered"])
+def test_a_lost_entitlement_file_costs_a_refresh_and_no_error(long_policy, backend, monkeypatch, damage):
+    damage(entitlement_files()[0])
+    restart(monkeypatch)
+    record = credentials.default_store().load()
+    assert record["refresh_token"] == "cpr_1" and "entitlement" not in record
+    assert license.current().org_id == "org_1" and spent(backend) == []
+    assert signed_in_org(monkeypatch) == "org_1"
+
+
+def test_a_long_entitlement_leaves_no_file_behind(long_policy, client, backend):
+    """Neither a logout nor a sign-in that fits again does; another account's record is none of theirs."""
+    store = credentials.default_store()
+    long = store.load()
+    credentials.default_store(credentials.LEARNING_SECRET).save({"secret": "s"})
+    assert store.load() == long and len(entitlement_files()) == 1
+    # Written back by a brindle that doesn't know the name: the record's own entitlement counts.
+    keystore.KeychainStore.save(store, {"entitlement": "own", credentials.ENTITLEMENT_FILE: "0" * 64})
+    assert store.load() == {"entitlement": "own"}
+    store.save({"refresh_token": "cpr_1", "entitlement": "short"})
+    assert entitlement_files() == [] and store.load() == {"refresh_token": "cpr_1", "entitlement": "short"}
+    store.save(long)
+    assert len(entitlement_files()) == 1
+    auth.logout(client, store)
+    assert entitlement_files() == [] and store.load() is None
 
 
 @pytest.mark.variant("a signal lands as the reply arrives: every rotation runs these lines, none other is interrupted")
