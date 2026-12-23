@@ -464,10 +464,15 @@ function classFor(classes: Map<string, string>, prefix: string, parts: [string, 
 const sheetText = (light: string[], dark: string[]) => light.join("") + (dark.length ? `@media (prefers-color-scheme: dark){${dark.join("")}}` : "");
 
 type Width = "narrow" | "wide" | "viewed";
+type SnapshotPresentation = {
+  paint?(doc: Document): void;
+  finish?(doc: Document): void;
+};
 
 /* Write each element's computed presentation and layout as literal classes (light, then the dark
    differences), remove the page's own declarations of those properties, and return the document's
-   HTML.
+   HTML. The caller can update app-owned colours after each scheme is forced and adjust the
+   markup after capture.
 
    Sized values (margins, padding, offsets, grid columns) keep the page's own declarations, which
    still work at any width. To know where those don't survive the sanitiser (a selector or a var()
@@ -476,14 +481,17 @@ type Width = "narrow" | "wide" | "viewed";
    narrower and a wider frame, and wherever the rehearsal differs from the page the viewed value
    is written as a literal, per scheme, above anything the page kept. */
 export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo) => doc.defaultView!.getComputedStyle(element, pseudo),
-  resize?: (width: Width) => void): string {
+  resize?: (width: Width) => void, presentation?: SnapshotPresentation): string {
   const elements = [doc.documentElement, ...(doc.body ? [doc.body, ...Array.from(doc.body.querySelectorAll("*"))] : [])]
     .filter((element) => !NOT_STYLED.has(element.localName));
   const styles = Array.from(doc.querySelectorAll("style"));
   const seen = {} as Record<ColorScheme, Captured[][]>;
   for (const scheme of ["light", "dark"] as const) {
     const undo = forceScheme(doc, scheme);
-    try { seen[scheme] = elements.map((element) => capture(element, read)); } finally { undo(); }
+    try {
+      presentation?.paint?.(doc);
+      seen[scheme] = elements.map((element) => capture(element, read));
+    } finally { undo(); }
   }
   const probes: [ColorScheme, Width][] = [["light", "viewed"], ["dark", "viewed"]];
   if (resize) probes.push(["light", "narrow"], ["light", "wide"]);
@@ -552,6 +560,7 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
   });
   splitBySchemes(splits);
   generated.textContent = sheetText(light, dark);
+  presentation?.finish?.(doc);
   return doc.documentElement.outerHTML;
 }
 
@@ -581,7 +590,7 @@ export function inertSource(html: string): { source: string; empty: boolean } {
 /* Render the snapshot inert in a hidden, script-free frame of `size` and inline its computed
    presentation. If the frame can't render it, the snapshot goes as it came (the sanitiser still
    makes it safe; it just loses the variables). */
-export async function computedSnapshot(html: string, size: { width: number; height: number }): Promise<string> {
+export async function computedSnapshot(html: string, size: { width: number; height: number }, presentation?: SnapshotPresentation): Promise<string> {
   const { source, empty } = inertSource(html);
   const width = Math.max(320, Math.round(size.width) || 1024);
   const height = Math.max(240, Math.round(size.height) || 768);
@@ -599,7 +608,7 @@ export async function computedSnapshot(html: string, size: { width: number; heig
     if (!doc?.body || (doc.body.childNodes.length === 0 && !empty)) return html;
     // Far enough either side that a centred column's auto margins or a share of the width can't stay put.
     const widths = { narrow: Math.min(Math.round(0.6 * width), 640), wide: Math.max(2 * width, 2400), viewed: width };
-    return inlineStyles(doc, undefined, (to) => { frame.style.width = `${widths[to]}px`; });
+    return inlineStyles(doc, undefined, (to) => { frame.style.width = `${widths[to]}px`; }, presentation);
   } catch {
     return html;
   } finally {

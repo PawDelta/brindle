@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { VisualDTO } from "../../../api/client";
 import { currentAppTheme } from "../../../components/useAppTheme";
-import { forceScheme, inertSource, paintsOneScheme, type ColorScheme } from "./frame";
+import { computedSnapshot, forceScheme, inertSource, paintsOneScheme, type ColorScheme } from "./frame";
 
 function choiceButtons(field: Element) {
   return Array.from(field.querySelectorAll<HTMLButtonElement>("button[data-option]"))
@@ -12,6 +12,45 @@ function choiceGround(field: Element, view: Window) {
   for (let element: Element | null = field; element; element = element.parentElement) {
     const color = view.getComputedStyle(element).backgroundColor;
     if (color && color !== "transparent" && !/^(?:rgba\(.*,\s*0\)|.*\/\s*0\))$/.test(color)) return color;
+  }
+}
+
+function choicePalette() {
+  const theme = getComputedStyle(document.documentElement);
+  return {
+    appGround: theme.getPropertyValue("--canvas").trim() || "Canvas",
+    appInk: theme.getPropertyValue("--ink").trim() || "CanvasText",
+  };
+}
+
+// The export sanitiser keeps static elements and SVG paths. Transfer the captured classes
+// from the controls and use an SVG check in place of the live mark's rotated CSS border.
+function staticChoices(doc: Document) {
+  for (const tick of doc.querySelectorAll("fieldset[data-choice] [data-choice-mark] > [data-choice-tick]")) {
+    const mark = tick.parentElement!;
+    tick.remove();
+    if (mark.dataset.choiceMark !== "selected") continue;
+    mark.style.setProperty("color", "inherit");
+    const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 12 12");
+    svg.setAttribute("style", "position:absolute;inset:0;width:100%;height:100%");
+    const path = doc.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", "M2.5 6l2.4 2.4L9.7 3.6");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.75");
+    svg.append(path);
+    mark.append(svg);
+  }
+  for (const control of doc.querySelectorAll("fieldset[data-choice], fieldset[data-choice] legend, fieldset[data-choice] button[data-option]")) {
+    const replacement = doc.createElement(control.localName === "button" ? "span" : "div");
+    for (const attr of ["class", "id", "style", "aria-label"]) {
+      const value = control.getAttribute(attr);
+      if (value !== null) replacement.setAttribute(attr, value);
+    }
+    if (control.localName === "fieldset") replacement.setAttribute("role", "group");
+    replacement.append(...control.childNodes);
+    control.replaceWith(replacement);
   }
 }
 
@@ -145,8 +184,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
   }, [visual.inline_html, visual.choices]);
   const refresh = (loaded = false) => {
     const doc = frame.current?.contentDocument;
-    const view = doc?.defaultView;
-    if (!doc?.body || !view) return;
+    if (!doc?.body || !doc.defaultView) return;
     // Follow the app's light/dark scheme, not the OS's, before reading page colors.
     const scheme = currentAppTheme();
     if (loaded || appliedScheme.current?.doc !== doc || appliedScheme.current.scheme !== scheme) {
@@ -154,11 +192,11 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
       appliedScheme.current = { doc, scheme, undo: forceScheme(doc, scheme) };
     }
     doc.documentElement.style.setProperty("zoom", String(current.current.zoom));
-    const theme = getComputedStyle(document.documentElement);
-    const token = (name: string, fallback: string) => theme.getPropertyValue(name).trim() || fallback;
-    const appGround = token("--canvas", "Canvas");
-    const appInk = token("--ink", "CanvasText");
-    const { visual: row, picks: selected } = current.current;
+    paintChoices(doc, current.current, choicePalette(), loaded);
+  };
+  function paintChoices(doc: Document, { visual: row, picks: selected }: Pick<typeof current.current, "visual" | "picks">,
+    { appGround, appInk }: ReturnType<typeof choicePalette>, loaded = false) {
+    const view = doc.defaultView!;
     const closed = !!row.answer || !!row.answered_in_chat;
     for (const group of row.choices ?? []) {
       const field = Array.from(doc.querySelectorAll("fieldset[data-choice]")).find(el => el.getAttribute("data-choice") === group.id);
@@ -222,7 +260,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
         }
       }
     }
-  };
+  }
   useLayoutEffect(refresh, [picks, visual, zoom]);
   useEffect(() => {
     const sync = () => refresh();
@@ -240,8 +278,33 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     };
   }, []);
   useEffect(() => {
-    const doc = frame.current?.contentDocument;
-    if (snapshotRequest > 0 && doc) onSnapshot(doc.documentElement.outerHTML);
+    const element = frame.current;
+    const doc = element?.contentDocument;
+    if (!snapshotRequest || !element || !doc) return;
+    const raw = doc.documentElement.outerHTML;
+    let html = raw;
+    // forceScheme also rewrites media attributes on the live stylesheets. Restore the
+    // authored queries on the copy so the hidden frame can render either palette.
+    if (doc.querySelector("style[media]")) {
+      const parser = new DOMParser();
+      const original = parser.parseFromString(source, "text/html").querySelectorAll("style[media]");
+      const copy = parser.parseFromString(raw, "text/html");
+      copy.querySelectorAll("style[media]").forEach((style, i) => {
+        const media = original[i]?.getAttribute("media");
+        if (media != null) style.setAttribute("media", media);
+      });
+      html = copy.documentElement.outerHTML;
+    }
+    const state = current.current;
+    const palette = choicePalette();
+    let disposed = false;
+    void computedSnapshot(html, element.getBoundingClientRect(), {
+      paint: copy => paintChoices(copy, state, palette),
+      finish: staticChoices,
+    })
+      .catch(() => raw)
+      .then(snapshot => { if (!disposed) onSnapshot(snapshot); });
+    return () => { disposed = true; };
   }, [snapshotRequest]);
   // Older WebKit blocks even the parent's listeners with the sandboxed scripts flag
   // (WebKit bug 98951). The sanitized srcdoc's CSP forbids all document scripts.
