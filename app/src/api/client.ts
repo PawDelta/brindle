@@ -1484,6 +1484,7 @@ export interface DebugEntry {
   level: DebugLevel;
   message: string;
   detail?: Record<string, unknown>;
+  app_version?: string;
 }
 
 /* POST /permissions (routes_actions.change_permissions). */
@@ -3227,8 +3228,8 @@ export class DaemonClient {
     return this.patch<UserSettings>("/user-settings", body);
   }
 
-  debug() {
-    return this.get<DebugState>("/debug");
+  debug(appVersion?: string) {
+    return this.get<DebugState>("/debug", appVersion ? { app_version: appVersion } : undefined);
   }
 
   setDebug(enabled: boolean) {
@@ -3236,7 +3237,7 @@ export class DaemonClient {
   }
 
   debugLog(entry: DebugEntry) {
-    return this.post<{ ok: boolean }>("/debug/log", entry);
+    return this.post<{ recorded: boolean }>("/debug/log", entry);
   }
 
   changePermissions(body: PermissionChange) {

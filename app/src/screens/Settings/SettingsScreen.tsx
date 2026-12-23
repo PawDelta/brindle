@@ -592,9 +592,8 @@ function PermissionMode({ client }: { client: DaemonClient }) {
   );
 }
 
-/* Staff-only debug logging (owner decision): shown only when GET /debug
-   says this account is staff; anyone else, or an engine without the route,
-   sees nothing. One switch (PUT /debug), and what it does. */
+/* GET /debug shows the effective setting for confirmed staff accounts.
+   Logging starts on by default, and PUT /debug saves the person's choice. */
 function DebugLogging({ client }: { client: DaemonClient }) {
   const [state, setState] = useState<DebugState | null>(null);
   const [saving, setSaving] = useState(false);
