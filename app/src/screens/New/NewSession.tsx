@@ -32,6 +32,7 @@ import { BranchIcon, FolderIcon, LinkIcon, PlusIcon, SlidersIcon } from "../../c
 import { LoadingButton } from "../../components/LoadingButton";
 import { Preflight } from "../../components/Preflight";
 import { ProjectPicker } from "../../components/ProjectPicker";
+import { pickerOrder } from "../../components/RepoSelect";
 import { Dot } from "../../components/Sidebar";
 import { alert, button, card, field, h2, label, lede, main, quiet, title } from "../../components/ui";
 import { isPaused, providerName } from "../../store/overview";
@@ -89,7 +90,7 @@ type StartFields = Omit<StartSession, "repo" | "choice" | "session_id">;
 export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pickFolder, refresh, onSignIn = () => undefined, add }: NewSessionProps) {
   const { repos: allRepos, sessions, error: loadError, reload } = useSessions();
   /* The practice repo is for the demo flow only: never a project to start in. */
-  const repos = useMemo(() => allRepos && allRepos.filter((r) => !r.demo), [allRepos]);
+  const repos = useMemo(() => allRepos && pickerOrder(allRepos.filter((r) => !r.demo)), [allRepos]);
   const [attempt, setAttempt] = useState(0);
   /* The project to start in: as opened, or the one just added. */
   const [chosen, setChosen] = useState(initialRepo);
