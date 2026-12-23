@@ -217,7 +217,7 @@ and UK (or where brindle can't tell the region) nothing is sent until you turn i
 a command first asks in your terminal, run `brindle privacy on`, or use the macOS or Linux app's
 Settings. All three turn on the active-install count; the daily usage counts need their own opt-in,
 `brindle usage-stats on` or the app's Settings.
-For the Windows CLI preview, read the notice and turn counts on in your WSL terminal with
+On Windows, read the notice and turn counts on in the terminal where you run brindle (PowerShell or WSL), with
 `brindle privacy on` for the active-install count and `brindle usage-stats on` for usage counts.
 The background service accepts turn-ons from the desktop app. The CLI changes the settings locally and refuses
 agents it can detect. The CLI checks PyPI for updates, and the CLI and the background service fetch
