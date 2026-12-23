@@ -1871,23 +1871,36 @@ describe("export snapshot", () => {
       expected: "minmax(0, 814fr)" },
     { grid: "a different column count at narrow widths", narrow: "200px", viewed: "200px 638px", wide: "200px 1186px", exported: "none",
       expected: "minmax(0, 200fr) minmax(0, 638fr)" },
-  ])("keeps $grid responsive when it needs a literal", ({ narrow, viewed, wide, exported, expected }) => {
+    { grid: "a card with a centred child", narrow: "188px", viewed: "419px", wide: "693px", exported: "none",
+      expected: "minmax(0, 419fr)", margins: true },
+  ])("keeps $grid responsive when it needs a literal", ({ narrow, viewed, wide, exported, expected, margins }) => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     try {
       const doc = frame.contentDocument!;
-      doc.head.innerHTML = '<style>[data-grid] { width: 95%; }</style>';
-      doc.body.innerHTML = '<div data-grid><p>Text that wraps at narrow widths</p></div>';
+      doc.head.innerHTML = '<style>[data-grid] { width: 95%; }'
+        + (margins ? '[data-grid] p { margin:0 auto } [data-fixed] { margin:0 16px }' : '') + '</style>';
+      doc.body.innerHTML = '<div data-grid><p>Text that wraps at narrow widths</p>'
+        + (margins ? '<p data-fixed>Fixed spacing</p>' : '') + '</div>';
       let width: "narrow" | "viewed" | "wide" = "viewed";
       const widths = { narrow, viewed, wide };
       const html = inlineStyles(doc, "light", (element, pseudo) => ({ getPropertyValue: (name) => {
-        if (pseudo || !element.hasAttribute("data-grid")) return "";
+        if (pseudo) return "";
+        const authored = Boolean(doc.head.firstElementChild!.textContent);
+        if (margins && element.localName === "p" && /^margin-(left|right)$/.test(name)) {
+          return authored ? (element.hasAttribute("data-fixed") ? "16px" : { narrow: "8px", viewed: "59.5px", wide: "196.5px" }[width]) : "0px";
+        }
+        if (!element.hasAttribute("data-grid")) return "";
         if (name === "display") return "grid";
-        if (name === "grid-template-columns") return doc.head.firstElementChild!.textContent ? widths[width] : exported;
+        if (name === "grid-template-columns") return authored ? widths[width] : exported;
         if (name === "grid-template-rows") return width === "narrow" ? "48px" : "24px";
         return "";
       } }), (to) => { width = to; });
       expect(html).toContain(`grid-template-columns:${expected} !important`);
       expect(html).not.toContain("grid-template-rows:");
+      if (margins) {
+        expect(html).toContain("margin-right:auto !important;margin-left:auto !important");
+        expect(html).toContain("margin-right:16px !important;margin-left:16px !important");
+      }
     } finally {
       frame.remove();
     }
