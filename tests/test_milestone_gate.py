@@ -388,6 +388,26 @@ def test_after_push_check_during_landing(db, session, monkeypatch):
     assert milestone(db, "CI").status == "pending"
 
 
+@pytest.mark.variant("A checkout switched to a branch without the fix must not pass a push that lacks it")
+def test_after_push_checkout_switched(db, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    old = git.head(home.path)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    ws = part("worker", {"a": "a"}, "CI")
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: old)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: old)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
+    assert pipeline.merge(db, boss, ws).startswith("Merged")
+    git.run(["checkout", "-qb", "elsewhere", old], home.path)
+    autopilot._verify_push(db, milestone(db, "CI"), workspaces.refresh_branch(db, home), RepoConfig(), "678")
+    assert milestone(db, "CI").status == "pending"
+
+
 @pytest.mark.variant("A worker commit during the baseline probe invalidates the merge gates")
 @pytest.mark.parametrize("during_lock", [False, True], ids=["baseline", "lock"])
 def test_after_push_worker_changes_during_baseline(db, session, monkeypatch, during_lock):

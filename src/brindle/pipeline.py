@@ -2394,7 +2394,7 @@ def land_workspace(db: DB, ws: Workspace, squash: bool, gate: milestone_gate.Gat
                     raise workspaces.WorkspaceError("a push target changed. Call merge_workspace again to read its baseline.")
                 for m, target in followers:
                     order = autopilot.wait_for_push(db, m, target, sha, baselines[m.repo, target],
-                                                    parent=parent, source=gate.milestone.title)
+                                                    parent=parent, source=gate.milestone.title, branch=ws.base_branch)
                     if order is not None:
                         orders.add(order)
                 c.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",

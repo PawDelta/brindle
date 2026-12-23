@@ -2249,12 +2249,12 @@ def _ordered_push_parts(parts: Iterable[list]) -> list:
         key = json.dumps(part[:3], sort_keys=True)
         first = kept.setdefault(key, part)
         if first[3] is None and part[3] is not None:
-            kept[key] = [*first[:3], part[3], first[4]]
+            kept[key] = [*first[:3], part[3], *first[4:]]
     return list(kept.values())
 
 
 def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None, *,
-                  parent: str | None = None, source: str | None = None) -> int | None:
+                  parent: str | None = None, source: str | None = None, branch: str | None = None) -> int | None:
     key = f"push_snapshot:{m.id}"
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         parts, _, goal_baseline = _push_snapshot(db.mark(m.root_id, key))
@@ -2266,7 +2266,7 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
             order, = c.execute("SELECT COALESCE(MAX(json_extract(value, '$[0][#-1][4]')), 0) + 1 "
                                "FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
                                (m.root_id,)).fetchone()
-            parts.append([*part, baseline, order])
+            parts.append([*part, baseline, order, branch])
         snapshot = _encode_push_snapshot(parts, goal_baseline)
         c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                   (m.root_id, key, snapshot))
@@ -2309,14 +2309,14 @@ def _touched(path: str, parent: str, merged: str) -> set[str]:
     return {name for name in names.split("\0") if name}
 
 
-def _was_pushed(path: str, parent: str, merged: str, pushed: str, touched: set[str]) -> bool:
-    """Whether ``pushed``'s history ever held the landing: its commit, or (when
+def _held(path: str, parent: str, merged: str, tip: str, touched: set[str]) -> bool:
+    """Whether ``tip``'s history ever held the landing: its commit, or (when
     rebased, squashed or cherry-picked) a commit with its change."""
     from brindle import git
 
-    if git.is_ancestor(path, merged, pushed):
+    if git.is_ancestor(path, merged, tip):
         return True
-    commits = git.out_once(["rev-list", "--full-history", pushed, f"^{parent}", "--", *sorted(touched)], path)
+    commits = git.out_once(["rev-list", "--full-history", tip, f"^{parent}", "--", *sorted(touched)], path)
     for commit in commits.splitlines():
         held = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", commit, merged], path, check=False)
         if held.returncode not in (0, 1):
@@ -2402,7 +2402,8 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list, sess
     """True when ``pushed`` delivers every landing: on the lines each one changed it has what the session's
     commit ``session`` has, so a fix kept, improved or undone there counts once that is pushed. False when one
     isn't pushed yet. The names of the fixes, when they were pushed but ``pushed`` has lines the session never
-    had (edited on the target's branch). None when it can't be told."""
+    had (edited on the target's branch). None when it can't be told. A checkout switched to a branch that never
+    held a landing isn't the session for it: the branch it landed on is read instead."""
     from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
@@ -2412,14 +2413,21 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list, sess
             return None
         head = git.out(["rev-parse", "--verify", f"{session}^{{commit}}"], path)
         for parent, merged, *rest in parts:
-            touched = sorted(_touched(path, parent, merged))
-            if _same_lines(path, parent, merged, head, pushed, touched):
+            touched = set(_touched(path, parent, merged))
+            names = sorted(touched)
+            ours = head
+            branch = rest[3] if len(rest) > 3 else None   # [source, baseline, order, branch]
+            if branch and not _held(path, parent, merged, head, touched):
+                found = git.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
+                                path, check=False)
+                ours = found.stdout.strip() or head
+            if _same_lines(path, parent, merged, ours, pushed, names):
                 continue
-            if not _was_pushed(path, parent, merged, pushed, set(touched)):
+            if not _held(path, parent, merged, pushed, touched):
                 return False
             # The push may only be behind: it then has these lines as the session once did.
-            later = git.out_once(["rev-list", head, f"^{parent}", "--", *touched], path).splitlines()
-            if any(_same_lines(path, parent, merged, version, pushed, touched) for version in [merged, *later]):
+            later = git.out_once(["rev-list", ours, f"^{parent}", "--", *names], path).splitlines()
+            if any(_same_lines(path, parent, merged, version, pushed, names) for version in [merged, *later]):
                 return False
             edited.append(rest[0] if rest else merged[:12])
         return ", ".join(dict.fromkeys(edited)) or True
