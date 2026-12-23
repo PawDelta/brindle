@@ -51,8 +51,9 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   /* Show what the frozen version changed (the reader's History tab). */
   onHistory?(): void;
   /* The plan's author on this machine: start a new draft from the frozen version through the plan
-     route, which keeps its sign-offs. Without it the author's Reopen is the relay's, which withdraws them. */
-  onNewDraft?(): void;
+     route, which keeps its sign-offs. Without it the author's Reopen is the relay's, which withdraws them.
+     Null: choosing Editing starts that draft, so the strip offers neither. */
+  onNewDraft?: (() => void) | null;
 }) {
   const channel = useRef<LiveChannel | null>(null);
   const [state, setState] = useState<LiveDocState | null>(null);
@@ -165,7 +166,7 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   const author = state?.author ?? "";
   const freeze = () => { setRefused(null); channel.current?.freeze(); };
   const reopen = () => { setRefused(null); channel.current?.reopen(); };
-  const newDraft = onNewDraft && (() => { setRefused(null); onNewDraft(); });
+  const newDraft = onNewDraft === null ? null : onNewDraft && (() => { setRefused(null); onNewDraft(); });
   // Who is here, by first name: "You, Dana and Maya".
   const here = ["You", ...new Set(peers.map((p) => personName(p.name).split(" ")[0]))];
   // A lock whose version hasn't come in yet reads as an empty one.

@@ -1123,7 +1123,7 @@ class Manager:
         self._pool.shutdown(wait=False)
 
 
-def _library_freeze(doc_id: str, reopen: bool) -> Any:
+def _library_freeze(doc_id: str, reopen: bool, *, expected_frozen: int | None = None) -> Any:
     """Freeze the draft as it stands at the Library (its ``rev`` on screen
     being the draft's), or reopen the version out for sign-off. Returns the
     frozen revision, or None once it is open. Raises with the Library's refusal."""
@@ -1136,6 +1136,8 @@ def _library_freeze(doc_id: str, reopen: bool) -> Any:
         return got
 
     draft = ask("GET", "/draft")
+    if expected_frozen is not None and draft.get("frozen") != expected_frozen:
+        raise RelayError("the Library's frozen version has changed", "stale")
     if reopen and draft.get("frozen"):
         ask("POST", "/reopen", {"rev": draft["frozen"]})
     elif not reopen and not draft.get("frozen"):
