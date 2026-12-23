@@ -19,10 +19,12 @@ import shutil
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, bus, disk, git, history, identity_lock, knowledge, paths, pool, scratch, tmux, workspaces
+from brindle import (agents, bus, debuglog, disk, git, history, identity_lock, knowledge, paths, pool,
+                     scratch, tmux, workspaces)
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 
 # Free-tier retention. Read from the environment so a paid add-on (or a person
@@ -123,6 +125,12 @@ class Session:
         return self.root.status_since or self.root.created_at
 
 
+def _failed_chat_running(db: DB, root: Agent, panes: tmux.PaneSnapshot, owners: dict[str, str]) -> bool:
+    # On another server, its own panes say whose its pane is.
+    mine = owners if agents.same_server(root, panes) else None
+    return agents.is_alive(root, panes) and agents.owns_pane(db, root, mine)
+
+
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
            owners: dict[str, str] | None = None, *, include_moved: bool = False) -> list[Session]:
     """Paused sessions that still own their work in ``repo_root``, newest first. A
@@ -143,9 +151,7 @@ def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
                 if panes is None:
                     panes = tmux.list_panes()
                     owners = agents.pane_owners(db, panes)
-                # On another server, its own server's panes say whose its pane is.
-                mine = owners if agents.same_server(a, panes) else None
-                if agents.is_alive(a, panes) and agents.owns_pane(db, a, mine):
+                if _failed_chat_running(db, a, panes, owners):
                     continue
             members = agents.tree(db, a.id)
             branches = []
@@ -739,13 +745,13 @@ def _repoint_orphaned_tasks(db: DB, root_id: str) -> None:
         db.update_task(t.id, caller_ws_id=ws.id)
 
 
-def _forget(db: DB, s: Session) -> None:
+def _forget(db: DB, s: Session) -> bool:
     """Drop a session: its records, and any of its worktrees that are clean and
     not used by anything else. Branches and dirty worktrees stay."""
     try:   # its goal, with its goal file's text, before anything of it goes
         db.archive_goals(root_id=s.root.id)
     except GoalArchiveError:
-        return  # kept for a later try
+        return False  # kept for a later try
     with db.tx() as c:
         if successor := db.mark(s.root.id, TRANSFERRED_TO):
             # Workspace removal can delete this root and its transfer mark.
@@ -783,7 +789,7 @@ def _forget(db: DB, s: Session) -> None:
             pass
     if not history.archive(db, None, [a for a in s.members if db.get_agent(a.id)],
                            "session dropped"):
-        return  # kept for a later try
+        return False  # kept for a later try
     from brindle import autopilot as pilot
     pilot.remove_goals_file(db, s.root.id)   # the session's own goal file goes with it (archived above)
     knowledge.note(db, s.root.id, knowledge.END)
@@ -791,22 +797,76 @@ def _forget(db: DB, s: Session) -> None:
         agents._note_reviewer_end(db, a)
         db.delete_agent(a.id)
         agents.forget_files(a)
+    return True
+
+
+def _recovery_holds() -> set[str] | None:
+    from brindle import signin_pause
+    from brindle.daemon import lifecycle
+
+    entries = lifecycle._read_resume(strict=True)
+    signin = signin_pause.paused_for_signin(strict=True)
+    if entries is None or signin is None:
+        return None
+    return {entry["id"] for entry in entries} | signin.keys()
+
+
+def _has_retention_slot(kept: list[set[str]], holds: set[str]) -> bool:
+    return sum(holds.isdisjoint(ids) for ids in kept) < KEEP
 
 
 def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
     """Keep up to KEEP recent paused sessions and KEEP recent moved sessions.
 
-    Both use MAX_AGE_DAYS. Returns how many were dropped."""
+    Both use MAX_AGE_DAYS. Sessions awaiting recovery are exempt. Returns
+    how many were dropped."""
     now = now or time.time()
     dropped = 0
-    seen = {False: 0, True: 0}
-    for s in paused(db, repo_root, include_moved=True):
-        moved = db.mark(s.root.id, TRANSFERRED_TO) is not None
-        too_old = now - s.paused_at > MAX_AGE_DAYS * 86400
-        if seen[moved] >= KEEP or too_old:
-            _forget(db, s)
-            dropped += 1
-        seen[moved] += 1
+    holds = _recovery_holds()
+    kept: dict[bool, list[set[str]]] = {False: [], True: []}
+    candidates = paused(db, repo_root, include_moved=True) if holds is not None else []
+    for s in candidates:
+        root_id = s.root.id
+        members = {a.id for a in s.members}
+        if not holds.isdisjoint(members):
+            continue
+        moved = db.mark(root_id, TRANSFERRED_TO) is not None
+        age = now - s.paused_at
+        too_old = age > MAX_AGE_DAYS * 86400
+        if not too_old and _has_retention_slot(kept[moved], holds):
+            kept[moved].append(members)
+            continue
+        with ExitStack() as lock:
+            try:
+                lock.enter_context(agents.resume_lock(root_id, wait=False))
+            except BlockingIOError:
+                continue
+            tree = agents.tree(db, root_id)
+            if not tree:
+                continue
+            current = tree[0]
+            if (current.status != s.root.status or current.status_since != s.root.status_since
+                    or current.workspace_id != s.workspace.id
+                    or (db.mark(root_id, TRANSFERRED_TO) is not None) != moved):
+                continue
+            if current.status == "failed":
+                panes = tmux.list_panes()
+                if _failed_chat_running(db, current, panes, agents.pane_owners(db, panes)):
+                    continue
+            holds = _recovery_holds()
+            if holds is None:
+                break
+            members = {a.id for a in tree}
+            if not holds.isdisjoint(members):
+                continue
+            if not too_old and _has_retention_slot(kept[moved], holds):
+                kept[moved].append(members)
+                continue
+            if not _forget(db, Session(current, s.workspace, tree, s.branches)):
+                continue
+        dropped += 1
+        debuglog.record("sessions", "info", "Dropped paused session",
+                        {"root": root_id, "reason": "age" if too_old else "count", "paused_seconds": age})
     if dropped:
         # _forget deletes agent rows; a dropped agent's usage mark (if its
         # history rows are gone too, e.g. never reported) is now dead weight.
