@@ -228,8 +228,11 @@ def test_dev_launcher_limits_its_active_ping_opt_out_to_a_throwaway_home(tmp_pat
         lines = sh(f"bash app/scripts/dev.sh {args}", tmp_path).splitlines()
         assert set(outputs) <= set(lines)
 
+    default_home = tmp_path / ".brindle"
+    assert not default_home.exists()
+    monkeypatch.setenv("BRINDLE_HOME", f"{tmp_path}/./.brindle/")
     launch("", "brindle=unset", "npm=unset")
-    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / ".brindle") + "/")
+    monkeypatch.delenv("BRINDLE_HOME")
     launch("", "brindle=unset", "npm=unset")
     regular = tmp_path / "regular"
     regular.mkdir()

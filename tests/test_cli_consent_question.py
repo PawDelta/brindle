@@ -263,7 +263,7 @@ def test_a_no_withdraws_a_yes_given_in_another_terminal_meanwhile(person):
 
 
 @pytest.mark.variant("y cleared an opt-out made after its last check, as an explicit `brindle privacy on` would")
-def test_an_opt_out_made_as_the_yes_is_recorded_stands(person, monkeypatch):
+def test_an_opt_out_made_as_the_yes_is_recorded_stands(person, monkeypatch, tmp_path):
     acknowledge = active_ping._acknowledge
 
     def opted_out_meanwhile(state):
@@ -274,6 +274,18 @@ def test_an_opt_out_made_as_the_yes_is_recorded_stands(person, monkeypatch):
     _command()
     assert person.asked == 1
     assert config.active_ping_setting() is False
+    assert _state()["notice_seen"] == active_ping.POLICY_VERSION
+    assert active_ping.CONSENT_NOTICE not in _state()
+    assert active_ping._person()["policy_version"] == active_ping.POLICY_VERSION
+    assert not active_ping._person_answered()
+
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("BRINDLE_HOME", str(other))
+    monkeypatch.setattr(active_ping, "_acknowledge", acknowledge)
+    _command()
+    assert person.asked == 2
+    assert active_ping.enabled() is True
 
 
 @pytest.mark.parametrize("answer, let_go", [

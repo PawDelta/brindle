@@ -1406,6 +1406,25 @@ def test_an_app_opt_in_through_the_daemon_is_recorded_as_consent(ping, monkeypat
     assert "consent" not in _state()
 
 
+@pytest.mark.variant("the app shared a notice acceptance even though a new opt-out arrived while its grant was written")
+def test_an_app_notice_acceptance_does_not_share_a_grant_overridden_by_an_opt_out(ping, monkeypatch):
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    replace = config._replace_json
+
+    def write(path, data):
+        if path == active_ping._state_path() and data.get(active_ping.CONSENT) == active_ping.GRANTED:
+            config.mark_opted_out("active_ping")
+        replace(path, data)
+
+    monkeypatch.setattr(config, "_replace_json", write)
+    status = ping.app.post("/v1/active-ping", json={**seen(), "enabled": True}).json()
+
+    assert (status["notice_seen"], status["active_ping"]) == (True, False)
+    assert active_ping.CONSENT_NOTICE not in _state()
+    assert active_ping._person()["policy_version"] == active_ping.POLICY_VERSION
+    assert not active_ping._person_answered()
+
+
 @pytest.mark.variant("an explicit CLI forget rotates the ID under a process-wide air gap but must queue the deletion")
 def test_cli_forget_queues_the_request_while_air_gapped(ping, monkeypatch):
     ping.command()

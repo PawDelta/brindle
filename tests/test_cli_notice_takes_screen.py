@@ -100,6 +100,7 @@ def test_no_person_to_ask_is_never_shown_or_waited_for(person, monkeypatch, sett
     assert person.started == [setting == "seen"]
 
 
+@pytest.mark.variant("a background job with TTY streams must leave the foreground job's input alone")
 def test_background_process_group_does_not_prompt(person, monkeypatch):
     if os.name != "posix":
         pytest.skip("POSIX terminal job control")
@@ -112,6 +113,7 @@ def test_background_process_group_does_not_prompt(person, monkeypatch):
     assert person.started == [False]
 
 
+@pytest.mark.variant("Enter queued before the prompt must not acknowledge the notice")
 def test_typeahead_is_discarded_before_prompting(person, monkeypatch):
     termios = pytest.importorskip("termios")
     pending = {0: "\n"}

@@ -1949,7 +1949,7 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         # Only the person's: update refuses an agent's.
         changed = _with_consent(changed)
         if answered:
-            changed[CONSENT_NOTICE] = POLICY_VERSION
+            changed.pop(CONSENT_NOTICE, None)
     if enabled is False:
         _discard_supervisor_prompts()
         changed = _without_unsent_steps(changed)
@@ -1959,10 +1959,10 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(CONSENT_NOTICE, None)
     if changed != state:
         config._replace_json(path, changed)
-    if acknowledged or answered:
-        _note_person_seen(answered=answered)    # no other install of theirs shows it again (_notice_due)
     for key, marks in seen.items():     # the turn-on and its consent are written
         config.clear_opt_out(key, marks)
+    if acknowledged or answered:
+        _share_notice_locked(path, changed, answered=answered)
     if enabled is False or usage_stats is False:
         # The ping's switch-off is forget(turn_off): its forget request is
         # queued in this same transaction, so a forget dispatch finishing
@@ -2211,12 +2211,22 @@ def _record_locked(path: Path, state: dict, *, opted_in: bool = False) -> None:
         # none was set as last checked, and one made since stands.
         config.update_user("active_ping", lambda _: True)
         state = _with_consent(state)
-        state[CONSENT_NOTICE] = POLICY_VERSION
+        state.pop(CONSENT_NOTICE, None)
     config._replace_json(path, state)
-    _note_person_seen(answered=opted_in)    # no other install of theirs shows it again (_notice_due)
+    _share_notice_locked(path, state, answered=opted_in)
     # A send waiting elsewhere (the daemon's, another command's helper) goes
     # by the notice's while now.
     _wake_waiting_sends()
+
+
+def _share_notice_locked(path: Path, state: dict, *, answered: bool) -> None:
+    # An opt-out can set its own marker while the state lock is held. Check
+    # after writing the grant before keeping its answer for other installs.
+    answered = answered and config.active_ping_setting()
+    if answered:
+        state[CONSENT_NOTICE] = POLICY_VERSION
+        config._replace_json(path, state)
+    _note_person_seen(answered=answered)
 
 
 def _record_shown(kind: str, shown: str, signin: str | None, *, seen: bool, opted_in: bool = False) -> dict:

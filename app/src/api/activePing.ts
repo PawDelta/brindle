@@ -106,7 +106,7 @@ export function saveActivePingSettings(
   // Reports started after this save may themselves wait for the save.
   const opening = reports.get(client)?.get("opened");
   const save = async () => {
-    if (changesCount) await migration?.catch(() => undefined);
+    if (changesCount || update.usage_stats === false) await migration?.catch(() => undefined);
     else await migration;
     const turnOn = changesCount && update.enabled;
     const legacy = changesCount ? localStorage.getItem(LEGACY_DECLINE) : null;
