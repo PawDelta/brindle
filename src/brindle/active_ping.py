@@ -2241,7 +2241,7 @@ def _reserved_question():
     try:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)  # mode-ok: an empty lock, no secret in it
             filelock.acquire(fd, blocking=False)
         except OSError:
             ours = False
