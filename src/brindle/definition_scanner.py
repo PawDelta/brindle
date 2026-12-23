@@ -86,11 +86,13 @@ def default(repo: str) -> agents.Scanner | None:
         cfg = load_repo_config(repo)
         routing = RoutingPolicy.load(repo)
         with agents.reading_launch_environment():
-            why = (routing.refusal(profile) or autopilot._unavailable(PROFILE, cfg, repo)
-                   or company_identity.launch_problem("claude"))
-            if why:
-                log.info("no default definition scanner: %s", why)
-                return None
+            # The log names the check, not its text: a sign-in refusal describes the account.
+            for check, refused in (("the routing policy", lambda: routing.refusal(profile)),
+                                   ("availability", lambda: autopilot._unavailable(PROFILE, cfg, repo)),
+                                   ("the company sign-in", lambda: company_identity.launch_problem("claude"))):
+                if refused():
+                    log.info("no default definition scanner: refused by %s", check)
+                    return None
             agent, ws = _worker(repo)
             routed = agents._resolved_launch_route(profile, ws, agent, routing.managed, cfg)
         model = providers.claude_launch_model(routed.model, repo, repo_root=repo)

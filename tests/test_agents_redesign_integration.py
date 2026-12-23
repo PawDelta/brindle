@@ -388,7 +388,10 @@ def test_j8_supervisor_is_asked_then_handed_off(record, db, handoffs):
         ready.discard("codex")
         j.session(db, "waiting")
         lifecycle._provider_switch_sweep()
-        [waiting] = [event for event in j.pushed() if event["kind"] == "provider_switch.waiting"]
+        events = j.pushed()
+        found = [event for event in events if event["kind"] == "provider_switch.waiting"]
+        assert len(found) == 1, [(event["kind"], event.get("root_id")) for event in events]
+        [waiting] = found
         assert waiting["root_id"] == "waiting" and waiting["payload"]["reset"] and waiting["payload"]["reason"]
         assert len(spawned) == 1 and len(j.call("GET", INBOX)) == 1
 
