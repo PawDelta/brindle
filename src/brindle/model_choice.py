@@ -29,11 +29,12 @@ _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
 _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:(?:" + _PREFERENCE + r"\s+(?:(?:you\s+)?to\s+)?)?"
-                        r"(?:use|try|run|have|let|put|give|assign|pick|choose|switch|go\s+with)"
+                        r"(?:(?P<have_or_let>have|let)|use|try|run|put|give|assign|pick|choose|switch|go\s+with)"
                         r"(?:\s+(?:the|a|an|only|just|it|this|that|these|to|with|on|claude|gpt|"
                         r"task|job|review|reviewer|worker|developer)){0,4}|"
                         + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
-_ARTIFACT_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))|\s+(?:(?:output|answer|review|plan|version|"
+_POSSESSIVE_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))", re.I)
+_ARTIFACT_SUFFIX = re.compile(r"\s+(?:(?:output|answer|review|plan|version|"
                               r"result|draft|note|code|work)s?|summar(?:y|ies))\b", re.I)
 _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
                      r"suggested|quoted|heard)\b", re.I)
@@ -103,7 +104,9 @@ def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
     if closing_quote := _QUOTE_ENDS.get(prefix[-1:]):
         prefix = prefix[:-1]
         suffix = suffix.removeprefix(closing_quote)
-    return bool(_DIRECTIVE.fullmatch(prefix) and not _ARTIFACT_SUFFIX.match(suffix))
+    directive = _DIRECTIVE.fullmatch(prefix)
+    return bool(directive and not _POSSESSIVE_SUFFIX.match(suffix)
+                and (directive["have_or_let"] or not _ARTIFACT_SUFFIX.match(suffix)))
 
 
 def _instructions(text: str) -> dict[str, list[str]]:
