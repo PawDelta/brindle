@@ -323,7 +323,10 @@ def test_a_recovery_reads_managed_models_beside_key_loads_not_in_its_first_launc
         in_profile.set()
         return kind_overrides(*a)
 
-    def supervisor_map(ws):
+    graph = tmp_path / "graph.json"
+    graph.write_text("{}")
+
+    def supervisor_map(path):
         maps.append(threading.current_thread().name)
         in_profile.wait(5)
         return "Repo map"
@@ -331,7 +334,8 @@ def test_a_recovery_reads_managed_models_beside_key_loads_not_in_its_first_launc
     monkeypatch.setattr(agents, "managed", managed)
     monkeypatch.setattr(agents, "settle_panes", settle)
     monkeypatch.setattr(agents, "_with_kind_overrides", profile_begins)
-    monkeypatch.setattr(codemap, "supervisor_map", supervisor_map)
+    monkeypatch.setattr(codemap, "graph_path", lambda ws: graph)
+    monkeypatch.setattr(codemap, "supervisor_map_at", supervisor_map)
 
     assert lifecycle.resume_after_start() == ["s"]
     assert overlapped == [True]          # under way while the session loaded its keys

@@ -79,7 +79,7 @@ def _fake_graph(path: Path, hub: str) -> None:
     path.write_text(json.dumps({"nodes": nodes, "links": links}))
 
 
-def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_mtime(db, mapped):
+def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_revision(db, mapped, monkeypatch):
     graph = mapped / "graphify-out" / "graph.json"
     _fake_graph(graph, "Hub")
     stamp = graph.stat().st_mtime
@@ -90,11 +90,12 @@ def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_mt
     assert "graphify affected" in prompt
     worker = agents.worker_brief(ws)
     assert "Alpha (3)" not in worker
+    renders, render = [], codemap._render_map
+    monkeypatch.setattr(codemap, "_render_map", lambda data: renders.append(data) or render(data))
     assert "Hub src" in codemap.supervisor_map(mapped)
+    assert renders == []
     _fake_graph(graph, "Renamed")
     os.utime(graph, (stamp, stamp))
-    assert "Hub src" in codemap.supervisor_map(mapped)   # same mtime: not re-read
-    os.utime(graph, (stamp + 5, stamp + 5))
     assert "Renamed src" in codemap.supervisor_map(mapped)
 
 
