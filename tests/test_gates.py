@@ -218,42 +218,55 @@ def test_slow_baseline_warning_mentions_the_load_average_when_it_is_high(db, rep
     assert ("load average" in msg) is mentioned
 
 
-def test_peak_memory_of_a_checks_processes_sizes_its_next_run(db, repo, monkeypatch):
+def test_a_checks_next_run_is_sized_by_the_moving_average_of_its_last(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     cmd, start = py("pass"), spawn.start
     lines = (cmd, spawn.shell_line(cmd))     # as run_check starts it here, and on Windows
     pids, looked, mib = [], threading.Event(), 2**20
+    left, admitted, live = [], [], []        # left: the MiB each look still to come sees
 
-    def start_check(argv, **kwargs):     # the check ends only once every look below was taken
+    def start_check(argv, **kwargs):     # the check ends only once every look was taken
         proc = start(argv, **kwargs)
         if argv in lines:
-            pids.append(proc.pid)
+            admitted.extend(ticket.memory / mib for ticket in check_share.running_tickets())
+            pids[:] = [proc.pid]
             finish = proc.communicate
-            monkeypatch.setattr(proc, "communicate", lambda **kw: (looked.wait(10), finish(**kw))[1])
+
+            def communicate(**kw):
+                looked.wait(10)
+                live.extend((ticket.memory / mib, ticket.used / mib) for ticket in check_share.running_tickets())
+                return finish(**kw)
+
+            monkeypatch.setattr(proc, "communicate", communicate)
         return proc
 
     def look():
-        looks.append(None)
-        if len(looks) > 2:
+        if not left:
             looked.set()
             return {}
-        [pid] = pids
-        workers = {} if len(looks) == 2 else {
-            901: (pid, pid, 800 * mib), 902: (901, 902, 400 * mib),     # a child, and its child in a group of its own
-            903: (1, pid, 200 * mib)}                                   # one whose parent ended
-        return {pid: (1, pid, 100 * mib), **workers, 904: (1, 904, 9000 * mib)}
+        [pid], part = pids, left.pop(0) * mib // 15
+        return {pid: (1, pid, part),
+                901: (pid, pid, 8 * part), 902: (901, 902, 4 * part),   # a child, and its child in a group of its own
+                903: (1, pid, 2 * part),                                # one whose parent ended
+                904: (1, 904, 9000 * mib)}                              # someone else's
 
-    looks = []
+    def run(samples):
+        if (sampler := getattr(check_share, "_sampler", None)) is not None:
+            sampler.join(10)     # the last run's: it must not take this one's looks
+        looked.clear()
+        left[:] = samples
+        assert gates._run_queued(db, ws, cmd, {}, 30)[0]
+
     monkeypatch.setattr(spawn, "start", start_check)
     monkeypatch.setattr(check_share, "process_memory", look)
     monkeypatch.setattr(check_share, "MEMORY_SAMPLE_SECONDS", 0)
-    assert gates._run_queued(db, ws, cmd, {}, 30)[0]
-
-    sizes = []
-    monkeypatch.setattr(autopilot, "run_check", lambda *args: (
-        sizes.extend(ticket.memory for ticket in check_share.running_tickets()), (True, "ok"))[1])
-    gates._run_queued(db, ws, cmd, {}, 30)
-    assert sizes == [1500 * mib]
+    monkeypatch.setattr(check_share, "worker_width", lambda *args: (1.0, 1))
+    db.set_check_memory(ws.repo_root, cmd, 1000 * mib, 1)
+    run([3000] * 20)     # 20 looks, 3 seconds apart, are one half-life
+    run([750] * 20)
+    run([])
+    assert admitted == pytest.approx([1000, 2000, 1375], abs=0.01)
+    assert live[0] == pytest.approx((2000, 3000), abs=0.01)     # what other processes read while it runs
 
 
 def test_memory_readers_see_this_machine():

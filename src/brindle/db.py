@@ -2080,8 +2080,9 @@ CREATE TABLE IF NOT EXISTS check_share_counters (
     queue_wait_seconds REAL NOT NULL,
     idle_budget_wait_seconds REAL NOT NULL
 ) WITHOUT ROWID;
--- The most memory a check command's recent runs in a repo used at once, and with
--- how many workers: what its next run is sized by (see check_share.memory_size).
+-- The moving average of the memory a check command's last run in a repo held, and
+-- the workers it had: what its next run is sized by (see check_share.memory_size).
+-- ``peak_bytes`` holds that average; the name stays for tables already made.
 CREATE TABLE IF NOT EXISTS check_memory (
     repo_root TEXT NOT NULL,
     command TEXT NOT NULL,
@@ -7001,7 +7002,7 @@ class DB:
             )
 
     def check_memory(self, repo_root: str, command: str) -> tuple[int, int] | None:
-        """The recorded peak bytes of ``command`` in ``repo_root`` and the workers it had."""
+        """The average bytes of ``command``'s last run in ``repo_root`` and the workers it had."""
         row = self.conn.execute(
             f"SELECT peak_bytes, width FROM check_memory WHERE {_same_path('repo_root')} AND command=? "
             "ORDER BY updated_at DESC LIMIT 1",
@@ -7009,13 +7010,13 @@ class DB:
         ).fetchone()
         return (row["peak_bytes"], row["width"]) if row else None
 
-    def set_check_memory(self, repo_root: str, command: str, peak_bytes: int, width: int) -> None:
+    def set_check_memory(self, repo_root: str, command: str, average_bytes: int, width: int) -> None:
         with self.tx() as c:
             c.execute(
                 "INSERT INTO check_memory (repo_root, command, peak_bytes, width, updated_at) "
                 "VALUES (?,?,?,?,?) ON CONFLICT(repo_root, command) DO UPDATE SET "
                 "peak_bytes=excluded.peak_bytes, width=excluded.width, updated_at=excluded.updated_at",
-                (paths.native(repo_root), command, peak_bytes, width, time.time()),
+                (paths.native(repo_root), command, average_bytes, width, time.time()),
             )
 
     def increment_check_share(self, kind: str, *, timeout_rerun: bool, queue_wait_seconds: float,

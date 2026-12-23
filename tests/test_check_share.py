@@ -387,12 +387,14 @@ class MemoryMachine:
     def __init__(self, db, ws, monkeypatch):
         self.db, self.ws = db, ws
         self.free: float | None = 10
-        self.looks, self.started, self.released, self.threads, self.errors = {}, {}, {}, [], []
+        self.width = 1     # the workers the CPU budget gives a run
+        self.pids: dict[str, int] = {}     # the runs whose processes are sampled
+        self.widths, self.looks, self.started, self.released, self.threads, self.errors = {}, {}, {}, {}, [], []
+        monkeypatch.setattr(check_share, "worker_width", lambda *args: (float(self.width), self.width))
         monkeypatch.setattr(config, "host_check_concurrency", lambda: 4)
         monkeypatch.setattr(gates, "_concurrency", lambda ws: 4)
         monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
         monkeypatch.setattr(config, "_memory_gb", lambda: 10)
-        monkeypatch.setattr(spawn.os, "cpu_count", lambda: 64)
         monkeypatch.setattr(spawn, "available_memory", self.available)
         monkeypatch.setattr(autopilot, "run_check", self.check)
 
@@ -401,14 +403,19 @@ class MemoryMachine:
         self.looks[name] = self.looks.get(name, 0) + 1
         return None if self.free is None else int(self.free * GIB)
 
-    def check(self, cmd, *args, **kwargs):
+    def check(self, cmd, cwd, env, *args, **kwargs):
+        self.widths[cmd] = int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])
+        if cmd in self.pids:
+            check_share.started(SimpleNamespace(pid=self.pids[cmd]))
         self.started[cmd].set()
         self.released[cmd].wait(10)
         return True, "ok"
 
     def start(self, name, size):
+        """Start a run whose last one-worker run held ``size`` GB (None: never measured)."""
         self.started[name], self.released[name] = threading.Event(), threading.Event()
-        self.db.set_check_memory(self.ws.repo_root, name, size * GIB, 64)
+        if size is not None:
+            self.db.set_check_memory(self.ws.repo_root, name, size * GIB, 1)
 
         def run():
             own = DB(self.db.path)
@@ -461,8 +468,43 @@ def test_memory_run_too_big_for_free_memory_waits_while_a_smaller_one_starts(mem
     assert memory_machine.runs("big")
 
 
+@pytest.mark.parametrize("free, workers", [
+    pytest.param(3.75, 1, marks=pytest.mark.variant("a narrower run that fits must start, not wait for the CPU's width")),
+    pytest.param(4.1, 2, marks=pytest.mark.variant("narrowing stops at the widest run that fits")),
+])
+def test_memory_run_starts_narrower_rather_than_wait(memory_machine, free, workers):
+    memory_machine.start("running", None)     # one worker, never measured
+    assert memory_machine.runs("running")
+    memory_machine.free, memory_machine.width = free, 4
+    memory_machine.start("next", None)
+    assert memory_machine.runs("next")
+    assert memory_machine.widths["next"] == workers
+
+
+@pytest.mark.variant("every running check's memory comes from one sampler's listing, not a ps each")
+def test_memory_one_sampler_looks_at_all_running_checks(memory_machine, monkeypatch):
+    lookers = set()
+
+    def processes():
+        lookers.add(threading.get_ident())
+        return {11: (1, 11, GIB), 22: (1, 22, 2 * GIB)}
+
+    monkeypatch.setattr(check_share, "process_memory", processes)
+    monkeypatch.setattr(check_share, "MEMORY_SAMPLE_SECONDS", 0.01)
+    memory_machine.pids = {"a": 11, "b": 22}
+    memory_machine.start("a", 1)
+    memory_machine.start("b", 1)
+    assert memory_machine.runs("a") and memory_machine.runs("b")
+    held, pause, deadline = {}, threading.Event(), time.monotonic() + 10
+    while held != {"a": GIB, "b": 2 * GIB} and time.monotonic() < deadline:
+        held = {ticket.session_id: ticket.used for ticket in check_share.running_tickets()}
+        pause.wait(0.01)
+    assert held == {"a": GIB, "b": 2 * GIB}
+    assert len(lookers) == 1
+
+
 @pytest.mark.parametrize("free", [
-    pytest.param(0, marks=pytest.mark.variant("a check bigger than the free memory must still run, alone")),
+    pytest.param(0,marks=pytest.mark.variant("a check bigger than the free memory must still run, alone")),
     pytest.param(None, marks=pytest.mark.variant("memory that can't be read must not read as plenty")),
 ])
 def test_memory_too_short_for_any_check_runs_them_one_at_a_time(memory_machine, free):
@@ -565,19 +607,10 @@ def test_memory_scoped_run_starts_workers_for_its_tests(db, repo, check_workspac
     assert widths[:2] == [1, 3] and widths[2] > 3     # a full run keeps its share of the cores
 
 
-@pytest.mark.variant("a wider run must be sized above its record, a narrower one never below it")
+@pytest.mark.variant("each worker more or fewer than measured moves the size, never below the floor")
 def test_memory_size_follows_the_workers_a_run_gets():
     assert check_share.memory_size(9, None) > check_share.memory_size(1, None)
     measured = (2 * GIB, 4)
-    assert check_share.memory_size(2, measured) == check_share.memory_size(4, measured) == 2 * GIB
-    assert check_share.memory_size(8, measured) > 2 * GIB
-
-
-@pytest.mark.parametrize("peak, width, passed, expected", [
-    pytest.param(3, 4, False, None, marks=pytest.mark.variant("a run that failed early must not shrink the record")),
-    pytest.param(12, 4, False, 12, marks=pytest.mark.variant("a failed run that outgrew its size must raise it")),
-    pytest.param(3, 4, True, 9, marks=pytest.mark.variant("one low reading must not undo the measured peak")),
-    pytest.param(3, 2, True, 3, marks=pytest.mark.variant("a peak with fewer workers is another measurement")),
-])
-def test_memory_record_after_a_run(peak, width, passed, expected):
-    assert check_share.memory_record(peak, width, 10, (10, 4), passed) == expected
+    assert check_share.memory_size(8, measured) > check_share.memory_size(4, measured) == 2 * GIB
+    assert 2 * GIB > check_share.memory_size(2, measured) > check_share.MEMORY_LEAST
+    assert check_share.memory_size(1, (GIB // 2, 8)) == check_share.MEMORY_LEAST
