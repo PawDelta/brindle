@@ -102,7 +102,8 @@ def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypat
 
 @pytest.mark.parametrize("meanwhile, code", [
     pytest.param("moved", po.CLAIMED, id="two-links-at-once"),
-    pytest.param("planning", po.SESSION_HAS_PLAN, id="target-holds-another-plan"),
+    pytest.param("planning", po.SESSION_HAS_PLAN, id="target-holds-another-plan", marks=pytest.mark.variant(
+        "a session already holding a plan must refuse a second one, or that plan can never be built there")),
 ])
 def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeypatch, meanwhile, code):
     boss, _ = session
@@ -337,7 +338,8 @@ def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session
         "a supervisor must not give a plan to a session other than its own")),
     pytest.param("worker", "link", "boss", {}, 403, id="a-worker", marks=pytest.mark.variant(
         "a worker must not link, even into its supervisor's session")),
-    pytest.param("boss", "ship", "boss", {}, 403, id="shipping-is-the-persons"),
+    pytest.param("boss", "ship", "boss", {}, 403, id="shipping-is-the-persons", marks=pytest.mark.variant(
+        "shipping is the person's move: an agent's no-token request to ship must be refused")),
     pytest.param("boss", "link", "boss", {"origin": "https://evil.example"}, 403, id="a-browser",
                  marks=pytest.mark.variant("the no-token door for an agent's link must still refuse a browser")),
 ])
