@@ -123,6 +123,8 @@ def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(store, bac
     assert store.load()["entitlement"] and store.load()["refresh_token"] == "cpr_1"
 
 
+@pytest.mark.variant("restart arrives once the tokens are here: other tests join or replace a sign-in that still "
+                     "waits for the person, through the same lines")
 def test_try_again_joins_a_sign_in_whose_tokens_already_arrived(db, store, backend, monkeypatch):
     """The browser is done and the daemon is still finishing (a slow server, the refresh
     lock): Try again then must not start a second sign-in, nor open the browser again."""
