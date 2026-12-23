@@ -1063,7 +1063,7 @@ describe("SessionScreen", () => {
     // The last daemon paused it on its way out: its row says paused and its root is in no snapshot.
     const { daemon, sync } = mount({ sup1: live }, { sessions: [{ ...session, status: "paused" }], workspaces: [{ ...root, agents: [] }] }, undefined, "sup1", ["sup1"], REPO, undefined, (node) => <Gate>{node}</Gate>);
     await waitFor(() => expect(screen.getByTestId("session-status").dataset.state).toBe("restarting"));
-    expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
+    expect((await screen.findByTestId("state-card")).dataset.kind).toBe("returning");
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
 
