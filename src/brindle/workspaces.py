@@ -35,6 +35,7 @@ from brindle import build_caches, disk, git, history, paths, rewind, services, s
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
+    PR_FOOTER as PR_FOOTER,
     RepoConfig,
     brindle_home,
     load_repo_config,
@@ -1088,8 +1089,8 @@ def sync_with_base(ws: Workspace) -> SyncResult:
     return SyncResult("synced", new_sha=new_sha, old_sha=before)
 
 
-PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
+_CLAUDE_PR_FOOTER = re.compile(r"(?m)^🤖 Generated with \[Claude Code\]\(https://claude\.com/claude-code\)\Z")
 PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
            'width="18" height="13" alt="">')
 _LOGO_TAG = re.compile(r'<img src="[^"]*brindle-mark\.png"[^>]*>')   # any size brindle ever wrote
@@ -1141,12 +1142,13 @@ def _has_full_footer(body: str) -> bool:
 
 def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str | None = None) -> str:
     """``body`` ending with brindle's footer (logo, "Built with brindle" and,
-    given ``ws``, what its DB records say), added once (a body that already
-    has the old or new one is left alone), unless the repo turned it off
-    (``"pr_footer": false``)."""
+    given ``ws``, what its DB records say). When adding or upgrading the
+    footer, replace a trailing Claude Code attribution. Leave the body alone
+    if the current footer is present or the repo turned it off."""
     if not load_repo_config(repo_root).pr_footer or _has_full_footer(body):
         return body
-    lines = body.rstrip().split("\n")
+    body = _CLAUDE_PR_FOOTER.sub("", body.rstrip()).rstrip()
+    lines = body.split("\n")
     if any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
         # brindle's footer with an older logo size: resize it, don't add a second.
         return "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines)

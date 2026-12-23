@@ -741,7 +741,9 @@ def test_pr_footer_counts_deleted_worker_branch_from_merge_subject(db, repo, fea
 
 
 def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch):
-    state = {"body": "Made by hand.", "edits": 0}
+    claude_footer = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+    description = f"Made by hand.\n\n{claude_footer}\n\nThat line is part of the example."
+    state = {"body": f"{description}\n\n{workspaces.PR_FOOTER}\n\n{claude_footer}\n", "edits": 0}
     monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/usr/bin/gh")
     monkeypatch.setattr(workspaces.spawn, "read", lambda args, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps({"state": "OPEN", "body": state["body"]})))
@@ -755,6 +757,7 @@ def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch):
     pr = {"url": "https://gh.test/pr/9"}
     workspaces.ensure_pr_footer(pr, "sha", feature.path)
     assert state["edits"] == 1 and workspaces._has_full_footer(state["body"])
+    assert state["body"].rsplit("\n\n", 1)[0] == description
     state["body"] = "A person rewrote it."
     workspaces.ensure_pr_footer(pr, "sha", feature.path)
     assert state["edits"] == 1 and state["body"] == "A person rewrote it."
