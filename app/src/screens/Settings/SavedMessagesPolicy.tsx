@@ -22,7 +22,7 @@ export function SavedMessagesPolicy({ mode, names }: SavedMessagesPolicyProps) {
       Each person's agents can read saved messages in every chat that person can see, including direct messages, and no other chats.
     </p>}
     <p className="text-xs text-ink-3">
-      This setting controls what agents can read through brindle's chat tools. Saved messages are also kept, unencrypted, on each person's computer, where any program they run can read them.
+      This setting controls whether agents can use brindle's chat tools to read saved messages beyond their session's linked channel; agents can read the linked channel either way. Saved messages are also kept, unencrypted, on each person's computer, where any program they run can read them.
     </p>
     <p className="text-xs text-ink-3">Organization owners, admins, and people with an Enterprise custom role granted control of this setting can change it.</p>
   </div>;
