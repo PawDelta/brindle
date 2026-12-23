@@ -267,6 +267,10 @@ class _ConnectionPool:
 _POOL = _ConnectionPool()
 
 
+class _NotConnected(urllib.error.URLError):
+    """No connection was made (the TLS handshake included), so no part of the request was sent."""
+
+
 class _KeepAlive:
     """``do_open`` for urllib's HTTP(S) handlers: send on a pooled connection
     (urllib's own sends ``Connection: close`` and opens a new one each time),
@@ -291,6 +295,13 @@ class _KeepAlive:
         while True:
             if conn is None:
                 conn = http_class(host, timeout=req.timeout, **kw)
+                try:
+                    conn.connect()
+                except BaseException as e:
+                    conn.close()
+                    if isinstance(e, OSError):
+                        raise _NotConnected(e) from None
+                    raise
             elif isinstance(req.timeout, (int, float)):
                 conn.timeout = req.timeout
                 conn.sock.settimeout(req.timeout)
@@ -459,7 +470,7 @@ class UrllibTransport:
             raise
         except (urllib.error.URLError, OSError, ValueError) as e:
             reason = getattr(e, "reason", e)
-            unsent = isinstance(reason, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError))
+            unsent = isinstance(e, _NotConnected)
             if network := _network(reason):
                 raise TransportError(NETWORK_MESSAGES[network], network=network, unsent=unsent) from None
             raise TransportError(f"cannot reach brindle Pro backend: {_sanitize(reason)}", unsent=unsent) from None
@@ -1235,7 +1246,7 @@ def _lately_unanswered(key: tuple[str, str]) -> bool:
     return first is not None and time.monotonic() - first <= SPEND_WITHIN
 
 
-def _spend(client: Client, old: str) -> tuple[int, dict]:
+def _spend(client: Client, old: str, recovers: bool) -> tuple[int, dict]:
     """Send the rotation of ``old`` and return the answer. When a reply is lost (the
     connection dropped, a gateway gave up), the server may have rotated already. It takes
     the spent token again only within its grace, so the same token is sent again at once,
@@ -1244,13 +1255,17 @@ def _spend(client: Client, old: str) -> tuple[int, dict]:
     A token still unanswered after that is sent by a later refresh as any other: if the
     server never got it, it still works, and nothing else would. If the server did rotate,
     no brindle has the pair (one that got it saved it, or holds the claim), so the refusal
-    ends a session that was lost already."""
+    ends a session that was lost already. Not by the refresh that ``recovers`` it, though,
+    when this process was held up until the time had passed: that one skipped the checks
+    before a first send."""
     key = (client.base, old)
     if not _lately_unanswered(key):
         _unanswered.pop(key, None)
+        if recovers:
+            raise TransportError("the brindle Pro server didn't answer in time; brindle asks it again shortly",
+                                 unsent=True)
     began = _unanswered.get(key, time.monotonic())
     for left in reversed(range(SPEND_SENDS)):
-        again = False
         try:
             status, body = client.post("/token/refresh", {
                 "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
@@ -1259,7 +1274,7 @@ def _spend(client: Client, old: str) -> tuple[int, dict]:
         except TransportError as e:
             if not e.unsent:
                 _unanswered[key] = began
-                again = left > 0 and _lately_unanswered(key)
+            again = left > 0 and _lately_unanswered(key)
             if not again:
                 raise
             continue
@@ -1313,9 +1328,10 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         if new["access_expires_at"] > now + ACCESS_SLACK:
             return new
         return _rotate_now(client, store, new, now, adopt, explicit)      # kept past its access token's life
-    # Sent moments ago without an answer: it may be spent already, and the server gives the pair
-    # again only now. What would keep a token from being spent must not hold that back; a pair
-    # that can't be saved then is at least kept in memory.
+    # Sent moments ago without an answer (not: no connection was made): it may be spent already,
+    # and the server gives the pair again only now. What would keep a token from being spent
+    # must not hold that back: waiting loses a pair the server made for sure, and sending loses
+    # one only if this process ends before the store takes it.
     recovers = _lately_unanswered(key)
     if not explicit and not recovers:
         held = _backoff_wait(client.base, now, (ROTATION,))
@@ -1326,17 +1342,17 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         try:
             if not recovers:
                 _check_room(store, own_file)
-            return _buy(client, store, cur, now, adopt)
+            return _buy(client, store, cur, now, adopt, recovers)
         finally:
             if key not in _unsaved:
                 _unclaim(key)
 
 
-def _buy(client: Client, store, cur: dict, now: float, adopt: bool) -> dict:
+def _buy(client: Client, store, cur: dict, now: float, adopt: bool, recovers: bool) -> dict:
     """Send ``cur``'s refresh token, claimed for this process, and keep the pair it buys."""
     old = cur["refresh_token"]
     try:
-        status, body = _spend(client, old)
+        status, body = _spend(client, old, recovers)
     except AirGapped:
         raise
     except TransportError as e:

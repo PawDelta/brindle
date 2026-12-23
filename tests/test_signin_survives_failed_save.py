@@ -5,6 +5,7 @@ be left holding only the spent one."""
 import errno
 import os
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -185,6 +186,46 @@ def test_nothing_local_holds_back_the_recovery_of_a_lost_reply(store, backend, c
     full[0] = False
     assert auth.refresh(client, store, explicit=True).plan == "pro"
     assert spent(backend) == ["cpr_1"] * 4 and store.load()["refresh_token"] == "cpr_2"
+
+
+def test_a_token_that_never_left_is_not_spent_on_a_full_disk(store, backend, client, monkeypatch):
+    """No connection was made, so the token is unspent: nothing needs recovering, and what
+    protects a first send still does."""
+    seed(store, backend)
+
+    def connect(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    with pytest.raises(TransportError):
+        auth.refresh(auth.Client(BASE, auth.UrllibTransport()), store)
+
+    def create_temp(folder, prefix):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(private_file, "create_temp", create_temp)
+    with pytest.raises(AuthError) as e:
+        auth.refresh(client, store, explicit=True)
+    assert e.value.code == auth.NOT_SAVED and spent(backend) == []
+
+
+def test_a_recovery_held_up_past_the_servers_grace_sends_nothing(store, backend, client, monkeypatch):
+    """It skipped the checks before a first send, to be in time: too late for that, it must
+    not send the token without them."""
+    seed(store, backend)
+    losing_replies(backend, lost=3)
+    late, real = [0.0], time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real() + late[0])
+    with pytest.raises(TransportError):
+        auth.refresh(client, store)
+
+    def held_up(under_way):
+        late[0] = 60.0
+
+    monkeypatch.setattr(auth, "on_rotation", held_up)
+    with pytest.raises(AuthError) as e:
+        auth.refresh(client, store)
+    assert not e.value.revoked and spent(backend) == ["cpr_1"] * 3
 
 
 @pytest.fixture
