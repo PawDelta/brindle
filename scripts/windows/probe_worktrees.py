@@ -21,6 +21,7 @@ from pathlib import Path
 
 BASE = Path(tempfile.mkdtemp(prefix="brindle-probe-")).resolve()
 os.environ["BRINDLE_HOME"] = str(BASE / "home")
+os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
 (BASE / "home").mkdir()
 (BASE / "gitconfig").write_text("[user]\n\tname = probe\n\temail = probe@example.com\n", encoding="utf-8")
 os.environ["GIT_CONFIG_GLOBAL"] = str(BASE / "gitconfig")      # not the VM owner's core.longpaths
