@@ -204,6 +204,8 @@ def test_nothing_local_holds_back_the_recovery_of_a_lost_reply(store, backend, c
     assert spent(backend) == ["cpr_1"] * 4 and store.load()["refresh_token"] == "cpr_2"
 
 
+@pytest.mark.variant("a connection that was never made: taken for a lost reply, the next refresh would skip the check for "
+                     "room and spend the token on a full disk")
 def test_a_token_that_never_left_is_not_spent_on_a_full_disk(store, backend, client, monkeypatch):
     """No connection was made, so the token is unspent: nothing needs recovering, and what
     protects a first send still does."""
@@ -332,6 +334,8 @@ def test_a_reply_cut_off_after_its_headers_is_asked_for_again(store, backend, mo
     assert spent(backend) == ["cpr_1", "cpr_1"] and store.load()["refresh_token"] == "cpr_2"
 
 
+@pytest.mark.variant("the time runs out while it connects: checked only before that, the token would go out past the "
+                     "server's grace")
 def test_a_recovery_whose_connection_takes_too_long_sends_nothing(store, backend, monkeypatch):
     """It began in time, but the server's grace is over once it is connected."""
     seed(store, backend)
@@ -613,7 +617,8 @@ def renewed_warm(client, store):
 @pytest.mark.parametrize("change, org", [
     pytest.param(lambda client, store: auth.switch_org(client, store, "org_2"), "org_2", marks=pytest.mark.variant(
         "the person's own choice of org: a switch that only saves leaves them signed out")),
-    (renewed_warm, "org_1"),
+    pytest.param(renewed_warm, "org_1", marks=pytest.mark.variant(
+        "the daemon's own renewal: one that only saves clears the entitlement an earlier refresh held")),
     pytest.param(lambda client, store: auth.refresh_captured(store, store.load(), client.transport), "org_1",
                  marks=pytest.mark.variant("a caller of its own of the save: one that only saves holds nothing")),
 ], ids=["switch", "warm", "captured"])

@@ -51,6 +51,8 @@ def test_the_code_reaches_a_pipe_while_the_login_waits(store, backend, local_ter
     assert code == 0 and shown_in_time == [True] and "BCDF-GHJK" in seen[0]
 
 
+@pytest.mark.variant("a silent connection comes first: a listener that serves one at a time runs the same lines and "
+                     "never gets to the real callback")
 def test_an_idle_browser_connection_does_not_block_the_callback(store, backend, monkeypatch, local_terminal):
     """Browsers open a spare connection to the address they are sent to and may leave it
     silent: the real callback, on another connection, must still be served, and the
@@ -82,7 +84,8 @@ def _fails(error):
 
 
 @pytest.mark.parametrize("module, step, error", [
-    (auth, "me", keystore.CredentialError("keychain read failed")),
+    pytest.param(auth, "me", keystore.CredentialError("keychain read failed"), marks=pytest.mark.variant(
+        "the greeting's own read fails, after the sign-in is stored: the other rows fail in later steps")),
     (company_login, "apply_current", OSError("disk full")),
     pytest.param(auth, "_note_signin", RuntimeError("a hook failed"), marks=pytest.mark.variant(
         "the sign-in is stored whole and telling of it fails: a refused save is forgiven by the same lines")),
@@ -107,7 +110,8 @@ def test_a_login_whose_tokens_cannot_be_stored_ends_cleanly(store, backend, monk
 
 
 @pytest.mark.parametrize("error", [
-    keystore.CredentialError("the store refused it"),
+    pytest.param(keystore.CredentialError("the store refused it"), marks=pytest.mark.variant(
+        "the refusal a store really gives, on the second save: taken for the first one's, it would revoke the pair")),
     pytest.param(RuntimeError("the store broke"), marks=pytest.mark.variant(
         "an error no store is meant to raise: the login must not take it for its own and revoke the stored pair")),
     pytest.param(keystore.TooLong("too long"), marks=pytest.mark.variant(
