@@ -682,9 +682,8 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                     waited_out = now >= give_up
                     cpu_fits = width >= 1 or waited_out
                     width = max(1, named if isinstance(named, int) else width)
-                    if selected and not timeout_rerun:     # it timed out once: every worker it may have
-                        width = check_share.workers_for(selected, width, history, startup, estimated=cmd.estimated,
-                                                        limit=timeout if waiting > 1 else None)
+                    if selected:
+                        width = check_share.workers_for(selected, width, history, startup, estimated=cmd.estimated)
                     # Fewer workers than the CPU allows rather than a wait for memory.
                     fit = (check_share.choose_width(width, recorded, spawn.available_memory(), total_memory,
                                                     tickets, mine, scales=scales) if cpu_fits else None)

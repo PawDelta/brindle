@@ -151,18 +151,16 @@ def _holder_alive(path: Path) -> bool:
 
 
 def workers_for(selected: dict[str, int], width: int, history: dict[str, float], startup: float | None,
-                *, estimated: bool, limit: float | None) -> int:
+                *, estimated: bool) -> int:
     """The workers to start, at most ``width``, for a run of the ``selected``
     selectors (each with its test count): each holds a thread for the whole run
     and costs ``startup`` seconds (None: never measured) to start.
 
     With durations for them in ``history`` (test id -> seconds), one more is
-    added only while it saves more than that; with a ``limit`` (the check's
-    time limit, given while other checks wait for threads) it is the fewest
-    that finish within half of it, the rest being headroom for a loaded
-    machine. A run is never taken to be shorter than its slowest test, so when
-    that alone is past half, it is all of them. Without durations, one per ``TESTS_PER_UNTIMED_WORKER`` tests,
-    or all of ``width`` when the count is only ``estimated``."""
+    added only while it saves more than that. Without, one per
+    ``TESTS_PER_UNTIMED_WORKER`` tests, or all of ``width`` when the count is
+    only ``estimated``. The check's time limit has no say: it only guards
+    against a hang."""
     count = sum(selected.values())
     if not count:
         return width
@@ -175,8 +173,6 @@ def workers_for(selected: dict[str, int], width: int, history: dict[str, float],
     def wall(workers: int) -> float:
         return max(total / workers, longest)
 
-    if limit is not None:
-        return next((n for n in range(1, most) if startup + wall(n) <= limit / 2), most)
     workers = 1
     while workers < most and wall(workers) - wall(workers + 1) > startup:
         workers += 1
