@@ -32,7 +32,7 @@ import { BranchIcon, FolderIcon, LinkIcon, PlusIcon, SlidersIcon } from "../../c
 import { LoadingButton } from "../../components/LoadingButton";
 import { Preflight } from "../../components/Preflight";
 import { ProjectPicker } from "../../components/ProjectPicker";
-import { pickerOrder } from "../../components/RepoSelect";
+import { pickerOrder, useDefaultRepo } from "../../components/RepoSelect";
 import { Dot } from "../../components/Sidebar";
 import { alert, button, card, field, h2, label, lede, main, quiet, title } from "../../components/ui";
 import { isPaused, providerName } from "../../store/overview";
@@ -168,7 +168,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   onAdded(repo: Repo): void;
   add?: "open" | "clone";
 }) {
-  const repo = repos.some((r) => r.repo_root === chosen) ? chosen! : (repos[0]?.repo_root ?? "");
+  const fallback = useDefaultRepo(repos);
+  const repo = repos.some((r) => r.repo_root === chosen) ? chosen! : (fallback ?? "");
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const [prompt, setPrompt] = useState("");
