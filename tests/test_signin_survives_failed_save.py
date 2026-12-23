@@ -209,8 +209,12 @@ def test_ctrl_c_between_the_reply_and_the_save_waits_for_the_save(store, backend
         real(record)
 
     monkeypatch.setattr(store, "save", save)
-    with pytest.raises(KeyboardInterrupt):
-        auth.refresh(client, store)
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)      # pytest-xdist's workers ignore it
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            auth.refresh(client, store)
+    finally:
+        signal.signal(signal.SIGINT, before)
     assert store.load()["refresh_token"] == "cpr_2"
 
 
