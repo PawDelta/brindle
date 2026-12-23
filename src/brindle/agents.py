@@ -5710,15 +5710,19 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
     if ws and agent.mode in ("handoff", "handoff_detached", "assign"):
         if first:
             pipeline.note_reported(db, ws, agent)
-        merged = db.merged_sha(ws.id)
-        if not merged or merged != _branch_head(ws):
-            warm_checks(ws)
         if forward and pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id):
             row = db.outbox_get(outbox_id) if outbox_id is not None else None
+            if row and row["fallback"] is not None:
+                warm_checks(ws)   # no reviewer could start, so no review runs them before the merge
             if row and (row["delivery"] or "").startswith("message "):
                 return "result recorded and sent to your supervisor"
             return ("result recorded. brindle is having your branch reviewed; it will merge it, "
                     "or send you the review's findings to fix.")
+        # A pipeline review runs the checks itself. A warmer launched first
+        # can take their tree lock and strand the reviewer at warm priority.
+        merged = db.merged_sha(ws.id)
+        if not merged or merged != _branch_head(ws):
+            warm_checks(ws)
         if forward:
             try:
                 no_commits = not git.ahead_behind(ws.path, workspaces.require_base(ws))[1]

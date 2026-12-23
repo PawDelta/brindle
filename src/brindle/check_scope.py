@@ -66,7 +66,7 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from brindle import git, pidctl, spawn
+from brindle import duration_rerun, git, pidctl, spawn
 
 if TYPE_CHECKING:
     from brindle.db import DB, Workspace
@@ -303,6 +303,51 @@ def pr_diff(ws: Workspace) -> tuple[str, list[str]] | None:
         return None
 
 
+class ScopedRun(str):
+    """A narrowed command that knows what it selects, so its run starts no more
+    workers than that needs: ``selected`` maps each selector to its tests,
+    ``estimated`` when a count came from scanning the source."""
+
+    selected: dict[str, int]
+    estimated: bool
+
+    def __new__(cls, run: str, selected: dict[str, int], estimated: bool) -> ScopedRun:
+        self = super().__new__(cls, run)
+        self.selected, self.estimated = selected, estimated
+        return self
+
+    @property
+    def tests(self) -> int | None:
+        """About how many tests it runs; None when it can't tell."""
+        return sum(self.selected.values()) or None
+
+
+# A ``-n`` as written on a pytest command line.
+_WORKERS = re.compile(r"(?:^|\s)(?:-n\s*=?|--numprocesses[=\s])\s*(\d+|auto|logical)(?=$|[\s)])")
+
+
+def named_workers(cmd: str) -> int | str | None:
+    """What ``cmd`` itself says of its pytest workers: the number it names (the
+    largest, of several), else "auto" (``-n auto`` or ``-n logical``), else
+    None: it shows no ``-n``. Config files and wrappers aren't looked into."""
+    said = [value for part in re.split(r"[;&|\n]+", cmd)
+            if (pytest := duration_rerun._PYTEST_WORD.search(part))
+            for value in _WORKERS.findall(part[pytest.end():])]
+    numbers = [int(value) for value in said if value.isdigit()]
+    return max(numbers) if numbers else "auto" if said else None
+
+
+_TEST_DEF = re.compile(r"^\s*(?:async\s+)?def test", re.M)
+
+
+def _tests_in(root: Path, file: str) -> int:
+    """The test functions written in ``file`` (a parametrized one counts once)."""
+    try:
+        return len(_TEST_DEF.findall((root / file).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return 0
+
+
 def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, list[str]] | None,
             max_files: int = 0, max_tests: int = 0, *, sha: str | None = None, worker: bool = False) -> str | None:
     """What to run for check ``cmd`` in ``ws`` given its ``changed_files``:
@@ -323,6 +368,8 @@ def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, 
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if isinstance(cached, dict) and "run" in cached:
+                if cached.get("selected"):
+                    return ScopedRun(cached["run"], cached["selected"], cached.get("estimated", True))
                 return cached["run"]
         except (OSError, ValueError):
             pass
@@ -373,7 +420,9 @@ def _write_scope_cache(path: Path, run: str | None) -> None:
     from brindle import coverage_map
 
     try:
-        coverage_map._write_atomic(path, json.dumps({"run": run}, separators=(",", ":")))
+        coverage_map._write_atomic(path, json.dumps({"run": run, "selected": getattr(run, "selected", None),
+                                                     "estimated": getattr(run, "estimated", True)},
+                                                    separators=(",", ":")))
         cutoff = time.time() - SCOPE_CACHE_TTL
         for old in path.parent.glob("*.json"):
             if old != path:
@@ -437,7 +486,8 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
             return unscoped("the change reaches more tests than scoped_checks_max_files and none is its own or a namesake")
         pytest = _printing(note) + pytest
     run = f"{pytest} {_quoted(tests)}"
-    return _or_none_collected(run) if filtered else run
+    return ScopedRun(_or_none_collected(run) if filtered else run,
+                     {t: _tests_in(Path(ws.path), t) for t in tests}, estimated=True)
 
 
 def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str], max_tests: int,
@@ -539,10 +589,18 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
         tests = _most_specific(tests, first, ranked, max_tests, keep={t for t in own if is_test_file(t)},
                                size=size, split=split)
         note = _printing(COVERAGE_CAP_NOTE.format(n=total, max=max_tests))
+
+    # The map may not have a file changed since it, or not all of its tests: those are scanned.
+    scanned = {t for t in tests if "::" not in t and (t in since or t not in counts)}
+
+    def selected(t: str) -> int:
+        if "[" in t.partition("::")[2]:
+            return 1
+        return max(size(t), _tests_in(root, t) if t in scanned else 0)
+
     run = f"{note}{_without_tests_root(cmd)} {_quoted(tests)}"
-    if not _filters(cmd):
-        return run
-    return _or_none_collected(run)
+    return ScopedRun(_or_none_collected(run) if _filters(cmd) else run,
+                     {t: selected(t) for t in tests}, estimated=bool(scanned))
 
 
 def _collected(ws: Workspace, cmd: str, file: str) -> list[str] | None:

@@ -1584,7 +1584,8 @@ def clean_locks(db: DB, now: float | None = None) -> int:
 # Lock kinds whose acquirers (gates._open_locked) recheck the file after locking,
 # so deleting one while it is held can't leave a waiter on an unlinked inode.
 # (not check-slot-N.lock: the machine-wide slots are opened without a recheck).
-_REVALIDATED_LOCKS = re.compile(r"(check|checks-running|checks-room|review-request|review-run|merge-run)-[0-9a-f]{16}\.lock")
+_REVALIDATED_LOCKS = re.compile(r"(check|check-wanted|checks-running|checks-room|review-request|review-run|merge-run)"
+                                r"-[0-9a-f]{16}\.lock")
 
 
 def _clean_old_locks(now: float) -> int:

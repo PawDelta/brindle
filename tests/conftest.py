@@ -766,7 +766,7 @@ def machine_has_room(monkeypatch):
     spawn._load itself. No detached helper waits for room either, nor for
     disk (a test that wants it full sets disk.free_bytes): a task
     assign/handoff queued starts in-process when it replies, if there's room."""
-    from brindle import disk, spawn, tasks
+    from brindle import check_share, disk, spawn, tasks
 
     def start_once(task_id: str) -> None:
         def start() -> None:
@@ -786,6 +786,8 @@ def machine_has_room(monkeypatch):
     monkeypatch.setattr(spawn, "_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "pressure", lambda: 1)
+    monkeypatch.setattr(spawn, "available_memory", lambda: 1 << 50)
+    monkeypatch.setattr(check_share, "process_memory", dict)     # no `ps` beside every check a test runs
     monkeypatch.setattr(tasks, "_wait_in_background", lambda task_id: None)
     monkeypatch.setattr(tasks, "start_in_background", start_once)
 
