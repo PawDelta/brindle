@@ -72,6 +72,18 @@ def test_a_filtered_check_passes_only_on_no_tests_and_keeps_other_exits(tmp_path
     assert (out.rsplit("\n", 1)[-1] == "(exit 1)") is reads_as_one
 
 
+@pytest.mark.parametrize("cmd, said", [
+    pytest.param("pytest -n auto", "auto", id="auto"),
+    pytest.param("uv run pytest -q -n4 tests", 4, id="joined"),
+    pytest.param("pytest --numprocesses=3", 3, id="long"),
+    pytest.param("echo \"the branch's tests\"; pytest -n logical tests", "auto", id="after-a-note"),
+    pytest.param("pytest -q | head -n 5", None, id="another-program's"),
+])
+@pytest.mark.variant("each way of writing (or not writing) the workers is read by the same pattern")
+def test_named_workers_reads_the_commands_own_n(cmd, said):
+    assert check_scope.named_workers(cmd) == said
+
+
 @pytest.mark.parametrize("changed,max_files,ran", [
     ("src/brindle/agents.py", 2, noted(CAPPED) + run(["tests/test_agents.py"])),
 ], ids=["capped"])

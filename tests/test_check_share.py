@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -10,6 +11,7 @@ import pytest
 
 from brindle import autopilot, check_scope, check_share, config, filelock, gates, spawn, workspaces
 from brindle.db import DB, Workspace
+from portable import PYTHON
 
 
 @pytest.fixture
@@ -591,20 +593,88 @@ def test_memory_a_running_check_holds_is_not_reserved_twice():
     assert not check_share.memory_fits(3 * GIB + 1, 6 * GIB, 10 * GIB, [running, mine], mine)
 
 
-@pytest.mark.variant("the gate must take the count from the scoped command to the workers it starts")
-def test_memory_scoped_run_starts_workers_for_its_tests(db, repo, check_workspace, monkeypatch):
+@pytest.fixture
+def scoped_workspace(db, repo, check_workspace, monkeypatch):
+    """A branch whose scoped check selects tests/test_new.py: twelve cases of one test."""
     ws = workspaces.create(db, str(repo), "feat").workspace
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 4)
+    monkeypatch.setattr(gates, "_concurrency", lambda ws: 4)
     monkeypatch.setattr(check_scope, "pytest_targets", lambda *args: ["tests/test_new.py"])
-    widths = []
-    monkeypatch.setattr(autopilot, "run_check", lambda cmd, cwd, env, cap: (
-        widths.append(int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])), (True, "ok"))[1])
     (Path(ws.path) / "tests").mkdir()
-    for tests in (40, 120):
-        (Path(ws.path) / "tests/test_new.py").write_text(
-            "".join(f"def test_{i}():\n    pass\n" for i in range(tests)), encoding="utf-8")
-        assert gates.run_checked(db, ws, "pytest -n auto", {}, 30, against=("main", ["tests/test_new.py"]))[0]
-    gates.run_checked(db, ws, "pytest -n auto", {}, 30, full=True)
-    assert widths[:2] == [1, 3] and widths[2] > 3     # a full run keeps its share of the cores
+    (Path(ws.path) / "tests/test_new.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', range(12))\ndef test_case(n):\n    pass\n", encoding="utf-8")
+    return ws
+
+
+@pytest.mark.variant("the gate must size a scoped run by what its tests took in earlier runs")
+def test_memory_scoped_run_starts_the_workers_its_tests_are_worth(db, scoped_workspace, monkeypatch):
+    monkeypatch.setattr(check_share, "worker_width", lambda *args: (8.0, 8))
+    widths, each = [], [0.0]
+
+    def check(cmd, cwd, env, cap):
+        width = int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])
+        widths.append(width)
+        cases = "".join(f'<testcase classname="tests.test_new" name="test_case[{n}]" time="{each[0]}"/>'
+                        for n in range(12))
+        took = 1 + max(12 * each[0] / width, each[0])     # a worker costs a second to start
+        for option in shlex.split(env.get("PYTEST_ADDOPTS", "")):
+            if option.startswith("--junit-xml="):
+                Path(option.partition("=")[2]).write_text(
+                    f'<testsuites><testsuite time="{took}">{cases}</testsuite></testsuites>', encoding="utf-8")
+        return True, "ok"
+
+    def run(seconds):
+        each[0] = seconds
+        against = ("main", ["tests/test_new.py"])
+        assert gates.run_checked(db, scoped_workspace, "pytest -n auto", {}, 30, against=against)[0]
+        return widths[-1]
+
+    monkeypatch.setattr(autopilot, "run_check", check)
+    assert run(2) == 8     # never timed, and the scan sees one test: every thread
+    assert run(2) == 5     # 24 s of tests: a sixth worker would save less than it costs
+    waiter = gates._enqueue(config.brindle_home() / "locks" / "check-queue", time.time() + 3600, 1)
+    try:
+        assert run(2) == 1     # others wait, and one still finishes within the 30 s limit
+    finally:
+        gates._dequeue(waiter)
+    run(0.01)
+    assert run(0.01) == 1
+
+
+@pytest.mark.variant("a command that names its workers starts that many, whatever its tests or the CPU budget")
+def test_memory_named_workers_are_reserved(db, scoped_workspace, monkeypatch):
+    monkeypatch.setattr(check_share, "worker_width", lambda *args: (2.0, 2))
+    reserved = []
+    monkeypatch.setattr(autopilot, "run_check", lambda *args: (
+        reserved.extend((t.width, t.memory) for t in check_share.running_tickets()), (True, "ok"))[1])
+    gates.run_checked(db, scoped_workspace, "pytest -n 4", {}, 30, against=("main", ["tests/test_new.py"]))
+    assert reserved == [(4, check_share.memory_size(4, None))]
+
+
+def test_memory_a_real_pytest_run_records_its_tests(db, repo, check_workspace):
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    (Path(ws.path) / "tests").mkdir()
+    (Path(ws.path) / "tests/test_t.py").write_text("class TestC:\n    def test_a(self):\n        pass\n",
+                                                   encoding="utf-8")
+    ok, out = gates.run_checked(db, ws, f"{PYTHON} -m pytest -q -p no:cacheprovider tests", {}, 30, full=True)
+    assert ok, out
+    assert list(db.test_durations(ws.repo_root, ["tests/test_t.py"])) == ["tests/test_t.py::TestC::test_a"]
+
+
+@pytest.mark.parametrize("selected, history, limit, workers", [
+    pytest.param({"tests/test_a.py": 21}, {}, None, 3,
+                 marks=pytest.mark.variant("an exact count never timed takes a worker for each ten tests")),
+    pytest.param({"tests/test_a.py": 2, "tests/test_b.py": 6},
+                 {"tests/test_a.py::test_x": 4.0, "tests/test_a.py::test_y": 4.0}, None, 6,
+                 marks=pytest.mark.variant("tests never timed count at the mean of the rest, not as nothing")),
+    pytest.param({"tests/test_a.py": 8},
+                 {"tests/test_a.py::test_slow": 40.0, **{f"tests/test_a.py::test_{n}": 0.01 for n in range(7)}},
+                 None, 1, marks=pytest.mark.variant("more workers can't shorten the longest test")),
+    pytest.param({"tests/test_a.py::test_x": 12}, {f"tests/test_a.py::test_x[{n}]": 2.0 for n in range(12)}, 10, 3,
+                 marks=pytest.mark.variant("the fewest that finish within the limit, when one would not")),
+])
+def test_memory_workers_for_a_runs_tests(selected, history, limit, workers):
+    assert check_share.workers_for(selected, 8, history, 1.0, estimated=False, limit=limit) == workers
 
 
 @pytest.mark.variant("each worker more or fewer than measured moves the size, never below the floor")

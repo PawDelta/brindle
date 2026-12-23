@@ -30,7 +30,7 @@ import shutil
 from dataclasses import dataclass, field
 
 from brindle import (
-    autopilot, build_caches, check_scope, check_share, duration_rerun, filelock, git, private_file,
+    autopilot, build_caches, check_scope, check_share, check_timing, duration_rerun, filelock, git, private_file,
     workspaces,
 )
 from brindle.config import RepoConfig
@@ -642,6 +642,14 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             mine = publish(0)
             total_memory = int(_memory_gb() * check_share.GIB)
             recorded = db.check_memory(ws.repo_root, cmd)
+            # A number the command names is what it starts, whatever brindle says;
+            # only "-n auto" takes a smaller one, sized by what a scoped run selects.
+            named = check_scope.named_workers(cmd)
+            least = max(1, named) if isinstance(named, int) else 1
+            selected = getattr(cmd, "selected", None) if named == "auto" else None
+            history = db.test_durations(ws.repo_root, sorted({s.partition("::")[0] for s in selected})) \
+                if selected else {}
+            startup = db.worker_startup(ws.repo_root)
             acquired = time.monotonic()
             lock_dir = brindle_home() / "locks"
             held.enter_context(_room_for_check(ws, cancel))
@@ -671,10 +679,13 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                                                            loaded)
                     waited_out = now >= give_up
                     cpu_fits = width >= 1 or waited_out
-                    width = check_share.workers_for(getattr(cmd, "tests", None), max(1, width))
+                    width = least if isinstance(named, int) else max(1, width)
+                    if selected:
+                        width = check_share.workers_for(selected, width, history, startup, estimated=cmd.estimated,
+                                                        limit=timeout if waiting > 1 else None)
                     # Fewer workers than the CPU allows rather than a wait for memory.
                     fit = (check_share.choose_width(width, recorded, spawn.available_memory(), total_memory,
-                                                    tickets, mine) if cpu_fits else None)
+                                                    tickets, mine, least) if cpu_fits else None)
                     if fit is not None:
                         width, memory = fit
                         publish(width, memory)
@@ -683,8 +694,8 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                     if waited_out:
                         # Too little CPU only makes a run slow, so that wait ends here. Too
                         # little memory takes the machine down: go on waiting, but reserve
-                        # what one worker needs so that no later run is let past this one.
-                        mine = publish(0, check_share.memory_size(1, recorded))
+                        # what its fewest workers need so that no later run is let past this one.
+                        mine = publish(0, check_share.memory_size(least, recorded))
                     idle_since = now if free > 0 else None
                 if not marked_wait:
                     budget_wait.enter_context(marker("checks-room", ws.id))
@@ -702,8 +713,9 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             queue_wait = acquired - waiting_since
             try:
                 extra = {} if cancel is None else {"cancel": cancel}
-                with check_share.MemoryWatch(memory, lambda average, used: publish(width, average, used)) as held_memory:
-                    ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
+                with check_share.MemoryWatch(memory, lambda average, used: publish(width, average, used)) as held_memory, \
+                        check_timing.recording(db, ws, cmd, env, width if named is not None else None) as run_env:
+                    ok, out = autopilot.run_check(cmd, ws.path, run_env, timeout, **extra)
             finally:
                 if watch:
                     watch.cancel()

@@ -31,7 +31,8 @@ GIB = 2**30
 # What a run is taken to need (bytes). One pytest run with 9 xdist workers was
 # measured at 2.5 GB, 150-250 MB of it per worker before any test ran.
 MEMORY_PER_WORKER = 3 * GIB // 10
-TESTS_PER_WORKER = 50             # a scoped run starts one worker for each this many tests
+TESTS_PER_UNTIMED_WORKER = 10     # a scoped run of tests never timed: one worker for each this many
+WORKER_STARTUP_SECONDS = 1.0      # what one more worker costs, until a run has measured it
 MEMORY_UNKNOWN_BASE = GIB         # a command never measured: this plus its workers
 MEMORY_LEAST = GIB // 2           # a measured one, however little a short run showed
 # Memory that checks leave to everything else: this share of the RAM, at least this much.
@@ -149,10 +150,51 @@ def _holder_alive(path: Path) -> bool:
     return False
 
 
-def workers_for(tests: int | None, width: int) -> int:
-    """The workers to start, at most ``width``, for a run of ``tests`` tests
-    (None: unknown): each costs its memory before it runs any."""
-    return width if tests is None else min(width, max(1, math.ceil(tests / TESTS_PER_WORKER)))
+def workers_for(selected: dict[str, int], width: int, history: dict[str, float], startup: float | None,
+                *, estimated: bool, limit: float | None) -> int:
+    """The workers to start, at most ``width``, for a run of the ``selected``
+    selectors (each with its test count): each holds a thread for the whole run
+    and costs ``startup`` seconds (None: never measured) to start.
+
+    With durations for them in ``history`` (test id -> seconds), one more is
+    added only while it saves more than that; with a ``limit`` (the check's
+    time limit, given while other checks wait for threads) it is the fewest
+    that finish within it. Without, one per ``TESTS_PER_UNTIMED_WORKER`` tests,
+    or all of ``width`` when the count is only ``estimated``."""
+    count = sum(selected.values())
+    if not count:
+        return width
+    times = _times(selected, history)
+    if not times:
+        return width if estimated else min(width, math.ceil(count / TESTS_PER_UNTIMED_WORKER))
+    total, longest, most = sum(times), max(times), min(width, len(times))
+    startup = WORKER_STARTUP_SECONDS if startup is None else startup
+
+    def wall(workers: int) -> float:
+        return max(total / workers, longest)
+
+    if limit is not None:
+        return next((n for n in range(1, most) if startup + wall(n) <= limit), most)
+    workers = 1
+    while workers < most and wall(workers) - wall(workers + 1) > startup:
+        workers += 1
+    return workers
+
+
+def _times(selected: dict[str, int], history: dict[str, float]) -> list[float]:
+    """What each test ``selected`` runs took, one not in ``history`` taken at
+    the mean of those that are; empty when none of them is."""
+    by_file: dict[str, list[tuple[str, float]]] = {}
+    for test, seconds in history.items():
+        by_file.setdefault(test.partition("::")[0], []).append((test, seconds))
+    times: list[float] = []
+    untimed = 0
+    for selector, count in selected.items():
+        found = [seconds for test, seconds in by_file.get(selector.partition("::")[0], [])
+                 if test == selector or "::" not in selector or test.startswith((selector + "::", selector + "["))]
+        times += found
+        untimed += max(0, count - len(found))
+    return times + [sum(times) / len(times)] * untimed if times else []
 
 
 def memory_size(width: int, recorded: tuple[int, int] | None) -> int:
@@ -167,10 +209,10 @@ def memory_size(width: int, recorded: tuple[int, int] | None) -> int:
 
 
 def choose_width(width: int, recorded: tuple[int, int] | None, available: int | None, total: int,
-                 tickets: list[RunningTicket], mine: RunningTicket) -> tuple[int, int] | None:
-    """The most workers, from ``width`` down to 1, whose run fits in memory
-    (``memory_fits``), and its size; None when not even one worker's does."""
-    for workers in range(width, 0, -1):
+                 tickets: list[RunningTicket], mine: RunningTicket, least: int = 1) -> tuple[int, int] | None:
+    """The most workers, from ``width`` down to ``least``, whose run fits in
+    memory (``memory_fits``), and its size; None when not even ``least``'s does."""
+    for workers in range(width, least - 1, -1):
         size = memory_size(workers, recorded)
         if memory_fits(size, available, total, tickets, mine):
             return workers, size
