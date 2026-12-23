@@ -396,7 +396,7 @@ class WarmToken:
         new = {**cur, "entitlement": got[0]}
         if license.paid(cur.get("entitlement")) and not license.paid(got[0]):
             new["subscription_ended"] = True     # told once, by license.take_ended_notice
-        self.store.save(new)
+        auth._save(self.store, new)
         license.clear_cache()
         return new
 

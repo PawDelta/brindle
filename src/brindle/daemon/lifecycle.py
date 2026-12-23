@@ -2115,6 +2115,7 @@ def _run(main) -> None:
 
 
 EXIT_GRACE = 1.0    # seconds the at-exit hooks get once the daemon has stopped (leave)
+ROTATION_GRACE = 10.0    # seconds a sign-in refresh under way gets to be saved (leave)
 
 
 def leave(code: int = 0) -> None:
@@ -2122,7 +2123,11 @@ def leave(code: int = 0) -> None:
     pause and cleanup are done) at once. Threads still at work for requests
     or sweeps aren't waited for; the reads brindle started are stopped; the
     at-exit hooks (Pro's queued events onto their spools, which the next
-    daemon sends) get EXIT_GRACE seconds between them."""
+    daemon sends) get EXIT_GRACE seconds between them. Only a sign-in refresh
+    is waited for (ROTATION_GRACE): ended between the server's answer and its
+    save, it would sign the person out."""
+    from brindle.pro import auth
+
     spawn._stop_reads_at_exit()
     finished = threading.Event()
 
@@ -2134,6 +2139,7 @@ def leave(code: int = 0) -> None:
 
     threading.Thread(target=at_exit, name="brindle-at-exit", daemon=True).start()
     finished.wait(EXIT_GRACE)
+    auth.finish_rotation(ROTATION_GRACE)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
