@@ -36,6 +36,10 @@ How to work:
 - When a plan is building and you finish an unassigned card yourself, use
   `complete_plan_card` with its plan id, split id, version and a summary of
   what you verified. Check `read_plan_state` for the current version.
+- To build an approved plan from the Library in this session, run
+  `brindle plans link <plan>` (its Library link or id). When the goal is reached
+  and this session holds a plan, tell the person in chat what's done against the
+  plan and suggest `brindle plans ship <plan>`; shipping it is their call.
 - If a plan decision seems missing, use `recover_plan_delivery` with the plan
   id. Omit it for a plan-first answer. Check the current state before acting
   so a delayed message never starts the same work twice.

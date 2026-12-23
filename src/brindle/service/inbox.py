@@ -378,10 +378,15 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
+    if item.kind == "plan_ship_ready":
+        # "Not yet": hidden until another card of the plan merges.
+        return json.dumps([item.kind, item.plan_id, item.merged])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind", "preflight", "plan_version", "plan_writing"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
+    for k in ("plan_id", "doc_id", "title", "merged", "total", "not_done"):
+        data.pop(k, None)  # only "Ready to ship?" (keyed above) sets these: other keys stay as stored
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if data.get("choices") is None:
@@ -534,6 +539,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # handovers (brindle.handover) on it alike.
                  + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
+                 + _ship_ready_items(db, repo_root)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _worker_consents(db, repo_root)
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
@@ -742,6 +748,13 @@ def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     from brindle import plans
 
     return _unlocked(plans.paused_inbox_items(db, repo_root))
+
+
+def _ship_ready_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    """"Ready to ship?": an approved plan whose work looks done (plan_ownership.ship_inbox_items)."""
+    from brindle import plan_ownership
+
+    return _unlocked(plan_ownership.ship_inbox_items(db, repo_root))
 
 
 def _plan_approval_items(db: DB, repo_root: str | None, approvals: list[InboxItemDTO]) -> list[InboxItemDTO]:

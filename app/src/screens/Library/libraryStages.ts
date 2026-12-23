@@ -17,7 +17,9 @@ import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
-  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase">>;
+  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase">>
+  /* A never-shared plan marked shipped, from its listed draft's phase (it has no detail). */
+  & { shipped?: boolean };
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
 export const BOARD_STAGES: { id: DesignStage; label: string }[] = [
@@ -126,6 +128,8 @@ export function stageOf(doc: AnalysisDoc, queue: Queue, record?: DesignRecord | 
 export function stageOf(doc: string | AnalysisDoc, queue: Queue, record?: DesignRecord | null): DesignStage | null {
   if (typeof doc !== "string" && doc.archived) return null;
   const id = typeof doc === "string" ? doc : doc.id;
+  // Marked shipped by hand: on a shared plan's block, or this machine's own for a never-shared one.
+  if (record?.design?.ownership?.moved?.stage === "shipped" || record?.shipped) return "shipped";
   // A shared plan's build, as the Library says: taking it leaves it Approved, Build moves it on.
   const build = record?.design?.ownership?.build;
   if (record?.plan_phase === "shipped" || build?.state === "shipped") return "shipped";
@@ -184,6 +188,7 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     readWork ? loadWorkItems(readWork, saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
   const records = new Map<string, DesignRecord>();
+  for (const d of docs) if (d.draft?.phase === "shipped") records.set(d.id, { shipped: true });
   saved.forEach((d, i) => {
     const record = got[i];
     if (!record) return;

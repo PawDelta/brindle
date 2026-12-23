@@ -22,6 +22,7 @@ def building(db, session):
     return pid
 
 
+@pytest.mark.variant("Every card merged and every milestone passed must not ship the plan: only a person does.")
 def test_only_merged_work_finishes_cards_and_nothing_ships_the_plan(db, building, session):
     boss, _ = session
     db.set_milestones(boss.id, [("Another title", "check one", None), ("Second", "integration check", None)])

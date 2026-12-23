@@ -4,7 +4,9 @@
     "owner": {"id": "u_jon", "name": "Jon", "member": true, "since": 1796000200},
     "assigned": {"by": {"id": "u_alex", "name": "Alex"}, "at": 1796000200},
     "build": null,
+    "moved": null,
     "last_release": null,
     "awaiting_owner_sync": false,
-    "can": {"take": false, "assign": true, "build": false, "release": false, "admin_release": false}
+    "can": {"take": false, "assign": true, "build": false, "release": false, "admin_release": false,
+            "move": ["shipped"]}
   }}}}

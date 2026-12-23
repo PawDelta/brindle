@@ -1683,7 +1683,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
     : frozen && gate ? gate.required ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}` : versionLabel
     : gate && useLiveReview && open ? "Draft · approvals open once you ask for approval"
-    : !open ? (plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
+    : !open ? (phase === "shipped" ? "Marked shipped" : plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
   const changedAt = Math.max(plan.created_at, ...(plan.revisions ?? []).map((r) => r.at));
   const byline = `${versionLabel} · changed ${ago(changedAt)}`;

@@ -1581,6 +1581,33 @@ def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
                                              expected_owner=_get(body, "expected_owner")))
 
 
+def ownership_move(db: DB, params: dict, body: dict) -> Any:
+    """The card's "Mark shipped" / "Move back to Approved"."""
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.move(db, params["id"], _get(body, "to", required=True), _get(body, "expected")))
+
+
+# By plan (a local id, or a Library document's): the Inbox's "Ready to ship?" and `brindle plans
+# ship|unship|link`, which agents run too (auth.PLAN_CLI).
+
+
+def plan_ship(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+    from brindle.service.dto import PlanShipReplyDTO
+
+    got = po.ship(db, params["id"], _get(body, "to", required=True))
+    return PlanShipReplyDTO.model_validate(got).to_json()
+
+
+def plan_link(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+    from brindle.service.dto import PlanLinkReplyDTO
+
+    got = po.link_session(db, params["id"], _get(body, "session", required=True))
+    return PlanLinkReplyDTO.model_validate(got).to_json()
+
+
 @_json
 def kept_list(db: DB, request: Request) -> Any:
     visuals.require_enabled()
@@ -1635,6 +1662,9 @@ ROUTES = [
     Route("/v1/library/designs/{id}/ownership/release", _endpoint(ownership_release), methods=["POST"]),
     Route("/v1/library/designs/{id}/ownership/admin-release", _endpoint(ownership_admin_release),
           methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/move", _endpoint(ownership_move), methods=["POST"]),
+    Route("/v1/plans/{id}/ship", _endpoint(plan_ship), methods=["POST"]),
+    Route("/v1/plans/{id}/link", _endpoint(plan_link), methods=["POST"]),
     Route("/v1/library/designs/{id}/question", _endpoint(doc_question), methods=["POST"]),
     Route("/v1/library/designs/{id}/plan", library_design_plan),
     Route("/v1/library/designs/{id}/share-link", share_link),

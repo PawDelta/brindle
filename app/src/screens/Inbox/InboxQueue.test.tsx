@@ -81,6 +81,20 @@ describe("the Inbox queue", () => {
     expect((await client.preflight("claude")).ok).toBe(true);
   });
 
+  it("marks a ready plan shipped from its card", async () => {
+    const ready: InboxItemDTO = { kind: "plan_ship_ready", reason: "ready to ship?", plan_id: "v_1", title: "Webhook retries",
+      merged: 5, total: 6, not_done: ["Server route"], agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+    const { daemon } = mount([ready]);
+    const card = await opened("plan_ship_ready");
+    expect(card.querySelector<HTMLElement>("[data-total]")!.dataset).toMatchObject({ merged: "5", total: "6" });
+    expect(within(card).getByTestId("not-done").children).toHaveLength(1);
+
+    fireEvent.click(card.querySelector('[data-action="ship"]')!);
+
+    await waitFor(() => expect(row("plan_ship_ready")).toBeNull());
+    expect(posts(daemon, "/plans/v_1/ship").map((r) => r.body)).toEqual([{ to: "shipped" }]);
+  });
+
   it("switches to the team from an empty Inbox", async () => {
     const personal = { id: "org_personal", name: "Personal", plan: "free", personal: true, current: true, role: "owner" };
     const team = { id: "org_acme", name: "Acme Robotics", plan: "team", personal: false, current: false, role: "member" };

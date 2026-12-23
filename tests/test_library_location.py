@@ -64,7 +64,8 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     path = "/v1/analysis-docs"
     code, body = _get(path, AUTH, "drafts=true")
     assert code == 200
-    assert [(d["doc_id"], d["draft"]) for d in body["docs"]] == [(p["id"], {"repo": repo, "session": boss.id})]
+    assert [(d["doc_id"], d["draft"]) for d in body["docs"]] == [
+        (p["id"], {"repo": repo, "session": boss.id, "phase": "draft"})]
     assert _get(path, AUTH, "drafts=true&session=another")[1]["docs"] == []
     assert _get(path, AUTH)[1]["docs"] == []
 
@@ -79,7 +80,7 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     # with the org to switch back to.
     sign_in(remote, features=(), org="org_personal")
     assert [(d["doc_id"], d["draft"]) for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == [
-        (p["id"], {"repo": repo, "session": boss.id, "shared": True, "org": "org_team"})]
+        (p["id"], {"repo": repo, "session": boss.id, "phase": "draft", "shared": True, "org": "org_team"})]
     sign_in(remote, org="org_other")     # another org's Library reads, but doesn't list the shared doc
     assert [d["draft"].get("org") for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == ["org_team"]
     sign_in(remote, org="org_team")

@@ -61,6 +61,16 @@ it("a draft is asked for approval, then approved and built as separate presses, 
   expect(calls).toEqual(["ask 1", "approve 1", "build 1"]);
 });
 
+it("a shipped plan's text is frozen: choosing Editing starts a new draft, and there is no step to take", async () => {
+  const { client, calls } = reader({ ...atPhase(base(), "shipped"), state: "approved" });
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-version");
+  expect(shown().state).toBe("shipped");
+  for (const step of ["plan-ask", "plan-approve", "plan-build"]) expect(screen.queryByTestId(step)).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole("radio", { name: "Editing" })));
+  expect(calls).toEqual(["draft"]);
+});
+
 it("Building paused offers both ways out: asking for the next version, or discarding the draft to resume the held one", async () => {
   const { client, calls } = reader(atPhase(base(4), "paused", 2), (call, plan) => call === "discard" ? { ...atPhase({ ...plan, paused: null }, "building", 2), state: "approved" } : plan);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);

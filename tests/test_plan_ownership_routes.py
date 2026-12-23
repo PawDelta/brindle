@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
+from test_plan_link import written_plan
 from test_plan_take import board  # noqa: F401 - fixture
 from test_plans import AUTH, TOKEN, session  # noqa: F401 - session is a fixture
 
@@ -33,6 +34,7 @@ def server_request(action: str) -> dict:
     ("assign", "reply"),
     ("release", "reply"),
     ("admin-release", "reply"),
+    ("move", "reply"),
     pytest.param("take", "taken", marks=pytest.mark.variant(
         "a refusal reaches the app with its status, code and holder, never as a 500")),
 ])
@@ -50,6 +52,16 @@ def test_board_route_sends_the_contract_request_and_answers_the_app(db, monkeypa
         got = app.post(local_request["path"], json=local_request["body"])
     assert sent == [request]
     assert (got.status_code, got.json()) == (local["status"], local["body"])
+
+
+@pytest.mark.variant("the route the Inbox and `brindle plans ship` use for a plan never shared: by plan id, "
+                     "with no Library and no ownership in the answer")
+def test_plan_ship_route_marks_a_never_shared_plan_and_moves_it_back(db, session):
+    pid = written_plan(db, session[0])
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        got = [app.post(f"/v1/plans/{pid}/ship", json={"to": to}).json() for to in ("shipped", "approved")]
+    assert [(g["plan_id"], g["phase"], g.get("ownership")) for g in got] == [
+        (pid, "shipped", None), (pid, "approved", None)]
 
 
 def test_board_build_route_answers_the_imported_plan_and_its_session(db, board):

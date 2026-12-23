@@ -1,0 +1,93 @@
+/* Marking a shared plan shipped by hand from its Library card, with the daemon mocked at the client
+   boundary. Asserts state and roles, never wording. */
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AnalysisDoc, DaemonClient } from "../../api/client";
+import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
+import { libraryChanged } from "../../store/libraryReader";
+import { DocsView, type DocsClient } from "../Knowledge/DocsView";
+import { docQueue } from "./libraryStages";
+import takeReply from "../../../../tests/fixtures/plan_ownership/local/take.reply.json";
+
+const DOC = "doc_plan1";
+const OWNED = (takeReply.body as unknown as PlanOwnershipReplyDTO).ownership;
+const block = (o: Partial<PlanOwnershipDTO>): PlanOwnershipDTO => ({ ...OWNED, ...o });
+const NOTHING = { take: false, assign: false, build: false, release: false, admin_release: false };
+const APPROVED = block({ moved: null, can: { ...NOTHING, move: ["shipped"] } });
+const SHIPPED = block({ moved: { stage: "shipped", by: { id: "u_maya", name: "Maya" }, at: 1796000100 }, can: { ...NOTHING, move: ["approved"] } });
+const docs: AnalysisDoc[] = [{ id: DOC, title: "Offline mode for the reader", updated_at: 900, can_edit: true }];
+
+beforeEach(() => localStorage.setItem("brindle.library.view", "board"));
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+function daemon(start: PlanOwnershipDTO) {
+  const state = { ownership: start };
+  const client = {
+    docs: vi.fn(async () => ({ docs: docs.map((d) => ({ ...d })) })),
+    doc: vi.fn(async (id: string) => ({ ...docs.find((d) => d.id === id), files: [], mentions: [], shared_with: [],
+      design: { rev: 3, ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }], ownership: state.ownership } })),
+    docScopes: async () => ({ scopes: [] }),
+    docResults: async () => ({ days: 30, minimum: 5, enough: false, briefed: 0, large: 0, compared: 0, similar: 0, with_brief: null, without_brief: null }),
+    meta: async () => ({ api_version: "1.1" }),
+    account: async () => ({ signed_in: true, subject: "u_priya", org_id: "org_1" }),
+    takePlan: vi.fn(),
+    buildFromBoard: vi.fn(),
+    assignPlan: vi.fn(),
+    releasePlan: vi.fn(),
+    adminReleasePlan: vi.fn(),
+    designPeople: vi.fn(),
+    movePlan: vi.fn(async (_id: string, to: "approved" | "shipped") => {
+      state.ownership = to === "shipped" ? SHIPPED : APPROVED;
+      return { ownership: state.ownership };
+    }),
+  };
+  return { state, client, docsClient: client as unknown as DocsClient & DaemonClient };
+}
+
+const card = () => screen.getByTestId("library-board").querySelector<HTMLElement>(`article:has([data-doc="${DOC}"])`)!;
+const column = () => card()?.closest("section[data-column]")?.getAttribute("data-column");
+const press = (action: string) => fireEvent.click(card().querySelector(`[data-action="${action}"]`)!);
+async function board(d: ReturnType<typeof daemon>) {
+  render(<DocsView client={d.docsClient} queue={docQueue([])} />);
+  await waitFor(() => expect(card()?.querySelector("[data-field=owner]")).not.toBeNull());
+}
+
+it("marks a card shipped, naming who did, and moves it back to Approved", async () => {
+  const d = daemon(APPROVED);
+  await board(d);
+  expect(column()).toBe("approved");
+
+  press("move-shipped");
+  await waitFor(() => expect(column()).toBe("shipped"));
+  expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "shipped", "approved");
+  expect(card().querySelector("[data-field=shipped-by]")!.getAttribute("data-by")).toBe("u_maya");
+
+  press("move-approved");
+  await waitFor(() => expect(column()).toBe("approved"));
+  expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "approved", "shipped");
+  expect(card().querySelector("[data-field=shipped-by]")).toBeNull();
+});
+
+it("shows a card moved back elsewhere where the Library has it, not where this card last moved it", async () => {
+  const d = daemon(APPROVED);
+  await board(d);
+  const reads = d.client.doc.mock.calls.length;
+  press("move-shipped");
+  await waitFor(() => expect(d.client.doc.mock.calls.length).toBeGreaterThan(reads));    // read again, as Shipped
+  await act(async () => {});
+  expect(column()).toBe("shipped");
+
+  d.state.ownership = APPROVED;    // moved back from the plan reader, or by a teammate
+  act(() => libraryChanged());
+  await waitFor(() => expect(column()).toBe("approved"));
+});
+
+it("offers no move, and no empty footer, when the viewer may not move the card", async () => {
+  await board(daemon(block({ ...SHIPPED, can: { ...NOTHING, move: [] } })));
+  expect(column()).toBe("shipped");
+  expect(card().querySelector("[data-field=ownership-actions]")).toBeNull();
+});

@@ -6,9 +6,11 @@
       "owner": {"id": "u_priya", "name": "Priya", "member": true, "since": 1796000100},
       "assigned": null,
       "build": null,
+      "moved": null,
       "last_release": null,
       "awaiting_owner_sync": false,
-      "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false}
+      "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false,
+              "move": ["shipped"]}
     },
     "plan_id": null,
     "session": null,

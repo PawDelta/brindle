@@ -2596,7 +2596,8 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
 # A version's state (plan_versions.state).
 V_ASKING, V_APPROVED, V_BUILDING, V_PAUSED, V_ARCHIVED = "asking", "approved", "building", "paused", "archived"
 # Nothing sets it automatically: a version whose cards are all merged, or whose goal's audit
-# approved, stays ``building``. Only a person marking it shipped would.
+# approved, stays ``building``. Only marking it shipped does (plan_ownership.ship, which keeps
+# shipped_at beside it); a shared plan's mark is the Library's (review["moved"]).
 V_SHIPPED = "shipped"
 # The plan's phase as the reader, the Inbox and the Library show it (phase()).
 P_DRAFT, P_ASKING, P_APPROVED, P_BUILDING, P_PAUSED = "draft", "asking", "approved", "building", "paused"
@@ -2985,7 +2986,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
         p = _row(db, p["id"])
         v = _latest_of(c, p, n)
-        started = v["state"] != V_BUILDING
+        started = v["state"] not in (V_BUILDING, V_SHIPPED)
         if started:
             if p["state"] != "open":
                 raise ServiceError("decided", "this plan is closed or its changes were requested", 409)
@@ -3273,13 +3274,13 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
                    kept["ask"], "approved" if built else "open", at, p["id"]))
         if built:       # after the plans row is back on the version's rev, which linking reads
             _link_queued_milestones(db, c, p["root_id"])
-        title =kept.get("title") or _title(kept["markdown"])
+        title = kept.get("title") or _title(kept["markdown"])
         if title:
             c.execute("UPDATE visuals SET title=? WHERE id=?", (title, p["id"]))
     if resumed:
         bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=latest["version"])
     if built:
-        _dispatch_approved_tasks(db, p["root_id"])      # the work the draft held goes on
+        _dispatch_approved_tasks(db, p["root_id"])      # the work the pause or the draft held goes on
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=latest["rev"])
     return {"version": latest["version"], "rev": latest["rev"], "resumed": resumed, "discarded": discarded,
             "library_draft_kept": kept_there}

@@ -2867,7 +2867,8 @@ app.add_typer(docs_app, name="docs")
 
 
 plans_app = typer.Typer(no_args_is_help=True,
-                        help="Plans written by your sessions' supervisors: find, build, archive, withdraw an approval request.")
+                        help="Plans written by your sessions' supervisors: find, build, link, ship, archive, "
+                             "withdraw an approval request.")
 app.add_typer(plans_app, name="plans")
 
 # -- plans: finding (list, show) ---------------------------------------------------------
@@ -3039,6 +3040,72 @@ def plans_build(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
     if phase not in ("building", "shipped"):
         _fail(f"Plan {plan_id} is not building yet ({phase}).")
     typer.echo(f"Building plan {plan_id}.")
+
+
+# -- plans: linking and shipping by hand (link, ship, unship) ----------------------------
+
+# How long these wait for the daemon, which asks the Library about a shared plan first.
+PLAN_SECONDS = 120
+PLAN_REF = "A Library document's id or link, or a local plan id."
+
+
+def _plans_post(plan: str, action: str, body: dict) -> dict:
+    """POST to the daemon's ``/v1/plans/{plan}/{action}``, which people and agents alike may run
+    (daemon.auth). A refusal ends the command, naming its code and who holds the plan."""
+    import http.client
+    from urllib.parse import quote
+
+    from brindle import plan_ownership
+    from brindle.daemon import holds, lifecycle
+
+    headers = {"Content-Type": "application/json"}
+    if token := (lifecycle.read_info() or {}).get("token"):
+        headers["Authorization"] = f"Bearer {token}"      # only TCP (Windows) asks for it
+    path = f"/v1/plans/{quote(plan_ownership.ref_id(plan), safe='')}/{action}"
+    conn = holds.daemon_connection(PLAN_SECONDS)
+    try:
+        conn.request("POST", path, json.dumps(body), headers)
+        resp = conn.getresponse()
+        status, got = resp.status, json.loads(resp.read() or b"{}")
+    except (OSError, ValueError, http.client.HTTPException):
+        _fail("brindle: no answer from brindle's daemon (open the brindle app, or run `brindle daemon`)")
+    finally:
+        conn.close()
+    if status != 200:
+        error = got.get("error") if isinstance(got, dict) and isinstance(got.get("error"), dict) else {}
+        holder = error.get("holder")
+        who = (holder.get("name") or holder.get("id")) if isinstance(holder, dict) else holder
+        _fail(f"brindle: refused ({error.get('code') or status}): {error.get('message') or 'no reason given'}"
+              + (f" Held by {who}." if who else ""))
+    return got
+
+
+@plans_app.command("link")
+def plans_link(plan: str = typer.Argument(..., metavar="PLAN", help=PLAN_REF),
+               session: Optional[str] = typer.Option(
+                   None, "--session", help="The agent whose session takes the plan (default: this one).")) -> None:
+    """Link an approved plan to a session, which then builds it."""
+    session = session or os.environ.get("BRINDLE_AGENT_ID")
+    if not session:
+        _fail("brindle: run this in a brindle session, or name one with --session <agent id>")
+    got = _plans_post(plan, "link", {"session": session})
+    typer.echo(f"Linked plan {got['plan_id']} (revision {got['rev']}) to session {got['session']}.")
+    if got["done"]:
+        typer.echo("Already merged: " + ", ".join(got["done"]))
+
+
+@plans_app.command("ship")
+def plans_ship(plan: str = typer.Argument(..., metavar="PLAN", help=PLAN_REF)) -> None:
+    """Mark a plan shipped."""
+    got = _plans_post(plan, "ship", {"to": "shipped"})
+    typer.echo(f"Plan {plan}: {got['phase']}.")
+
+
+@plans_app.command("unship")
+def plans_unship(plan: str = typer.Argument(..., metavar="PLAN", help=PLAN_REF)) -> None:
+    """Move a shipped plan back: to Building if its work started, else to Approved."""
+    got = _plans_post(plan, "ship", {"to": "approved"})
+    typer.echo(f"Plan {plan}: {got['phase']}.")
 
 
 def _docs_arm() -> None:

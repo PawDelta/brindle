@@ -101,6 +101,14 @@ def _hold_route(path: str) -> bool:
     )
 
 
+def _plan_cli(scope: Scope) -> bool:
+    """``brindle plans link|ship|unship``, which people and agents alike run: ``POST
+    /v1/plans/{id}/link|ship``. The app's ship reaches the same route as any person's request."""
+    parts = scope["path"].split("/")
+    return (scope["type"] == "http" and scope.get("method") == "POST" and len(parts) == 5
+            and parts[1:3] == ["v1", "plans"] and bool(parts[3]) and parts[4] in ("link", "ship"))
+
+
 def _windows_stop(scope: Scope) -> bool:
     """A stop request over TCP on Windows: the one way ``brindle daemon stop`` stops it gracefully there."""
     return (pidctl.WINDOWS and peer.PEER_TCP in scope and scope["type"] == "http"
@@ -158,6 +166,14 @@ class Guard:
                 await _reject(send, 403, "forbidden", "this route is for brindle's own hooks and git helper, "
                                                       "on the Unix socket")
             elif (peer.PEER_PID not in scope or peer.PEER_TCP in scope) and not self._bearer_ok(headers):
+                await _unauthorized(send)
+            else:
+                await self.app(scope, receive, send)
+            return
+        if _plan_cli(scope) and "origin" not in headers and (peer.PEER_PID in scope or peer.TCP_ONLY):
+            # An agent may run it: on the Unix socket, else with the token. A browser's request
+            # (it has an Origin) stays a person's route below.
+            if (peer.PEER_PID not in scope or peer.PEER_TCP in scope) and not self._bearer_ok(headers):
                 await _unauthorized(send)
             else:
                 await self.app(scope, receive, send)

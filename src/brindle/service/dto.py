@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer
 
 from brindle.db import Agent, Autopilot, Milestone
 from brindle.profiles import Profile
@@ -346,6 +346,14 @@ class InboxItemDTO(_DTO):
     plan_offer: PlanOfferDTO | None = None
     url: str | None = None         # a pr_opened item's: the open PR on GitHub
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
+    # a plan_ship_ready item's ("Ready to ship?"): the plan, its Library doc (None: never shared),
+    # its split cards merged of the total, and the titles of the ones not done
+    plan_id: str | None = None
+    doc_id: str | None = None
+    title: str | None = None
+    merged: int | None = None
+    total: int | None = None
+    not_done: list[str] | None = None
 
 
 class VisualOptionDTO(_DTO):
@@ -783,6 +791,21 @@ class PlanOwnershipCanDTO(_DTO):
     build: bool = False
     release: bool = False
     admin_release: bool = False
+    move: list[Literal["approved", "shipped"]] = []   # the columns it may be moved to now, never its own
+
+    @model_serializer(mode="wrap")
+    def _as_sent(self, handler):
+        out = handler(self)         # a Library without ``move`` answers none: the block goes on as it came
+        if "move" not in self.model_fields_set:
+            out.pop("move", None)
+        return out
+
+
+class PlanMovedDTO(_DTO):
+    """A shared plan marked shipped by hand: who did it, and when (the server's seconds)."""
+    stage: Literal["shipped"]
+    by: PlanPersonDTO
+    at: int
 
 
 class PlanOwnershipDTO(_DTO):
@@ -796,6 +819,32 @@ class PlanOwnershipDTO(_DTO):
     last_release: PlanLastReleaseDTO | None = None
     awaiting_owner_sync: bool = False
     can: PlanOwnershipCanDTO
+    moved: PlanMovedDTO | None = None
+
+    @model_serializer(mode="wrap")
+    def _as_sent(self, handler):
+        out = handler(self)         # as PlanOwnershipCanDTO's: absent stays absent, null stays null
+        if "moved" not in self.model_fields_set:
+            out.pop("moved", None)
+        return out
+
+
+class PlanShipReplyDTO(_DTO):
+    """The answer to POST /v1/plans/{plan_id}/ship: the plan's phase after it (``shipped``,
+    ``building`` or ``approved``) and, for a shared plan, its ownership block. ``plan_id``: the
+    local copy, None when this machine has none."""
+    plan_id: str | None
+    phase: Literal["draft", "asking", "approved", "building", "paused", "shipped"]
+    ownership: PlanOwnershipDTO | None = None
+
+
+class PlanLinkReplyDTO(_DTO):
+    """The answer to POST /v1/plans/{plan_id}/link: the plan now held by ``session``, at
+    revision ``rev``, with the split workers already merged (``done``)."""
+    plan_id: str
+    rev: int
+    done: list[str]
+    session: str
 
 
 class PlanOwnershipReplyDTO(_DTO):
