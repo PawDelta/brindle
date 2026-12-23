@@ -1122,10 +1122,11 @@ _leaving = threading.Event()
 def finish_rotation(limit: float) -> bool:
     """The process is about to end: wait, at most ``limit`` seconds, for a rotation under way
     on another thread to be saved, and let none start after it. A pair the store refused is
-    offered to it once more, as it ends with the process. False: something isn't saved."""
+    offered to it once more, as it ends with the process: one write, begun within ``limit``.
+    False: something isn't saved."""
     from brindle.pro import credentials
 
-    began = time.monotonic()
+    by = time.monotonic() + limit
     if not _rotating.acquire(timeout=limit):
         return False
     if not _unsaved:
@@ -1133,16 +1134,17 @@ def finish_rotation(limit: float) -> bool:
     # A thread that waits to rotate has the refresh lock, needed here: it must give up, not wait.
     _leaving.set()
     _rotating.release()
-    left = limit - (time.monotonic() - began) - SPEND_WITHIN - keystore.STORE_WRITE_LIMIT
-    if left <= 0:       # no time for a save; the store refused this pair only moments ago
-        return False
     try:
-        with _announced(spends=False), refresh_lock(left):
+        # The lock is waited for only as long as the write still has its time; a free one is taken.
+        with _announced(spends=False), refresh_lock(max(0.0, by - time.monotonic() - keystore.STORE_WRITE_LIMIT)):
             store = credentials.default_store()
-            cur = store.load() or {}
+            with spawn.deadline(by - time.monotonic()):
+                cur = store.load() or {}
             _forget_replaced(cur.get("refresh_token") or "")
             for key, pair in list(_unsaved.items()):
-                _keep(key[0], store, cur, pair)
+                if time.monotonic() >= by:
+                    return False
+                _keep(key[0], store, cur, pair, tries=1)
                 _unclaim(key)
     except Exception as e:  # noqa: BLE001 - the process ends all the same
         log.warning("couldn't save the renewed brindle Pro sign-in before leaving (%s)", _sanitize(e))
@@ -1253,13 +1255,13 @@ def _uninterrupted():
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
-def _save(store, record: dict) -> None:
+def _save(store, record: dict, tries: int = SAVE_TRIES) -> None:
     """Store a sign-in the server just changed, with the refresh lock held. A store that
-    refuses is asked again at once, SAVE_TRIES times in all, then AuthError ``not_saved``.
+    refuses is asked again at once, ``tries`` times in all, then AuthError ``not_saved``.
     The deadline of the request this runs for doesn't apply: what the server did can't be
     undone, so a keychain write that never starts would lose it."""
     began = time.monotonic()
-    for left in reversed(range(SAVE_TRIES)):
+    for left in reversed(range(tries)):
         try:
             with spawn.after_response():
                 store.save(record)
@@ -1435,13 +1437,13 @@ def _buy(client: Client, store, cur: dict, now: float, adopt: bool, recovers: bo
     return _keep(client.base, store, cur, pair)
 
 
-def _keep(base: str, store, cur: dict, pair: dict) -> dict:
+def _keep(base: str, store, cur: dict, pair: dict, tries: int = SAVE_TRIES) -> dict:
     """Save the ``pair`` that ``cur``'s refresh token bought; in _unsaved until that worked."""
     key = (base, cur["refresh_token"])
     new = {**cur, **pair, "base_url": base}
     with _uninterrupted():
         _unsaved[key] = pair
-        _save(store, new)
+        _save(store, new, tries)
         del _unsaved[key]
     # Ends only the rotations' wait: an entitlement fetch that keeps failing keeps doubling its own.
     _backoff_answered(base, ROTATION)

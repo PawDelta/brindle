@@ -395,7 +395,8 @@ def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, 
 def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, client, monkeypatch):
     """The store refused the pair and works again by the time the daemon stops, while another
     refresh, which has the refresh lock, waits for its turn: the pair must not end with the
-    process, and whoever stops the daemon must be told to wait."""
+    process, and whoever stops the daemon must be told to wait. The rotation under way took
+    40 seconds of the exit's time, which leaves plenty for a save."""
     seed(store, backend)
     replace, ends = refused("replace")
     monkeypatch.setattr(private_file, "replace", replace)
@@ -404,6 +405,8 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
     ends()
     lock, real = threading.RLock(), store.save
     waits, asked_for_time, left_with, failed = threading.Event(), [], [], []
+    late, clock = [0.0], time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: clock() + late[0])
 
     class Rotating:
         """auth's lock, which says when the other refresh waits for it."""
@@ -412,6 +415,7 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
             lock.acquire()
             other.start()
             assert waits.wait(30)
+            late[0] = 40.0
             return True
 
         def release(self):
