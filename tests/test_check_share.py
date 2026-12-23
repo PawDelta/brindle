@@ -618,11 +618,13 @@ def scoped_workspace(db, repo, check_workspace, monkeypatch):
 @pytest.mark.variant("the gate must size a scoped run by what its tests took in earlier runs")
 def test_memory_scoped_run_starts_the_workers_its_tests_are_worth(db, scoped_workspace, monkeypatch):
     monkeypatch.setattr(check_share, "worker_width", lambda *args: (8.0, 8))
-    widths, each = [], [0.0]
+    widths, each, too_slow = [], [0.0], []
 
     def check(cmd, cwd, env, cap):
         width = int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])
         widths.append(width)
+        if too_slow:
+            return False, too_slow.pop()
         cases = "".join(f'<testcase classname="tests.test_new" name="test_case[{n}]" time="{each[0]}"/>'
                         for n in range(12))
         took = 1 + max(12 * each[0] / width, each[0])     # a worker costs a second to start
@@ -643,7 +645,9 @@ def test_memory_scoped_run_starts_the_workers_its_tests_are_worth(db, scoped_wor
     assert run(2) == 5     # 24 s of tests: a sixth worker would save less than it costs
     waiter = gates._enqueue(config.brindle_home() / "locks" / "check-queue", time.time() + 3600, 1)
     try:
-        assert run(2) == 1     # others wait, and one still finishes within the 30 s limit
+        assert run(2) == 2     # others wait, and two finish within half the 30 s limit
+        too_slow.append(f"({autopilot.TIMED_OUT} after 30s)")
+        assert run(2) == 8 and widths[-2] == 2     # it timed out all the same: the rerun gets every thread
     finally:
         gates._dequeue(waiter)
     run(0.01)
@@ -679,8 +683,11 @@ def test_memory_a_real_pytest_run_records_its_tests(db, repo, check_workspace):
     pytest.param({"tests/test_a.py": 8},
                  {"tests/test_a.py::test_slow": 40.0, **{f"tests/test_a.py::test_{n}": 0.01 for n in range(7)}},
                  None, 1, marks=pytest.mark.variant("more workers can't shorten the longest test")),
-    pytest.param({"tests/test_a.py::test_x": 12}, {f"tests/test_a.py::test_x[{n}]": 2.0 for n in range(12)}, 10, 3,
-                 marks=pytest.mark.variant("the fewest that finish within the limit, when one would not")),
+    pytest.param({"tests/test_a.py::test_x": 12}, {f"tests/test_a.py::test_x[{n}]": 2.0 for n in range(12)}, 10, 6,
+                 marks=pytest.mark.variant("the fewest that finish within half the limit, leaving headroom")),
+    pytest.param({"tests/test_a.py": 8},
+                 {"tests/test_a.py::test_slow": 40.0, **{f"tests/test_a.py::test_{n}": 0.01 for n in range(7)}},
+                 60, 8, marks=pytest.mark.variant("no count splits one test: with it past half the limit, take all")),
 ])
 def test_memory_workers_for_a_runs_tests(selected, history, limit, workers):
     assert check_share.workers_for(selected, 8, history, 1.0, estimated=False, limit=limit) == workers
