@@ -200,9 +200,9 @@ def supervisor_map_at(path: Path | None) -> str | None:
             body = _render_map(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError, AttributeError):
             return None
-        if graph_revision(path) != revision:
-            return None
-        _map_cache[path] = cached = (revision, body)
+        cached = (revision, body)
+        if graph_revision(path) == revision:    # replaced while it was read: use this map, but don't keep it
+            _map_cache[path] = cached
     return (
         f"Repo map:\n{cached[1]}\n"
         "Before assigning, fill each task's `files` with `graphify affected \"<symbol>\" "
