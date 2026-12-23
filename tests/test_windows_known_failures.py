@@ -76,6 +76,19 @@ def test_a_part_is_judged_on_its_own_files_alone(tmp_path, monkeypatch, listed, 
     assert known_failures.main() == code
 
 
+def test_write_lists_tests_and_never_a_runs_own_failures(tmp_path):
+    """A run's own id (pytest's exit, a hang no file has alone) is in no part's files: listed, every
+    part would report it gone."""
+    results = _results(tmp_path / "results", {"tests/test_a.py::test_x": "failed"})
+    (results / "suite-run.json").write_text(json.dumps({"file": "suite-run", "tests": {
+        "suite-run::<pytest exited 3>": {"outcome": "error"},
+        "suite-run::<collection or exit>": {"outcome": "hung"}}}), encoding="utf-8")
+
+    known_failures.write(results, tmp_path / "known.txt")
+
+    assert known_failures.read(tmp_path / "known.txt") == {"tests/test_a.py::test_x": "fails"}
+
+
 def test_a_listed_hang_is_left_out_of_the_run(tmp_path, monkeypatch):
     known = tmp_path / "known.txt"
     known.write_text("tests/test_a.py::test_hangs hangs\ntests/test_a.py::test_fails fails\n", encoding="utf-8")

@@ -130,7 +130,10 @@ def run(results: Path, known_path: Path, part: str, stall: float, workers: str =
 
 def write(results: Path, target: Path) -> int:
     found, _ = outcomes(results)
-    lines = sorted(f"{test} {'hangs' if kind == LEFT_OUT else kind}" for test, kind in found.items() if kind)
+    # suite_triage.RUN_FILE's ids name what happened to one run (pytest's exit), not a test: listed,
+    # every part would report them gone.
+    lines = sorted(f"{test} {'hangs' if kind == LEFT_OUT else kind}" for test, kind in found.items()
+                   if kind and not test.startswith(f"{suite_triage.RUN_FILE}::"))
     Path(target).write_text(HEADER + "".join(f"{line}\n" for line in lines), encoding="utf-8")
     print(f"{target}: {len(lines)} tests that fail on Windows")
     return 0
