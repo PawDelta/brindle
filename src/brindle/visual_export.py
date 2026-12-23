@@ -68,6 +68,8 @@ WIDTH_MEDIA = re.compile(
     rf"(?:{MEDIA_SPACE}+and{MEDIA_SPACE}+{WIDTH_FEATURE})?{MEDIA_SPACE}*",
     re.I | re.ASCII,
 )
+# Snapshot fallbacks have zero specificity, including against type and universal rules.
+FALLBACK_SELECTOR = re.compile(r":where\(\.brindle-w[0-9]+\)")
 CSP = ("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; "
        "base-uri 'none'; form-action 'none'")
 
@@ -181,7 +183,8 @@ def _stylesheet(css: str, media: bool = True) -> str:
         selector = re.sub(r"/\*.*?(?:\*/|\Z)", "", selector, flags=re.S).strip()
         plain = re.sub(r"::?(?:before|after)(?=$|[\s,>+~])", "", selector)
         declarations = _declarations(body, pseudo=plain != selector)
-        if declarations and re.fullmatch(r"[A-Za-z0-9_#., >+~*\-]+", plain):
+        flat = re.fullmatch(r"[A-Za-z0-9_#., >+~*\-]+", plain)
+        if declarations and (flat or (media and FALLBACK_SELECTOR.fullmatch(plain))):
             safe.append(f"{selector}{{{declarations}}}")
     return "".join(safe)
 

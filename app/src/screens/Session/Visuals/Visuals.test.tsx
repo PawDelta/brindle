@@ -1873,22 +1873,27 @@ describe("export snapshot", () => {
       expected: "minmax(0, 200fr) minmax(0, 638fr)" },
     { grid: "a kept phone breakpoint with a centred child", narrow: "390px", viewed: "419px 419px", wide: "693px 693px",
       exported: "195px 195px", expected: null, responsive: true },
-  ])("keeps $grid responsive in the export", ({ narrow, viewed, wide, exported, expected, responsive }) => {
+    { grid: "a flex layout captured at phone width", narrow: "", viewed: "", wide: "",
+      exported: "", expected: null, flex: true },
+  ])("keeps $grid responsive in the export", ({ narrow, viewed, wide, exported, expected, responsive, flex }) => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     try {
       const doc = frame.contentDocument!;
       doc.head.innerHTML = responsive
         ? '<style>.grid{grid-template-columns:1fr 1fr}.drawing{width:180px;margin:auto}'
           + '[data-grid]{padding-top:14px;padding-left:12px;margin-top:10px}'
-          + '@media(max-width:640px){.grid{grid-template-columns:1fr;padding:8px 12px}}'
-          + '@media(min-width: 8/**/00px){.grid{padding-left:var(--side)}}</style>'
-        : '<style>[data-grid] { width: 95%; }</style>';
+          + '@media(max-width:640px){.grid{grid-template-columns:1fr} div{padding:8px 12px}}'
+          + '@media(min-width: 8/**/00px){.grid{padding-left:80px}}</style>'
+        : flex
+          ? '<style>div{display:flex;flex-direction:row-reverse}@media(max-width:640px){div{flex-direction:column}}</style>'
+          : '<style>[data-grid] { width: 95%; }</style>';
+      const sheet = doc.querySelector("style")!;
       doc.body.innerHTML = '<div class="grid" data-grid><p class="drawing">Text that wraps at narrow widths</p></div>';
       let width: "narrow" | "viewed" | "wide" = "viewed";
       const widths = { narrow, viewed, wide };
       const html = inlineStyles(doc, "light", (element, pseudo) => ({ getPropertyValue: (name) => {
         if (pseudo) return "";
-        const css = doc.head.firstElementChild!.textContent!;
+        const css = sheet.textContent!;
         // Simulate used values: jsdom parses @media but does not apply breakpoints or lay out tracks.
         const phone = width === "narrow" && /@media\s*\(max-width:\s*640px\)/.test(css);
         if (responsive && element.classList.contains("drawing") && name === "margin-left") {
@@ -1897,6 +1902,12 @@ describe("export snapshot", () => {
           return `${(track - 180) / 2}px`;
         }
         if (!element.hasAttribute("data-grid")) return "";
+        if (flex) {
+          const query = Array.from(sheet.sheet!.cssRules).find((rule): rule is CSSMediaRule => "media" in rule);
+          if (name === "display") return "flex";
+          if (name === "flex-direction") return width !== "wide" && query?.media.mediaText !== "not all" ? "column" : "row-reverse";
+          return "";
+        }
         if (name === "display") return "grid";
         if (name === "grid-template-columns") {
           return responsive ? (width !== "narrow" || phone ? widths[width] : exported) : css ? widths[width] : exported;
@@ -1909,9 +1920,15 @@ describe("export snapshot", () => {
       } }), (to) => { width = to; });
       if (responsive) {
         expect(html).toMatch(/@media\s*\(max-width:\s*640px\)/);
-        expect(html).not.toMatch(/(?:margin-left|grid-template-columns|padding-top|padding-left):[^;}]+ !important/);
+        expect(html).not.toMatch(/margin-left:|(?:grid-template-columns|padding-top|padding-left):[^;}]+ !important/);
         expect(html).not.toContain("min-width:");
+        expect(html).toMatch(/:where\(\.brindle-w\d+\)\{[^}]*padding-top:14px(?:;|\})[^]*@media/);
         expect(html).toContain("margin-top:10px !important");
+      } else if (flex) {
+        expect(html).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{\s*div\s*\{\s*flex-direction:\s*column/);
+        expect(sheet.textContent).toMatch(/^div\s*\{\s*flex-direction:\s*row-reverse/);
+        expect(html).toMatch(/:where\(\.brindle-w\d+\)\{[^}]*flex-direction:row-reverse(?:;|\})[^]*@media/);
+        expect(html).not.toMatch(/\.brindle-s\d+\{[^}]*flex-direction:column/);
       } else {
         expect(html).toContain(`grid-template-columns:${expected} !important`);
       }

@@ -105,6 +105,7 @@ def test_snapshot_preserves_safe_class_styling(db, session, client, layout):
     children = '<p>A</p><p id="picked" class="selected">B ✓</p>'
     if layout == "roots":
         rules += 'html.page {font-size:16px} body.options > p {background:green}'
+        rules += ':where(.brindle-w0) {padding-top:14px;background:url(https://evil.test)}'
         rendered = (f'<html class="page"><head><style>{rules}</style></head>'
                     f'<body class="options" style="color:white">{children}</body></html>')
     else:
@@ -117,6 +118,7 @@ def test_snapshot_preserves_safe_class_styling(db, session, client, layout):
         assert f'<body class="options" style="color:white">{children}</body>' in html
         assert 'html.page{font-size:16px}' in html
         assert 'body.options > p{background:green}' in html
+        assert ':where(.brindle-w0){padding-top:14px}' in html
     else:
         assert '<div class="options">' in html
     assert '<p id="picked" class="selected">B ✓</p>' in html
