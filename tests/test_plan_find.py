@@ -6,8 +6,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from typer.testing import CliRunner
 
 from brindle import cli, identity_lock, mcp_server, plan_find, plan_ownership, plans, tmux, visuals
+from brindle.approval_sources import PERSON_IN_APP
 from brindle.db import Agent, Workspace
-from brindle.pro import analysis_docs, local_library, shared_docs
+from brindle.pro import analysis_docs, auth, credentials, local_library, shared_docs
+from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
+from test_pro_remote_learning import login_as
+from test_shared_plan_docs import DOC as TEAM_DOC, TEAM_LOGIN, Library
 
 MARKDOWN = "## Scope\n\nRecover the saved roadmap."
 PLAN_ID = "v_0123456789ab"
@@ -119,6 +123,32 @@ def test_adopts_library_only_plan_and_revises_it(db, setup, monkeypatch):
     revised = plans.propose(db, boss, MARKDOWN + " Updated.", plan_id=plan_id, base=recovered["base"])
     assert revised["rev"] == 2
     assert json.loads(mcp_server.find_plan(DOC_ID))["id"] == plan_id
+
+
+def test_recovered_team_plan_keeps_its_required_reviewer(db, setup, monkeypatch, tmp_path, backend):
+    boss, _, _, _ = setup
+    store = credentials.FileStore(tmp_path / "pro")
+    login_as(backend, store, features=TEAM_LOGIN)
+    client = auth.Client(None, backend)
+    monkeypatch.setattr(analysis_docs, "_session", lambda client_=None, store_=None, **kw: (client, store))
+    monkeypatch.setattr(analysis_docs, "require_entitlement",
+                        lambda _=None: SimpleNamespace(sub="user_1", org_id="org_1", features=TEAM_LOGIN))
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "user_1")
+    monkeypatch.setattr(local_library, "records", lambda: [])
+    lib = Library(backend)
+    lib.rev, lib.reviewers = 3, [{"sub": "u_a", "required": True}]
+    lib.content = {"markdown": "# Cloud workers\n\n" + MARKDOWN, "lede": "# Cloud workers", "decisions": [],
+                   "split": [], "ask": None,
+                   "sections": [{"id": "scope", "title": "Scope", "kind": "markdown",
+                                 "markdown": "Recover the saved roadmap.", "caption": None}]}
+    backend.routes["GET /analysis-docs?scope_kind=user&scope_id=user_1"] = (
+        lambda f, h: (200, {"docs": [{"doc_id": TEAM_DOC, "kind": "design", "title": "Cloud workers"}]}))
+
+    plan_id = json.loads(mcp_server.find_plan(TEAM_DOC))["id"]
+    plans.decide(db, plan_id, 1, True, approval=PERSON_IN_APP, then_build=True)     # held for u_a
+
+    assert plans.gate(db, plans.get(db, plan_id))["state"] == "waiting"
+    assert [v["state"] for v in db.plan_versions(plan_id)] == ["asking"]
 
 
 @pytest.mark.variant("A direct local document ID must respect live ownership before Library lookup.")

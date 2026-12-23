@@ -163,7 +163,7 @@ def _file_view(doc: dict) -> dict:
     return {"rev": doc.get("version", 1), "markdown": markdown}
 
 
-def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str) -> dict:
+def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str, org_id: str | None) -> dict:
     from brindle import keystore, plan_ownership
     from brindle.daemon.routes_actions import upstream_error
     from brindle.pro import analysis_docs, auth
@@ -180,6 +180,7 @@ def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str) -
 
     try:
         local = bool(hit.get("local"))
+        file_view = local
         if local:
             view = _file_view(hit)
         else:
@@ -189,7 +190,7 @@ def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str) -
             except analysis_docs.Refused as e:
                 if e.status != 404:
                     raise
-                view = _file_view(analysis_docs.api("GET", path))
+                view, file_view = _file_view(analysis_docs.api("GET", path)), True
         ownership = view.get("ownership") or {}
         builder = ((ownership.get("build") or {}).get("by") or ownership.get("owner") or {})
         if builder.get("id") and builder["id"] != owner:
@@ -199,7 +200,7 @@ def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str) -
             raise ServiceError("upstream", "The Library did not return a plan revision.", 502)
         plan_id = plan_ownership.recover_draft(db, doc_id, {**view, "title": hit.get("title")}, root_id=root_id,
                                                owner=owner, source_id=hit.get("source_id"), server_id=server_id,
-                                               local=local)
+                                               local=local, org_id=org_id, file_view=file_view)
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         raise upstream_error(e) from e
     # recover_draft returns an existing link whoever owns it.
@@ -237,7 +238,8 @@ def find(db: DB, caller: Agent | None, query: str) -> dict:
             raise upstream_error(e) from e
     else:
         if library_rank < local_rank:
-            return _library_plan(db, _single(library), ent.sub, root.id, ws.repo_root)
+            return _library_plan(db, _single(library), ent.sub, root.id, ws.repo_root,
+                                 getattr(ent, "org_id", None))
     if local:
         return _adopt(db, _single(local), root.id, ws.repo_root)
     raise ServiceError("not_found", f"No plan matches {query!r}.", 404)
