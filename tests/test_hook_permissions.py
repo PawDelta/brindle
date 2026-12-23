@@ -32,6 +32,7 @@ def bash(command):
     return {"tool_name": "Bash", "tool_input": {"command": command}}
 
 
+@pytest.mark.variant("a default worker's launch hook must intercept Agent model overrides before any person grant")
 def test_model_choice_needs_person_helper_denied_with_model(db, ws):
     a = worker(db, ws)
     payload = {"tool_name": "Agent", "tool_input": {"model": "opus"}}
