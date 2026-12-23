@@ -313,6 +313,7 @@ def test_a_request_whose_time_ran_out_still_saves_what_it_spent(keychain, backen
     assert store.load()["refresh_token"] == "cpr_2"
 
 
+@pytest.mark.variant("nothing at all may reach `security`: the test below would pass with a record it cuts in half")
 def test_a_record_too_long_for_security_never_replaces_the_stored_one(keychain):
     """`security -i` cuts its input lines at 4096 bytes and runs the first part: the
     sign-in stored before would be replaced by half of the new one."""
@@ -323,6 +324,8 @@ def test_a_record_too_long_for_security_never_replaces_the_stored_one(keychain):
     assert keychain == ["-i"] and store.load() == {"refresh_token": "cpr_1"}
 
 
+@pytest.mark.variant("a rotation outgrows the store, and the next read must not take its own fetch for a changed "
+                     "login: the login's too long record runs the same lines before anyone reads it back")
 def test_a_longer_pair_is_stored_without_the_entitlement_that_no_longer_fits(keychain, backend, client, monkeypatch):
     """The new tokens are longer, and the record passes what the keychain takes: the pair
     alone still fits. The entitlement, which can't be kept, is fetched whenever it is needed."""
