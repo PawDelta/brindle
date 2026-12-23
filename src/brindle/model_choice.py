@@ -87,7 +87,7 @@ def input_terms() -> list[str]:
 def _model_mention() -> re.Pattern:
     """A model's name with hyphens or spaces, and any version before, inside or after it."""
     between = _SEPARATOR + "(?:" + _VERSION + _SEPARATOR + ")?"
-    names = [between.join(map(re.escape, name.split(" ")))
+    names = [(_SEPARATOR if re.search(r"\d", name) else between).join(map(re.escape, name.split(" ")))
              for name in sorted(_model_labels(), key=len, reverse=True)]
     return re.compile(r"(?<![\w.-])(?:\d+\.\d+" + _SEPARATOR + ")?(" + "|".join(names)
                       + r")(?:-\d+(?:[.-]\d+)*)?(?![\w-]|\.\w)", re.I)
@@ -95,7 +95,7 @@ def _model_mention() -> re.Pattern:
 
 def _mentioned(mention: re.Match[str]) -> set[str]:
     name = _model_key(mention[1])
-    return _model_labels().get(name) or _model_labels()[re.sub(" " + _VERSION + "(?= )", "", name)]
+    return _model_labels().get(name) or _model_labels().get(re.sub(" " + _VERSION + "(?= )", "", name), set())
 
 
 def _mask_quote(match: re.Match[str]) -> str:
