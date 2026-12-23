@@ -1,10 +1,6 @@
-/* A session's visuals, read when the session opens and again on each visual.* event on the bus for
-   it (published, answered, kept, removed), and after each change made here (an answer, a Keep, a
-   read). Only the newest read for the session on screen applies: a change made here drops every
-   read begun before it, so a list read before an answer can't put the unanswered row back. */
-
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
+import { DaemonError } from "../../../api/errors";
 import type { BusEvent } from "../../../api/events";
 import { useAppState } from "../../../store/useStore";
 import type { VisualsClient } from "./client";
@@ -26,38 +22,54 @@ const about = (e: BusEvent, root: string) => e.kind.startsWith("visual.") && (e.
 const holdsChange = (e: BusEvent) => e.kind.startsWith("task.");
 
 export function useVisuals(client: VisualsClient, root: string): Visuals {
-  const [got, setGot] = useState<{ root: string; visuals: VisualDTO[] } | null>(null);
-  const seq = useRef(0);
+  const session = useMemo(() => ({ client, root }), [client, root]);
+  const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] } | null>(null);
+  const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number } | null>(null);
+  useLayoutEffect(() => {
+    active.current = { session, running: false, pending: false, edits: 0 };
+    return () => { active.current = null; };
+  }, [session]);
   // The last visual.* event about this session, or task event, and each snapshot applied (a recovery
   // after missed events, which brings no event of its own): a new one reads the list again.
   const changed = useAppState((s) => `${s.recent.filter((e) => about(e, root) || holdsChange(e)).at(-1)?.id ?? 0}:${s.snapshotVersion}`);
-  const reload = useCallback(() => {
-    const mine = ++seq.current;
-    Promise.resolve()
-      .then(() => client.visuals(root))
-      .then(
-        (visuals) => {
-          if (mine === seq.current) setGot({ root, visuals });
-        },
-        () => {
-          // No visuals route (an older engine) or a failed read: nothing to show, no button.
-          if (mine === seq.current) setGot(null);
-        },
-      );
-  }, [client, root]);
-  useEffect(reload, [reload, changed]);
-  // A local change to one row; reloading bumps the sequence, so a read begun before it is dropped.
+  const reload = useCallback(async () => {
+    const reads = active.current;
+    if (!reads || reads.session !== session) return;
+    reads.pending = true;
+    if (reads.running) return;
+    reads.running = true;
+    // Let an effect torn down in the same commit retire before it sends a request.
+    await Promise.resolve();
+    // Events queue one more read. Only a local edit can invalidate the result of this read.
+    while (active.current === reads && reads.pending) {
+      reads.pending = false;
+      const edits = reads.edits;
+      try {
+        const visuals = await session.client.visuals(session.root);
+        if (active.current === reads && reads.edits === edits) setGot({ session, visuals });
+      } catch (error) {
+        if (active.current === reads && reads.edits === edits && error instanceof DaemonError
+          && (error.status === 404 || error.code === "locked")) setGot(null);
+      }
+    }
+    reads.running = false;
+  }, [session]);
+  useEffect(() => { void reload(); }, [reload, changed]);
+  // A read begun before a local edit could put back the row that the engine just changed.
   const change = useCallback(
     (id: string, edit: (v: VisualDTO) => VisualDTO | null) => {
-      setGot((g) => (g && g.root === root ? { ...g, visuals: g.visuals.map((v) => (v.id === id ? (edit(v) ?? v) : v)) } : g));
-      reload();
+      const reads = active.current;
+      if (!reads || reads.session !== session) return;
+      reads.edits += 1;
+      setGot((g) => (g?.session === session ? { ...g, visuals: g.visuals.map((v) => (v.id === id ? (edit(v) ?? v) : v)) } : g));
+      void reload();
     },
-    [root, reload],
+    [session, reload],
   );
   // An answer to an older revision, landing after a newer one was read, doesn't put the old one back.
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
-  return { visuals: got && got.root === root ? got.visuals : null, reload, put, read };
+  return { visuals: got?.session === session ? got.visuals : null, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */
