@@ -39,7 +39,7 @@ POLICY_URL = "https://getbrindle.io/privacy/"
 NOTICE = f"brindle's privacy policy: {POLICY_URL}"
 NOTICE_CHANGED = f"brindle's privacy policy has changed: {POLICY_URL}"
 # What a command asks below it where the region requires an opt-in (cli_trigger).
-OPT_IN_QUESTION = "Share anonymous usage counts? (y/n)"
+OPT_IN_QUESTION = "Share basic usage data? (y/n)"
 # active-ping.json: an explicit opt-in (`brindle privacy on`, y at a command's
 # question, the app's switch), "granted", and its local day (CONSENT_AT). Where
 # the region requires one, nothing is sent without it; seeing the notice isn't one.
