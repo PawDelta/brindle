@@ -379,7 +379,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
 
 @pytest.mark.parametrize(("words", "granted", "withdrawn"), [
     ("Use Opus and fix the login bug", {"opus"}, set()),
-    ("Please use Opus here", {"opus"}, set()),
+    ("Please use the Opus model here", {"opus"}, set()),
     ("Use Opus, this one is hard.", {"opus"}, set()),
     ("Have Opus do this one", {"opus"}, set()),
     ("Assign this to Opus", {"opus"}, set()),
@@ -389,7 +389,8 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("I want to review Opus", set(), set()),
     ("Can you use Opus?", {"opus"}, set()),
     ("Use `dev.claude-opus` for this", {"opus"}, set()),
-    ("Use “Opus” for this", {"opus"}, set()),
+    ("Use “Opus” for this review", {"opus"}, set()),
+    ("Use Opus to review it", {"opus"}, set()),
     ("Use `opus.", set(), set()),
     ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
     ("Use Sonnet, not Opus", set(), {"sonnet", "opus"}),
@@ -401,6 +402,8 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("The last run with Opus cost too much.", set(), set()),
     ("Fix the login bug with Opus", set(), set()),
     ("Use the output from Opus to write the summary.", set(), set()),
+    ("Use Opus's summary as a starting point.", set(), set()),
+    ("Use the Opus output.", set(), set()),
     ("Don't use Opus.", set(), {"opus"}),
     ("Stop using `opus`.", set(), {"opus"}),
     ("We arent going to use Opus.", set(), {"opus"}),

@@ -4,8 +4,8 @@ Each sentence is one instruction. A negation withdraws every model named in
 that sentence, so "Use Sonnet, not Opus" withdraws both. An uncertain sentence
 grants nothing. A separate, affirmative sentence such as "Use Sonnet" can
 authorize the choice. Only a short list of filler words may come between the
-directive and the model name. "Fix the login bug with Opus" is too indirect
-to grant consent. The person can type "Use Opus" instead.
+directive and the model name. A request for the model's output, such as "Use
+the Opus summary", grants nothing. The person can type "Use Opus" instead.
 """
 from __future__ import annotations
 
@@ -33,12 +33,14 @@ _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:\s+(?:the|a|an|only|just|it|this|that|these|to|with|on|claude|gpt|"
                         r"task|job|review|reviewer|worker|developer)){0,4}|"
                         + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
+_ARTIFACT_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))|\s+(?:(?:output|answer|review|plan|version|"
+                              r"result|draft|note|code|work)s?|summar(?:y|ies))\b", re.I)
 _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
                      r"suggested|quoted|heard)\b", re.I)
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
                        r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
 _DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|routing|let\s+brindle)\b", re.I)
-_QUOTE_ENDS = dict(zip("“«「『„‘", "”»」』“’"))
+_QUOTE_ENDS = dict(zip("`'\"“«「『„‘", "`'\"”»」』“’"))
 
 
 class ModelChoiceError(ValueError):
@@ -96,6 +98,14 @@ def _sentences(text: str):
         yield sentence.strip(" \t\r\0"), original.strip()
 
 
+def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
+    prefix, suffix = sentence[:mention.start()], sentence[mention.end():]
+    if closing_quote := _QUOTE_ENDS.get(prefix[-1:]):
+        prefix = prefix[:-1]
+        suffix = suffix.removeprefix(closing_quote)
+    return bool(_DIRECTIVE.fullmatch(prefix) and not _ARTIFACT_SUFFIX.match(suffix))
+
+
 def _instructions(text: str) -> dict[str, list[str]]:
     """Map profiles to authorizing sentences, or an empty list for withdrawal."""
     labels = _model_labels()
@@ -109,7 +119,7 @@ def _instructions(text: str) -> dict[str, list[str]]:
         elif _WITHDRAW.search(sentence):
             choices.update((profile, []) for profile in named)
         elif (len({profile.split(".")[1] for profile in named}) == 1
-              and _DIRECTIVE.fullmatch(sentence[:mentions[0].start()].rstrip("`'\"“«「『„‘"))
+              and _picks_model(sentence, mentions[0])
               and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
             for profile in named:
                 choices.setdefault(profile, []).append(original)
