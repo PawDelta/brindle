@@ -69,6 +69,7 @@ def test_library_refusal_keeps_the_request(db, library, backend):
     assert lib.frozen == pending["library_rev"]
 
 
+@pytest.mark.variant("Withdrawing a shared request must unfreeze the Library, drop its sign-offs and never reuse its version.")
 def test_shared_withdrawal_reopens_the_version_and_clears_its_sign_offs(db, library):
     pid, lib, net = library(newer=True)
     asking(db, pid, lib, net, [{"sub": "u_a"}])

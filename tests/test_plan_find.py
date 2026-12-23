@@ -207,7 +207,10 @@ def test_another_owners_plan_is_neither_found_nor_listed(db, setup, monkeypatch,
     assert runner.invoke(cli.app, ["plans", "show", PLAN_ID]).exit_code != 0
 
 
-@pytest.mark.parametrize("answer", [403, 500], ids=["refused", "unreachable"])
+@pytest.mark.parametrize("answer", [
+    pytest.param(403, id="refused", marks=pytest.mark.variant("Lost team access must hide the plan saved on this Mac.")),
+    pytest.param(500, id="unreachable", marks=pytest.mark.variant("Access that can't be checked must not show a team plan.")),
+])
 def test_team_plan_the_library_does_not_confirm_is_left_out(db, setup, monkeypatch, answer):
     boss, _, _, _ = setup
     seed(db, boss)
@@ -237,7 +240,11 @@ def test_adoption_rechecks_the_account(db, setup, monkeypatch):
     assert plans.get(db, PLAN_ID)["root_id"] == old.id
 
 
-@pytest.mark.parametrize("linked_during_read", [False, True], ids=["already-linked", "linked-during-read"])
+@pytest.mark.parametrize("linked_during_read", [
+    pytest.param(False, id="already-linked"),
+    pytest.param(True, id="linked-during-read", marks=pytest.mark.variant(
+        "A share linked while the record is being read must reuse that plan, not copy it.")),
+])
 def test_local_library_alias_cannot_duplicate_a_live_supervisors_plan(db, setup, monkeypatch, linked_during_read):
     _, session, _, _ = setup
     old = session("live-owner", pane="%9")
