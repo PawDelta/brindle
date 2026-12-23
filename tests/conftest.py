@@ -874,7 +874,8 @@ def brindle_home(tmp_path, monkeypatch, ambient_brindle_env):
     from brindle import disk
 
     # The CLI and daemon must never scan the host's pytest temp tree during tests.
-    monkeypatch.setattr(disk, "gettempdir", lambda: str(tmp_path), raising=False)
+    # Never undone: a cleanup thread that outlives its test must not find the real one either.
+    disk.gettempdir = lambda: str(tmp_path)
     home = tmp_path / "brindle-home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
     monkeypatch.setenv("BRINDLE_NO_ACTIVE_PING", "1")  # CLI tests use no live active-ping transport.
