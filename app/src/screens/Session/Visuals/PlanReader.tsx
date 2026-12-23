@@ -1374,9 +1374,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (typedComment &&
         (!(await sendDraft()) || !alive.current || sendBackNow.current !== sendBackOn)) return;
     // So do the replies still in their boxes, or the verdict would leave them behind.
-    for (const { thread, draft } of typedReplies(draftScope, replyThreads)) {
-      if (!(await actions.reply(thread, draft)) || !alive.current || sendBackNow.current !== sendBackOn
-          || !clearSentReply(draftScope, thread, draft)) return;
+    for (const { thread } of typedReplies(draftScope, replyThreads)) {
+      // Read each box again: while an earlier reply was sending, this one may have been cleared or rewritten.
+      const [typed] = typedReplies(draftScope, [thread]);
+      if (!typed) continue;
+      if (!(await actions.reply(thread, typed.draft)) || !alive.current || sendBackNow.current !== sendBackOn
+          || !clearSentReply(draftScope, thread, typed.draft)) return;
     }
     failedControl.current = "changes";
     setSending("changes");

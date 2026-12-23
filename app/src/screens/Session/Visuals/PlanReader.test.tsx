@@ -555,6 +555,35 @@ it("sends a typed reply on a plan already sent back, where it is all there is to
   expect(sent).toEqual(["reply And this.", "verdict"]);
 });
 
+it("doesn't send a reply cleared while Send back was still sending the one before it", async () => {
+  const note = (id: number) => ({ id, rev: 1, author: "teammate:u-maya", at: id, text: `Note ${id}.`, kind: "comment" as const,
+    status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const }, sent: true });
+  const plan = doc(1, "Read this", { threads: [note(1), note(2)] });
+  const sent: string[] = [];
+  let back!: () => void;
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    replyPlan: (_id: string, _thread: number, text: string) => {
+      sent.push(`reply ${text}`);
+      return new Promise<Plan>((resolve) => { back = () => resolve(plan); });
+    },
+    decidePlan: async () => { sent.push("verdict"); return plan; } };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-send-back");
+  const [, second] = [1, 2].map((id) => {
+    const thread = within(screen.getByTestId(`thread-${id}`));
+    fireEvent.click(thread.getByRole("button", { name: "Reply" }));
+    const box = thread.getByRole("textbox", { name: "Reply" });
+    fireEvent.change(box, { target: { value: `Reply ${id}.` } });
+    return box;
+  });
+
+  await sendBackNow();
+  fireEvent.change(second, { target: { value: "" } });
+  await act(async () => back());
+
+  expect(sent).toEqual(["reply Reply 1.", "verdict"]);
+});
+
 it("starts Send back's new draft on an approved version from what is on screen", async () => {
   const plan = atPhase(doc(1, "Read this"), "approved", 2);
   const started: unknown[] = [];
