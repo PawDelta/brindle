@@ -255,7 +255,9 @@ it("starts the plan author's new draft on a frozen version through the plan rout
   await act(async () => daemon.setLiveState("frozen", { version: { ...frozen, signOffs: ["Bo"] } }));
   const strip = screen.getByTestId("doc-lock-strip");
   expect(within(strip).queryByRole("button", { name: "Reopen" })).toBeNull();
-  fireEvent.click(strip.querySelector<HTMLButtonElement>('[data-action="new-draft"]')!);
+  // Editing starts that draft, so the strip has no press of its own.
+  expect(strip.querySelector('[data-action="new-draft"]')).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Editing" }));
   await settle();
   expect(calls).toEqual(["draft"]);
   // Nothing went to the relay: the version is still frozen there, its sign-offs kept.
@@ -386,12 +388,13 @@ it.each([
     expect(steps).toEqual(["approve 1", "build 1"]);
     return;
   }
-  // Nothing built: the personal revision is shown, said so, and Approve approves it once it is read.
+  // Nothing built: the personal revision is shown, said so, and, personal now, one press approves
+  // and builds it once it is read.
   expect(steps).toEqual([]);
   expect(screen.getByTestId("plan-personal-differs")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "Summary" })).getByText(plan.sections[0].markdown)).toBeTruthy();
-  await act(async () => fireEvent.click(screen.getByTestId("plan-approve")));
-  expect(steps).toEqual(["approve 1"]);
+  await act(async () => fireEvent.click(screen.getByTestId("plan-approve-build")));
+  expect(verdicts).toMatchObject([{ approved: true }]);
 });
 
 it("types a suggestion only in Suggesting on unlocked text: in Viewing or once frozen it is shown read only", async () => {

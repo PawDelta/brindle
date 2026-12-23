@@ -33,7 +33,7 @@ FAILED, REFUSED = "failed", "refused"     # plan_progress.owed
 # plans.state of a plan whose build runs: approved, or open again (or redirected) while a draft
 # revises it: its running workers run on, and their progress is still the claim's.
 BUILT_STATES = ("approved", "open", "redirected")
-BUILDING = ("building", "paused")         # plan_versions.state of the version being built
+BUILDING = ("building", "paused")            # versions whose build claim can still owe progress
 
 
 def claim_of(review: Any) -> int | None:
@@ -87,8 +87,7 @@ def body(db: DB, plan_id: str, claim: int) -> dict:
     from brindle import plans
 
     p = plans._row(db, plan_id)
-    board = plans._board(db, _built_plan(db, p))
-    workers = [{"id": w["id"], "state": w["state"]} for w in board]
+    workers = [{"id": w["id"], "state": w["state"]} for w in plans._board(db, _built_plan(db, p))]
     return {"claim": claim, "workers": workers, "session": p["root_id"] or None}
 
 

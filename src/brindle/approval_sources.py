@@ -9,10 +9,10 @@ logic never asks which source approved; brindle.plans.decide asks
 
 The caller that received a verdict over a trusted channel says so by handing
 decide an :class:`Approval` naming its source: the daemon's guarded route
-(which refuses agents' processes) hands it ``PERSON_IN_APP``, and an approval
-it held for the Library settles with the source it was made with. A caller
-with no such channel, such as an agent's tool, hands None, and nothing
-vouches for it. A remote or cloud approver would be one more entry in
+(which refuses agents' processes, and which ``brindle plans build`` calls too)
+hands it ``PERSON_IN_APP``, and an approval held for the Library settles with
+the source it was made with. A caller with no such channel, such as an agent's
+tool, hands None, and nothing vouches for it. A remote or cloud approver would be one more entry in
 ``SOURCES``, checking its own ``evidence`` (a signed token, say), with no
 change to the hold itself."""
 

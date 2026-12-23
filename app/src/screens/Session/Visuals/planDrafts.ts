@@ -10,7 +10,7 @@ const standaloneDrafts = new Map<string, unknown>();
 const appDrafts = new WeakMap<AppStore, Map<string, unknown>>();
 const listeners = new Set<() => void>();
 const scopedKey = (scope: string, field: string) => JSON.stringify([scope, field]);
-const subscribe = (listener: () => void) => {
+export const subscribePlanDrafts = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
@@ -49,7 +49,7 @@ export function usePlanDraft<T>(field: string) {
   const [local, setLocal] = useState<T | null>(null);
   // The local draft as last set, for a clear that runs before the next render.
   const latest = useRef<T | null>(local);
-  const saved = useSyncExternalStore(subscribe, () => readPlanDraft<T>(scope, field));
+  const saved = useSyncExternalStore(subscribePlanDrafts, () => readPlanDraft<T>(scope, field));
   const value = scope === null ? local : saved;
   const update = (next: T | null) => {
     if (scope === null) { latest.current = next; setLocal(next); }
@@ -66,6 +66,21 @@ export function usePlanDraft<T>(field: string) {
 }
 
 export type ReplyDraft = { text: string; picked: PickedMention[]; identity: object };
+
+/* What is typed in these threads' reply boxes and not yet sent. */
+export function typedReplies(scope: Scope, threadIds: number[]): { thread: number; draft: ReplyDraft }[] {
+  return threadIds.flatMap((thread) => {
+    const draft = readPlanDraft<ReplyDraft>(scope, `reply:${thread}`);
+    return draft?.text.trim() ? [{ thread, draft }] : [];
+  });
+}
+
+/* Empty a reply box once `sent` has gone: false when it was edited meanwhile, and is kept. */
+export function clearSentReply(scope: Scope, thread: number, sent: ReplyDraft): boolean {
+  if (readPlanDraft(scope, `reply:${thread}`) !== sent) return false;
+  savePlanDraft(scope, `reply:${thread}`, null);
+  return true;
+}
 
 export function useReplyDraft(thread: number) {
   const [draft, setDraft, clearDraft] = usePlanDraft<ReplyDraft>(`reply:${thread}`);

@@ -157,10 +157,10 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tree = useMemo(() => folderTree(placedFolders(folders), docs, records, repos), [folders, docs, records, repos]);
-  const designs = view === "docs";
+  const designs = view === "docs" && !route.archived;
   const picked = designs && !route.stage && !route.folder && !route.repo;
   // The switch to List or Board keeps the folder picked: a row's route carries only what it picks.
-  const go = (pick: Pick<LibraryRoute, "stage" | "folder" | "repo">) => {
+  const go = (pick: Pick<LibraryRoute, "stage" | "folder" | "repo" | "archived">) => {
     libraryPicked();     // closes a design open in the reader: what was picked shows
     navigate({ screen: "knowledge", view: "docs", ...pick });
   };
@@ -182,6 +182,7 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
         {LIBRARY_STAGES.map((stage) => (
           <Row key={stage.id} glyph={STAGE_GLYPH[stage.id]} label={stage.label} count={counts.stages?.[stage.id]} mine={stage.id === "needs-you"} on={designs && route.stage === stage.id} onClick={() => go({ stage: stage.id })} />
         ))}
+        <Row glyph="▣" label="Archived" on={view === "docs" && !!route.archived} onClick={() => go({ archived: true })} />
         <div className={`${HEADING} flex items-center justify-between`}>
           Folders
           {onCreateFolder && folders.length > 0 && (
