@@ -167,6 +167,8 @@ def keychain(monkeypatch):
     return commands
 
 
+@pytest.mark.variant("the request's deadline ends between the reply and a keychain save: the same lines run "
+                     "without a deadline elsewhere, where nothing refuses to start `security`")
 def test_a_request_whose_time_ran_out_still_saves_what_it_spent(keychain, backend, client):
     """The daemon's deadline for the request passes while the server answers: `security`
     must still be started, or the new pair is lost."""
