@@ -989,7 +989,7 @@ it("review_line_no_wrap keeps the completed gate summary on one line", async () 
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
 
   const summary = await screen.findByTestId("approvals-summary");
-  const line = summary.querySelector("[data-waiting='0']")!;
+  const line = summary.querySelector("[data-waiting='0'] > b")!;
   expect(line.classList.contains("truncate")).toBe(true);
 });
 

@@ -119,7 +119,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
         {approvedWork}
         <QueuedItems plan={plan} />
       </div>
-      <section className="grid shrink-0 gap-2 pb-1.5 pl-[22px] pr-4 pt-4" data-testid="plan-signoffs">
+      <section className="grid max-h-[60%] shrink-0 content-start gap-2 overflow-y-auto pb-1.5 pl-[22px] pr-4 pt-4" data-testid="plan-signoffs">
         <h3 className={heading}>{`Approvals on ${version}`}</h3>
         {rows.length === 0 && <span className={under}>Nobody has been asked to approve yet.</span>}
         {(["required", "optional"] as const).map(group => {
@@ -130,9 +130,8 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
               {mine.map(r => (
                 <span key={r.key} className="flex items-center gap-2" data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
                   <Avatar who={r.who} />
-                  <span className="min-w-0 truncate font-medium">{r.name}</span>
-                  <span className="flex-1" />
-                  <span className={`flex-none whitespace-nowrap ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-2"}`}>
+                  <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+                  <span className={`min-w-0 max-w-[50%] text-right [overflow-wrap:anywhere] ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-2"}`}>
                     {signOffText(r)}
                   </span>
                 </span>

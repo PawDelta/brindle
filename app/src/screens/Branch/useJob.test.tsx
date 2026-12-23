@@ -310,4 +310,26 @@ describe("useJob", () => {
     expect(unsubscribers[0]).toHaveBeenCalledOnce();
     expect(unsubscribers[1]).toHaveBeenCalledOnce();
   });
+
+  it.each(["cleared", "replaced"])("does not run the follow-up of a %s job", async (how) => {
+    const store = createAppStore();
+    const done = vi.fn();
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
+    const { result } = renderHook(() => useJob(), { wrapper });
+
+    await act(() => result.current.start("Old job", async () => ({ job: "job-old", kind: "test" }), done));
+    if (how === "cleared") act(() => result.current.clear());
+    else await act(() => result.current.start("New job", async () => ({ job: "job-new", kind: "test" })));
+    act(() => store.dispatch({
+      type: "stream",
+      message: {
+        type: "event", id: 1, ts: 0, kind: "job.done",
+        repo_root: null, root_id: null, agent_id: null,
+        workspace_id: null, task_id: null, payload: { job: "job-old" },
+      },
+    }));
+
+    expect(done).not.toHaveBeenCalled();
+  });
 });
