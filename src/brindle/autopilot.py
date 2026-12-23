@@ -866,18 +866,26 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
 
 def _retargeted(db: DB, previous: list[Milestone], milestones: list[tuple]) -> dict[int, Milestone]:
     """The after-push rows of a goal edit that only changed their ``after_push``
-    target, as {index in ``milestones``: the old row}: matched on title and
-    repo, only when one old row whose target the new goal no longer uses can be
-    the one new row. More than one possible match is refused."""
+    target, as {index in ``milestones``: the old row}. A row is its title and
+    repo, whatever else now uses its old target: the rows that keep theirs
+    are paired off first, and of the rest one old and one new row are the one
+    that moved. More than one possible match is refused."""
     old_rows = [(m, target) for m in previous if (target := push_target(db, m))]
     new_rows = [(i, item) for i, item in enumerate(milestones) if len(item) > 6 and item[6]]
-    known = {(m.title, target, m.repo) for m, target in old_rows}
-    used = {(item[6], item[4]) for _, item in new_rows}
+    for same_scope in (True, False):
+        for row in list(new_rows):
+            _, item = row
+            kept = next((o for o in old_rows if (o[0].title, o[1], o[0].repo) == (item[0], item[6], item[4])
+                         and (not same_scope or _same_push_scope(push_follows(db, o[0]),
+                                                                 item[7] if len(item) > 7 else None))), None)
+            if kept:
+                old_rows.remove(kept)
+                new_rows.remove(row)
     found: dict[int, Milestone] = {}
     for title, repo in {(m.title, m.repo) for m, _ in old_rows}:
-        old = [m for m, target in old_rows if (m.title, m.repo) == (title, repo) and (target, repo) not in used]
-        new = [i for i, item in new_rows if (item[0], item[4]) == (title, repo) and (title, item[6], repo) not in known]
-        if not old or not new:
+        old = [m for m, _ in old_rows if (m.title, m.repo) == (title, repo)]
+        new = [i for i, item in new_rows if (item[0], item[4]) == (title, repo)]
+        if not new:
             continue
         if len(old) > 1 or len(new) > 1:
             raise AutopilotError(f"Not set: which after-push milestone {title!r} moves to which target is ambiguous. "

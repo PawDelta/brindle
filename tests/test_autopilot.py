@@ -1012,6 +1012,33 @@ def test_after_push_retarget_keeps_parts(db, scoped_push):
     assert [autopilot.push_target(db, m) for m in db.milestones("boss")] == ["679", "680"]
 
 
+@pytest.mark.parametrize("beside", [
+    pytest.param(("Other", ["B"]), id="another-milestone", marks=pytest.mark.variant(
+        "A new milestone taking over the old target must not make the moved one start fresh")),
+    pytest.param(("CI", ["B"]), id="same-title", marks=pytest.mark.variant(
+        "A row of the same title staying on the old target must not make the moved one start fresh")),
+])
+def test_after_push_retarget_while_old_target_stays(db, root, scoped_push, beside):
+    _, ws = root
+    _, _, pushed = scoped_push
+
+    def ci(title, target, follows):
+        return (title, "gh pr checks", None, None, None, None, target, follows)
+
+    title, follows = beside
+    before = [ci("CI", "678", ["A"])] + ([ci("CI", "678", follows)] if title == "CI" else [])
+    autopilot.set_goal(db, "boss", "Publish", before)
+    moving = db.milestones("boss")[-1]
+    autopilot.wait_for_push(db, moving, "678", "fix", "old", source=autopilot.push_follows(db, moving)[0])
+    after = [ci("CI", "679", follows if title == "CI" else ["A"]),
+             ci(title, "678", ["A"] if title == "CI" else follows)]
+    autopilot.set_goal(db, "boss", "Publish", after)
+    pushed.append("unrelated")
+    moved = db.milestones("boss")[0]
+    autopilot._verify_push(db, moved, ws, RepoConfig(), "679")
+    assert db.milestones("boss")[0].status == "pending"
+
+
 @pytest.mark.variant("A retargeted row with nothing landed must not keep the old target's baseline")
 def test_after_push_retarget_without_parts(db, root, scoped_push, monkeypatch):
     _, ws = root
