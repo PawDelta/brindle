@@ -201,6 +201,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           pickFolder={pickFolder}
           view={route.view}
           stage={route.stage}
+          archived={route.archived}
           folder={route.folder}
           inRepo={route.repo}
           onView={(view) => navigate({ ...route, view })}

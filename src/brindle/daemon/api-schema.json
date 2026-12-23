@@ -8843,6 +8843,7 @@
                 "approved",
                 "building",
                 "paused",
+                "shipped",
                 "archived"
               ],
               "title": "State",
@@ -9041,6 +9042,11 @@
           "title": "Markdown",
           "type": "string"
         },
+        "needs_approvers": {
+          "default": false,
+          "title": "Needs Approvers",
+          "type": "boolean"
+        },
         "outbox": {
           "default": [],
           "items": {
@@ -9067,7 +9073,8 @@
             "asking",
             "approved",
             "building",
-            "paused"
+            "paused",
+            "shipped"
           ],
           "title": "Phase",
           "type": "string"
@@ -13179,6 +13186,11 @@
               "title": "Markdown",
               "type": "string"
             },
+            "needs_approvers": {
+              "default": false,
+              "title": "Needs Approvers",
+              "type": "boolean"
+            },
             "outbox": {
               "default": [],
               "items": {
@@ -13205,7 +13217,8 @@
                 "asking",
                 "approved",
                 "building",
-                "paused"
+                "paused",
+                "shipped"
               ],
               "title": "Phase",
               "type": "string"
@@ -14672,6 +14685,7 @@
                 "approved",
                 "building",
                 "paused",
+                "shipped",
                 "archived"
               ],
               "title": "State",
@@ -14842,7 +14856,8 @@
             "asking",
             "approved",
             "building",
-            "paused"
+            "paused",
+            "shipped"
           ],
           "title": "Phase",
           "type": "string"
@@ -15331,6 +15346,7 @@
             "approved",
             "building",
             "paused",
+            "shipped",
             "archived"
           ],
           "title": "State",
@@ -15458,6 +15474,7 @@
             "approved",
             "building",
             "paused",
+            "shipped",
             "archived"
           ],
           "title": "State",
@@ -19864,6 +19881,7 @@
                 "approved",
                 "building",
                 "paused",
+                "shipped",
                 "archived"
               ],
               "title": "State",
@@ -20104,6 +20122,11 @@
           "title": "Me",
           "type": "string"
         },
+        "needs_approvers": {
+          "default": false,
+          "title": "Needs Approvers",
+          "type": "boolean"
+        },
         "outbox": {
           "default": [],
           "items": {
@@ -20130,7 +20153,8 @@
             "asking",
             "approved",
             "building",
-            "paused"
+            "paused",
+            "shipped"
           ],
           "title": "Phase",
           "type": "string"
@@ -22012,6 +22036,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/plans/{id}/archive"
+    },
+    {
+      "method": "POST",
       "path": "/v1/plans/{id}/cancel"
     },
     {
@@ -22164,6 +22192,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/plans/{id}/unarchive"
+    },
+    {
+      "method": "POST",
       "path": "/v1/plans/{id}/versions/ask"
     },
     {
@@ -22177,6 +22209,10 @@
     {
       "method": "POST",
       "path": "/v1/plans/{id}/versions/{n:int}/build"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/withdraw"
     },
     {
       "method": "GET",

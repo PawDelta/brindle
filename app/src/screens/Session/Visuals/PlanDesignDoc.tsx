@@ -158,16 +158,16 @@ export const menuRow = "flex items-center justify-between gap-2";
 
 /* The toolbar's mode: one word ("Viewing ▾") until the person wants another. */
 /* `openInApp`: a host without the app's own actions (readerClient.ts) offers the doc in brindle here too. */
-/* `draft`: a version's draft control (PlanVersions.tsx DraftButton), in place of the mode it names
-   in `instead` (Editing, on a frozen version) or under the modes; `again` names its step for Try again. */
+/* `draft`: a version's draft control (PlanVersions.tsx DraftButton), under the modes; `again`
+   names its step for Try again. */
 export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp, draft }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void }; openInApp?(): void;
-  draft?: { node: ReactNode; again: string; instead?: Mode } }) {
+  draft?: { node: ReactNode; again: string } }) {
   const [open, setOpen] = useState(false);
   return (
     <Menu label={<>{modes.find((m) => m.id === current)?.name} ▾</>} buttonClass={`${quiet} ${open ? "bg-surface-2" : ""}`} place="down" panelClass="w-[290px] !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-mode-menu"
       again={draft?.again}>
       <div role="radiogroup" aria-label="Mode" className="grid gap-px">
-        {modes.filter((m) => m.id !== draft?.instead).map((m) => (
+        {modes.map((m) => (
           <button key={m.id} type="button" role="radio" aria-checked={current === m.id} disabled={!allowed(m.id)}
             onClick={() => { onPick(m.id); setOpen(false); }}
             className="grid cursor-pointer gap-px rounded-md border-0 bg-transparent px-2 py-1.5 text-left hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-45">

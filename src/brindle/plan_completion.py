@@ -38,13 +38,14 @@ def complete_plan_card(db: DB, caller: Agent, plan_id: str, worker_id: str, vers
         if p["root_id"] != caller.id:
             raise ServiceError("not_found", "no such plan in this session", 404)
         v = plans._latest_of(c, p, version)
-        if p["state"] != "approved" or v["state"] != plans.V_BUILDING or v["rev"] != p["rev"]:
+        phase = plans.phase_of(p, db.plan_versions(plan_id))
+        if phase == plans.P_SHIPPED and plans.direct_completions(db, plan_id).get(worker_id) == summary:
+            return result
+        if p["state"] != "approved" or phase != plans.P_BUILDING or v["rev"] != p["rev"]:
             raise ServiceError("not_building", "This plan version is not being built.", 409)
         if not any(card["id"] == worker_id for card in p["split"]):
             raise ServiceError("not_found", "no such card on this plan", 404)
-        if c.execute("SELECT 1 FROM plan_tasks p JOIN tasks t ON t.id=p.task_id "
-                     "WHERE p.plan_id=? AND p.worker_id=? AND t.state!='cancelled'",
-                     (plan_id, worker_id)).fetchone():
+        if plans.assigned_task_id(db, plan_id, worker_id):
             raise ServiceError("linked", "This card is already linked to a task.", 409)
         if worker_id in plan_ownership.inherited_done(db, plan_id, p["split"]):
             raise ServiceError("inherited", "A previous builder already completed this card.", 409)
