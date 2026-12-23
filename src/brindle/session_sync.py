@@ -1235,6 +1235,7 @@ def _prepare_check_notice(db: DB, recipient: Agent) -> tuple[Agent, bool] | None
 
     try:
         identity_lock.ensure(recipient)
+        agents._ensure_message_recipient(recipient)
         return recipient, agents.pulls_messages(db, recipient)
     except agents.AgentError:
         return None
@@ -1243,10 +1244,14 @@ def _prepare_check_notice(db: DB, recipient: Agent) -> tuple[Agent, bool] | None
         return None
 
 
-def _dispatch_check_notices(db: DB) -> None:
+def _dispatch_check_notices(db: DB, *, notice_id: int | None = None) -> None:
     """Move completed failures to the checkout's current supervisor."""
     now = int(_check_clock())
-    rows = db.conn.execute("SELECT * FROM session_sync_check_notices WHERE due_at<=? ORDER BY id", (now,)).fetchall()
+    query = "SELECT * FROM session_sync_check_notices WHERE due_at<=?"
+    if notice_id is None:
+        rows = db.conn.execute(query + " ORDER BY id", (now,)).fetchall()
+    else:
+        rows = db.conn.execute(query + " AND id=?", (now, notice_id)).fetchall()
     for row in rows:
         ws = db.get_workspace(row["workspace_id"])
         if ws is None or ws.branch != row["branch"]:
@@ -1296,6 +1301,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
     failed: list[str] = []
     text = None
     notice = None
+    failure_id = None
     queued = None
     with ExitStack() as held:
         held.enter_context(gates.marker("sync-check", ws_id, shared=False))
@@ -1332,17 +1338,28 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
             obsolete = not _check_range_contains(ws, new_sha, "HEAD")
             if not obsolete and abandoned:
                 return None
-            handed_off = obsolete or _schedule_milestone_rechecks(db, ws, new_sha)
             if obsolete:
                 text = None
-            if text is not None:
+            elif failed:
+                # A later sync may discard the check job once the milestone range is handed off.
+                with db.tx() as c:
+                    if superseded():
+                        return None
+                    saved = f"{text}\n\nSync commit {new_sha}."
+                    failure_id = c.execute("INSERT INTO session_sync_check_notices"
+                                           " (workspace_id, branch, body, due_at) VALUES (?, ?, ?, ?)",
+                                           (ws_id, ws.branch, mask(saved), int(_check_clock()))).lastrowid
+                    c.execute("UPDATE session_sync_checks SET old_sha=NULL"
+                              " WHERE workspace_id=? AND branch=? AND claim=?", (ws_id, ws.branch, claim))
+            handed_off = obsolete or _schedule_milestone_rechecks(db, ws, new_sha)
+            if text is not None and not failed:
                 roots = supervisors(db, ws)
-                if roots and (failed or roots[-1].status in autopilot.BUSY):
+                if roots and roots[-1].status in autopilot.BUSY:
                     notice = _prepare_check_notice(db, roots[-1])
             with db.tx() as c:
                 if superseded():
                     return None
-                if text is not None:
+                if text is not None and not failed:
                     if notice is not None:
                         recipient, pull = notice
                         roots = supervisors(db, ws)
@@ -1350,21 +1367,17 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
                             queued = agents.queue_system_message(db, recipient, text, pull=pull)
                         else:
                             notice = None
-                    if notice is None:
-                        if failed:
-                            saved = f"Saved check result for sync commit {new_sha}.\n\n{text}"
-                            c.execute("INSERT INTO session_sync_check_notices"
-                                      " (workspace_id, branch, body, due_at) VALUES (?, ?, ?, ?)",
-                                      (ws_id, ws.branch, mask(saved), int(_check_clock())))
-                        elif bus.publish_ws(db, "session.sync.checked", ws, branch=ws.branch, ok=True,
-                                            old_sha=old_sha, new_sha=new_sha) is None:
-                            return None
+                    if notice is None and bus.publish_ws(db, "session.sync.checked", ws, branch=ws.branch, ok=True,
+                                                         old_sha=old_sha, new_sha=new_sha) is None:
+                        return None
                 if handed_off:
                     c.execute("DELETE FROM session_sync_checks WHERE workspace_id=? AND branch=? AND claim=?",
                               (ws_id, ws.branch, claim))
-                else:
+                elif not failed:
                     c.execute("UPDATE session_sync_checks SET old_sha=NULL"
                               " WHERE workspace_id=? AND branch=? AND claim=?", (ws_id, ws.branch, claim))
+    if failure_id is not None:
+        _dispatch_check_notices(db, notice_id=failure_id)
     if notice is not None:
         agents.hand_over_system_message(db, notice[0], queued)
     return text
