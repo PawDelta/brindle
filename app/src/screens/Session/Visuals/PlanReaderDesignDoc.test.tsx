@@ -73,6 +73,7 @@ const spine = (more: Partial<Plan> = {}): Plan => (more.phase ? (p: Plan) => p :
     { id: "loud", title: "How should failures show up?", section: "architecture", mine: "a", options },
     { id: "reach", title: "How should it reach teams?", options },
   ],
+  needs_approvers: true,   // others approve it too: Approve stays its own press (PlanSolo.test.tsx)
   split: [{ id: "outbox", title: "Outbox", files: ["src/outbox.py"], test: "pytest outbox", state: "queued", test_state: "not run" }],
   threads: [
     { id: 1, kind: "comment", rev: 1, author: "person", text: "Retry-After?", status: "open", at: 1, anchor: { kind: "text", section: "proposed-design", start: 3, end: 9, quote: "outbox", state: "current" } },
@@ -158,7 +159,7 @@ it.each([
 });
 
 it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
-  const plan = spine();
+  const plan = spine({ threads: spine().threads!.map((t) => ({ ...t, sent: true })) });
   const verdicts: unknown[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; },
     approvePlanVersion: async (_id, version) => { verdicts.push({ approve: version }); return versionReply(plan); },
@@ -176,26 +177,26 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
   expect([...inRegion("Architecture")].map((d) => d.dataset.decision)).toEqual(["loud"]);
   expect([...inRegion("Open questions")].map((d) => d.dataset.decision)).toEqual(["reach"]);
 
-  // The recommendation is not a pick: Approve stays off until every decision has the person's.
+  // Recommendations start picked; Approve counts the decisions without one, and approves nothing yet.
   const approve = () => screen.getByTestId("plan-approve") as HTMLButtonElement;
   const card = (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
-  expect(approve().disabled).toBe(true);
-  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("4"); // Two comments and two suggestions.
-  expect(screen.getByTestId("plan-next").dataset.left).toBe("3");
+  expect(approve().dataset.state).toBe("pick");
+  await act(async () => fireEvent.click(approve()));
+  expect(verdicts).toEqual([]);
+  expect(screen.queryByTestId("footer-feedback")).toBeNull();
+  expect(screen.getByTestId("plan-next").dataset.left).toBe("1");
   await act(async () => fireEvent.click(within(card("store")).getAllByRole("radio")[1]));
-  await act(async () => fireEvent.click(within(card("loud")).getAllByRole("radio")[0]));
   expect(card("store").dataset.state).toBe("decided");
   expect(card("loud").dataset.state).toBe("decided");
-  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("5"); // The matching pick adds nothing.
-  expect(approve().disabled).toBe(true);
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("1"); // A pick off the recommendation.
   // Each pick is saved as it is made: Approve waits for the last save to come back.
   await act(async () => fireEvent.click(within(card("reach")).getAllByRole("radio")[0]));
   expect(screen.getByTestId("plan-next").dataset.state).toBe("ready");
-  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("6"); // A pick with no recommendation also counts.
-  expect(approve().disabled).toBe(false);
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("2"); // A pick with no recommendation also counts.
+  expect(approve().dataset.state).toBe("ready");
   await act(async () => fireEvent.click(approve()));
-  // Each pick reached the engine as it was made, before the version was approved.
-  expect(verdicts).toEqual([{ store: "b" }, { loud: "a" }, { reach: "a" }, { approve: 1 }]);
+  // Each pick reached the engine before the version was approved, the recommendation left as it was too.
+  expect(verdicts).toEqual([{ store: "b" }, { reach: "a" }, { loud: "a" }, { approve: 1 }]);
   expect(screen.queryByTestId("task-outbox")).toBeNull();
 });
 
@@ -260,21 +261,20 @@ it("saves each pick as it is made, a change back included: reopened, the doc kee
   expect(within(card("store")).getByTitle("A teammate").textContent).toBe("AT");
   expect(card("store").innerHTML).not.toContain(known);
   expect(card("store").innerHTML).not.toContain(unknown);
-  for (const option of [0, 1, 0]) await act(async () => fireEvent.click(radios(card("store"))[option]));
-  expect(confirms).toEqual([[1, "store", "a"], [1, "store", "b"], [1, "store", "a"]]);
+  for (const option of [1, 0]) await act(async () => fireEvent.click(radios(card("store"))[option]));
+  expect(confirms).toEqual([[1, "store", "b"], [1, "store", "a"]]);
 
   // Closed before Approve and opened again: the last pick is still made, and counts.
   cleanup();
   card = await openPlan(client);
   expect(card("store").dataset.state).toBe("decided");
   expect(radios(card("store")).map((r) => r.checked)).toEqual([true, false]);
-  expect(screen.getByTestId("plan-next").dataset.left).toBe("2");
+  expect(screen.getByTestId("plan-next").dataset.left).toBe("1");
   expect(within(card("store")).getByTestId("plan-picks").textContent).toBe("You: A table · Dana Okafor: A table · A teammate: A table");
 
-  await act(async () => fireEvent.click(radios(card("loud"))[0]));
   await act(async () => fireEvent.click(radios(card("reach"))[1]));
   const approve = screen.getByTestId("plan-approve") as HTMLButtonElement;
-  expect(approve.disabled).toBe(false);
+  expect(approve.dataset.state).toBe("ready");
   // Approve approves the version with the picks the engine keeps.
   await act(async () => fireEvent.click(approve));
   expect(verdicts).toEqual([{ approve: 1, picks: { store: "a", loud: "a", reach: "b" } }]);
@@ -296,8 +296,9 @@ it("takes no second pick while one is being saved, so closing before the answer 
   await act(async () => state.release());
   card = await openPlan(client);
   expect(radios(card("store")).map((r) => r.checked)).toEqual([false, true]);
-  expect([card("store").dataset.state, card("loud").dataset.state]).toEqual(["decided", "open"]);
-  expect(screen.getByTestId("plan-next").dataset.left).toBe("2");
+  // The refused click left the other decision on its recommendation.
+  expect(radios(card("loud")).map((r) => r.checked)).toEqual([true, false]);
+  expect(screen.getByTestId("plan-next").dataset.left).toBe("1");
 });
 
 it("an author's pick on a shared plan, still waiting on a reviewer, reaches a teammate's reader, beside their own saved pick", async () => {
@@ -369,7 +370,9 @@ it.each([
 ])("reads a shared spine plan, as %s, in the planning doc's layout", async (_who, open) => {
   const finish = await open();
   const doc = await screen.findByTestId("plan-doc");
-  expect(within(doc).getAllByTestId("plan-decision").map(card => card.dataset.state)).toEqual(["open", "open", "open"]);
+  // The author's start on the recommendations; a teammate's vote is only the one they make.
+  expect(within(doc).getAllByTestId("plan-decision").map(card => card.dataset.state))
+    .toEqual(_who === "the author" ? ["decided", "decided", "open"] : ["open", "open", "open"]);
   expect([...within(doc).getByRole("region", { name: "Open questions" }).querySelectorAll<HTMLElement>("[data-testid=plan-decision]")].map((d) => d.dataset.decision)).toEqual(["reach"]);
   // Not the older reader: no review column, collapsed or open.
   expect(screen.queryByTestId("plan-review")).toBeNull();

@@ -844,7 +844,8 @@ def clean(
     Removes the worktrees brindle made whose branch is merged (squash merges
     too), with their local branch, keeping each tip under
     refs/brindle-archive/<branch>; database backups beyond the newest few;
-    archived transcripts past `retention`; and rotates brindle's logs. Abandoned
+    archived transcripts past `retention`; and old temp folders from dead pytest
+    runs (not on Windows). It also rotates brindle's logs. Abandoned
     worktrees (unmerged, untouched for `stale_branch_days`) are only listed,
     with their size: --abandoned or --worktree removes them after asking. A
     worktree with uncommitted changes or a live session is never removed, and
@@ -870,6 +871,8 @@ def clean(
         for it in disk.retain(dry_run=True):
             typer.echo(f"would {_RETAIN_VERB.get(it.why, 'remove')} {it.path} "
                        f"({disk.human(it.size)}, {it.why})")
+        for folder in disk.clean_pytest_leftovers(dry_run=True):
+            typer.echo(f"would remove {folder} (pytest leftovers, unless in use)")
         return
 
     def removed(r: dict) -> None:
@@ -896,6 +899,8 @@ def clean(
                 typer.echo(str(e))
     for it in disk.retain():
         typer.echo(f"{_RETAIN_DONE.get(it.why, 'removed')} {it.path} ({disk.human(it.size)})")
+    for folder in disk.clean_pytest_leftovers():
+        typer.echo(f"removed {folder} (pytest leftovers)")
     left = disk.storage_report(db, here)
     for t in left["worktrees"]:
         if t["state"] == disk.ABANDONED or t["dirty"]:
@@ -2859,6 +2864,181 @@ def learning_seed() -> None:
 docs_app = typer.Typer(no_args_is_help=True,
                        help="Your personal library of deliverables (brindle Pro).")
 app.add_typer(docs_app, name="docs")
+
+
+plans_app = typer.Typer(no_args_is_help=True,
+                        help="Plans written by your sessions' supervisors: find, build, archive, withdraw an approval request.")
+app.add_typer(plans_app, name="plans")
+
+# -- plans: finding (list, show) ---------------------------------------------------------
+
+
+def _plans_repo() -> str:
+    try:
+        return git.main_repo_root(os.getcwd())
+    except git.GitError:
+        _fail("not in a git repo")
+        raise
+
+
+@plans_app.command("list")
+def plans_list() -> None:
+    """List this repository's plans."""
+    from brindle import plan_find
+
+    for plan in plan_find.listed(_helper_db(), repo_root=_plans_repo()):
+        typer.echo(plan_find.line(plan))
+
+
+@plans_app.command("show")
+def plans_show(plan_id: str = typer.Argument(..., metavar="ID")) -> None:
+    """Show a plan in this repository, including its Markdown."""
+    from brindle import plan_find
+
+    found = plan_find.shown(_helper_db(), _plans_repo(), plan_id)
+    if found is None:
+        _fail(f"no plan {plan_id} in this repo")
+        return
+    plan, markdown = found
+    typer.echo(f"{plan_find.line(plan)}\n\n{markdown}")
+
+
+# -- plans: approval requests (withdraw) -------------------------------------------------
+
+
+@plans_app.command("withdraw")
+def plans_withdraw(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Withdraw the latest pending approval request on a plan."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    if os.environ.get("BRINDLE_AGENT_ID"):
+        _fail("brindle plans withdraw is for the person. Supervisors can use withdraw_plan_ask on their own plan.")
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_asking", "This plan has no pending approval request.", 409)
+        got = plans.withdraw_ask(db, p["id"], latest["version"], by=plan_docs.PERSON)
+    except ServiceError as e:
+        _fail(e.message)
+        return
+    typer.echo(f"Withdrew the approval request for plan {plan_id}, Version {got['version']}.")
+
+
+# -- plans: archive (archive, unarchive) -------------------------------------------------
+
+@plans_app.command("archive")
+def plans_archive(plan_id: str) -> None:
+    """Move a plan to Archived in the local Library."""
+    from brindle import plans
+
+    _run(plans.archive, DB(), plan_id)
+    typer.echo(f"Archived {plan_id}")
+
+
+@plans_app.command("unarchive")
+def plans_unarchive(plan_id: str) -> None:
+    """Restore an archived plan to the local Library."""
+    from brindle import plans
+
+    _run(plans.unarchive, DB(), plan_id)
+    typer.echo(f"Restored {plan_id}")
+
+
+# -- plans: progress (status) ------------------------------------------------------------
+
+
+@plans_app.command("status")
+def plans_status(plan_id: str) -> None:
+    """Show the plan phase and the state of each card."""
+    from brindle import plans, visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        visuals._unlocked(p["root_id"])
+        progress = plans.library_progress(db, p)
+        typer.echo(f"{plan_id}  {progress['plan_phase']}")
+        for card in progress["tasks"]:
+            typer.echo(f"  {card['id']}  {card['state']}  {card['title']}")
+    except ServiceError as exc:
+        _fail(str(exc))
+
+
+# -- plans: build ------------------------------------------------------------------------
+
+# How long `plans build` waits for the daemon, which asks the Library about a shared plan first.
+BUILD_SECONDS = 120
+
+
+def _daemon_person_post(path: str, body: dict, unanswered: str) -> None:
+    """POST to one of the daemon's routes for the person, with its token. The daemon's guard
+    judges this process: it refuses an agent's, and one it can't read."""
+    import http.client
+
+    from brindle.daemon import holds, lifecycle
+
+    token = (lifecycle.read_info() or {}).get("token")
+    conn = holds.daemon_connection(BUILD_SECONDS)
+    try:
+        conn.request("POST", path, json.dumps(body),
+                     {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        status, raw = resp.status, resp.read()
+    except (OSError, http.client.HTTPException):
+        _fail(f"brindle: no answer from brindle's daemon (open the brindle app, or run `brindle daemon`); "
+              f"{unanswered}")
+    finally:
+        conn.close()
+    if status != 200:
+        try:
+            message = json.loads(raw)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            message = f"brindle's daemon answered {status}"
+        _fail(message)
+
+
+@plans_app.command("build")
+def plans_build(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Approve and build a plan nobody else has to approve. For the person only; needs brindle's daemon."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    if why := _run_by_an_agent() or (None if _is_terminal(sys.stdin) else "this isn't a terminal"):
+        _fail(f"brindle: {why}, so the plan was not approved; the person runs `brindle plans build` "
+              "from their own terminal")
+    _docs_arm()    # "airgap": true applies before anything is sent
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        if plans.sharing(db, p)["needs_approvers"]:
+            raise ServiceError("needs_approvers", "Others have to approve this plan: build it in the app.", 409)
+        # As in the app, each decision starts at the supervisor's recommendation.
+        picks = {d["id"]: d["mine"] for d in p["decisions"] if d.get("mine")} | plan_docs.confirmed(db, p)
+        if any(d["id"] not in picks for d in p["decisions"]):
+            raise ServiceError("unpicked", "Some decisions have no pick yet: pick them in the app.", 409)
+        # The app's one Approve press. Never decided in this process: the checks above can miss an
+        # agent, and the daemon refuses a caller it can't read.
+        _daemon_person_post(f"/v1/plans/{p['id']}/decide", {"rev": p["rev"], "approved": True, "picks": picks},
+                            f"check `brindle plans status {plan_id}` before trying again")
+        phase = plans.phase(db, p["id"])
+        # A reviewer the Library named since it was last read: the approval is held, to build once signed.
+        held = (plans.gate(db, plans.get(db, p["id"])) or {}).get("approval_held")
+    except ServiceError as e:
+        _fail(e.message)
+        return
+    for d in p["decisions"]:
+        label = next((o["label"] for o in d["options"] if o["id"] == picks[d["id"]]), picks[d["id"]])
+        typer.echo(f"{d['title']}: {label}")
+    if held:
+        _fail(f"Plan {plan_id} isn't approved yet: it waits on {', '.join(held['waiting_on'])} to sign off, "
+              "and builds once they have.")
+    if phase not in ("building", "shipped"):
+        _fail(f"Plan {plan_id} is not building yet ({phase}).")
+    typer.echo(f"Building plan {plan_id}.")
 
 
 def _docs_arm() -> None:

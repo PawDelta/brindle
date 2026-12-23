@@ -356,11 +356,14 @@ def _wanted(db: DB, p: dict) -> list[dict]:
     """The reviewers a change made on the draft starts from: the ones named on it so far,
     else the Library's list."""
     row = db.conn.execute("SELECT reviewers_wanted, review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
-    if row is None:
-        return []
-    if row["reviewers_wanted"] is not None:
-        return json.loads(row["reviewers_wanted"])
-    return _listed(row["review"])
+    return [] if row is None else _wanted_in(row)
+
+
+def _wanted_in(share_) -> list[dict]:
+    """:func:`_wanted` from the plan's share row, already read."""
+    if share_["reviewers_wanted"] is not None:
+        return json.loads(share_["reviewers_wanted"])
+    return _listed(share_["review"])
 
 
 def send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> bool:
@@ -607,7 +610,8 @@ def remember_live_review(db: DB, doc_id: str, view: dict) -> None:
             _record_signatures(c, row["plan_id"], row, view)
 
 
-def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float, *, plan_id: str | None = None) -> None:
+def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float, *, plan_id: str | None = None,
+                  by: str = plan_docs.PERSON, connection=None) -> None:
     """Keep an author's confirmed relay action on a locally held design: plan ``plan_id``'s,
     or, from the relay, which knows only the document, the signed-in account's live plan.
 
@@ -616,14 +620,14 @@ def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float, *,
     if type(version) is not int:
         return
     owner = None if plan_id is not None else account()
-    with db.tx() as c:
+    with (db.tx() if connection is None else nullcontext(connection)) as c:
         if plan_id is not None:
             row = c.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id=?", (plan_id, doc_id)).fetchone()
         else:
             row = plan_share_for_doc(c, doc_id, owner)
         if row is not None:
             kind = "reopen" if reopen else "freeze"
-            plan_docs.record_event(c, row["plan_id"], f"{kind}:{version}", kind, plan_docs.PERSON, at,
+            plan_docs.record_event(c, row["plan_id"], f"{kind}:{version}", kind, by, at,
                                    version=version,
                                    rev=row["local_rev"] if row["remote_rev"] == version else None)
             review = json.loads(row["review"] or "{}")

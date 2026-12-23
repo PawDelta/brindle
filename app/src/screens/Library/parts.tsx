@@ -1,10 +1,44 @@
 /* The pieces a list row and a board card share: the stage pill, the linked work item, the
    reviewers' faces with their sign-off rings, and how the scope a design lives in is named. */
 
-import type { DesignVersion, DocScope, WorkItemLink } from "../../api/client";
-import { pill } from "../../components/ui";
+import { useState } from "react";
+import type { AnalysisDoc, DaemonClient, DesignVersion, DocScope, WorkItemLink } from "../../api/client";
+import { plain } from "../../api/wording";
+import { pill, quiet } from "../../components/ui";
+import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { signOffs, taskProgress } from "./libraryStages";
+
+export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan">>;
+
+export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = doc.local_plan_id;
+  const action = doc.archived ? client?.unarchivePlan : client?.archivePlan;
+  if (!id || !action) return null;
+
+  async function change() {
+    if (busy || !id || !action) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await action.call(client, id);
+      libraryChanged();
+    } catch (e) {
+      setError(e instanceof Error ? plain(e.message) : "Could not update this plan's archive status.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <button type="button" className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs`} disabled={busy} onClick={() => void change()}>
+      {doc.archived ? "Unarchive" : "Archive"}
+    </button>
+    {error && <span role="alert" className="text-xs text-sap">{error}</span>}
+  </>;
+}
 
 /* A design's scope, as the list's "Shared with" column names it. */
 export function scopeLabel(scope?: DocScope, named?: DocScope[]): string {

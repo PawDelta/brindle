@@ -73,7 +73,8 @@ export function useJob() {
           completed = true;
           started.onCompleted?.();
         }
-        if (mounted.current) done?.(event.payload.result);
+        // A cleared or replaced job's follow-up no longer applies.
+        if (mounted.current && invocation === latestInvocation.current) done?.(event.payload.result);
       } else if (event.kind === "job.failed") {
         if (mounted.current) {
           const err = event.payload.error as { message?: string; code?: string } | undefined;
@@ -124,5 +125,5 @@ export function useJob() {
   };
 
   const busy = job?.status === "starting" || job?.status === "running";
-  return { job, busy, start, clear: () => setJob(null) };
+  return { job, busy, start, clear: () => { latestInvocation.current++; setJob(null); } };
 }
