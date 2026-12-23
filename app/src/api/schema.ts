@@ -683,6 +683,7 @@ export interface DefinitionRemovedDTO {
  * via the `definition` "DefinitionResultDTO".
  */
 export interface DefinitionResultDTO {
+  asks_review_choice?: boolean;
   guidance?: string | null;
   overridable?: boolean;
   previous?: string | null;

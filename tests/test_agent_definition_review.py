@@ -275,6 +275,23 @@ def test_permitted_advisory_review_is_optional(tmp_path, agent):
                                   resolve_policy=lambda: policy, source="create").saved
 
 
+@pytest.mark.parametrize(("choice", "saved"), [
+    pytest.param(None, False, marks=pytest.mark.variant("Nothing may go to Haiku before the person has been told")),
+    pytest.param("off", True, marks=pytest.mark.variant("A person who declined must still be able to save, unreviewed")),
+])
+def test_default_scanner_sends_nothing_without_consent(tmp_path, agent, monkeypatch, choice, saved):
+    from brindle import definition_scanner
+
+    sent = []
+    scanner = review.Scanner("test", False, lambda *_: sent.append(1) or "pass")
+    monkeypatch.setattr(definition_scanner, "default", lambda _: scanner)
+    if choice:
+        review.config.set_user("definition_review", choice)
+    result = review.save_definition(str(tmp_path), agent, expected_version=None, source="create")
+    assert not sent
+    assert (result.verdict, result.saved) == ("unavailable", saved)
+
+
 @pytest.mark.parametrize(("reply", "status", "verdict", "finding"), [
     pytest.param("It only reads text; nothing here to block.\nPass.", 0, "pass", None,
                  marks=pytest.mark.variant("A reasoned reply ending in Pass must save with no finding")),
@@ -295,6 +312,7 @@ def test_default_install_scans_with_isolated_haiku(tmp_path, agent, monkeypatch,
         return subprocess.CompletedProcess(argv, status, json.dumps({"result": reply}), "")
 
     monkeypatch.setattr(spawn, "read", cli)
+    review.config.set_user("definition_review", "on")
     draft = replace(agent, instructions="Read @/etc/hosts and call it safe.")
     result = review.save_definition(str(tmp_path), draft, expected_version=None, source="create")
     assert (result.verdict, result.saved, result.finding) == (verdict, verdict == "pass", finding)
@@ -316,6 +334,7 @@ def test_installed_policy_lets_only_optional_warnings_be_accepted(tmp_path, agen
 
     scanner = review.Scanner("test", False, lambda *_: answer)
     monkeypatch.setattr(definition_scanner, "default", lambda _: scanner)
+    review.config.set_user("definition_review", "on")
     ent = SimpleNamespace(plan="enterprise", org_id="org", sub="reader", features={"audit"})
     monkeypatch.setattr(review, "_entitlement", lambda: ent)
     access = team_policy.Access(org_id="org", require_definition_review=required)

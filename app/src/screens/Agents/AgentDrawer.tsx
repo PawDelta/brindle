@@ -245,6 +245,20 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
     }
   };
 
+  /* The first review asks: the answer is remembered, then the same draft is saved. */
+  const answerReview = async (definition_review: "on" | "off") => {
+    setBusy(true);
+    setError(null);
+    try {
+      await client.patchUserSettings({ definition_review });
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+      return;
+    }
+    await save();
+  };
+
   const remove = async () => {
     const saved = loaded?.saved;
     if (!saved) return;
@@ -619,7 +633,23 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
             </div>
           )}
           {agent !== null && fileSection}
-          {review && (
+          {review?.asks_review_choice && (
+            <div role="group" aria-label="Agent review" className="flex flex-col gap-s1 rounded-md border border-line-strong px-s2 py-s1 text-sm" data-testid="review-choice">
+              <strong className="font-medium">Check this agent before saving?</strong>
+              <span className="text-ink-2">
+                The check sends the name, purpose, instructions and rules to Claude Haiku on your own Claude sign-in. Nothing has been sent or saved yet. If you don’t send it, it is saved unchecked, unless your organization requires the check. You can change this in Settings.
+              </span>
+              <span className="flex gap-s1">
+                <button type="button" className={main} data-choice="send" onClick={() => void answerReview("on")}>
+                  Send and check
+                </button>
+                <button type="button" className={button} data-choice="skip" onClick={() => void answerReview("off")}>
+                  Don’t send
+                </button>
+              </span>
+            </div>
+          )}
+          {review && !review.asks_review_choice && (
             <div role="alert" className={alert} data-testid="review" data-state={review.verdict}>
               <strong className="font-medium">
                 {review.verdict === "warn" ? "Acceptable use check found a warning" : review.verdict === "block" ? "Acceptable use check blocked this save" : "Review unavailable. Your draft is still here."}
@@ -641,7 +671,7 @@ function Saved({ done, client, repo, busy, error, onUndo, onClose }: { done: Don
   return (
     <div role="status" className="fixed bottom-s3 right-s3 z-20 flex max-w-[420px] flex-col gap-s1 rounded-md border border-line-strong bg-surface px-s3 py-s2 text-sm shadow-2xl" data-testid="agent-saved" data-state={state}>
       <strong className="font-medium">
-        {done.undone ? "Undone" : done.removed ? "Agent removed" : verdict === "pass" ? "Acceptable use check passed" : verdict === "warn" ? "Saved with a warning" : verdict === "unchecked" ? "Saved without an acceptable use check" : "Saved"}
+        {done.undone ? "Undone" : done.removed ? "Agent removed" : verdict === "pass" ? "Acceptable use check passed" : verdict === "warn" ? "Saved with a warning" : verdict === "unchecked" || verdict === "unavailable" ? "Saved without an acceptable use check" : "Saved"}
       </strong>
       <span>
         {done.undone ? `${done.name} is as it was before.` : `${done.name} ${done.removed ? "removed" : "saved"}.`}

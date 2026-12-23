@@ -854,6 +854,13 @@ def visuals_enabled_setting() -> bool:
     return user_settings().get("visuals_enabled") != "off"
 
 
+def definition_review_setting() -> str | None:
+    """Whether the person lets a saved agent's instructions go to Claude Haiku
+    for the acceptable-use check: "on", "off", or None until they have said."""
+    value = user_settings().get("definition_review")
+    return value if value in ("on", "off") else None
+
+
 def login_shell_env_setting() -> bool:
     """Whether the provider CLIs the daemon launches get the proxy and certificate
     settings of the person's login shell (brindle.login_shell_env): on unless

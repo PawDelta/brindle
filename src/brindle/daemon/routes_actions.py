@@ -1990,7 +1990,8 @@ PERMISSION_MODES = ("default", "auto")
 def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
     """``visuals`` ("on" or "off", offers only), ``claude_permission_mode`` ("default" or "auto"),
     ``opencode_permission_mode`` ("ask", "auto" or "autonomous"), ``quota_switch``
-    ("ask" or "auto") and/or ``login_shell_env``
+    ("ask" or "auto"), ``definition_review`` ("on" or "off": whether a saved agent's
+    instructions go to Claude Haiku for review) and/or ``login_shell_env``
     ("on" or "off": the login shell's proxy and certificate settings for launched CLIs;
     "off" applies to the next launch, "on" from the next daemon start) into
     ~/.brindle/config.json; its other keys are kept."""
@@ -1998,7 +1999,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
     from brindle.provider_switch import quota_switch
 
     allowed = {"visuals": ("on", "off"), "visuals_enabled": ("on", "off"), "login_shell_env": ("on", "off"),
-               "quota_switch": ("ask", "auto"),
+               "quota_switch": ("ask", "auto"), "definition_review": ("on", "off"),
                "claude_permission_mode": PERMISSION_MODES,
                "opencode_permission_mode": config.OPENCODE_PERMISSION_MODES,
                provider_updates.SETTING: provider_updates.MODES}
@@ -2025,6 +2026,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "definition_review": config.definition_review_setting(),
             **provider_updates.setting_fields()}
 
 
@@ -2551,7 +2553,8 @@ def put_definition(db: DB, params: dict, body: Body) -> Any:
                                     restore=_get(body, "restore"))
     return DefinitionResultDTO(verdict=result.verdict, saved=result.saved, guidance=result.guidance,
                                record=result.record, version=result.version,
-                               overridable=result.overridable, previous=result.previous).to_json()
+                               overridable=result.overridable, previous=result.previous,
+                               asks_review_choice=result.finding == "review_choice").to_json()
 
 
 def delete_definition(db: DB, params: dict, body: Body) -> Any:

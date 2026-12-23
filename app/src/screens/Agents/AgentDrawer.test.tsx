@@ -232,6 +232,19 @@ describe("agent drawer", () => {
     expect(instructions().value).toBe("Keep commits small. Ask before publishing or making irreversible changes. Run the tests.");
   });
 
+  it.each([
+    ["send", "on", "pass"],
+    ["skip", "off", "unavailable"],
+  ])("asks before the first review and remembers the answer: %s", async (answer, setting, state) => {
+    const daemon = open("careful-dev", { userSettings: { claude_permission_mode: "default", definition_review: null } });
+    await screen.findByTestId("suggestions");
+    press("Save");
+    const asked = await screen.findByTestId("review-choice");
+    fireEvent.click(asked.querySelector(`[data-choice="${answer}"]`)!);
+    expect((await screen.findByTestId("agent-saved")).dataset.state).toBe(state);
+    expect(daemon.data.userSettings.definition_review).toBe(setting);
+  });
+
   it.each(["enterprise", "team"] as const)("offers the audit record on Enterprise only: %s", async (plan) => {
     open("careful-dev", { account: { signed_in: true, name: "sam@example.com", plan } });
     await screen.findByTestId("suggestions");

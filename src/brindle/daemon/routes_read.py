@@ -783,6 +783,7 @@ def get_user_settings(db: DB, request: Request) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "definition_review": config.definition_review_setting(),
             **provider_updates.setting_fields()}
 
 

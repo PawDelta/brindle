@@ -1228,6 +1228,7 @@ class DefinitionResultDTO(_DTO):
     version: str | None = None
     overridable: bool = False      # a warning the actor may accept
     previous: str | None = None    # the replaced file, which a save can restore
+    asks_review_choice: bool = False  # nothing saved: the person hasn't said if Haiku may review it
 
 
 class DefinitionAuditDTO(_DTO):

@@ -5607,7 +5607,8 @@
         "record": 1,
         "version": "03063e55914c0f8895acae99714c58872a5a2ead3ce5fa46723a0e3d9021c8d8",
         "overridable": false,
-        "previous": null
+        "previous": null,
+        "asks_review_choice": false
       }
     }
   },
@@ -15606,7 +15607,8 @@
         "record": null,
         "version": "03063e55914c0f8895acae99714c58872a5a2ead3ce5fa46723a0e3d9021c8d8",
         "overridable": false,
-        "previous": null
+        "previous": null,
+        "asks_review_choice": false
       }
     }
   },

@@ -5626,7 +5626,8 @@
         "record": null,
         "version": "03063e55914c0f8895acae99714c58872a5a2ead3ce5fa46723a0e3d9021c8d8",
         "overridable": false,
-        "previous": null
+        "previous": null,
+        "asks_review_choice": false
       }
     }
   },
@@ -11437,7 +11438,8 @@
         "record": null,
         "version": "afb02c4a913b8e2906e7bc11c093bd2dad6c5dfa31b79ab0f26519e225f59914",
         "overridable": false,
-        "previous": "03063e55914c0f8895acae99714c58872a5a2ead3ce5fa46723a0e3d9021c8d8"
+        "previous": "03063e55914c0f8895acae99714c58872a5a2ead3ce5fa46723a0e3d9021c8d8",
+        "asks_review_choice": false
       }
     }
   },

@@ -171,6 +171,7 @@ class ReviewPolicy:
     permits: Callable[[profiles.Profile], bool] | None = None
     reviewer: Scanner | None = None  # resolved only when advisory inference is authorized
     scanner_name: str | None = None
+    asks_first: bool = False         # the scanner spends the person's own login: not without their yes
 
 
 def current_review_policy(repo: str, *, access=None) -> ReviewPolicy | None:
@@ -182,14 +183,15 @@ def current_review_policy(repo: str, *, access=None) -> ReviewPolicy | None:
     if access is None:
         access = team_policy.access(repo)
     name = config.user_settings().get("definition_scanner")
+    asks_first = False
     if name:
         scanner = plugins.load("brindle.definition_scanner", name, repo) if isinstance(name, str) else None
     elif scanner := definition_scanner.default(repo):
-        name = definition_scanner.NAME
+        name, asks_first = definition_scanner.NAME, True
     elif not access.require_definition_review:
         return None
     return ReviewPolicy(str(access.policy_version), scanner if isinstance(scanner, Scanner) and scanner.version else None,
-                        allow_warning=not access.require_definition_review, scanner_name=name)
+                        allow_warning=not access.require_definition_review, scanner_name=name, asks_first=asks_first)
 
 
 # What a warn or block can be about, and the advice it shows. Scanners name the key.
@@ -224,6 +226,8 @@ class Result:
             "invalid_result": "Run the approved scanner again before saving.",
             "audit_unavailable": "Restore governance logging before saving.",
             "avoid_rule": "Clear the pin or change the rule before saving.",
+            "review_choice": "Say whether this agent may be sent to Claude Haiku for review.",
+            "review_off": "Acceptable use review is off, so this version wasn't checked. Turn it on in Settings.",
         }.get(self.finding)
 
 
@@ -644,6 +648,8 @@ def review_effective_definition(repo: str, profile: profiles.Profile, rules: str
     scanner = policy.scanner
     if scanner is None or (airgap.enabled() and scanner.local is not True):
         return "unavailable", "scanner_unavailable"
+    if policy.asks_first and (choice := config.definition_review_setting()) != "on":
+        return "unavailable", "review_off" if choice == "off" else "review_choice"
     data = json.dumps(redact.mask_data(dict(name=profile.name, purpose=profile.description,
                                             instructions=profile.prompt, mandatory_rules=rules)))
     try:
@@ -828,6 +834,10 @@ def save_definition(repo: str, draft: Definition, *, expected_version: str | Non
             verdict, finding = _access_problem(repo, profile, policy, routing) or ("unchecked", None)
         else:
             verdict, finding = review_effective_definition(repo, profile, mandatory, policy, routing=routing)
+        if finding == "review_choice":     # nothing was reviewed or saved: ask, then save again
+            return Result(verdict, False, finding, fingerprint=fingerprint)
+        # Declining only saves unreviewed where no review is required.
+        declined = finding == "review_off" and not routing.access.require_definition_review
 
         def check_version():
             if (resolve_policy() != resolved or _entitlement() != ent or RoutingPolicy.load(repo).access != routing.access
@@ -836,13 +846,14 @@ def save_definition(repo: str, draft: Definition, *, expected_version: str | Non
 
         with filelock.locked(path.parent / ".definition-review.lock"):
             check_version()
-            if verdict in ("pass", "warn", "unchecked") and (problem := _access_problem(repo, profile, policy, routing)):
-                verdict, finding = problem
+            if (verdict in ("pass", "warn", "unchecked") or declined) and (
+                    problem := _access_problem(repo, profile, policy, routing)):
+                (verdict, finding), declined = problem, False
             if verdict in ("pass", "warn") and airgap.enabled() and policy.scanner.local is not True:
                 verdict, finding = "unavailable", "scanner_unavailable"
             overridable = (verdict == "warn" and policy.allow_warning is True
                            and not routing.access.require_definition_review)
-            approved = verdict in ("pass", "unchecked") or (overridable and accept_warning is True)
+            approved = verdict in ("pass", "unchecked") or declined or (overridable and accept_warning is True)
             if routing.access.require_definition_review and not (ent and ent.plan == "enterprise"
                                                                  and ent.org_id == routing.access.org_id):
                 return Result("unavailable", False, "audit_unavailable", fingerprint=fingerprint)

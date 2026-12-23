@@ -1498,6 +1498,8 @@ export interface UserSettings {
   /* Whether launched CLIs get the login shell's proxy and certificate settings
      (on unless turned off). Absent from an engine older than this setting. */
   login_shell_env?: "on" | "off";
+  /* Whether a saved agent's instructions go to Claude Haiku for review: null until the person has said. */
+  definition_review?: "on" | "off" | null;
 }
 
 /* GET and PUT /debug (staff-only debug logging, owner decision): whether

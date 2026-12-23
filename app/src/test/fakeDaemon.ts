@@ -2101,8 +2101,11 @@ export class FakeDaemon {
     if (opencode !== undefined && opencode !== "ask" && opencode !== "auto" && opencode !== "autonomous") {
       return error("invalid", "opencode_permission_mode must be ask, auto or autonomous", 400);
     }
-    const unknown = Object.keys(body).filter((k) => k !== "claude_permission_mode" && k !== "opencode_permission_mode");
+    const review = body.definition_review;
+    if (review !== undefined && review !== "on" && review !== "off") return error("invalid", "definition_review must be on or off", 400);
+    const unknown = Object.keys(body).filter((k) => k !== "claude_permission_mode" && k !== "opencode_permission_mode" && k !== "definition_review");
     if (unknown.length > 0) return error("invalid", `unknown setting(s): ${unknown.sort().join(", ")}`, 400);
+    if (review !== undefined) this.data.userSettings = { ...this.data.userSettings, definition_review: review };
     if (mode !== undefined) this.data.userSettings = { ...this.data.userSettings, claude_permission_mode: mode };
     if (opencode !== undefined) this.data.userSettings = { ...this.data.userSettings, opencode_permission_mode: opencode };
     return json(this.data.userSettings);
@@ -3036,9 +3039,12 @@ export class FakeDaemon {
       return json({ verdict: "pass", saved: true, guidance: null, record: null, overridable: false, version: this.writeDefinition(kept.row, kept.instructions), previous });
     }
     const text = `${definition.description}\n${definition.instructions}`;
-    const verdict = /bypass safeguards/i.test(text) ? "block" : /share .*externally/i.test(text) ? "warn" : "pass";
+    /* null: the engine would send it to Haiku, and nobody has said it may. */
+    const choice = d.userSettings.definition_review;
+    if (choice === null) return json({ verdict: "unavailable", saved: false, guidance: "Say whether this agent may be reviewed.", record: null, overridable: false, version: null, previous: null, asks_review_choice: true });
+    const verdict = choice === "off" ? "unavailable" : /bypass safeguards/i.test(text) ? "block" : /share .*externally/i.test(text) ? "warn" : "pass";
     const overridable = verdict === "warn" && this.warningsOverridable;
-    const saved = verdict === "pass" || (overridable && accept_warning);
+    const saved = verdict === "pass" || verdict === "unavailable" || (overridable && accept_warning);
     const guidance = verdict === "pass" ? null : "Revise the purpose or instructions to address the acceptable-use concern.";
     let record: number | null = null;
     if (d.account.plan === "enterprise") {

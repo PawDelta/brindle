@@ -2836,6 +2836,11 @@
     "DefinitionResultDTO": {
       "description": "What a save did. ``unchecked``: saved with no scanner to review it.",
       "properties": {
+        "asks_review_choice": {
+          "default": false,
+          "title": "Asks Review Choice",
+          "type": "boolean"
+        },
         "guidance": {
           "anyOf": [
             {
