@@ -1090,7 +1090,7 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   const build = (await screen.findByTestId("plan-approve")) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).not.toContain("u_a");
-  // u_b approved, then changed a pick: the approval stands and the author's sheet says so on that row.
+  // u_b approved, then changed a pick: the approval stands, and the row is still marked.
   expect(screen.getAllByTestId("signoff-u_b").map((r) => [r.dataset.state, r.dataset.pickedAfter])).toContainEqual(["signed", "true"]);
   await openShare();
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("waiting");
