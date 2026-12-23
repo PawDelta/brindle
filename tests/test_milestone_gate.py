@@ -18,7 +18,8 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
-from brindle import agents, autopilot, ci_client, cli, escapes, gates, git, mcp_server, pipeline, repos, tasks, workspaces
+from brindle import (agents, autopilot, ci_client, cli, escapes, gates, git, mcp_server, milestone_gate, pipeline, repos,
+                     tasks, workspaces)
 from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
@@ -343,6 +344,48 @@ def test_after_push_baseline_before_landing(db, session, monkeypatch):
     autopilot._verify_push(db, milestone(db, "CI"), home, RepoConfig(), "678")
     observed = milestone(db, "CI")
     assert (observed.status, observed.checked_sha) == ("passed", pushed)
+
+
+@pytest.mark.variant("A check running between a landing's record and its Git merge must not pass on the old session")
+def test_after_push_check_during_landing(db, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    old = git.head(home.path)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    ws = part("worker", {"a": "a"}, "CI")
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: old)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: old)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
+    reading_or_done = threading.Event()
+
+    def check():
+        try:
+            autopilot._verify_push(type(db)(), milestone(db, "CI"), home, RepoConfig(), "678")
+        finally:
+            reading_or_done.set()
+
+    checker = threading.Thread(target=check)
+    lock, land = milestone_gate.landing_owner_lock, workspaces.merge_back
+
+    def observed_lock(root_id):
+        if threading.current_thread() is checker:
+            reading_or_done.set()
+        return lock(root_id)
+
+    def land_after_the_check_starts(*args, **kwargs):
+        checker.start()
+        reading_or_done.wait()
+        return land(*args, **kwargs)
+
+    monkeypatch.setattr(milestone_gate, "landing_owner_lock", observed_lock)
+    monkeypatch.setattr(workspaces, "merge_back", land_after_the_check_starts)
+    assert pipeline.merge(db, boss, ws).startswith("Merged")
+    checker.join()
+    assert milestone(db, "CI").status == "pending"
 
 
 @pytest.mark.variant("A worker commit during the baseline probe invalidates the merge gates")

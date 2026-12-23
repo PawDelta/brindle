@@ -2311,8 +2311,7 @@ def _touched(path: str, parent: str, merged: str) -> set[str]:
 
 def _was_pushed(path: str, parent: str, merged: str, pushed: str, touched: set[str]) -> bool:
     """Whether ``pushed``'s history ever held the landing: its commit, or (when
-    rebased, squashed or cherry-picked) a commit with its change. Lines missing
-    from ``pushed`` then were edited after they were pushed."""
+    rebased, squashed or cherry-picked) a commit with its change."""
     from brindle import git
 
     if git.is_ancestor(path, merged, pushed):
@@ -2327,63 +2326,103 @@ def _was_pushed(path: str, parent: str, merged: str, pushed: str, touched: set[s
     return False
 
 
-def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | None:
-    """True when every landing is delivered by ``pushed``: its change is there,
-    or its lines were edited after it landed (a clean undo too). False when one
-    isn't pushed yet; None when it can't be told."""
+def _entry(path: str, commit: str, name: str) -> list[str] | None:
+    """``[mode, object]`` of file ``name`` in ``commit``, or None where it isn't."""
+    from brindle import git
+
+    line = git.out_once(["--literal-pathspecs", "ls-tree", "-z", commit, "--", name], path, raw=True)
+    return line.split("\t", 1)[0].split()[::2] if line else None
+
+
+def _hunks(path: str, old: str, new: str, name: str) -> list[tuple[int, int, int, int]] | None:
+    """The changes to ``name`` from ``old`` to ``new``, each as 0-based ``(start, length)`` in ``old`` then
+    in ``new``; None where git can't give them by line (a binary file)."""
+    from brindle import git
+
+    diff = git.out_once(["--literal-pathspecs", "diff-tree", "-r", "-p", "--unified=0", "--no-renames",
+                         "--no-ext-diff", "--no-textconv", old, new, "--", name], path, raw=True)
+    if "\nBinary files " in diff:
+        return None
+    hunks = []
+    for found in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start, length, new_start, new_length = (int(n or 1) for n in found)
+        # A side with no lines names the line before the point; else it names its first line.
+        hunks.append((start - bool(length), length, new_start - bool(new_length), new_length))
+    return hunks
+
+
+def _touches(at: int, length: int, start: int, end: int) -> bool:
+    """Whether a change to the ``length`` lines at ``at`` reaches lines ``start``:``end``. Lines added beside a
+    range aren't part of it; an empty range (its lines were removed) is reached by any change at that point."""
+    if start == end:
+        return at <= start <= at + length
+    if not length:
+        return start < at < end
+    return at < end and at + length > start
+
+
+def _follow(hunks: list, start: int, end: int) -> tuple[int, int]:
+    """Where lines ``start``:``end`` of a diff's old side are on its new side, with whatever replaced them."""
+    reached = [h for h in hunks if _touches(h[0], h[1], start, end)]
+    shift = sum(h[3] - h[1] for h in hunks if h not in reached and h[0] + h[1] <= start)
+    new_start = start + shift
+    new_end = end + shift + sum(h[3] - h[1] for h in reached)
+    if reached and reached[0][0] <= start:
+        new_start = reached[0][2]
+    if reached and reached[-1][0] + reached[-1][1] >= end:
+        new_end = reached[-1][2] + reached[-1][3]
+    return new_start, new_end
+
+
+def _same_lines(path: str, parent: str, merged: str, ours: str, theirs: str, names: list[str]) -> bool:
+    """Whether commit ``theirs`` has what commit ``ours`` has on the lines the landing ``parent``..``merged``
+    changed in ``names``, wherever they have moved and whatever has replaced them since."""
+    for name in names:
+        held, there = _entry(path, ours, name), _entry(path, theirs, name)
+        if held == there:
+            continue
+        before, after = _entry(path, parent, name), _entry(path, merged, name)
+        if held is None or there is None or after is None:
+            return False
+        if (before is None or before[0] != after[0]) and held[0] != there[0]:
+            return False   # the landing set the file's mode
+        changed = _hunks(path, parent, merged, name)
+        since = _hunks(path, merged, ours, name)
+        differs = _hunks(path, ours, theirs, name)
+        if changed is None or since is None or differs is None:
+            return False
+        for _, _, at, length in changed:
+            start, end = _follow(since, at, at + length)
+            if any(_touches(h[0], h[1], start, end) for h in differs):
+                return False
+    return True
+
+
+def _push_contains_merges(path: str, target: str, pushed: str, parts: list, session: str) -> bool | str | None:
+    """True when ``pushed`` delivers every landing: on the lines each one changed it has what the session's
+    commit ``session`` has, so a fix kept, improved or undone there counts once that is pushed. False when one
+    isn't pushed yet. The names of the fixes, when they were pushed but ``pushed`` has lines the session never
+    had (edited on the target's branch). None when it can't be told."""
     from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
-    unpeeled: set[str] = set()   # files of newer landings left in the tree as edited
+    edited = []
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return None
-        current = pushed
-        tree = git.out_once(["rev-parse", f"{current}^{{tree}}"], path)
-        # Undo newer landings first so their edits don't mask an earlier range.
-        for index, (parent, merged, *_) in enumerate(reversed(parts)):
-            before, after = git.out_once(["rev-parse", f"{parent}^{{tree}}", f"{merged}^{{tree}}"], path).splitlines()
-            if before == after:
+        head = git.out(["rev-parse", "--verify", f"{session}^{{commit}}"], path)
+        for parent, merged, *rest in parts:
+            touched = sorted(_touched(path, parent, merged))
+            if _same_lines(path, parent, merged, head, pushed, touched):
                 continue
-            if tree == after:
-                current, tree = parent, before
-                continue
-            # A partial landing can also change the tree on reversal. Applying
-            # the complete range must leave the current tree exactly as it was.
-            applied = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", current, merged],
-                              path, check=False)
-            if applied.returncode not in (0, 1):
-                return None
-            if applied.returncode or applied.stdout.strip() != tree:
-                # Not contained. It looks absent if reverting the range changes
-                # nothing; otherwise a later edit improved, overwrote or partly undid it.
-                undo = git.run(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent],
-                               path, check=False)
-                if undo.returncode not in (0, 1):
-                    return None
-                touched = _touched(path, parent, merged)
-                if not undo.returncode and undo.stdout.strip() == tree and not touched & unpeeled:
-                    # Cleanly undone after it was pushed, or never pushed: history tells.
-                    if not _was_pushed(path, parent, merged, pushed, touched):
-                        return False
-                    continue
-                if git.is_ancestor(path, pushed, merged):
-                    return False   # a head older than the landing: nothing edited it since
-                # Its edits can't be peeled off: check the older landings against this tree. An
-                # older landing sharing its files may only look undone, so that one is edited too.
-                unpeeled |= touched
-                continue
-            reverted = git.out(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent], path)
-            if reverted == tree:
-                if not _was_pushed(path, parent, merged, pushed, _touched(path, parent, merged)):
-                    return False
-                continue
-            tree = reverted
-            if index + 1 < len(parts):
-                # merge-tree takes commits. Wrap the intermediate tree without updating a ref.
-                current = git.out([*git.identity_args(path), "commit-tree", tree, "-m", "after-push verification"],
-                                  path)
-        return True
+            if not _was_pushed(path, parent, merged, pushed, set(touched)):
+                return False
+            # The push may only be behind: it then has these lines as the session once did.
+            later = git.out_once(["rev-list", head, f"^{parent}", "--", *touched], path).splitlines()
+            if any(_same_lines(path, parent, merged, version, pushed, touched) for version in [merged, *later]):
+                return False
+            edited.append(rest[0] if rest else merged[:12])
+        return ", ".join(dict.fromkeys(edited)) or True
     except (git.GitError, OSError):
         return None
 
@@ -2391,26 +2430,37 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
 def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                  target: str) -> tuple[bool, bool]:
     """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
-    from brindle import ci_client, workspaces
+    from brindle import ci_client, git, milestone_gate, workspaces
 
     key = f"push_snapshot:{m.id}"
-    snapshot = db.mark(m.root_id, key)
+    # A landing records its part before Git merges it, under this lock: read both under it, so every part
+    # read here is on the session branch read here.
+    with milestone_gate.landing_owner_lock(m.root_id):
+        snapshot = db.mark(m.root_id, key)
+        try:
+            session = git.out(["rev-parse", "--verify", f"refs/heads/{checkout.branch}"], checkout.path)
+        except git.GitError:
+            session = ""   # can't be told
     parts, baseline, goal_baseline = _push_snapshot(snapshot)
     pushed = remote_head(checkout.path, target)
     contains = False
     if any(isinstance(part[1], dict) for part in parts):
         contains = None  # Older unresolved snapshots cannot prove a landing.
-    elif baseline is None and pushed is not None:
-        # The first observation establishes a baseline. Only a later push qualifies.
-        if parts:
-            parts[-1][3] = pushed
-        observed = _encode_push_snapshot(parts, goal_baseline if parts else pushed)
-        if not db.swap_mark(m.root_id, key, snapshot, observed):
-            return False, False
-        snapshot = observed
-    elif pushed and baseline is not None and pushed != baseline:
-        contains = not parts or _push_contains_merges(checkout.path, target, pushed, parts)
-    waiting = not contains
+    else:
+        if baseline is None and pushed is not None:
+            # The first observation establishes a baseline.
+            if parts:
+                parts[-1][3] = pushed
+            observed = _encode_push_snapshot(parts, goal_baseline if parts else pushed)
+            if not db.swap_mark(m.root_id, key, snapshot, observed):
+                return False, False
+            snapshot = observed
+        if pushed and parts:
+            # Judged by what it holds, baseline or not: the session's own version may be there already.
+            contains = _push_contains_merges(checkout.path, target, pushed, parts, session)
+        elif pushed and baseline is not None:
+            contains = pushed != baseline   # nothing landed to look for: only a later push qualifies
+    waiting = contains is not True
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None
     env = {**workspaces.workspace_env(checkout, cfg), **(gh_env or {}), "BRINDLE_PUSHED_SHA": pushed}
@@ -2432,7 +2482,12 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                                (m.id, pushed, pushed)).fetchone():
                 _push_pending(db, m, f"waiting for CI on {pushed}" if pushed else "waiting for remote verification")
         elif waiting:
-            _push_pending(db, m, "waiting for push")
+            why = "waiting for push"
+            if isinstance(contains, str):
+                there = f"PR {target}" if target.isdecimal() else target
+                why = (f"waiting for push of {contains}: {there} has changes to those lines that the session "
+                       "doesn't. Merge that branch back into the session, then push.")
+            _push_pending(db, m, why)
         elif not ready or m.checked_sha != pushed:
             _push_pending(db, m, f"waiting for CI on {pushed}")
     if not ready:

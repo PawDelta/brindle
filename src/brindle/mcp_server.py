@@ -2461,9 +2461,9 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     local regression milestone for the merge gate. Link workers to the local
     milestone. By default, merges for every local milestone arm the CI check.
     Set "follows" to a list of milestone titles to narrow that scope. A task
-    linked directly to the CI milestone also arms it. CI must pass on a later
-    push that delivers all armed merges (lines edited after a merge count). The
-    pushed head is exported as BRINDLE_PUSHED_SHA.
+    linked directly to the CI milestone also arms it. CI must pass on a pushed
+    head that has, on the lines each armed merge changed, what the session
+    branch has now. The pushed head is exported as BRINDLE_PUSHED_SHA.
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to

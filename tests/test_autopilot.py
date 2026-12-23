@@ -663,6 +663,17 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
         assert db.milestones("boss")[2].status == expected
 
 
+@pytest.mark.variant("A fix already on the PR when its merge was recorded must not wait for a push with nothing to send")
+def test_after_push_fix_already_on_the_baseline(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()   # records its landing against the baseline "old"
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "old")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+    assert db.milestones("boss")[0].status == "passed"
+
+
 @pytest.mark.variant("Arming after a verified push must retain the previously verified range")
 def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
@@ -673,7 +684,7 @@ def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     contents = {"first": {"merge"}, "only-b": {"b"}}
     monkeypatch.setattr(autopilot, "_push_contains_merges",
-                        lambda path, target, pushed, parts: all(part[1] in contents[pushed] for part in parts))
+                        lambda path, target, pushed, parts, session: all(part[1] in contents[pushed] for part in parts))
     autopilot._verify_push(db, m, ws, RepoConfig(), "678")
     m, = db.milestones("boss")
     assert m.status == "passed"
@@ -702,11 +713,11 @@ def test_after_push_merge_resolution(repo, monkeypatch):
     git.run(["checkout", "-qb", "pr", parent], repo)
     git.run(["cherry-pick", "-m", "1", landed], repo)
     parts = [[parent, landed]]
-    assert [autopilot._push_contains_merges(str(repo), "678", head, parts)
+    assert [autopilot._push_contains_merges(str(repo), "678", head, parts, "session")
             for head in (worker, git.head(repo))] == [False, True]
 
 
-@pytest.mark.variant("A cherry-picked fix that was then reverted was pushed, though its own commit never was")
+@pytest.mark.variant("A cherry-picked fix reverted on the PR was pushed, though its own commit never was")
 def test_after_push_rewritten_then_undone_fix(repo, monkeypatch):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
 
@@ -719,11 +730,12 @@ def test_after_push_rewritten_then_undone_fix(repo, monkeypatch):
     base = git.head(repo)
     landed = commit("a.txt", "a fixed\n")
     git.run(["checkout", "-qb", "pr", base], repo)
-    parts = [[base, landed]]
-    assert autopilot._push_contains_merges(str(repo), "678", commit("other.txt", "unrelated\n"), parts) is False
+    parts = [[base, landed, "Fix"]]
+    unrelated = commit("other.txt", "unrelated\n")
+    assert autopilot._push_contains_merges(str(repo), "678", unrelated, parts, landed) is False
     git.run(["cherry-pick", landed], repo)
     git.run(["revert", "--no-edit", "HEAD"], repo)
-    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts) is True
+    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts, landed) == "Fix"
 
 
 @pytest.mark.variant("An older landing whose lines a newer, later-edited landing removed must not read as unpushed")
@@ -742,11 +754,11 @@ def test_after_push_older_landing_under_a_changed_one(repo, monkeypatch):
     base = commit({"f.txt": "keep\n", "g.txt": "g\n"}, "base")
     first = commit({"f.txt": "keep\nX\n"}, "A adds X")
     second = commit({"f.txt": "keep\n", "g.txt": "g fixed\n"}, "B removes X")
-    commit({"g.txt": "g fixed, then edited\n"}, "edit B's line")
+    session = commit({"g.txt": "g fixed, then edited\n"}, "edit B's line")
     git.run(["reset", "-q", "--soft", base], repo)
     git.run(["commit", "-qm", "squashed"], repo)
     assert autopilot._push_contains_merges(str(repo), "678", git.head(repo),
-                                           [[base, first, "A"], [first, second, "B"]]) is True
+                                           [[base, first, "A"], [first, second, "B"]], session) is True
 
 
 @pytest.mark.variant("A landing with no net change must allow a subsequent changed push")
@@ -761,32 +773,36 @@ def test_after_push_empty_range(repo, monkeypatch):
     (repo / "app.py").write_text("next landing\n")
     git.run(["commit", "-qam", "next landing"], repo)
     pushed = git.head(repo)
-    assert autopilot._push_contains_merges(str(repo), "678", pushed, [[parent, landed], [landed, pushed]])
+    assert autopilot._push_contains_merges(str(repo), "678", pushed, [[parent, landed], [landed, pushed]], pushed)
+
+
+REST = "".join(f"line {n}\n" for n in range(8))
 
 
 @pytest.mark.parametrize("later", [
-    pytest.param({"a.py": "fix, improved\n"}, id="improved", marks=pytest.mark.variant(
+    pytest.param("new header\nfix\n" + REST + "unpushed\n", id="kept", marks=pytest.mark.variant(
+        "Unpushed edits elsewhere in the fix's file, moving its line, must not hold it")),
+    pytest.param("fix, improved\n" + REST, id="improved", marks=pytest.mark.variant(
         "Reported on PR 733: a same-line improvement kept the work but never passed")),
-    pytest.param({"a.py": "bug\n"}, id="undone", marks=pytest.mark.variant(
+    pytest.param("bug\n" + REST, id="undone", marks=pytest.mark.variant(
         "A fix cleanly undone after it was pushed must not hold the milestone for ever")),
 ])
 def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
-    """A push without the fix stays pending; once the fix is pushed, lines edited
-    after it landed (a clean undo too) pass on green CI with nobody asked."""
+    """A push passes once, on the lines a fix changed, it has what the session has now. One without the fix
+    stays pending though it edits the same line."""
     _, ws = root
     path = Path(ws.path)
 
-    def commit(files, message):
-        for name, text in files.items():
-            (path / name).write_text(text)
-        git.run(["add", *files], ws.path)
+    def commit(text, message):
+        (path / "a.py").write_text(text)
+        git.run(["add", "a.py"], ws.path)
         git.run(["commit", "-qm", message], ws.path)
         return git.head(ws.path)
 
-    base = commit({"a.py": "bug\n"}, "base")
-    unpushed = commit({"c.py": "unrelated\n"}, "a push without the fix")
+    base = commit("bug\n" + REST, "base")
+    unpushed = commit("someone else's\n" + REST, "a push without the fix")
     git.run(["reset", "-q", "--hard", base], ws.path)
-    landed = commit({"a.py": "fix\n"}, "fix")
+    landed = commit("fix\n" + REST, "fix")
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, base, source="Fix")
     pushed = unpushed
@@ -803,7 +819,51 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
 
     m = verify()
     assert (m.status, m.state_why) == ("pending", "waiting for push")
-    pushed = commit(later, "later edit")
+    latest = commit(later, "later edit")
+    pushed = landed
+    if later.startswith("new header"):
+        assert verify().status == "passed"
+        return
+    m = verify()   # the push is only behind the session
+    assert (m.status, m.state_why) == ("pending", "waiting for push")
+    pushed = latest
+    assert verify().status == "passed"
+
+
+def test_after_push_branch_edited_directly(db, root, monkeypatch):
+    """The fix was pushed, then its line edited on the PR itself: it waits, naming the fix, until the session
+    has that edit."""
+    _, ws = root
+    path = Path(ws.path)
+
+    def commit(text, message):
+        (path / "a.py").write_text(text)
+        git.run(["add", "a.py"], ws.path)
+        git.run(["commit", "-qm", message], ws.path)
+        return git.head(ws.path)
+
+    base = commit("bug\n", "base")
+    landed = commit("fix\n", "fix")
+    git.run(["checkout", "-qb", "pr"], ws.path)
+    edited = commit("edited on the PR\n", "direct edit")
+    git.run(["checkout", "-q", "main"], ws.path)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, base, source="Fix")
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: edited)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: edited)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+
+    def verify():
+        autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
+        return db.milestones("boss")[0]
+
+    m = verify()
+    assert m.status == "pending" and "Fix" in m.state_why
+    assert autopilot.ready_to_publish(db, m)   # pushing the merged branch must stay allowed
+    git.run(["merge", "-q", "--ff-only", "pr"], ws.path)
     assert verify().status == "passed"
 
 
@@ -855,7 +915,7 @@ def scoped_push(db, root, monkeypatch):
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     monkeypatch.setattr(autopilot, "_push_contains_merges",
-                        lambda path, target, head, parts: [part[1] for part in parts] == pushed)
+                        lambda path, target, head, parts, session: [part[1] for part in parts] == pushed)
 
     def edit(*scopes):
         autopilot.set_goal(db, "boss", "Publish", [
@@ -1248,7 +1308,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
 
     monkeypatch.setattr(ci_client, "_gh", gh)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head, raising=False)
-    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda path, target, pushed, parts: pushed != "unrelated")
+    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda path, target, pushed, *_: pushed != "unrelated")
     real_run_check = autopilot.run_check
     monkeypatch.setattr(autopilot, "run_check", ci)
     cfg = RepoConfig(goal_audit=False)
