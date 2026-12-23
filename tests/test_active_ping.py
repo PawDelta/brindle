@@ -2270,6 +2270,10 @@ def test_an_answer_kept_for_another_backend_says_nothing_of_the_pings(ping, acco
     account.sign_in("s1", base_url=other)
     debuglog.remember_staff(other, account.store.load(), True)
     assert debuglog.cached_staff() is None
+    assert debuglog.enabled()
+    ping.command()
+    ping.drain()
+    assert _sent(ping) == [{}]
 
 
 @pytest.mark.variant("a ping must avoid the previous account's metadata while replacement credentials and its marker disagree")

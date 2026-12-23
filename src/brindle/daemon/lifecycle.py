@@ -2024,7 +2024,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 return
             desktop_swap_started = time.monotonic()
             app_install.vouch_for_restart()
-            exit_timing_staff = debuglog.enabled() and debuglog.cached_staff() is True
+            exit_timing_staff = debuglog.enabled()
             # The desktop is waiting for the record to go away. Start the pause
             # now and keep that record until the background vouch finishes.
             server.should_exit = True
