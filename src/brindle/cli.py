@@ -844,7 +844,8 @@ def clean(
     Removes the worktrees brindle made whose branch is merged (squash merges
     too), with their local branch, keeping each tip under
     refs/brindle-archive/<branch>; database backups beyond the newest few;
-    archived transcripts past `retention`; and rotates brindle's logs. Abandoned
+    archived transcripts past `retention`; and old temp folders from dead pytest
+    runs (not on Windows). It also rotates brindle's logs. Abandoned
     worktrees (unmerged, untouched for `stale_branch_days`) are only listed,
     with their size: --abandoned or --worktree removes them after asking. A
     worktree with uncommitted changes or a live session is never removed, and
@@ -870,6 +871,8 @@ def clean(
         for it in disk.retain(dry_run=True):
             typer.echo(f"would {_RETAIN_VERB.get(it.why, 'remove')} {it.path} "
                        f"({disk.human(it.size)}, {it.why})")
+        for folder in disk.clean_pytest_leftovers(dry_run=True):
+            typer.echo(f"would remove {folder} (pytest leftovers, unless in use)")
         return
 
     def removed(r: dict) -> None:
@@ -896,6 +899,8 @@ def clean(
                 typer.echo(str(e))
     for it in disk.retain():
         typer.echo(f"{_RETAIN_DONE.get(it.why, 'removed')} {it.path} ({disk.human(it.size)})")
+    for folder in disk.clean_pytest_leftovers():
+        typer.echo(f"removed {folder} (pytest leftovers)")
     left = disk.storage_report(db, here)
     for t in left["worktrees"]:
         if t["state"] == disk.ABANDONED or t["dirty"]:
