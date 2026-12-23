@@ -239,7 +239,7 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
 
 
 def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None,
-                         upgrade: Callable[[str], str] = str) -> str | None:
+                         upgrade: Callable[[str], str] = str, repo_root: str | None = None) -> str | None:
     """Resolve an unpinned CLI profile to the model Brindle can pass explicitly. ``upgrade`` moves
     a version brindle chose itself to a newer one the launch can run, never one the person set."""
     from brindle import company_login, model_catalog
@@ -263,7 +263,13 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     model = _claude_configured_model(profile, cwd, effective)
     if not model:
         implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
-        return implicit or upgrade(fallback)
+        if implicit:
+            return implicit
+        # Resolve the default's alias through the org's grants, as a profile naming it does;
+        # only an unresolved alias (no policy) falls back to the shipped version.
+        alias = model_catalog._PROVIDER_DEFAULTS["claude"]
+        granted = claude_launch_model(alias, cwd, repo_root=repo_root, upgrade=upgrade)
+        return granted if granted and granted != alias else upgrade(fallback)
     if model in model_catalog.CLAUDE_FLOATING_ALIASES:
         family = model.removesuffix("[1m]")
         override = effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL")

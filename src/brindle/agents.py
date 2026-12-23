@@ -1724,7 +1724,7 @@ def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
                           env: dict[str, str] | None = None) -> str | None:
     """``routing_model`` for a profile that leaves its model unset."""
     ws = _preview_workspace(repo_root, cwd)
-    return providers.default_launch_model(profile, ws.path, env=env,
+    return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
                                           upgrade=_version_upgrade(profile, ws, effective=env))
 
 
@@ -1746,7 +1746,7 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     with _launch_step("profile_env_s"):
         effective = _effective_window_env(agent, ws, m)
     model = providers.default_launch_model(
-        profile, ws.path, env=effective,
+        profile, ws.path, env=effective, repo_root=ws.repo_root,
         upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
     return replace(profile, model=model)
 
