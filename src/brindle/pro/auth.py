@@ -963,6 +963,7 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
         with refresh_lock():
             _invalidate_signin()
             _save(store, creds)     # keep the refresh token before anything else can fail
+            _forget_replaced(creds["refresh_token"])
             try:
                 got = _fetch_entitlement(client, creds["access_token"], clock(), explicit=True)
                 if got == 401:
@@ -977,12 +978,12 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
                 whole = False
                 log.warning("signed in, but the entitlement isn't stored yet (%s)", e)
             _note_signin()
+            license.clear_cache()
+            if not whole:       # under the lock: a logout or switch comes after it, and clears it
+                license.hold(got[1], clock())
     except Exception:
         _revoke_quietly(client, creds.get("refresh_token"))
         raise
-    license.clear_cache()
-    if not whole:
-        license.hold(got[1], clock())
     return got[1]
 
 
@@ -1068,6 +1069,18 @@ _unsaved: dict[tuple[str, str], dict] = {}
 _claims: dict[tuple[str, str], int] = {}
 # (backend, refresh token) -> when (time.monotonic) it was first sent without an answer.
 _unanswered: dict[tuple[str, str], float] = {}
+# Told when a rotation starts (True) and is over (False), for whoever may end this process
+# meanwhile (the daemon: lifecycle.say_saving).
+on_rotation: Callable[[bool], None] = lambda under_way: None
+
+
+@contextmanager
+def _announced():
+    on_rotation(True)
+    try:
+        yield
+    finally:
+        on_rotation(False)
 
 
 def finish_rotation(limit: float) -> bool:
@@ -1086,26 +1099,63 @@ def _claim(key: tuple[str, str]) -> bool:
     outlives the refresh lock when the pair it buys can't be saved: every other brindle
     still reads the spent token then, and sending it would end the session, this process's
     pair included. It is a file lock, so it ends with the process that held the pair.
-    AuthError ``not_saved`` when another process has it, or the disk takes no file. False,
-    without one, in a folder this user may not write to: that lasts, and says nothing of a
-    store kept elsewhere (the keychain), so refusing would end every refresh for good."""
-    path = _claim_path(key)
-    fd = None
+    AuthError ``not_saved`` when another process has it, or none can be made: nothing is
+    spent without one.
+
+    A process that may make no file there claims an existing one, or else locks the folder
+    itself, and the answer is False. That state lasts, and says nothing of a store kept
+    elsewhere (the keychain): refusing would end every refresh for good. So every process
+    looks at the folder's lock first, also one that may write there. Windows has no such lock."""
+    path, folder = _claim_path(key), None
     try:
-        fd = private_file.open_no_link(path, os.O_RDWR | os.O_CREAT, 0o600)
-        filelock.acquire(fd, blocking=False)
-    except OSError as e:
-        if fd is not None:
-            os.close(fd)
-        if isinstance(e, BlockingIOError):
-            raise AuthError("another brindle process has renewed the brindle Pro sign-in but couldn't save it yet",
-                            code=NOT_SAVED) from None
-        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        if not private_file.WINDOWS:
+            try:
+                folder = _lock_now(path.parent.resolve(), os.O_RDONLY)
+            except BlockingIOError:
+                raise
+            except OSError:     # a file system that locks no folder (NFS), for anyone
+                pass
+        try:
+            _claims[key] = _lock_now(path, os.O_RDWR | os.O_CREAT)
+            return True
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            try:
+                _claims[key] = _lock_now(path, os.O_RDONLY)
+            except FileNotFoundError:
+                if folder is None:
+                    raise e from None
+                _claims[key], folder = folder, None
             return False
+    except BlockingIOError:
+        raise AuthError("another brindle process has renewed the brindle Pro sign-in but couldn't save it yet",
+                        code=NOT_SAVED) from None
+    except OSError as e:
         raise AuthError(f"the brindle Pro sign-in wasn't refreshed, as it couldn't be saved: {_sanitize(e.strerror)}",
                         code=NOT_SAVED) from e
-    _claims[key] = fd
-    return True
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
+def _forget_replaced(token: str) -> None:
+    """Let go of pairs kept for sign-ins the store no longer holds (it holds ``token``, "" for
+    none): nobody reads the tokens they replace. Call with the refresh lock held."""
+    for key in [k for k in _unsaved if k[1] != token]:
+        del _unsaved[key]
+        _unclaim(key)
+
+
+def _lock_now(path: Path, flags: int) -> int:
+    """A descriptor that holds ``path``'s lock; BlockingIOError when another one does."""
+    fd = private_file.open_no_link(path, flags, 0o600)
+    try:
+        filelock.acquire(fd, blocking=False)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _unclaim(key: tuple[str, str]) -> None:
@@ -1151,12 +1201,12 @@ def _save(store, record: dict) -> None:
                 raise AuthError(f"couldn't save the brindle Pro sign-in: {_sanitize(e)}", code=NOT_SAVED) from e
 
 
-def _check_room(store, claimed: bool) -> None:
+def _check_room(store, writable: bool) -> None:
     """AuthError ``not_saved`` when a new pair plainly couldn't be saved now (a full disk).
     The keychain and the Secret Service have no harmless write to try: they are on the
     user's own disk, as the refresh lock is, so its folder answers for them, if files can
-    be made there (``claimed``)."""
-    folder = getattr(store, "dir", None) or (lock_path().parent if claimed else None)
+    be made there (``writable``)."""
+    folder = getattr(store, "dir", None) or (lock_path().parent if writable else None)
     if folder is None:
         return
     try:
@@ -1236,9 +1286,11 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
     if not old:
         raise AuthError("not logged in", code="invalid_grant", revoked=True)
     key = (client.base, old)
+    _forget_replaced(old)
     if key in _unsaved:
-        new = _keep(client.base, store, cur, _unsaved[key])
-        _unclaim(key)
+        with _announced():
+            new = _keep(client.base, store, cur, _unsaved[key])
+            _unclaim(key)
         if new["access_expires_at"] > now + ACCESS_SLACK:
             return new
         return _rotate_now(client, store, new, now, adopt, explicit)      # kept past its access token's life
@@ -1246,13 +1298,14 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         held = _backoff_wait(client.base, now, (ROTATION,))
         if held is not None:
             raise held
-    claimed = _claim(key)
-    try:
-        _check_room(store, claimed)
-        return _buy(client, store, cur, now, adopt)
-    finally:
-        if key not in _unsaved:
-            _unclaim(key)
+    with _announced():
+        own_file = _claim(key)
+        try:
+            _check_room(store, own_file)
+            return _buy(client, store, cur, now, adopt)
+        finally:
+            if key not in _unsaved:
+                _unclaim(key)
 
 
 def _buy(client: Client, store, cur: dict, now: float, adopt: bool) -> dict:
@@ -1700,6 +1753,7 @@ def logout(client: Client | None, store) -> None:
             _unclaim(key)
         _revoke_quietly(client, token)
         store.delete()
+        _forget_replaced("")
         _note_signin()
     license.clear_cache()
 

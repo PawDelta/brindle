@@ -8,6 +8,7 @@ import socket
 import threading
 import urllib.parse
 import webbrowser
+from contextlib import contextmanager
 
 import pytest
 
@@ -121,6 +122,33 @@ def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(store, bac
     monkeypatch.setattr(store, "save", real)
     assert license.current(store=store, client=auth.Client(BASE, backend)).plan == "pro"
     assert store.load()["entitlement"] and store.load()["refresh_token"] == "cpr_1"
+
+
+@pytest.mark.variant("a logout lands as the login lets go of the refresh lock: the same lines as above, in the one "
+                     "order where the entitlement could outlive the sign-in")
+def test_a_logout_right_after_the_login_is_not_undone_by_its_entitlement(store, backend, monkeypatch, local_terminal):
+    device_backend(backend, ["ISSUE"])
+    real_save, real_lock, logged_out = store.save, auth.refresh_lock, []
+
+    def save(record):
+        if record.get("entitlement"):
+            raise keystore.CredentialError("the store refused it")
+        real_save(record)
+
+    @contextmanager
+    def refresh_lock(*args, **kwargs):
+        with real_lock(*args, **kwargs) as held:
+            yield held
+        if not logged_out:
+            logged_out.append(True)
+            auth.logout(None, store)
+
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(auth, "refresh_lock", refresh_lock)
+    auth.login(auth.Client(BASE, backend), store, show=lambda text: None)
+    assert logged_out and store.load() is None
+    with pytest.raises(license.LicenseError):
+        license.current(refresh=False)
 
 
 @pytest.mark.variant("restart arrives once the tokens are here: other tests join or replace a sign-in that still "

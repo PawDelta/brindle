@@ -234,7 +234,7 @@ def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, 
                 return True
             if limit.get("timeout", keystore.STORE_WRITE_LIMIT) < keystore.STORE_WRITE_LIMIT:
                 return False
-            asked_for_time.append(lifecycle._says_pausing(os.getpid()))
+            asked_for_time.append(lifecycle._says_saving(os.getpid()))
             go_on.set()
             return lock.acquire()
 
@@ -257,22 +257,38 @@ def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, 
     monkeypatch.setattr(lifecycle.atexit, "_run_exitfuncs", lambda: None)
     monkeypatch.setattr(os, "_exit", ends)
     monkeypatch.setattr(auth, "_rotating", Rotating(), raising=False)
+    monkeypatch.setattr(auth, "on_rotation", lifecycle.say_saving)      # as serve() sets it
     renewal = threading.Thread(target=auth.refresh, args=(client, store), daemon=True)
     renewal.start()
     assert saving.wait(30)
     lifecycle.leave()
     renewal.join(30)
     assert left_with == ["cpr_2"] and asked_for_time == [True]
-    assert not lifecycle._says_pausing(os.getpid())
+    assert not lifecycle._says_saving(os.getpid())
 
 
-def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, backend, client, monkeypatch):
+@pytest.mark.parametrize("denied", [
+    (), ("daemon", "cli"), ("daemon",), ("cli",)], ids=["", "both", "daemon", "cli"])
+def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, backend, client, monkeypatch, denied):
     """The daemon spent the token, can't save the pair and keeps it. A CLI that shares the
-    store still reads the spent token: sending it would end the session for both."""
+    store still reads the spent token: sending it would end the session for both. ``denied``:
+    who may make no file beside the refresh lock, which is there already (a sandbox, a
+    folder that is read-only)."""
+    if denied and private_file.WINDOWS:
+        pytest.skip("Windows locks no folder: nothing is spent there")
     seed(store, backend)
+    now, open_no_link = [""], private_file.open_no_link
+
+    def open_as_allowed(path, flags, mode=0o600):
+        if now[0] in denied and flags & os.O_CREAT and "spent-" in str(path):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return open_no_link(path, flags, mode)
+
+    monkeypatch.setattr(private_file, "open_no_link", open_as_allowed)
     daemon, cli = [{"_unsaved": {}, "_claims": {}, "_unanswered": {}} for _ in range(2)]
 
     def running(process):
+        now[0] = "cli" if process is cli else "daemon"
         for name, state in process.items():
             monkeypatch.setattr(auth, name, state, raising=False)
 

@@ -166,10 +166,13 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
     """The app's daemon outlives the app, so `brindle daemon stop` is how it is
     stopped with no app about: it gives the daemon the pause the app's stop
     gives it (daemon.rs PAUSE_GRACE), on virtual time."""
-    for pausing_until, gone_at, signals in [
-        (7.0, 8.0, ["TERM@0.0"]),                   # pausing past STOP_GRACE: waited for, not killed
-        (None, 8.0, ["TERM@0.0", "KILL@5.0"]),      # not pausing: killed at STOP_GRACE
-        (30.0, 40.0, ["TERM@0.0", "KILL@20.0"]),    # pausing for ever: killed at PAUSE_GRACE
+    for pausing_until, gone_at, signals, saving in [
+        (7.0, 8.0, ["TERM@0.0"], None),                 # pausing past STOP_GRACE: waited for, not killed
+        (None, 8.0, ["TERM@0.0", "KILL@5.0"], None),    # not pausing: killed at STOP_GRACE
+        (30.0, 40.0, ["TERM@0.0", "KILL@20.0"], None),  # pausing for ever: killed at PAUSE_GRACE
+        # A sign-in refresh starts late in the pause and takes all it may: waited for, not killed
+        (18.0, 104.0, ["TERM@0.0"], (18.0, 103.0)),
+        (None, 200.0, ["TERM@0.0", "KILL@65.0"], (0.0, 60.0)),      # saved, and still there: the short wait
     ]:
         now, sent = [0.0], []
         info = {"pid": 4242, "socket": None, "port": 1, "token": TOKEN}
@@ -199,6 +202,8 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
             m.setattr(lifecycle, "_is_daemon", lambda pid: True)
             m.setattr(lifecycle, "_says_pausing",
                       lambda pid, until=pausing_until, now=now: until is not None and now[0] < until)
+            m.setattr(lifecycle, "_says_saving", raising=False,
+                      value=lambda pid, saving=saving, now=now: bool(saving) and saving[0] <= now[0] < saving[1])
             m.setattr(procs, "alive", lambda pid, gone=gone_at, now=now, sent=sent:
                       now[0] < gone and "KILL" not in "".join(sent))
             m.setattr(os, "kill", kill)
