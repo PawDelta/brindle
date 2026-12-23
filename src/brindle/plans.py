@@ -2318,6 +2318,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
 
                 plan_ownership.cast_picks(c, p, picks, rev, at)     # a shared plan's picks reach the Library (F1)
         else:
+            # Again, under this write: a request withdrawn since the check above leaves a shared plan's rev as it was.
+            _check_version_on_screen(c, p, on_screen_version)
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",

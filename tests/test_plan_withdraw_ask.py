@@ -109,6 +109,25 @@ def test_shared_plan_refuses_a_window_showing_a_withdrawn_version(app, db, libra
     assert db.plan_versions(pid) == []
 
 
+def test_send_back_refuses_a_request_withdrawn_while_it_was_being_saved(db, library, monkeypatch):
+    pid, lib, net = library(newer=True)
+    asking(db, pid, lib, net, [])
+    shown = db.latest_plan_version(pid)["version"]
+    confirmed = plan_docs.confirmed
+
+    def withdrawn_meanwhile(*args):
+        plans.withdraw_ask(db, pid, shown, by=plan_docs.SUPERVISOR)
+        return confirmed(*args)
+
+    monkeypatch.setattr(plan_docs, "confirmed", withdrawn_meanwhile)     # read between decide's check and its write
+
+    with pytest.raises(ServiceError) as refused:
+        plans.decide(db, pid, plans.get(db, pid)["rev"], False, approval=PERSON_IN_APP, on_screen_version=shown)
+
+    assert refused.value.code == "stale"
+    assert plans.get(db, pid)["state"] == "open"
+
+
 def test_withdrawing_an_outdated_request_does_not_reopen_the_newer_library_version(db, library):
     pid, lib, net = library(newer=True)
     asking(db, pid, lib, net, [])
