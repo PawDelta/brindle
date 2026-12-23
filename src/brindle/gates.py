@@ -62,7 +62,7 @@ Abandoned = autopilot.CheckCancelled   # raised when a run's ``cancel`` turns tr
 
 class _GaveWay(Exception):
     """A warm run that hadn't started its command let go of its slot and its
-    tree lock for a milestone or merge gate check. ``run_checked`` starts it over."""
+    tree lock for a check someone needs. ``run_checked`` starts it over."""
 
 
 def _giving_way(cancel, asked):
@@ -85,7 +85,7 @@ def run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
             ok, out = _run_checked(db, ws, cmd, env, timeout, cancel, full, against, kind=kind, session_id=session_id)
             break
         except _GaveWay:
-            continue   # a warm run let a gate go first: line up again behind it, and reuse its result if it can
+            continue   # a warm run let another check go first: line up again, and reuse its result if it can
     if not timed_out(out):
         db.record_task_check(ws.id, cmd, ok)
     return ok, out
@@ -492,16 +492,22 @@ def _gate_queued(lock_dir, session_id: str | None, limit: int) -> bool:
 
 def _wait_cancels(cancel, kind: check_share.CheckKind, session_id: str | None, slots: int, lock_key: str | None):
     """``cancel`` for a run's waits before its command starts: without a slot,
-    and with one. A warm run's also give way (``_GaveWay``): without a slot to a
-    gate that wants its tree lock, with one to a gate queued in its session. The
-    command itself keeps the plain ``cancel``: one under way is never stopped
-    for another check."""
+    and with one. A warm run's also give way (``_GaveWay``) to a check that
+    wants its tree lock, and with a slot to a gate queued in its session too.
+    The command itself keeps the plain ``cancel``: one under way is never
+    stopped for another check."""
     from brindle.config import brindle_home
 
     if kind != "warm":
         return cancel, cancel
-    before = cancel if lock_key is None else _giving_way(cancel, lambda: marked("check-wanted", lock_key))
-    return before, _giving_way(cancel, lambda: _gate_queued(brindle_home() / "locks", session_id, slots))
+
+    def wanted() -> bool:
+        return lock_key is not None and marked("check-wanted", lock_key)
+
+    def wanted_or_gate() -> bool:
+        return wanted() or _gate_queued(brindle_home() / "locks", session_id, slots)
+
+    return _giving_way(cancel, wanted), _giving_way(cancel, wanted_or_gate)
 
 
 def _marker_file(kind: str, ws_id: str):
@@ -571,7 +577,7 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
     wait). A run that goes far past the command's last passing duration in
     this repo is reported to the supervisor while it is still running.
     ``lock_key`` names the tree lock (``_check_lock``) the caller holds: a
-    warm run gives it up while it waits for a slot if a gate wants it."""
+    warm run gives it up while it hasn't started if another check wants it."""
     from brindle.config import host_check_concurrency
 
     host_slots = host_check_concurrency()
@@ -956,9 +962,9 @@ def _check_lock(repo_root: str, tree: str, cmd: str, cancel=None, *, kind: check
     file where a holder leaves a failed outcome for the waiters. With
     ``cancel``, waiting for the lock is given up (``Abandoned``) once it is true.
 
-    A milestone or merge gate check marks the lock wanted until it has it: a
-    warm run holding it gives it up if it is still waiting for a slot
-    (``_run_once``), and no warm run takes it meanwhile."""
+    Every check but a warm one marks the lock wanted until it has it: a warm
+    run holding it gives it up if it hasn't started its command
+    (``_wait_cancels``), and no warm run takes it meanwhile."""
     from brindle.config import brindle_home
 
     key = _check_key(repo_root, tree, cmd)
@@ -972,7 +978,7 @@ def _check_lock(repo_root: str, tree: str, cmd: str, cancel=None, *, kind: check
                 raise Abandoned("lock")
             pause.wait(SLOT_POLL)
     with open(lock_path, "w") as f, ExitStack() as wanting:
-        if kind in check_share.GATE_KINDS:
+        if kind != "warm":
             wanting.enter_context(marker("check-wanted", key))
         if cancel is None:
             filelock.acquire(f)

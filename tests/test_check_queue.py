@@ -252,6 +252,58 @@ def test_a_warm_run_waiting_for_a_slot_gives_its_tree_lock_to_a_milestone(db, se
     assert results == [(True, "ok")] * 2
 
 
+@pytest.mark.parametrize("waits_for", [
+    pytest.param("slot", marks=pytest.mark.variant("gates keep taking the slot: only the warm run can free the lock")),
+    pytest.param("room", marks=pytest.mark.variant("a warm run that has its slot waits for room in code of its own")),
+])
+def test_a_warm_run_gives_its_tree_lock_to_a_review(db, session, brindle_home, one_slot, monkeypatch, waits_for):
+    from brindle import spawn
+
+    _, ws = session
+    locks = brindle_home / "locks"
+    at_lock, kinds, results, polls = threading.Event(), [], [], []
+    gate = None
+    if waits_for == "slot":
+        (locks / "check-queue").mkdir(parents=True)
+        gate = gates._enqueue(locks / "check-queue", time.time(), 1, session_id="boss", kind="merge_gate")
+    room = [waits_for == "slot"]
+
+    def run(*args, **kwargs):
+        kinds.extend(t.kind for t in check_share.running_tickets())
+        return True, "ok"
+
+    monkeypatch.setattr(autopilot, "run_check", run)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
+    monkeypatch.setattr(spawn, "check_no_room", lambda root=None: None if room[0] else "load")
+
+    def review_polls():
+        at_lock.set()
+        queued = any('"review"' in metadata for _, metadata in check_share.live_waiters(locks))
+        if queued or any(t.kind == "review" for t in check_share.running_tickets()):
+            room[0] = True               # it has the tree lock: now let it run
+            if gate is not None:
+                gates._dequeue(gate)
+
+    review = threading.Thread(daemon=True, target=lambda: results.append(gates.run_checked(
+        DB(db.path), ws, "suite", {}, 30, cancel=review_polls, kind="review", session_id="boss")))
+
+    def polled():   # the warm run is waiting: a review wants the same result
+        polls.append(1)
+        if review.ident is None:
+            review.start()
+            assert at_lock.wait(10)
+        return len(polls) > 300          # it never gave way: end the wait instead of hanging
+
+    try:
+        results.append(gates.run_checked(db, ws, "suite", {}, 30, cancel=polled, kind="warm"))
+    finally:
+        review.join(10)
+        if gate is not None:
+            gates._dequeue(gate)
+    assert kinds == ["review"]           # the review ran it, and the warm run reused the pass
+    assert results == [(True, "ok")] * 2
+
+
 @pytest.mark.variant("with no reviewer to run them, the checks must still be warmed for the supervisor's merge")
 def test_a_report_no_reviewer_can_take_still_warms_the_checks(db, session, repo, monkeypatch):
     from brindle.pro import rollout
