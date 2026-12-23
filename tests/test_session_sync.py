@@ -273,16 +273,18 @@ def test_idle_sync_checks_newer_sync_replaces_running_check(db, sess, other, tol
     assert all(recipient == "detached" for recipient, _ in told)
 
 
-@pytest.mark.parametrize("handoff_fails", [
-    False,
-    pytest.param(True, marks=pytest.mark.variant("partial settlement also saves the repo result")),
+@pytest.mark.parametrize("interruption", [
+    "delivery",
+    pytest.param("handoff_failed", marks=pytest.mark.variant("partial settlement also saves the repo result")),
+    pytest.param("handoff_committed", marks=pytest.mark.variant("an identical-tree sync can erase an unsettled result")),
 ])
-def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other, told, monkeypatch, handoff_fails):
+def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other, told, monkeypatch, interruption):
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
     commit(Path(sess.path), "own.py", "own\n")
     commit(other, "hot.py", "fix\n", push=True)
     config.set_local(sess.repo_root, "checks", ["git status"])
     monkeypatch.setattr(gates, "run_checked", lambda *args, **kwargs: (False, "failure from check"))
-    if handoff_fails:
+    if interruption == "handoff_failed":
         def fail_handoff(*args):
             raise RuntimeError("milestone handoff failed")
 
@@ -296,15 +298,30 @@ def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other,
     def exit_before_handover(*args, **kwargs):
         raise SystemExit
 
-    monkeypatch.setattr(agents, "send_message", exit_before_handover)
-    monkeypatch.setattr(agents, "_hand_over", exit_before_handover)
-    with pytest.raises(SystemExit):
-        session_sync.run_checks(db, *argv[-3:])
+    with monkeypatch.context() as patch:
+        if interruption == "handoff_committed":
+            schedule = session_sync._schedule_milestone_rechecks
+
+            def exit_after_handoff(*args):
+                assert schedule(*args)
+                raise SystemExit
+
+            patch.setattr(session_sync, "_schedule_milestone_rechecks", exit_after_handoff)
+        else:
+            patch.setattr(agents, "send_message", exit_before_handover)
+            patch.setattr(agents, "_hand_over", exit_before_handover)
+        with pytest.raises(SystemExit):
+            session_sync.run_checks(db, *argv[-3:])
 
     reopened = DB(db.path)
     try:
+        if interruption == "handoff_committed":
+            upstream = commit(other, "own.py", "own\n", push=True)
+            session_sync.refresh_idle_sessions(reopened, {})
+            assert contains(sess.path, upstream)
+            session_sync.dispatch_released_checks(reopened)
         pending = session_sync._pending_check(reopened, sess)
-        if handoff_fails:
+        if interruption == "handoff_failed":
             assert pending["old_sha"] is None and pending["milestone_base"] is not None
         else:
             assert pending is None
@@ -320,6 +337,7 @@ def test_idle_sync_checks_failure_survives_exit_before_handover(db, sess, other,
     pytest.param("locked", marks=pytest.mark.variant("a locked supervisor cannot receive the failure yet")),
     pytest.param("switched", marks=pytest.mark.variant("a locked supervisor hands delivery to a new account")),
     pytest.param("replaced", marks=pytest.mark.variant("the recipient changes while preparing the notice")),
+    pytest.param("dead", marks=pytest.mark.variant("the supervisor's process exits before the failure is saved")),
 ])
 def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess, other, told, monkeypatch, unavailable):
     clock = [1000]
@@ -328,14 +346,19 @@ def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess,
     commit(other, "hot.py", "fix\n", push=True)
     config.set_local(sess.repo_root, "checks", ["git status"])
     can_deliver = False
+    lead_alive = True
+    monkeypatch.setattr(agents, "is_alive", lambda agent: agent.id != "lead" or lead_alive)
 
     def add_successor():
         db.add_agent(Agent("replacement", sess.id, "supervisor", "claude", None,
                            "interactive", "idle", "%10", None, time.time()))
 
     def fail_check(*args, **kwargs):
+        nonlocal lead_alive
         if unavailable == "finished":
             db.set_status("lead", "done")
+        if unavailable == "dead":
+            lead_alive = False
         return False, "failure from check"
 
     def check_identity(agent):
@@ -358,7 +381,7 @@ def test_idle_sync_checks_keep_failure_until_supervisor_can_receive_it(db, sess,
 
     if unavailable == "switched":
         db.set_status("lead", "paused")
-    if unavailable in ("finished", "switched"):
+    if unavailable in ("finished", "switched", "dead"):
         add_successor()
     can_deliver = True
     clock[0] += 120
