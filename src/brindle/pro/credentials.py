@@ -35,11 +35,13 @@ ENTITLEMENT_FILE = "entitlement_file"   # in a keychain record: the SHA-256 of t
 class KeychainStore(keystore.KeychainStore):
     """The login keychain, which takes about 3000 bytes of record: an organization's long
     policy makes the entitlement alone longer. The entitlement of such a sign-in is kept in
-    a private file, ``$BRINDLE_HOME/pro/entitlement-<its SHA-256>.jwt``, which the record
-    names. It is no secret of its own: it is signed, authorizes no request, and
-    license._disk_cache_write keeps a copy there too. Callers only see whole records; one
-    whose file is gone or altered has no entitlement, which a refresh fetches again. When the
-    file can't be written, a save is refused (TooLong), as auth._save handles."""
+    a private file, ``entitlement-<its SHA-256>.jwt``, which the record names. As the keychain
+    has one sign-in per OS user, whatever ``$BRINDLE_HOME`` a process runs with, the file is in
+    the user's own ``~/.brindle/pro``, beside the refresh lock. It is no secret of its own: it
+    is signed, authorizes no request, and license._disk_cache_write keeps a copy on disk too.
+    Callers only see whole records; one whose file is gone or altered has no entitlement, which
+    a refresh fetches again. When the file can't be written, a save is refused (TooLong), as
+    auth._save handles."""
 
     def __init__(self, service: str = SERVICE, account: str = ACCOUNT) -> None:
         super().__init__(service, account, LABEL)
@@ -96,18 +98,22 @@ def _whole(creds: dict | None) -> dict | None:
 
 
 def _entitlement_path(digest: str) -> Path:
-    return file_store_dir() / f"entitlement-{digest}.jwt"
+    from brindle.pro import auth
+
+    return auth._user_home() / ".brindle" / "pro" / f"entitlement-{digest}.jwt"
 
 
 def _write_entitlement(token: str) -> str | None:
     """Keep ``token`` in its file: its digest, or None when that can't be written."""
-    from brindle.pro._files import private_dir, write_private
+    from brindle import private_file
+    from brindle.pro._files import write_private
 
     data = token.encode("ascii")
     digest = hashlib.sha256(data).hexdigest()
     try:
-        private_dir()
-        write_private(_entitlement_path(digest), data)
+        path = _entitlement_path(digest)
+        private_file.make_dir(path.parent)
+        write_private(path, data)
     except (CredentialError, OSError) as e:
         log.warning("couldn't write the brindle Pro entitlement file (%s)", e)
         return None
@@ -117,8 +123,9 @@ def _write_entitlement(token: str) -> str | None:
 def _remove_entitlements(but: str | None = None) -> None:
     """Remove every entitlement file, or every one ``but`` that digest's."""
     try:
-        for path in file_store_dir().glob("entitlement-*.jwt"):
-            if path != _entitlement_path(but or ""):
+        keep = _entitlement_path(but or "")
+        for path in keep.parent.glob("entitlement-*.jwt"):
+            if path != keep:
                 path.unlink(missing_ok=True)
     except OSError as e:        # the next save or logout removes it
         log.warning("couldn't remove an old brindle Pro entitlement file (%s)", e)

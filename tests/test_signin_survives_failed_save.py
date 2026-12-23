@@ -453,7 +453,7 @@ def signed_in_org(monkeypatch):
 
 
 def entitlement_files():
-    return list(credentials.file_store_dir().glob("*.jwt"))
+    return list((auth._user_home() / ".brindle" / "pro").glob("*.jwt"))
 
 
 @pytest.mark.parametrize("change, org", [
@@ -488,12 +488,15 @@ def test_a_failed_keychain_write_leaves_the_old_long_sign_in_whole(long_policy, 
 
 @pytest.mark.variant("the file is gone because a newer record names another: the record must be read again, where a "
                      "file that is simply lost gives the same record twice")
-def test_another_process_saving_a_long_sign_in_does_not_sign_this_one_out(long_policy, client, monkeypatch):
-    """The record this process has cached names a file the other one's save removed."""
+def test_another_process_saving_a_long_sign_in_does_not_sign_this_one_out(
+        long_policy, client, monkeypatch, tmp_path):
+    """The record this process has cached names a file the other one's save removed. The other
+    has its own brindle home, but the same keychain."""
     ours = credentials.default_store()
     assert ours.load()["entitlement"]
     with monkeypatch.context() as m:
         m.setattr(keystore, "_keychain_reads", {})
+        m.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
         auth.switch_org(client, credentials.default_store(), "org_2")
     assert license.verify(ours.load()["entitlement"], issuer=BASE).org_id == "org_2"
 
