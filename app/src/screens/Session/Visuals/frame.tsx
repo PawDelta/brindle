@@ -519,10 +519,13 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
   const writeLiterals = (element: Element, index: number, names: string[]) => {
     if (!names.length) return;
     const viewed = page[0][index]!;
-    const declared = names.flatMap((name) => {
+    const horizontal = ["margin-left", "margin-right"];
+    const centred = horizontal.some((name) => names.includes(name)) && viewed["margin-left"] === viewed["margin-right"]
+      && horizontal.every((name) => viewed[name] && page.some((probe) => probe[index]?.[name] && probe[index]?.[name] !== viewed[name]));
+    const declared = (centred ? [...new Set([...names, ...horizontal])] : names).flatMap((name) => {
       const value = name === "grid-template-columns"
         ? responsiveColumns(page.map((probe) => probe[index]?.[name] ?? ""))
-        : viewed[name];
+        : centred && horizontal.includes(name) ? "auto" : viewed[name];
       return value && keptValue(value) ? [`${name === "height" ? "min-height" : name}:${value} !important`] : [];
     }).join(";");
     if (declared) element.classList.add(classFor(literals, "brindle-z", [declared], rules));
