@@ -1090,6 +1090,7 @@ def sync_with_base(ws: Workspace) -> SyncResult:
 
 
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
+_PR_FOOTER_LINE = re.compile(rf"(?:<img [^>]*> )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
 _CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
            'width="18" height="13" alt="">')
@@ -1145,9 +1146,10 @@ def _drop_claude_footer(body: str) -> str:
     brindle's; the same words anywhere above them are the person's. Unchanged when there is none."""
     lines = body.split("\n")
     end = len(lines)
-    while end and (not (line := lines[end - 1].strip()) or line == _CLAUDE_PR_FOOTER or _PR_FOOTER_LINK.search(line)):
+    # Only the end is stripped: an indented line is a Markdown code block, so the person's own example.
+    while end and (not (line := lines[end - 1].rstrip()) or line == _CLAUDE_PR_FOOTER or _PR_FOOTER_LINE.fullmatch(line)):
         end -= 1
-    kept = [line for line in lines[end:] if line.strip() != _CLAUDE_PR_FOOTER]
+    kept = [line for line in lines[end:] if line.rstrip() != _CLAUDE_PR_FOOTER]
     return body if len(kept) == len(lines) - end else "\n".join(lines[:end] + kept).rstrip()
 
 
