@@ -669,8 +669,23 @@ def _definition_fingerprint(profile, packs, org_version, policy):
                                sort_keys=True))
 
 
+def _shipped_definition(repo, name, profile) -> bool:
+    """Whether ``profile``, agent ``name`` on it, is brindle's own definition: built-in files
+    only, with no instructions added to them. There is nothing of anyone else's to review."""
+    composed = profiles.current_name(name, repo) != profile.name
+    sources = [name, profile.name]
+    if composed:
+        sources.append(profiles.compose_base(profiles.agent_root(name, repo),
+                                             profiles.load_sources(profile.name, repo)[0].provider))
+    if not all(profiles.ships_with_brindle(source, repo) for source in sources):
+        return False
+    shipped = profiles.compose(name, profile.name, repo) if composed else load_profile(profile.name, repo)
+    return shipped.prompt == profile.prompt
+
+
 def _check_launch_definition(repo, name, profile, packs=None):
     """Where the org requires definition review, launch only what passed one.
+    Built-in agents ship with brindle and need none.
 
     ``profile`` is the definition on its final route, before session context.
     The model and managed-route gates judge access; this never repeats them."""
@@ -679,7 +694,7 @@ def _check_launch_definition(repo, name, profile, packs=None):
     access = team_policy.access(repo)
     if access.error:     # whether review is required can't be told
         raise AgentError(access.error)
-    if not access.require_definition_review:
+    if not access.require_definition_review or _shipped_definition(repo, name, profile):
         return
     policy = current_review_policy(repo, access=access)
     if not policy.scanner:

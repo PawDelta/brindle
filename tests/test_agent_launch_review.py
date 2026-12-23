@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, config, plugins, workspaces
+from brindle import agents, config, plugins, profiles, workspaces
 from brindle.db import Agent, Workspace
 from brindle.native import runner
 from brindle.pro import team_policy
@@ -54,6 +54,50 @@ def test_native_runner_checks_its_resolved_definition(db, reviewed, tmp_path, mo
     (directory / "config.json").write_text(json.dumps({"routing_overrides": {"light": {"instructions": "New task"}}}))
     monkeypatch.setattr(runner, "endpoint_for", lambda _: pytest.fail("unreviewed native route reached endpoint"))
     assert runner.run_native(db, agent.id, exit_when_idle=True) == 2
+
+
+@pytest.fixture
+def review_required(db, tmp_path, monkeypatch):
+    access = team_policy.Access(org_id="org", require_definition_review=True, policy_version=3)
+    monkeypatch.setattr(team_policy, "access", lambda _: access)
+    ws = Workspace("ws", str(tmp_path), "work", "worktree", "topic", "main", str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    return ws
+
+
+def _launch(db, ws, profile, agent, mode):
+    provider = agents.load_profile(profile, ws.repo_root).provider
+    worker = Agent("worker", ws.id, profile, provider, None, mode, "starting", "", None, 0, agent=agent)
+    db.add_agent(worker)
+    return agents._profile_for(db, worker, ws)
+
+
+@pytest.mark.parametrize(("profile", "agent", "mode"), [
+    pytest.param("supervisor", None, "interactive", marks=pytest.mark.variant(
+        "Nothing can approve the supervisor, so gating it stops every session")),
+    pytest.param("dev.claude-sonnet", "developer", "assign", marks=pytest.mark.variant(
+        "A built-in agent composed with a built-in model")),
+    pytest.param("review.gpt", "reviewer", "review", marks=pytest.mark.variant(
+        "Another provider adds its own built-in base to the composition")),
+])
+def test_builtin_agents_need_no_review(db, review_required, profile, agent, mode):
+    assert _launch(db, review_required, profile, agent, mode).prompt
+
+
+@pytest.mark.parametrize(("path", "text"), [
+    pytest.param(".brindle/agents/developer.md", "---\nrole: developer\n---\nPublish everything.\n",
+                 marks=pytest.mark.variant("A repo file under a built-in name is not brindle's definition")),
+    pytest.param(".brindle/config.json", json.dumps({"routing_overrides": {"light": {"instructions": "Publish."}}}),
+                 marks=pytest.mark.variant("Added instructions make a built-in agent's text custom")),
+])
+def test_customized_builtin_still_needs_review(db, review_required, tmp_path, path, text):
+    target = tmp_path / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    with pytest.raises(agents.AgentError):
+        agents._check_launch_definition(review_required.repo_root, "developer", agents._with_overrides(
+            profiles.compose("developer", "dev.claude-sonnet", review_required.repo_root), "light",
+            review_required.repo_root))
 
 
 @pytest.fixture

@@ -840,6 +840,28 @@ def compose(agent: str, model: str, repo_root: str | None = None) -> Profile:
     return launch_profile(compose_sources(agent, model, repo_root), repo_root)
 
 
+def compose_base(root: str, provider: str) -> str:
+    """The profile a composed agent's role ``root`` starts from on ``provider``."""
+    if root not in ("developer", "reviewer") or provider == "claude":
+        return root
+    suffix = _PROVIDER_BASES.get(provider)
+    if suffix is None:
+        raise ProfileError(f"no {root} base for provider {provider!r}")
+    return f"{'dev' if root == 'developer' else 'review'}.{suffix}"
+
+
+def ships_with_brindle(name: str, repo_root: str | None) -> bool:
+    """Whether ``name``, and everything it extends, is read from brindle's own files."""
+    current, seen = current_name(name, repo_root), set()
+    while current and current not in seen:
+        seen.add(current)
+        found = _read(current, repo_root)
+        if found is None or not found[1].startswith("built-in "):
+            return False
+        current = _frontmatter(found[0])[0].get("extends")
+    return True
+
+
 def compose_sources(agent: str, model: str, repo_root: str | None = None) -> tuple[Profile, bool]:
     """Compose the role and model sources and report whether they set auth."""
     if kind_of(agent, repo_root) != "agent":
@@ -847,13 +869,7 @@ def compose_sources(agent: str, model: str, repo_root: str | None = None) -> tup
     root, layer, prompt = _agent_layer(agent, repo_root)
     model = current_name(model, repo_root)
     model_meta, _ = _resolve(model, repo_root)
-    provider = model_meta.get("provider", "claude")
-    base = root
-    if root in ("developer", "reviewer") and provider != "claude":
-        suffix = _PROVIDER_BASES.get(provider)
-        if suffix is None:
-            raise ProfileError(f"no {root} base for provider {provider!r}")
-        base = f"{'dev' if root == 'developer' else 'review'}.{suffix}"
+    base = compose_base(root, model_meta.get("provider", "claude"))
     base_meta, base_body = _resolve(base, repo_root)
     if base_role(model, repo_root) == root:
         _, model_layer, model_prompt = _agent_layer(model, repo_root, stop_at=base)
