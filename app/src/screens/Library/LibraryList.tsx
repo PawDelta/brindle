@@ -12,7 +12,7 @@ import { FolderIcon, LockIcon } from "../../components/icons";
 import { alert, button, card, danger, notice, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import { changedAgo, folderTree, isPlanDoc, needsYou, openItems, scopeName, scopeSpec, stageOf, versionLine, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
-import { ArchivedVersions, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem } from "./parts";
+import { ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 
 /* The table's columns: design, stage, sign-offs, open, shared with, changed. */
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
@@ -28,15 +28,15 @@ function openLine(doc: AnalysisDoc, record?: DesignRecord | null): string {
   return parts.length ? parts.join(" · ") : "—";
 }
 
-function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen, onOpenVersion, onShare, onDelete }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void; onOpenVersion(version: number): void; onShare?(): void; onDelete?(): Promise<unknown> }) {
+function Row({ doc, record, queue, scopes, match, check, failure, stacked, archive, onOpen, onOpenVersion, onShare, onDelete }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; archive?: ReactNode; onOpen(): void; onOpenVersion(version: number): void; onShare?(): void; onDelete?(): Promise<unknown> }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const description = useId();
-  const stage = stageOf(doc.id, queue, record);
+  const stage = stageOf(doc, queue, record);
   const versions = versionLine(doc, record);
   const plan = isPlanDoc(doc, record);
-  const need = needsYou(doc.id, queue);
+  const need = stage ? needsYou(doc.id, queue) : null;
   const work = record?.work_item ?? doc.work_item;
   const grants = record?.design?.can_edit !== undefined || record?.design?.can_comment !== undefined ? record.design
     : record?.can_edit !== undefined || record?.can_comment !== undefined ? record : doc;
@@ -71,15 +71,16 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
   const metadata = (
     <>
       <span data-field="stage" className={stacked ? "flex flex-wrap items-center gap-x-s1 gap-y-1" : "grid justify-items-start gap-1"}>
-        <StagePill stage={stage} need={need} record={record} />
+        {stage && <StagePill stage={stage} need={need} record={record} />}
         <WorkItem item={work} />
       </span>
       <span data-field="sign-offs" className={stacked ? undefined : "contents"}><SignOffs record={record} /></span>
       <span data-field="open" className={`text-xs text-ink-3 ${stacked ? "wrap-anywhere" : "truncate"}`}>{openLine(doc, record)}</span>
-      {onShare || onDelete ? (
+      {onShare || onDelete || archive ? (
         <span className="flex flex-wrap items-center gap-1">
           {sharedWith}
           {onShare && <button type="button" className={`${button} relative z-1 !px-2 !py-0.5 text-xs`} onClick={onShare}>Share</button>}
+          {archive}
           {onDelete && <button type="button" className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs text-sap`}
             aria-haspopup="dialog" aria-expanded={confirmDelete} onClick={() => setConfirmDelete(true)}>Delete</button>}
         </span>
@@ -104,7 +105,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
     <li className="group border-b border-line" data-doc={doc.id} data-layout={stacked ? "stacked" : "table"} data-stage={stage} data-needs-you={need ?? undefined} data-to-decide={openItems(doc, record).decide}>
       <div className="relative">
         {check}
-        {onShare || onDelete ? (
+        {onShare || onDelete || archive ? (
           <div className={rowClass}>
             <button type="button" className="min-w-0 text-left before:absolute before:inset-0" onClick={onOpen}>{title}</button>
             {details}
@@ -158,7 +159,7 @@ function GroupHead({ group, queue, check }: { group: DocGroup; queue: Queue; che
   );
 }
 
-export type LibraryListClient = Partial<Pick<DaemonClient, "bulkDocs" | "exportDocs" | "deleteKeptPlan">>;
+export type LibraryListClient = Partial<Pick<DaemonClient, "bulkDocs" | "exportDocs" | "deleteKeptPlan">> & PlanArchiveClient;
 
 interface LibraryListProps {
   client: LibraryListClient;
@@ -406,6 +407,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
             {group.docs.map((d) => (
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
                 onOpenVersion={(version) => onOpen(d.id, false, { version, readOnly: true })}
+                archive={d.local_plan_id && (d.archived ? client.unarchivePlan : client.archivePlan) ? <PlanArchiveAction doc={d} client={client} /> : undefined}
                 onShare={d.draft ? () => onOpen(d.id, true) : undefined}
                 onDelete={d.kept_plan_id && !sharedWith(d.id).length && client.deleteKeptPlan
                   ? () => client.deleteKeptPlan!(d.kept_plan_id!) : undefined}

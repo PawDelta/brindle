@@ -1604,6 +1604,7 @@ describe("visuals", () => {
       lede: "One page. <img src=x onerror=alert(1)>", split: [{ id: "w1", title: "Schema", after: [] }],
       sections: [{ id: "s1", title: "Goal", markdown: "Presets per org." }, { id: "s2", title: "Risks", markdown: "A migration." }],
       decisions: [{ id: "d1", title: "Where presets live", mine: "org", options: [{ id: "org", label: "Org policy" }, { id: "repo", label: "A file in each repo" }] }],
+      needs_approvers: true,
     }, "asking");
     const reads: ((p: Plan) => void)[] = [];
     const replies: ((p: Plan) => void)[] = [];
@@ -1633,7 +1634,7 @@ describe("visuals", () => {
     view.rerender(reader({ ...row, answer: { option: "x", note: "", at: now } }));
     const stale = reads.at(-1)!;
     await act(async () => fireEvent.click(redirect));
-    expect(sent).toEqual([{ rev: 1, approved: false, picks: { d1: "repo" }, comments: [], note: "" }]);
+    expect(sent).toEqual([{ rev: 1, on_screen_version: 1, approved: false, picks: { d1: "repo" }, comments: [], note: "" }]);
     await act(async () => replies[0](redirected));
     await act(async () => stale(plan));
     expect(screen.getByTestId("plan-decided").textContent).toContain("Repo file first.");
@@ -1715,7 +1716,7 @@ describe("visuals", () => {
     // The comment and changed pick are both waiting to go back to the supervisor.
     expect(screen.getByTestId("footer-feedback").dataset.count).toBe("2");
     await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
-    expect(sent).toEqual([{ rev: 1, approved: false, picks: { where: "hosted" }, comments: [], note: "" }]);
+    expect(sent).toEqual([{ rev: 1, on_screen_version: null, approved: false, picks: { where: "hosted" }, comments: [], note: "" }]);
   });
 });
 

@@ -7,8 +7,9 @@ import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
 
-/* A plan's drafts and versions in the reader (docs/design/plan-versions.md): each step is its own
-   press, Build only on the latest version, and an earlier version only read. */
+/* A plan's drafts and versions in the reader (docs/design/plan-versions.md): on a plan others must
+   approve each step is its own press (a plan nobody else approves: PlanSolo.test.tsx), Build only
+   on the latest version, and an earlier version only read. */
 
 const visual: VisualDTO = { id: "v_plan", session: "boss", title: "Presets", by: "supervisor", kind: "plan", rev: 1, kept: false, unread: false, created_at: 1 };
 const visuals: VisualsClient = {
@@ -16,7 +17,7 @@ const visuals: VisualsClient = {
   keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
 };
 const base = (rev = 1, text = "Workers run here."): Plan => ({ id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "",
-  queued: 0, created_at: 1, split: [], decisions: [], threads: [], sections: [{ id: "summary", title: "Summary", markdown: text }] });
+  queued: 0, created_at: 1, split: [], decisions: [], threads: [], needs_approvers: true, sections: [{ id: "summary", title: "Summary", markdown: text }] });
 
 /* A reader over a plan the steps move along: `next` says what each step leaves. */
 function reader(start: Plan, next: (call: string, plan: Plan) => Plan = (_, plan) => plan, more: object = {}) {
@@ -99,8 +100,9 @@ it("an earlier version opens Archived and read-only, from the picker or when the
   const { client } = reader(plan, undefined, { planVersion: async (_id: string, n: number) => { asked.push(n); return v1; }, cancelPlan: async () => plan });
   const view = render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   await screen.findByTestId("plan-build");
-  // The latest version offers a new draft beside the modes (shown, no menu to open); the archived one won't.
-  expect(screen.getByTestId("plan-start-draft")).toBeTruthy();
+  // The latest version can be edited (which starts a draft); the archived one can't.
+  const editing = () => screen.getByRole<HTMLButtonElement>("radio", { name: "Editing" });
+  expect(editing().disabled).toBe(false);
   expect(screen.getByRole("button", { name: "More" })).toBeTruthy();    // Cancel planning
   fireEvent.click(screen.getByTestId("plan-version").closest("button")!);
   const options = screen.getAllByTestId("plan-version-option");
@@ -110,7 +112,8 @@ it("an earlier version opens Archived and read-only, from the picker or when the
     expect(shown().readonly).toBe("true");
     expect(shown().state).toBe("archived");
     expect(within(screen.getByRole("region", { name: "Summary" })).getByText("Workers run here.")).toBeTruthy();
-    for (const step of ["plan-ask", "plan-approve", "plan-build", "plan-start-draft", "plan-send-back"]) expect(screen.queryByTestId(step)).toBeNull();
+    for (const step of ["plan-ask", "plan-approve", "plan-build", "plan-send-back"]) expect(screen.queryByTestId(step)).toBeNull();
+    expect(editing().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   };
   readOnly();
@@ -162,7 +165,7 @@ it("Build waits while the approved version's gate is shut, and goes once it open
   expect(calls).toEqual(["build 1"]);
 });
 
-it("a version's text is frozen: Start a new draft stands where Editing was, no suggestion is accepted, and a draft started by mistake is discarded", async () => {
+it("a version's text is frozen: choosing Editing starts a new draft, no suggestion is accepted before it, and a draft started by mistake is discarded", async () => {
   const suggestion: NonNullable<Plan["threads"]>[number] = { id: 1, kind: "suggestion", rev: 1, author: "supervisor", text: "Say where.", status: "open", at: 1, before: "here", after: "on the box",
     anchor: { kind: "text", section: "summary", start: 12, end: 16, quote: "here", state: "current" } };
   const asking = { ...atPhase(base(), "asking"), threads: [suggestion] };
@@ -172,17 +175,17 @@ it("a version's text is frozen: Start a new draft stands where Editing was, no s
     : call === "discard" ? { ...asking, revisions: plan.revisions } : plan);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   await screen.findByTestId("plan-approve");
-  expect(screen.queryByRole("radio", { name: "Editing" })).toBeNull();
+  const editing = () => screen.getByRole<HTMLButtonElement>("radio", { name: "Editing" });
   const thread = screen.getByTestId("thread-1");
   expect(within(thread).queryByRole("button", { name: "Accept" })).toBeNull();
   expect(within(thread).getByRole("button", { name: "Reject" })).toBeTruthy();
-  await press("plan-start-draft");
+  await act(async () => fireEvent.click(editing()));
   expect(calls).toEqual(["draft"]);
   expect(shown().state).toBe("draft");
-  expect(screen.getByRole<HTMLButtonElement>("radio", { name: "Editing" }).disabled).toBe(false);
+  expect(editing().getAttribute("aria-checked")).toBe("true");
   expect(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Accept" })).toBeTruthy();
   await press("plan-discard-draft");
   expect(calls).toEqual(["draft", "discard"]);
   expect(shown().state).toBe("asking");
-  expect(screen.getByTestId("plan-start-draft")).toBeTruthy();
+  expect(editing().getAttribute("aria-checked")).toBe("false");
 });

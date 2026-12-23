@@ -26,6 +26,8 @@ export function stateWords(state: VersionState, gate?: PlanGateDTO | null): stri
       return "Ready to build";
     case "building":
       return "Building";
+    case "shipped":
+      return "Shipped";
     case "paused":
       return "Building paused";
     case "archived":
@@ -35,13 +37,11 @@ export function stateWords(state: VersionState, gate?: PlanGateDTO | null): stri
 
 /* A version out for approval, approved or building: its text is frozen, and the engine refuses an
    edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
-export const isFrozen = (plan: Plan): boolean => plan.phase === "asking" || plan.phase === "approved" || plan.phase === "building";
+export const isFrozen = (plan: Plan): boolean => plan.phase === "asking" || plan.phase === "approved" || plan.phase === "building" || plan.phase === "shipped";
 
-/* A new draft after a version, or one open again on it: the one control for it, where Editing is.
-   "start" stands in for Editing on a frozen version; "discard" sits beside Editing while a draft
-   opened after a version is open, so a draft started by mistake is undone without asking again. */
+/* A draft opened after a version (choosing Editing on it starts one): Discard draft sits beside
+   Editing, so a draft started by mistake is undone without asking again. */
 export interface DraftControl {
-  kind: "start" | "discard";
   run(): void;
   busy: boolean;
   disabled: boolean;
@@ -49,9 +49,9 @@ export interface DraftControl {
 
 export function DraftButton({ draft, className }: { draft: DraftControl; className: string }) {
   return (
-    <button type="button" className={className} data-testid={draft.kind === "start" ? "plan-start-draft" : "plan-discard-draft"} data-again={draft.kind === "start" ? "draft" : "discard"}
+    <button type="button" className={className} data-testid="plan-discard-draft" data-again="discard"
       data-state={draft.busy ? "pressed" : draft.disabled ? "blocked" : "ready"} disabled={draft.disabled || draft.busy} onClick={draft.run}>
-      {draft.kind === "start" ? "Start a new draft" : "Discard draft"}
+      Discard draft
     </button>
   );
 }
@@ -122,7 +122,9 @@ export function VersionPicker({ plan, shown, onPick }: {
    ways out: build the next version (ask for approval, approve it, then Build), or discard the draft,
    which resumes Version N at once with no new approval. `ask` and `discard` are the reader's own
    controls for those steps (absent where this reader can't take them). */
-export function PausedBanner({ paused, ask, discard }: { paused: NonNullable<Plan["paused"]>; ask: ReactNode; discard: ReactNode }) {
+export function PausedBanner({ paused, ask, discard, oneStep = false, unsent = false }: { paused: NonNullable<Plan["paused"]>; ask: ReactNode; discard: ReactNode; oneStep?: boolean;
+  /* What the person wrote hasn't gone back yet, which hides Approve and build. */
+  unsent?: boolean }) {
   const n = paused.version;
   const canDiscard = paused.ways_out.includes("discard_draft");
   const drafting = paused.draft_rev != null;
@@ -131,7 +133,7 @@ export function PausedBanner({ paused, ask, discard }: { paused: NonNullable<Pla
       data-testid="plan-paused" data-version={n} data-ways={paused.ways_out.join(" ")}>
       <p className="m-0"><b className="font-semibold text-ink">Building paused.</b> A new draft is holding Version {n}; its queued work waits.</p>
       <p className="m-0">
-        {drafting ? `To build Version ${n + 1}, ask for approval, approve it, then Build.` : `Version ${n + 1} is out for approval: approve it, then Build.`}
+        {oneStep ? (unsent ? "Send back what you wrote before building the next version." : "To build the next version, Approve and build.") :drafting ? "To build the next version, ask for approval, approve it, then Build." : "The next version is out for approval: approve it, then Build."}
         {canDiscard && ` Or discard the draft and Version ${n} resumes at once.`}
       </p>
       {(drafting || canDiscard) && <div className="flex flex-wrap items-center gap-2">{drafting && ask}{canDiscard && discard}</div>}
