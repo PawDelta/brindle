@@ -2262,9 +2262,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </PlanFooterRow>
     );
     // Who the build waits on, at the foot of the left column.
-    const approvalsSummary = gate && gate.required > 0 && <span className="min-w-0 truncate" data-waiting={outstanding.length}>
-      <b className="font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : gate.signed >= gate.required ? "Review requirements met" : "Required approvals pending"}</b>
-      <span className="text-ink-2">{` · ${gate.signed} of ${gate.required} required`}</span>
+    const approvalsSummary = gate && gate.required > 0 && <span className="grid min-w-0 leading-[1.35]" data-waiting={outstanding.length}>
+      <b className="truncate font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : gate.signed >= gate.required ? "Review requirements met" : "Required approvals pending"}</b>
+      <span className="text-ink-2">{`${gate.signed} of ${gate.required} required`}</span>
     </span>;
     return (
       <>

@@ -318,6 +318,7 @@ if (params.get("share") === "1") {
 // reviewer, so their sign-off is optional, on a version frozen with one required reviewer yet to sign.
 const shared = params.get("shared") === "1";
 // &role=required|optional|viewonly: which reader this is (release visual pass); optional is the default.
+// &picked=1: they changed a pick after approving, the longest status a row carries.
 const role = params.get("role") ?? "optional";
 if (shared) {
   const me = "u_priya";
@@ -346,7 +347,7 @@ if (shared) {
     writeSharedDesign: async () => {
       const optional = role !== "required";
       design = { ...design, can_sign_off: false, signed_off: true, sign_off: null, sign_offs: [{ sub: me, rev: design.rev, at: now, optional }],
-        gate: optional ? design.gate : { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: me, required: true, status: "signed_off" }] } };
+        gate: optional ? design.gate : { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: me, required: true, status: "signed_off", ...(params.get("picked") ? { picked_after: design.rev } : {}) }] } };
       daemon.setLiveState(design.id, { version: { ...version, signOffs: [me], optionalSignOffs: optional ? [me] : [] } });
       return design;
     },
