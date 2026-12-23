@@ -723,7 +723,9 @@ def test_memory_scoped_run_starts_the_workers_its_tests_are_worth(db, scoped_wor
     def run(seconds, limit=30):
         each[0] = seconds
         against = ("main", ["tests/test_new.py"])
-        assert gates.run_checked(db, scoped_workspace, "pytest -n auto", {}, limit, against=against)[0]
+        # The outer check may already have its own JUnit report in PYTEST_ADDOPTS.
+        assert gates.run_checked(db, scoped_workspace, "pytest -n auto", {"PYTEST_ADDOPTS": ""},
+                                 limit, against=against)[0]
         return widths[-1]
 
     monkeypatch.setattr(autopilot, "run_check", check)
@@ -754,7 +756,8 @@ def test_memory_a_real_pytest_run_records_its_tests(db, repo, check_workspace):
     (Path(ws.path) / "tests").mkdir()
     (Path(ws.path) / "tests/test_t.py").write_text("class TestC:\n    def test_a(self):\n        pass\n",
                                                    encoding="utf-8")
-    ok, out = gates.run_checked(db, ws, f"{PYTHON} -m pytest -q -p no:cacheprovider tests", {}, 30, full=True)
+    ok, out = gates.run_checked(db, ws, f"{PYTHON} -m pytest -q -p no:cacheprovider tests",
+                                {"PYTEST_ADDOPTS": ""}, 30, full=True)
     assert ok, out
     assert list(db.test_durations(ws.repo_root, ["tests/test_t.py"])) == ["tests/test_t.py::TestC::test_a"]
 
