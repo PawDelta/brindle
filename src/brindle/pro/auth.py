@@ -1105,7 +1105,7 @@ def _claim_path(key: tuple[str, str]) -> Path:
 _NO_FOLDER_LOCKS = {errno.EBADF, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
-def _claim(key: tuple[str, str]) -> bool:
+def _claim(key: tuple[str, str], recovers: bool = False) -> bool:
     """Take the refresh token in ``key`` for this process, before it is spent. The claim
     outlives the refresh lock when the pair it buys can't be saved: every other brindle
     still reads the spent token then, and sending it would end the session, this process's
@@ -1116,7 +1116,8 @@ def _claim(key: tuple[str, str]) -> bool:
     A process that may make no file there claims an existing one, or else locks the folder
     itself, and the answer is False. That state lasts, and says nothing of a store kept
     elsewhere (the keychain): refusing would end every refresh for good. So every process
-    looks at the folder's lock first, also one that may write there. Windows has no such lock."""
+    looks at the folder's lock first, also one that may write there. Windows has no such lock.
+    One that ``recovers`` a lost reply makes do with it whatever kept the file from being made."""
     path, folder = _claim_path(key), None
     try:
         if not private_file.WINDOWS:
@@ -1131,7 +1132,8 @@ def _claim(key: tuple[str, str]) -> bool:
             _claims[key] = _lock_now(path, os.O_RDWR | os.O_CREAT)
             return True
         except OSError as e:
-            if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            if isinstance(e, BlockingIOError) or not (
+                    recovers or e.errno in (errno.EACCES, errno.EPERM, errno.EROFS)):
                 raise
             try:
                 _claims[key] = _lock_now(path, os.O_RDONLY)
@@ -1237,7 +1239,12 @@ def _spend(client: Client, old: str) -> tuple[int, dict]:
     """Send the rotation of ``old`` and return the answer. When a reply is lost (the
     connection dropped, a gateway gave up), the server may have rotated already. It takes
     the spent token again only within its grace, so the same token is sent again at once,
-    SPEND_SENDS times in all and only within SPEND_WITHIN of the first."""
+    SPEND_SENDS times in all and only within SPEND_WITHIN of the first.
+
+    A token still unanswered after that is sent by a later refresh as any other: if the
+    server never got it, it still works, and nothing else would. If the server did rotate,
+    no brindle has the pair (one that got it saved it, or holds the claim), so the refusal
+    ends a session that was lost already."""
     key = (client.base, old)
     if not _lately_unanswered(key):
         _unanswered.pop(key, None)
@@ -1306,14 +1313,19 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         if new["access_expires_at"] > now + ACCESS_SLACK:
             return new
         return _rotate_now(client, store, new, now, adopt, explicit)      # kept past its access token's life
-    if not explicit and not _lately_unanswered(key):
+    # Sent moments ago without an answer: it may be spent already, and the server gives the pair
+    # again only now. What would keep a token from being spent must not hold that back; a pair
+    # that can't be saved then is at least kept in memory.
+    recovers = _lately_unanswered(key)
+    if not explicit and not recovers:
         held = _backoff_wait(client.base, now, (ROTATION,))
         if held is not None:
             raise held
-    with _announced(spends=True):
-        own_file = _claim(key)
+    with _announced(spends=not recovers):
+        own_file = _claim(key, recovers)
         try:
-            _check_room(store, own_file)
+            if not recovers:
+                _check_room(store, own_file)
             return _buy(client, store, cur, now, adopt)
         finally:
             if key not in _unsaved:
@@ -1417,7 +1429,7 @@ def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
         float(cur.get("access_expires_at") or 0) > t + ACCESS_SLACK
     rotated = force or not fresh_access
     if rotated:
-        if not explicit:
+        if not explicit and not _lately_unanswered((client.base, cur["refresh_token"])):
             # The fetch this token is for would be held back: don't spend a rotation on it.
             held = _entitlement_wait(client.base, t)
             if held is not None:

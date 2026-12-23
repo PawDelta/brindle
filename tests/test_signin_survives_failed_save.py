@@ -150,6 +150,51 @@ def test_no_wait_holds_back_a_refresh_whose_reply_was_just_lost(store, backend, 
     assert store.load()["refresh_token"] == "cpr_2"
 
 
+@pytest.mark.parametrize("in_the_way", [
+    "marker", pytest.param("entitlement", marks=pytest.mark.variant(
+        "the wait after a failed entitlement fetch is checked before the rotation's own")),
+    pytest.param("disk", marks=pytest.mark.skipif(private_file.WINDOWS, reason="Windows locks no folder"))])
+def test_nothing_local_holds_back_the_recovery_of_a_lost_reply(store, backend, client, monkeypatch, in_the_way):
+    """The server rotated and every reply was lost. What keeps a token from being spent (a
+    stop that couldn't be told, a full disk, a wait) comes up before the next refresh: held
+    back, that one would come after the server's grace, with a token that ends the session."""
+    seed(store, backend)
+    losing_replies(backend, lost=3)
+    with pytest.raises(TransportError):
+        auth.refresh(client, store)
+    full, real = [True], (private_file.create_temp, private_file.open_no_link)
+
+    def create_temp(folder, prefix):
+        if full[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real[0](folder, prefix)
+
+    def open_no_link(path, flags, mode=0o600):
+        if full[0] and flags & os.O_CREAT and "spent-" in str(path):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real[1](path, flags, mode)
+
+    def unsaid(under_way):
+        if full[0] and under_way:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    if in_the_way == "marker":
+        monkeypatch.setattr(auth, "on_rotation", unsaid)
+    elif in_the_way == "entitlement":
+        auth._entitlement_failed(BASE, time.time(), AuthError("the server failed"))
+    else:
+        monkeypatch.setattr(private_file, "create_temp", create_temp)
+        monkeypatch.setattr(private_file, "open_no_link", open_no_link)
+    try:
+        auth.refresh(client, store)
+    except AuthError as e:
+        assert not e.revoked
+    assert spent(backend) == ["cpr_1"] * 4
+    full[0] = False
+    assert auth.refresh(client, store, explicit=True).plan == "pro"
+    assert spent(backend) == ["cpr_1"] * 4 and store.load()["refresh_token"] == "cpr_2"
+
+
 @pytest.fixture
 def keychain(monkeypatch):
     """The login keychain, faked behind ``security``: what each command wrote."""
