@@ -1,4 +1,5 @@
 import itertools
+import json
 import os
 import re
 import shlex
@@ -1724,6 +1725,114 @@ def test_retention_drops_old_moved_sessions_without_using_paused_slots(db, root,
     assert db.get_agent("old") is None
     assert sessions.transfer_destination(db, "recent") == "paused0"
     assert [s.root.id for s in sessions.paused(db, root.repo_root)] == [f"paused{i}" for i in range(sessions.KEEP)]
+
+
+def test_retention_spares_restore_and_signin_holds_without_using_paused_slots(db, root, monkeypatch):
+    from brindle import debuglog, pool
+
+    now = 2_000_000.0
+    old = now - (sessions.MAX_AGE_DAYS + 1) * 86_400
+    restoring = [f"restoring{i}" for i in range(6)]
+    for i, aid in enumerate(restoring):
+        add(db, root, aid, since=old if i == 0 else now - i)
+    assert lifecycle._record_resume([{"id": aid, "server": tmux.current_server()} for aid in restoring])
+    add(db, root, "signin", since=old)
+    add(db, root, "worker", mode="assign", parent="signin")
+    state = signin_pause._load()
+    state["paused"]["worker"] = {"provider": "claude", "reason": "signed out"}
+    signin_pause._save(state)
+    for i in range(sessions.KEEP + 1):
+        add(db, root, f"manual{i}", since=now - 100 - i)
+    add(db, root, "old", since=old - 1)
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
+    monkeypatch.setattr(debuglog, "enabled", lambda: True)
+
+    assert sessions.enforce(db, root.repo_root, now=now) == 2
+    assert {a.id for a in db.list_agents()} == {
+        *restoring, "signin", "worker", *(f"manual{i}" for i in range(sessions.KEEP)),
+    }
+    details = [entry["detail"] for line in debuglog.log_path().read_text().splitlines()
+               if (entry := json.loads(line))["source"] == "sessions"]
+    assert details == [
+        {"root": f"manual{sessions.KEEP}", "reason": "count", "paused_seconds": 100 + sessions.KEEP},
+        {"root": "old", "reason": "age", "paused_seconds": now - old + 1},
+    ]
+
+
+@pytest.mark.parametrize("change", [
+    "restoring",
+    pytest.param("signin", marks=pytest.mark.variant("The sign-in sweep may publish a new hold between drops")),
+    pytest.param("running", marks=pytest.mark.variant("A candidate may resume after retention planned its drop")),
+    pytest.param("locked", marks=pytest.mark.variant("An in-flight resume can still have a paused row")),
+    pytest.param("unreadable", marks=pytest.mark.variant("An unreadable restore record stops the whole pass")),
+])
+def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
+    from contextlib import nullcontext
+
+    from brindle import pool
+
+    now = 2_000_000.0
+    old = now - (sessions.MAX_AGE_DAYS + 1) * 86_400
+    add(db, root, "first", since=old)
+    add(db, root, "next", since=old - 1)
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
+    forget = sessions._forget
+
+    def drop(db_, session):
+        result = forget(db_, session)
+        if session.root.id == "first":
+            if change == "restoring":
+                assert lifecycle._record_resume([{"id": "next"}])
+            elif change == "signin":
+                state = signin_pause._load()
+                state["paused"]["next"] = {"provider": "claude", "reason": "signed out"}
+                signin_pause._save(state)
+            elif change == "running":
+                db.set_status("next", "idle")
+            elif change == "unreadable":
+                lifecycle._resume_path().write_text("[", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(sessions, "_forget", drop)
+    lock = pipeline._file_lock("resume-next", wait=False) if change == "locked" else nullcontext()
+    with lock:
+        assert sessions.enforce(db, root.repo_root, now=now) == 1
+    assert db.get_agent("first") is None and db.get_agent("next") is not None
+
+
+def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from brindle import pool
+
+    now = 2_000_000.0
+    add(db, root, "chat", since=now - (sessions.MAX_AGE_DAYS + 1) * 86_400)
+    worker = add(db, root, "worker", mode="assign", parent="chat", status="idle")
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
+    monkeypatch.setattr(signin_pause, "_expected", lambda: None)
+
+    def cull():
+        other = DB()
+        try:
+            return sessions.enforce(other, root.repo_root, now=now)
+        finally:
+            other.conn.close()
+
+    def pause_worker(db_, agent):
+        db_.set_status(agent.id, "paused")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            drops.append(executor.submit(cull).result())
+
+    drops = []
+    monkeypatch.setattr(agents, "pause_worker", pause_worker)
+    signin_pause._pause(db, signin_pause._load(), signin_pause._load(), "claude", [worker], "signed out", "")
+
+    assert drops == [0]
+    assert db.get_agent("chat") is not None and db.get_agent("worker") is not None
+    assert "worker" in signin_pause.paused_for_signin()
 
 
 @pytest.mark.parametrize("elsewhere", [

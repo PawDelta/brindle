@@ -472,25 +472,29 @@ def _pause(db, state, base, provider, running, reason: str, advice: str, *,
            signed_out: bool = False) -> list[str]:
     if not running:
         return []
-    from brindle import limit_report, provider_health
+    from brindle import autopilot, limit_report, provider_health
 
     expect = _expected() if provider == "claude" else None
     done, paused = [], []
-    for a in running:
-        if signed_out:   # a provider stop, not the model's: the learner leaves it out
-            limit_report.park(db, a, provider_health.SIGNED_OUT)
+    for candidate in running:
         try:
-            agents.pause_worker(db, a)
+            # Retention must see the hold as soon as it can see this pause.
+            with agents.resume_lock(autopilot.root_of(db, candidate.id), wait=False):
+                a = db.get_agent(candidate.id)
+                if a is None or a.status in ("paused", "done") or a.dismissed_at is not None:
+                    continue
+                if signed_out:   # a provider stop, not the model's: the learner leaves it out
+                    limit_report.park(db, a, provider_health.SIGNED_OUT)
+                agents.pause_worker(db, a)
+                # The identity it must come back under: the one it launched under, else the
+                # one the org expects. None: it's never resumed automatically.
+                must = state["identity"].get(a.id) or expect
+                entry_reason = reason if must else NO_IDENTITY
+                state["paused"][a.id] = {"provider": provider, "reason": entry_reason, "identity": must or ""}
+                _commit(state, base)
         except Exception:  # noqa: BLE001 - one agent failing to pause doesn't stop the rest
-            log.debug("sign-in pause: couldn't pause agent %s", a.id, exc_info=True)
-            continue       # still running: the next tick tries it again
-        # The identity it must come back under: the one it launched under, else the
-        # one the org expects. None: it's never resumed automatically.
-        must = state["identity"].get(a.id) or expect
-        entry_reason = reason if must else NO_IDENTITY
-        # Record and save each one as it pauses, so a later failure can't leave it untracked.
-        state["paused"][a.id] = {"provider": provider, "reason": entry_reason, "identity": must or ""}
-        _commit(state, base)
+            log.debug("sign-in pause: couldn't pause agent %s", candidate.id, exc_info=True)
+            continue
         paused.append(a)
         done.append(f"paused agent {a.id}: {entry_reason}")
     if paused:
