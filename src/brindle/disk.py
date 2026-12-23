@@ -1076,8 +1076,9 @@ def _pytest_dir(path: str) -> os.stat_result | None:
     return st if st.st_uid == os.getuid() else None
 
 
-def _pytest_stamp(st: os.stat_result) -> tuple[int, int, int, int]:
-    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+def _pytest_stamp(st: os.stat_result, *, birthtime: bool = False) -> tuple[int, int, int, int]:
+    timestamp = getattr(st, "st_birthtime_ns", st.st_ctime_ns) if birthtime else st.st_ctime_ns
+    return st.st_dev, st.st_ino, st.st_mtime_ns, timestamp
 
 
 def _pytest_pid(path: str) -> tuple[int, os.stat_result] | None:
@@ -1086,7 +1087,10 @@ def _pytest_pid(path: str) -> tuple[int, os.stat_result] | None:
         return None
     fd = private_file.open_no_link(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as lock:
-        if _pytest_stamp(os.fstat(lock.fileno())) != _pytest_stamp(st):
+        # On Windows 3.12+, lstat's ctime is creation time while fstat's
+        # ctime is change time. Both provide creation time as birthtime.
+        birthtime = paths.windows()
+        if _pytest_stamp(os.fstat(lock.fileno()), birthtime=birthtime) != _pytest_stamp(st, birthtime=birthtime):
             return None
         raw = lock.read(33)
     if len(raw) > 32 or not re.fullmatch(rb"[0-9]+", raw.strip()):

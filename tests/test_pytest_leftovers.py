@@ -17,7 +17,8 @@ from brindle.cli import app
 @pytest.fixture
 def pytest_root(tmp_path, monkeypatch):
     root = tmp_path / f"pytest-of-{getpass.getuser()}"
-    root.mkdir()
+    # Elevated Windows mkdir can assign ownership to the Administrators group.
+    private_file.make_dir(root)
 
     def probe(pid):
         if pid == 1001:
@@ -31,7 +32,7 @@ def pytest_root(tmp_path, monkeypatch):
 
 def _run(root, name="pytest-1", pid="1001"):
     folder = root / name
-    folder.mkdir()
+    private_file.make_dir(folder)
     if pid is not None:
         (folder / ".lock").write_text(pid)
     return folder
@@ -82,6 +83,7 @@ def test_clean_lists_and_removes_only_stale_dead_pytest_runs(db, pytest_root, mo
     assert not dead.exists() and all(folder.is_dir() for folder in kept)
 
 
+@pytest.mark.variant("the daily sweep, not brindle clean, triggers the removal")
 def test_automatic_cleanup_removes_pytest_leftovers_daily(db, pytest_root, monkeypatch):
     monkeypatch.setattr(disk, "trim_caches_in_background", lambda db: None)
     monkeypatch.setattr(worktree_cleanup, "sweep", lambda *args: None)
@@ -143,7 +145,7 @@ def test_cleanup_rechecks_a_run_after_it_is_selected(pytest_root, monkeypatch):
     monkeypatch.setattr(disk, "_pytest_run", check)
 
     assert disk.clean_pytest_leftovers(now=now) == []
-    assert output.is_file()
+    assert output.stat().st_mtime > now - 3600
 
 
 def test_windows_cleanup_removes_readonly_files_and_continues_past_open_files(pytest_root, monkeypatch):
@@ -156,11 +158,25 @@ def test_windows_cleanup_removes_readonly_files_and_continues_past_open_files(py
     readonly.chmod(stat.S_IREAD)
     real_rmtree = shutil.rmtree
     real_lstat = os.lstat
+    real_fstat = os.fstat
+    locks = [(folder / ".lock").lstat() for folder in (held, disposable)]
+    lock_stamps = {st.st_ino: st for st in locks}
 
     def lstat(path, *args, **kwargs):
         if path == str(junction):
             return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
         return real_lstat(path, *args, **kwargs)
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if st.st_ino not in lock_stamps:
+            return st
+        named = lock_stamps[st.st_ino]
+        # Windows Python 3.12+ reports creation time via lstat's ctime, but
+        # reports metadata change time via fstat's ctime.
+        return SimpleNamespace(st_dev=st.st_dev, st_ino=st.st_ino, st_mtime_ns=st.st_mtime_ns,
+                               st_ctime_ns=named.st_ctime_ns + 1,
+                               st_birthtime_ns=getattr(named, "st_birthtime_ns", named.st_ctime_ns))
 
     def windows_rmtree(path, *, onexc=None, onerror=None):
         folder = Path(path)
@@ -176,6 +192,7 @@ def test_windows_cleanup_removes_readonly_files_and_continues_past_open_files(py
     monkeypatch.setattr(disk.paths, "windows", lambda: True)
     monkeypatch.setattr(disk.paths, "extended", os.fspath)
     monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "fstat", fstat)
     monkeypatch.setattr(private_file, "windows_owned", lambda path: Path(path) != foreign)
     monkeypatch.setattr(trash, "_windows", lambda: True)
     monkeypatch.setattr(shutil, "rmtree", windows_rmtree)
