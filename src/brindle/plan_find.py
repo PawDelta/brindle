@@ -175,9 +175,11 @@ def _library_matches(query: str, owner: str, root_id: str) -> tuple[int, list[di
     for doc in docs:
         if isinstance(doc, dict) and doc.get("doc_id") and doc["doc_id"] not in server_ids:
             rows.setdefault(doc["doc_id"], doc)
-    # Only a design is a plan. The server lists one by its reader's grants, not as kind "design".
+    # Of the server's docs only a design is a plan; it lists one by its reader's grants, not as kind "design".
+    # A record kept here has no grants: a plan's own has its goal as source.
     candidates = [{**d, "id": d["doc_id"], "source_id": (d.get("source") or {}).get("ref")}
-                  for d in _designs_marked(list(rows.values())) if d.get("kind") == "design"]
+                  for d in _designs_marked(list(rows.values()))
+                  if d.get("kind") == "design" or d.get("local") and (d.get("source") or {}).get("kind") == "goal"]
     rank, hits = _matches(candidates, query, root_id)
     if rank and failure is not None:     # only an id names one document: the unread list may hold another title match
         raise failure
