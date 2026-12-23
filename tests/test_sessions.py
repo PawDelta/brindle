@@ -1868,7 +1868,12 @@ def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
     assert db.get_agent("first") is None and db.get_agent("next") is not None
 
 
-def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monkeypatch):
+@pytest.mark.parametrize("failure", [
+    None,
+    pytest.param("save", marks=pytest.mark.variant("A failed hold write must leave the worker running")),
+    pytest.param("pause", marks=pytest.mark.variant("A failed pause must remove the hold that preceded it")),
+])
+def test_retention_respects_the_signin_hold_during_pause(db, root, monkeypatch, failure):
     from concurrent.futures import ThreadPoolExecutor
 
     from brindle import pool
@@ -1879,6 +1884,15 @@ def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monk
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
     monkeypatch.setattr(signin_pause, "_expected", lambda: None)
+    monkeypatch.setattr(signin_pause, "_running", lambda _: {})
+
+    def concurrent_sweep():
+        other = DB()
+        try:
+            signin_pause.run(other)
+            return "worker" in signin_pause.paused_for_signin()
+        finally:
+            other.conn.close()
 
     def cull():
         other = DB()
@@ -1888,14 +1902,28 @@ def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monk
             other.conn.close()
 
     def pause_worker(db_, agent):
-        db_.set_status(agent.id, "paused")
         with ThreadPoolExecutor(max_workers=1) as executor:
+            holds.append(executor.submit(concurrent_sweep).result())
+            if failure == "pause":
+                raise agents.AgentError("pause failed")
+            db_.set_status(agent.id, "paused")
             drops.append(executor.submit(cull).result())
 
-    drops = []
-    monkeypatch.setattr(agents, "pause_worker", pause_worker)
-    signin_pause._pause(db, signin_pause._load(), signin_pause._load(), "claude", [worker], "signed out", "")
+    def fail_write(_path):
+        raise OSError("could not create the sign-in state file")
 
+    holds, drops = [], []
+    monkeypatch.setattr(agents, "pause_worker", pause_worker)
+    if failure == "save":
+        monkeypatch.setattr(signin_pause.private_file, "create", fail_write)
+    signin_pause._pause(db, signin_pause._load(), "claude", [worker], "signed out", "")
+
+    if failure:
+        assert db.get_agent("worker").status == "idle"
+        assert "worker" not in signin_pause.paused_for_signin()
+        assert holds == ([True] if failure == "pause" else [])
+        return
+    assert holds == [True]
     assert drops == [0]
     assert db.get_agent("chat") is not None and db.get_agent("worker") is not None
     assert "worker" in signin_pause.paused_for_signin()

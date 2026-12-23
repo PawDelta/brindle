@@ -113,22 +113,26 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
-@pytest.mark.parametrize("status", [
-    "paused",
-    pytest.param("failed", marks=pytest.mark.variant("The merged-worktree sweep must also preserve a failed chat")),
+@pytest.mark.parametrize("status, retention", [
+    ("paused", "forever"),
+    pytest.param("failed", "forever", marks=pytest.mark.variant("The merged-worktree sweep must also preserve a failed chat")),
+    pytest.param("paused", "7", marks=pytest.mark.variant("The hourly sweep drops expired chats without a new session")),
 ])
-def test_retention_keeps_a_closed_paused_session_during_the_hourly_sweep(db, repo, process_scan, monkeypatch, status):
+def test_retention_of_closed_sessions_during_the_hourly_sweep(db, repo, process_scan, monkeypatch, status, retention):
     ws = workspaces.create(db, str(repo), "paused-session").workspace
     now = time.time()
     _agent(db, ws.id, id="boss", mode="interactive", status=status, result=None)
     db.update_agent("boss", dismissed_at=now)
-    config.set_user("paused_session_retention", "forever")
+    _agent(db, ws.id, id="old", mode="interactive", status=status, result=None, status_since=now - 8 * disk.DAY)
+    db.update_agent("old", dismissed_at=now)
+    config.set_user("paused_session_retention", retention)
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
 
     assert disk.sweep_merged(db, now + LATER) == []
     worktree_cleanup.sweep(db, now + LATER)
 
     assert db.get_agent("boss") is not None and Path(ws.path).is_dir()
+    assert (db.get_agent("old") is not None) == (retention == "forever")
 
 
 @pytest.mark.parametrize("layout", ["long", pytest.param("short", marks=pytest.mark.variant(
