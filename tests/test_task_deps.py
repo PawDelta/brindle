@@ -1256,7 +1256,7 @@ def test_model_choice_needs_person_helper(db, repo, boss, monkeypatch):
     from brindle.cli import app
     from brindle.config import RepoConfig
 
-    (repo / ".brindle" / "config.json").write_text('{"checks": ["true"], "pipeline": false}')
+    (repo / ".brindle" / "config.json").write_text('{"checks": ["exit 0"], "pipeline": false}')
     ws = workspaces.create(db, str(repo), "feat-review").workspace
     commit_file(Path(ws.path), "app.py", "print('new')\n")
     runner = CliRunner()
@@ -1268,7 +1268,7 @@ def test_model_choice_needs_person_helper(db, repo, boss, monkeypatch):
     detached = []
     monkeypatch.setattr(agents, "_detach", detached.append)
     agents.start_review(db, db.get_agent("boss"), ws, "review.claude-sonnet.high",
-                        cfg=RepoConfig(checks=["true"]))
+                        cfg=RepoConfig(checks=["exit 0"]))
     [command] = detached
     helper = runner.invoke(app, command[command.index("_review-after-checks"):])
     assert helper.exit_code == 0, helper.output
