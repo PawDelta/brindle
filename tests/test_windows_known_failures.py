@@ -50,7 +50,8 @@ BOTH_LISTED = "tests/test_a.py::test_x fails\ntests/test_b.py::test_y fails\n"
 @pytest.mark.parametrize("listed, outcomes, code", [
     pytest.param(BOTH_LISTED, {"tests/test_a.py::test_x": "failed"}, 0, id="only-listed-failures"),
     pytest.param(BOTH_LISTED, {"tests/test_a.py::test_x": "failed", "tests/test_a.py::test_new": "failed"}, 1,
-                 id="a-new-failure"),
+                 id="a-new-failure", marks=pytest.mark.variant(
+                     "the same lines as a passing part: a verdict that passes every part would go unseen")),
     pytest.param("tests/test_deleted.py::test_z fails\n", {"tests/test_a.py::test_x": "passed"}, 1,
                  id="a-listed-file-is-deleted", marks=pytest.mark.variant(
                      "no part runs a deleted file: each must still name its lines, or none does")),
