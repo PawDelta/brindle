@@ -1634,7 +1634,7 @@ describe("visuals", () => {
     view.rerender(reader({ ...row, answer: { option: "x", note: "", at: now } }));
     const stale = reads.at(-1)!;
     await act(async () => fireEvent.click(redirect));
-    expect(sent).toEqual([{ rev: 1, approved: false, picks: { d1: "repo" }, comments: [], note: "" }]);
+    expect(sent).toEqual([{ rev: 1, on_screen_version: 1, approved: false, picks: { d1: "repo" }, comments: [], note: "" }]);
     await act(async () => replies[0](redirected));
     await act(async () => stale(plan));
     expect(screen.getByTestId("plan-decided").textContent).toContain("Repo file first.");
@@ -1716,7 +1716,7 @@ describe("visuals", () => {
     // The comment and changed pick are both waiting to go back to the supervisor.
     expect(screen.getByTestId("footer-feedback").dataset.count).toBe("2");
     await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
-    expect(sent).toEqual([{ rev: 1, approved: false, picks: { where: "hosted" }, comments: [], note: "" }]);
+    expect(sent).toEqual([{ rev: 1, on_screen_version: null, approved: false, picks: { where: "hosted" }, comments: [], note: "" }]);
   });
 });
 

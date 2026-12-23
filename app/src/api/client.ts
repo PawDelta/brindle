@@ -553,6 +553,8 @@ export interface PlanVerdict {
   rev: number;
   /* The frozen live version being built, when this is a live doc. */
   version?: number;
+  /* The plan version on screen (null: none yet): a 409 once an ask made or withdrawn has changed it. */
+  on_screen_version?: number | null;
   approved: boolean;
   picks: Record<string, string>;
   comments: PlanComment[];
@@ -2631,9 +2633,10 @@ export class DaemonClient {
     return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/build`, {});
   }
 
-  /* Open a new draft from the latest version; a building version pauses. */
-  startPlanDraft(id: string) {
-    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, {});
+  /* Open a new draft from the latest version; a building version pauses. `onScreen`: what the
+     caller's window shows, so one that is out of date is refused (409). */
+  startPlanDraft(id: string, onScreen: Partial<Pick<PlanVerdict, "rev" | "on_screen_version">> = {}) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, onScreen);
   }
 
   /* Discard the open draft: the plan goes back to its latest version, a paused one resumes. */

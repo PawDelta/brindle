@@ -613,6 +613,10 @@ def tally(people: dict[str, bool], rules: list[dict], signed: dict[str, float], 
     return rows, policies, required, met, unmet, changes
 
 
+# A caller that doesn't say which plan version is on its screen. None is an answer: it showed none.
+NOT_SAID = object()
+
+
 def _latest_version(c, plan_id: str) -> dict | None:
     """Plan ``plan_id``'s newest version, read on connection ``c`` (DB.latest_plan_version's row)."""
     row = c.execute("SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
@@ -2154,9 +2158,10 @@ def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[b
 
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,
            note: Any = None, *, approval: Any, attachments: Any = None, confirmed: bool = False,
-           version: Any = None, expected_hold: str | None = None,
+           version: Any = None, on_screen_version: Any = NOT_SAID, expected_hold: str | None = None,
            reply: ApprovalReply | None = None, then_build: bool = False) -> dict:
-    """The person's verdict on the revision on their screen (``rev``):
+    """The person's verdict on the revision on their screen (``rev``, with the plan version
+    it showed in ``on_screen_version``):
     approve, or redirect with their picks and per-section comments. Only a
     verdict an approval source vouches for (brindle.approval_sources) is
     taken: ``approval``, as the trusted caller that received it states it
@@ -2210,6 +2215,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         raise ServiceError("writing", "the supervisor is still writing this plan", 409)
     if p["state"] != "open":
         raise ServiceError("decided", "this revision is already decided", 409)
+    _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync below, which can record a freeze
     if approved and then_build:
         latest = _latest_version(db.conn, p["id"])
         if latest is not None and latest["rev"] == rev and latest["state"] == V_APPROVED:
@@ -2749,9 +2755,30 @@ def withdraw_ask(db: DB, plan_id: str, version: Any, *, by: str) -> dict:
             if share is not None:
                 shared_docs.record_freeze(db, share["doc_id"], v["library_rev"], True, time.time(),
                                           plan_id=p["id"], by=by, connection=c)
+            # Only for a plan that isn't shared: a Library plan's verdict names its version
+            # (came_in_as), and a revision made here would be sent to the Library.
+            rev = p["rev"]
+            if not db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone():
+                rev = _next_rev_of_same_text(c, db, p)  # before the version an unwritten draft reads from goes
             _delete_ask(c, p["id"], v)
-    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=p["rev"])
-    return {"version": n, "rev": p["rev"]}
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
+    return {"version": n, "rev": rev}
+
+
+def _next_rev_of_same_text(c, db: DB, p: dict) -> int:
+    """Give plan ``p``'s current text a new revision number, on ``c``: what a window drew at the old
+    one is out of date, so its verdict is refused (``stale``)."""
+    from brindle import plan_docs
+
+    cur = plan_docs.revision(db, p["id"])
+    plan_docs.keep(c, cur)
+    rev = db.next_plan_rev(c, p["id"])
+    at = time.time()
+    plan_docs.insert_revision(c, p["id"], rev, cur["author"], plan_docs.DRAFT, cur["lede"], cur["sections"],
+                              cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], at,
+                              title=cur.get("title"))
+    c.execute("UPDATE plans SET rev=?, updated_at=? WHERE id=?", (rev, at, p["id"]))
+    return rev
 
 
 def _delete_ask(c, plan_id: str, version: dict) -> None:
@@ -3030,13 +3057,15 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     return {"version": n, "state": V_BUILDING, "started": started, "archived": sorted(archived)}
 
 
-def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) -> dict:
+def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen_version: Any = NOT_SAID,
+                now: float | None = None) -> dict:
     """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
     revision or a restore on a frozen version starts one). If that version is building,
     pause it (``paused``): its queued plan work waits, running workers are left running,
     and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``.
     A draft already open (another window started one) is that draft: it is returned, never
-    replaced by a second one."""
+    replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
+    on its screen, is refused (``stale``) once the plan has moved past it."""
     from brindle import plan_docs
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
@@ -3047,11 +3076,14 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
     at = time.time() if now is None else now
     with plan_docs.revision_guard(db, p["id"]):
         p = _row(db, p["id"])
+        _check_on_screen(p, rev)
+        _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync, which can record a freeze
         if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
             _library_draft(db, p, at)   # before anything here: refused or unreachable, no draft is started
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])
+        _check_on_screen(p, rev)
         versions = shown_versions(db, p)
         latest = versions[-1] if versions else None
         if _draft_open(p, latest):
@@ -3082,6 +3114,21 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
                               draft_rev=notice["draft_rev"], ways_out=notice["ways_out"], text=paused_text(notice))
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
     return {"draft_rev": rev, "paused": paused, "started": True}
+
+
+def _check_on_screen(p: dict, rev: Any) -> None:
+    if rev is not None and rev != p["rev"]:
+        raise ServiceError("stale", f"the plan has a newer revision (r{p['rev']}); read that one", 409, rev=p["rev"])
+
+
+def _check_version_on_screen(c, p: dict, on_screen_version: Any) -> None:
+    """Refuse (``stale``) a window that shows another version than plan ``p``'s latest: an ask made or
+    withdrawn since it was drawn, which a shared plan's revision number doesn't show."""
+    if on_screen_version is NOT_SAID:
+        return
+    latest = _latest_version(c, p["id"])
+    if on_screen_version != (latest["version"] if latest else None):
+        raise ServiceError("stale", "the plan's version has changed; read it again", 409, rev=p["rev"])
 
 
 def _library_draft(db: DB, p: dict, at: float) -> None:

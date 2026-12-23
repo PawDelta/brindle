@@ -461,7 +461,7 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
                      body.get("picks"), body.get("comments"), _get(body, "note"),
                      approval=approval_sources.PERSON_IN_APP,
                      attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply,
-                     then_build=True)
+                     on_screen_version=body.get("on_screen_version", plans.NOT_SAID), then_build=True)
     return plans.to_dto(db, p)
 
 
@@ -613,7 +613,8 @@ def plan_start_draft(db: DB, params: dict, body: dict) -> Any:
     """Open a new draft from the latest version; a building version pauses."""
     from brindle import plan_docs, plans
 
-    got = plans.start_draft(db, params["id"], author=plan_docs.PERSON)
+    got = plans.start_draft(db, params["id"], author=plan_docs.PERSON, rev=body.get("rev"),
+                            on_screen_version=body.get("on_screen_version", plans.NOT_SAID))
     return _version_reply(db, params["id"], got, changed=got["started"], draft_rev=got["draft_rev"],
                           paused=got["paused"])
 

@@ -19,14 +19,17 @@ def test_withdraw_request_returns_the_same_text_to_draft(app, db, pid):
     assert response.json()["plan"]["phase"] == "draft"
     assert db.plan_versions(pid) == []
     assert plans.get(db, pid)["markdown"] == before["markdown"]
-    assert plans.get(db, pid)["rev"] == before["rev"]
+
+    stale = app.post(f"/v1/plans/{pid}/decide", json={"rev": before["rev"], "approved": True, "picks": {}})
+    assert stale.status_code == 409, stale.text
+    assert db.plan_versions(pid) == []
 
 
 def test_stale_actions_cannot_target_a_replacement_request(app, db, pid):
     version = ask(db, pid)
     path = f"/v1/plans/{pid}"
     plans.withdraw_ask(db, pid, version, by=plan_docs.SUPERVISOR)
-    edited = app.post(f"{path}/edit", json={"rev": 1, "section": "lede",
+    edited = app.post(f"{path}/edit", json={"rev": plans.get(db, pid)["rev"], "section": "lede",
                                           "before": "One page.", "after": "Presets per workspace."})
     assert edited.status_code == 200, edited.text
     replacement = ask(db, pid, edited.json()["rev"])
@@ -84,6 +87,25 @@ def test_shared_withdrawal_reopens_the_version_and_clears_its_sign_offs(db, libr
     lib.freeze()
     shared_docs.sync(db, pid, **net)
     assert db.latest_plan_version(pid)["version"] > pending["version"]
+
+
+@pytest.mark.parametrize("action,sent", [
+    ("decide", {"approved": True, "picks": {}}),
+    ("draft", {}),
+])
+def test_shared_plan_refuses_a_window_showing_a_withdrawn_version(app, db, library, action, sent):
+    pid, lib, net = library(newer=True)
+    asking(db, pid, lib, net, [])
+    shown = db.latest_plan_version(pid)
+    rev = plans.get(db, pid)["rev"]
+    plans.withdraw_ask(db, pid, shown["version"], by=plan_docs.SUPERVISOR)
+
+    stale = app.post(f"/v1/plans/{pid}/{action}",
+                     json={"rev": rev, "on_screen_version": shown["version"], **sent})
+
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["code"] == "stale"
+    assert db.plan_versions(pid) == []
 
 
 def test_withdrawing_an_outdated_request_does_not_reopen_the_newer_library_version(db, library):

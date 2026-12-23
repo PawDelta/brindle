@@ -1370,13 +1370,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     failedControl.current = "changes";
     setSending("changes");
     const version = reviewVersion;
+    const shown = { rev: plan.rev, on_screen_version: receivedPlan.version?.version ?? null };
     const now = await send(async () => {
       // An approved version takes no verdict: what was written goes back on a new draft of it.
-      const redraft = !followUp && receivedPlan.phase === "approved" && client.startPlanDraft;
-      const rev = redraft ? (await redraft(plan.id)).plan.rev : plan.rev;
+      const redraft = !followUp && receivedPlan.phase === "approved" && !!client.startPlanDraft;
+      const rev = redraft ? (await client.startPlanDraft!(plan.id, shown)).plan.rev : plan.rev;
       return client.decidePlan!(plan.id, {
         rev, approved: false, comments: [], note: "",
-        ...(followUp ? { follow_up: true, picks: {} } : { picks: drafts, ...(version === undefined || redraft ? {} : { version }) }),
+        ...(followUp ? { follow_up: true, picks: {} }
+          : { picks: drafts, on_screen_version: shown.on_screen_version, ...(version === undefined || redraft ? {} : { version }) }),
       });
     });
     if (!alive.current) return;
@@ -1422,7 +1424,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const version = reviewVersion;
     const picked = Object.fromEntries(plan.decisions.flatMap((d) => { const option = chosen(d); return option ? [[d.id, option]] : []; }));
     const now = await send(() => client.decidePlan!(plan.id, {
-      rev: plan.rev, approved: true, comments: [], note: "", picks: picked, ...(version === undefined ? {} : { version }),
+      rev: plan.rev, approved: true, comments: [], note: "", picks: picked,
+      on_screen_version: receivedPlan.version?.version ?? null, ...(version === undefined ? {} : { version }),
     }));
     if (!alive.current) return;
     setSending(null);
