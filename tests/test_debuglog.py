@@ -123,6 +123,7 @@ def test_debuglog_keeps_recording_during_staff_check_outage(server):
     assert debuglog.upload_once() == 3
 
 
+@pytest.mark.variant("The daemon must learn staff without Settings being opened")
 def test_debuglog_daemon_learns_staff_without_a_settings_request(server, monkeypatch):
     s = server({"staff": True})
     uploader = debuglog.Uploader()
@@ -158,6 +159,7 @@ def test_debuglog_daemon_rechecks_a_non_staff_account_for_promotion(server, monk
     assert debuglog.record("daemon", "info", "after promotion")
 
 
+@pytest.mark.variant("A saved off switch must outlast the staff default")
 def test_debuglog_staff_default_and_saved_off(server, monkeypatch):
     s = server({"sub": "u1", "staff": True})
     assert not debuglog.record("sidebar", "info", "before staff is known")
@@ -220,6 +222,7 @@ def test_debuglog_upload_stops_recording_after_revocation(server, monkeypatch, r
         assert _send("GET", "/v1/debug?fresh=1")[1]["enabled"] is True
 
 
+@pytest.mark.variant("The off switch can land while an upload is starting")
 def test_debuglog_toggle_off_during_upload_keeps_the_batch_pending(server, monkeypatch):
     s = server({"staff": True})
     assert _send("GET", "/v1/debug")[1]["staff"] is True

@@ -1788,6 +1788,7 @@ def test_retention_keeps_paused_chat_when_workspace_is_missing(db, root, monkeyp
     assert db.get_agent("chat") is None
 
 
+@pytest.mark.variant("Holds saved before the pass starts must keep the session")
 def test_retention_spares_restore_and_signin_holds(db, root, monkeypatch):
     from brindle import debuglog, pool
 
@@ -1821,7 +1822,7 @@ def test_retention_spares_restore_and_signin_holds(db, root, monkeypatch):
 
 
 @pytest.mark.parametrize("change", [
-    "restoring",
+    pytest.param("restoring", marks=pytest.mark.variant("A restore hold can be written between drops")),
     pytest.param("signin", marks=pytest.mark.variant("The sign-in sweep may publish a new hold between drops")),
     pytest.param("running", marks=pytest.mark.variant("A candidate may resume after retention planned its drop")),
     pytest.param("locked", marks=pytest.mark.variant("An in-flight resume can still have a paused row")),
@@ -1903,7 +1904,7 @@ def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monk
 
 @pytest.mark.parametrize("pane_state", [
     pytest.param("here", marks=pytest.mark.variant("Retention must not delete a live failed chat, its records, or its worktree")),
-    "elsewhere",
+    pytest.param("elsewhere", marks=pytest.mark.variant("A pane id reused on another tmux server is not this chat")),
     pytest.param("dead", marks=pytest.mark.variant("A dead failed chat stays eligible for retention")),
     pytest.param("reappeared", marks=pytest.mark.variant("A failed chat's pane must be rechecked before dropping it")),
 ])
