@@ -258,7 +258,8 @@ def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session
 
 @pytest.mark.parametrize("headers, reached", [
     pytest.param({}, True, id="an-agent-on-the-socket"),
-    pytest.param({"origin": "https://evil.example"}, False, id="a-browser"),
+    pytest.param({"origin": "https://evil.example"}, False, id="a-browser",
+                 marks=pytest.mark.variant("the no-token door for plan commands must still refuse a browser")),
 ])
 def test_only_the_plan_cli_routes_admit_a_caller_with_no_token(monkeypatch, headers, reached):
     monkeypatch.setattr(peer, "TCP_ONLY", False)
