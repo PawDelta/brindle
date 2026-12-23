@@ -7,7 +7,7 @@
       "assigned": null,
       "build": null,
       "moved": null,
-      "last_release": {
+      "last_move": null, "last_release": {
         "by": {"id": "u_alex", "name": "Alex"},
         "at": 1796000500,
         "note": null,

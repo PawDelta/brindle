@@ -10532,6 +10532,61 @@
       "title": "PlanGateRowDTO",
       "type": "object"
     },
+    "PlanLastMoveDTO": {
+      "$defs": {
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when\n(the server's seconds).",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "integer"
+        },
+        "by": {
+          "$ref": "#/$defs/PlanPersonDTO"
+        },
+        "stage": {
+          "enum": [
+            "shipped",
+            "approved"
+          ],
+          "title": "Stage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage",
+        "by",
+        "at"
+      ],
+      "title": "PlanLastMoveDTO",
+      "type": "object"
+    },
     "PlanLastReleaseDTO": {
       "$defs": {
         "PlanPersonDTO": {
@@ -11050,6 +11105,33 @@
           "title": "PlanBuildDTO",
           "type": "object"
         },
+        "PlanLastMoveDTO": {
+          "description": "A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when\n(the server's seconds).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "stage": {
+              "enum": [
+                "shipped",
+                "approved"
+              ],
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "stage",
+            "by",
+            "at"
+          ],
+          "title": "PlanLastMoveDTO",
+          "type": "object"
+        },
         "PlanLastReleaseDTO": {
           "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
           "properties": {
@@ -11305,6 +11387,17 @@
         "can": {
           "$ref": "#/$defs/PlanOwnershipCanDTO"
         },
+        "last_move": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanLastMoveDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "last_release": {
           "anyOf": [
             {
@@ -11431,6 +11524,33 @@
             "rev"
           ],
           "title": "PlanBuildDTO",
+          "type": "object"
+        },
+        "PlanLastMoveDTO": {
+          "description": "A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when\n(the server's seconds).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "stage": {
+              "enum": [
+                "shipped",
+                "approved"
+              ],
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "stage",
+            "by",
+            "at"
+          ],
+          "title": "PlanLastMoveDTO",
           "type": "object"
         },
         "PlanLastReleaseDTO": {
@@ -11637,6 +11757,17 @@
             },
             "can": {
               "$ref": "#/$defs/PlanOwnershipCanDTO"
+            },
+            "last_move": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanLastMoveDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "last_release": {
               "anyOf": [
@@ -12689,6 +12820,33 @@
           "title": "PlanBuildDTO",
           "type": "object"
         },
+        "PlanLastMoveDTO": {
+          "description": "A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when\n(the server's seconds).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "stage": {
+              "enum": [
+                "shipped",
+                "approved"
+              ],
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "stage",
+            "by",
+            "at"
+          ],
+          "title": "PlanLastMoveDTO",
+          "type": "object"
+        },
         "PlanLastReleaseDTO": {
           "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
           "properties": {
@@ -12893,6 +13051,17 @@
             },
             "can": {
               "$ref": "#/$defs/PlanOwnershipCanDTO"
+            },
+            "last_move": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanLastMoveDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "last_release": {
               "anyOf": [

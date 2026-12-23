@@ -31,6 +31,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from brindle import plans, visuals, visual_offers
+from brindle.daemon.auth import PLAN_LINK_CALLER
 from brindle.daemon.routes_actions import _endpoint, _get
 from brindle.daemon.routes_read import _json
 from brindle.db import DB
@@ -1589,7 +1590,7 @@ def ownership_move(db: DB, params: dict, body: dict) -> Any:
 
 
 # By plan (a local id, or a Library document's): the Inbox's "Ready to ship?" and `brindle plans
-# ship|unship|link`, which agents run too (auth.PLAN_CLI).
+# ship|unship|link`. Shipping is the person's; a supervisor may link into its own session.
 
 
 def plan_ship(db: DB, params: dict, body: dict) -> Any:
@@ -1600,12 +1601,22 @@ def plan_ship(db: DB, params: dict, body: dict) -> Any:
     return PlanShipReplyDTO.model_validate(got).to_json()
 
 
-def plan_link(db: DB, params: dict, body: dict) -> Any:
-    from brindle import plan_ownership as po
-    from brindle.service.dto import PlanLinkReplyDTO
+async def plan_link(request: Request) -> Response:
+    agent = request.scope.get(PLAN_LINK_CALLER)     # set by the guard for an agent's request alone
 
-    got = po.link_session(db, params["id"], _get(body, "session", required=True))
-    return PlanLinkReplyDTO.model_validate(got).to_json()
+    def link(db: DB, params: dict, body: dict) -> Any:
+        from brindle import autopilot
+        from brindle import plan_ownership as po
+        from brindle.service.dto import PlanLinkReplyDTO
+
+        session = _get(body, "session", required=True)
+        if agent is not None and not autopilot.root_of(db, agent) == agent == autopilot.root_of(db, session):
+            raise ServiceError("agent_caller", "refused: an agent may link a plan only as a supervisor, into its "
+                                               "own session", 403)
+        got = po.link_session(db, params["id"], session)
+        return PlanLinkReplyDTO.model_validate(got).to_json()
+
+    return await _endpoint(link)(request)
 
 
 @_json
@@ -1664,7 +1675,7 @@ ROUTES = [
           methods=["POST"]),
     Route("/v1/library/designs/{id}/ownership/move", _endpoint(ownership_move), methods=["POST"]),
     Route("/v1/plans/{id}/ship", _endpoint(plan_ship), methods=["POST"]),
-    Route("/v1/plans/{id}/link", _endpoint(plan_link), methods=["POST"]),
+    Route("/v1/plans/{id}/link", plan_link, methods=["POST"]),
     Route("/v1/library/designs/{id}/question", _endpoint(doc_question), methods=["POST"]),
     Route("/v1/library/designs/{id}/plan", library_design_plan),
     Route("/v1/library/designs/{id}/share-link", share_link),

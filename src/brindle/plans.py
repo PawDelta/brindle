@@ -2597,7 +2597,7 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
 V_ASKING, V_APPROVED, V_BUILDING, V_PAUSED, V_ARCHIVED = "asking", "approved", "building", "paused", "archived"
 # Nothing sets it automatically: a version whose cards are all merged, or whose goal's audit
 # approved, stays ``building``. Only marking it shipped does (plan_ownership.ship, which keeps
-# shipped_at beside it); a shared plan's mark is the Library's (review["moved"]).
+# shipped_at beside it); a shared plan's version follows the Library's mark (plan_ownership.follow_mark).
 V_SHIPPED = "shipped"
 # The plan's phase as the reader, the Inbox and the Library show it (phase()).
 P_DRAFT, P_ASKING, P_APPROVED, P_BUILDING, P_PAUSED = "draft", "asking", "approved", "building", "paused"
@@ -3258,7 +3258,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         kept = plan_docs.revision(db, p["id"], latest["rev"])
         discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
         resumed = latest["state"] == V_PAUSED
-        built = latest["state"] in (V_PAUSED, V_BUILDING, V_SHIPPED)
+        # A plan can be marked shipped before it was ever built: its work still waits for Build.
+        built = (latest["state"] in (V_PAUSED, V_BUILDING)
+                 or latest["state"] == V_SHIPPED and latest["built_at"] is not None)
         if resumed:
             c.execute("UPDATE plan_versions SET state=?, paused_at=NULL WHERE plan_id=? AND version=?",
                       (V_BUILDING, p["id"], latest["version"]))

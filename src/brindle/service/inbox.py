@@ -540,7 +540,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # handovers (brindle.handover) on it alike.
                  + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
-                 + _ship_ready_items(db, repo_root)
+                 + _ship_ready_items(db, repo_root, me)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _worker_consents(db, repo_root)
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
@@ -751,11 +751,11 @@ def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return _unlocked(plans.paused_inbox_items(db, repo_root))
 
 
-def _ship_ready_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+def _ship_ready_items(db: DB, repo_root: str | None, me: str | None) -> list[InboxItemDTO]:
     """"Ready to ship?": an approved plan whose work looks done (plan_ownership.ship_inbox_items)."""
     from brindle import plan_ownership
 
-    return _unlocked(plan_ownership.ship_inbox_items(db, repo_root))
+    return _unlocked(plan_ownership.ship_inbox_items(db, repo_root, me))
 
 
 def _plan_approval_items(db: DB, repo_root: str | None, approvals: list[InboxItemDTO]) -> list[InboxItemDTO]:

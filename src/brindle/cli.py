@@ -3050,8 +3050,9 @@ PLAN_REF = "A Library document's id or link, or a local plan id."
 
 
 def _plans_post(plan: str, action: str, body: dict) -> dict:
-    """POST to the daemon's ``/v1/plans/{plan}/{action}``, which people and agents alike may run
-    (daemon.auth). A refusal ends the command, naming its code and who holds the plan."""
+    """POST to the daemon's ``/v1/plans/{plan}/{action}``: ``ship`` is the person's, ``link`` a
+    supervisor may run for its own session too (daemon.auth). A refusal ends the command, naming
+    its code and who holds the plan."""
     import http.client
     from urllib.parse import quote
 

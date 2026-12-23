@@ -808,6 +808,14 @@ class PlanMovedDTO(_DTO):
     at: int
 
 
+class PlanLastMoveDTO(_DTO):
+    """A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when
+    (the server's seconds)."""
+    stage: Literal["shipped", "approved"]
+    by: PlanPersonDTO
+    at: int
+
+
 class PlanOwnershipDTO(_DTO):
     """A shared plan's ownership block (the Library's design detail ``ownership``): its author,
     its owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:
@@ -820,12 +828,14 @@ class PlanOwnershipDTO(_DTO):
     awaiting_owner_sync: bool = False
     can: PlanOwnershipCanDTO
     moved: PlanMovedDTO | None = None
+    last_move: PlanLastMoveDTO | None = None
 
     @model_serializer(mode="wrap")
     def _as_sent(self, handler):
         out = handler(self)         # as PlanOwnershipCanDTO's: absent stays absent, null stays null
-        if "moved" not in self.model_fields_set:
-            out.pop("moved", None)
+        for field in ("moved", "last_move"):
+            if field not in self.model_fields_set:
+                out.pop(field, None)
         return out
 
 

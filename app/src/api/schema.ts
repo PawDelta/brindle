@@ -78,6 +78,7 @@ export interface ApiSchema {
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
   PlanGateRowDTO: PlanGateRowDTO;
+  PlanLastMoveDTO: PlanLastMoveDTO;
   PlanLastReleaseDTO: PlanLastReleaseDTO;
   PlanLinkReplyDTO: PlanLinkReplyDTO;
   PlanMovedDTO: PlanMovedDTO;
@@ -1677,6 +1678,18 @@ export interface PlanVersionSummaryDTO {
   version?: number | null;
 }
 /**
+ * A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when
+ * (the server's seconds).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanLastMoveDTO".
+ */
+export interface PlanLastMoveDTO {
+  at: number;
+  by: PlanPersonDTO;
+  stage: "shipped" | "approved";
+}
+/**
  * The last build given up: the split workers already merged (``done``) and the branches
  * of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
  * set only by an admin release (whose ``note`` is None).
@@ -1769,6 +1782,7 @@ export interface PlanOwnershipDTO {
   awaiting_owner_sync?: boolean;
   build?: PlanBuildDTO | null;
   can: PlanOwnershipCanDTO;
+  last_move?: PlanLastMoveDTO | null;
   last_release?: PlanLastReleaseDTO | null;
   moved?: PlanMovedDTO | null;
   owner: PlanOwnerDTO | null;

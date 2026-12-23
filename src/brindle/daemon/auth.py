@@ -50,7 +50,11 @@ applies): an agent of the same user can end the daemon anyway, and refusing
 
 The job kill route accepts only a verified agent: on the Unix socket, or
 named over TCP on Windows with the token. The job claim
-transaction checks that this agent owns or supervises the job."""
+transaction checks that this agent owns or supervises the job.
+
+``POST /v1/plans/{id}/link`` is a person's route that also lets in one verified
+agent (``brindle plans link``), named as for job kill and, over TCP, with the
+token; the route lets it link only as a supervisor, into its own session."""
 
 from __future__ import annotations
 
@@ -101,12 +105,14 @@ def _hold_route(path: str) -> bool:
     )
 
 
-def _plan_cli(scope: Scope) -> bool:
-    """``brindle plans link|ship|unship``, which people and agents alike run: ``POST
-    /v1/plans/{id}/link|ship``. The app's ship reaches the same route as any person's request."""
+PLAN_LINK_CALLER = "brindle.plan_link_caller"
+
+
+def _plan_link(scope: Scope) -> bool:
+    """``brindle plans link``: ``POST /v1/plans/{id}/link``."""
     parts = scope["path"].split("/")
     return (scope["type"] == "http" and scope.get("method") == "POST" and len(parts) == 5
-            and parts[1:3] == ["v1", "plans"] and bool(parts[3]) and parts[4] in ("link", "ship"))
+            and parts[1:3] == ["v1", "plans"] and bool(parts[3]) and parts[4] == "link")
 
 
 def _windows_stop(scope: Scope) -> bool:
@@ -170,14 +176,6 @@ class Guard:
             else:
                 await self.app(scope, receive, send)
             return
-        if _plan_cli(scope) and "origin" not in headers and (peer.PEER_PID in scope or peer.TCP_ONLY):
-            # An agent may run it: on the Unix socket, else with the token. A browser's request
-            # (it has an Origin) stays a person's route below.
-            if (peer.PEER_PID not in scope or peer.PEER_TCP in scope) and not self._bearer_ok(headers):
-                await _unauthorized(send)
-            else:
-                await self.app(scope, receive, send)
-            return
         if _job_kill(scope):
             pid = scope.get(peer.PEER_PID)
             if type(pid) is not int or pid <= 0 or "origin" in headers:
@@ -208,6 +206,15 @@ class Guard:
                 named_over_tcp=peer.PEER_TCP in scope)
         else:
             refused = None
+        if refused and refused != CALLER_UNCHECKED and "origin" not in headers and _plan_link(scope):
+            callers = await asyncio.to_thread(peer.caller_agents, scope[peer.PEER_PID])
+            if len(callers) == 1:       # one verified agent: the route says what it may link
+                if peer.PEER_TCP in scope and not self._bearer_ok(headers):
+                    await _unauthorized(send)
+                    return
+                scope[PLAN_LINK_CALLER] = next(iter(callers))
+                await self.app(scope, receive, send)
+                return
         if scope["type"] == "websocket":
             if origin_ok and refused == CALLER_UNCHECKED:
                 if (await receive())["type"] == "websocket.connect":

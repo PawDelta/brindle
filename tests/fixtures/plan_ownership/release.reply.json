@@ -7,7 +7,7 @@
       "assigned": null,
       "build": null,
       "moved": null,
-      "last_release": {
+      "last_move": null, "last_release": {
         "by": {"id": "u_priya", "name": "Priya"},
         "at": 1796000400,
         "note": "w3 is half done on its branch, pushed.",

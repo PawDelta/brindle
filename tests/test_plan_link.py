@@ -7,13 +7,12 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import cli, mcp_server, plan_docs, plans, visual_offers
+from brindle import cli, mcp_server, plan_docs, plans, visual_offers, visuals
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
 from brindle.daemon.app import build_app
-from brindle.daemon.auth import Guard
-from brindle.db import Agent
+from brindle.db import Agent, Workspace
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plan_take import DOC, VIEW, Crash, board  # noqa: F401 - board is a fixture
@@ -142,13 +141,14 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     queued = task_of(db, pid, "ui")
     assert po.ship(db, pid, "shipped")["phase"] == "shipped"
     assert shipped_at() is not None
-    # Shipping doesn't start what waited for Build: it is held, and its supervisor told.
-    assert not started
-    assert any(queued in r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id='boss'"))
+    # Shipping approves no Build: what waited for one still waits, after a draft is discarded too.
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    assert not started and plans.holding(db, boss.id)["id"] == pid
     assert listed_phase() == ["shipped"]               # its session is still there: it must not drop off the list
     assert po.ship(db, pid, "approved")["phase"] == "approved"
     assert shipped_at() is None
-    assert plans.get(db, pid)["state"] == "open"        # nothing started: waiting for Build again
+    assert plans.get(db, pid)["state"] == "open" and db.get_task(queued).state != "cancelled"
 
     po.ship(db, pid, "shipped")
     po.link_session(db, pid, "other")
@@ -230,13 +230,71 @@ def test_a_private_library_copy_leaves_a_plan_unshared(db, session):
 def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, state):
     boss, _ = session
     supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    old = {**VIEW, "rev": 2, "markdown": VIEW["markdown"].replace("Presets per org", "Presets per team")}
+    pid = po.import_plan(db, DOC, old, ownership("build"), root_id=boss.id)
     if state:
         db.conn.execute("UPDATE plans SET state=? WHERE id=?", (state, pid))
     got = po.link_session(db, DOC, "other")
     assert (got["plan_id"], got["session"]) == (pid, "other")
     assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 1
     assert (plans.get(db, pid)["root_id"], plans.get(db, pid)["state"]) == ("other", "approved")
+    # The Library's newer text, adopted by the link, is the page the app opens.
+    assert "Presets per org" in visuals.page(db, pid, str(visuals.get(db, pid)["rev"])).read_text()
+
+
+@pytest.mark.parametrize("meanwhile, code, left", [
+    pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
+    pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
+])
+def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
+    boss, _ = session
+    other = supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile == "draft" else None
+    real = po._server
+
+    def while_claiming(*a, **kw):
+        if pid:
+            db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
+        else:
+            written_plan(db, other)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(po, "_server", while_claiming)
+    refused(code, lambda: po.link_session(db, DOC, "other"))
+    assert [tuple(r) for r in db.conn.execute("SELECT root_id, rev FROM plans")] == left
+
+
+@pytest.mark.parametrize("shared", [
+    pytest.param(True, id="shared"),
+    pytest.param(False, id="never-shared", marks=pytest.mark.variant(
+        "a plan already here moves without the Library: its repository is checked on its own path")),
+])
+def test_a_link_into_a_session_of_another_repository_is_refused(db, session, board, tmp_path, shared):
+    boss, _ = session
+    path = str(tmp_path / "elsewhere")
+    db.add_workspace(Workspace("ws2", path, "elsewhere", "main", "main", None, path, None, "brindle-ws2", time.time()))
+    db.add_agent(Agent("elsewhere", "ws2", "supervisor", "claude", None, "interactive", "idle", "%5", None,
+                       time.time(), headless=1))
+    ref = DOC if shared else written_plan(db, boss)
+    refused(po.NOT_CLONED, lambda: po.link_session(db, ref, "elsewhere"))
+    assert not [c for c in board.calls if c[0] == "POST"]       # nothing claimed
+
+
+@pytest.mark.variant("the Library account signed in now isn't the one that holds the build")
+def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session, board, monkeypatch):
+    boss, _ = session
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    db.add_autopilot("boss", enabled=False)
+    db.update_autopilot("boss", state="done")
+    signed_in = {"sub": "u_priya"}
+    monkeypatch.setattr(inbox, "_my_sub", lambda: signed_in["sub"])
+
+    def ready():
+        return [i.plan_id for i in inbox.items(db, None, panes={}) if i.kind == "plan_ship_ready"]
+
+    assert ready() == [pid]
+    signed_in["sub"] = "u_sam"
+    assert ready() == []
 
 
 def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session, board, monkeypatch):
@@ -251,30 +309,45 @@ def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session
         po.link_session(db, DOC, boss.id)
     assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 0
     monkeypatch.setattr(po, "import_plan", real)
+    dispatch = plans._dispatch_approved_tasks
+    monkeypatch.setattr(plans, "_dispatch_approved_tasks", stops)     # and again, once the plan is in
+    with pytest.raises(Crash):
+        po.link_session(db, DOC, boss.id)
+    monkeypatch.setattr(plans, "_dispatch_approved_tasks", dispatch)
     got = po.link_session(db, DOC, boss.id)
     assert plans.get(db, got["plan_id"])["root_id"] == boss.id
-    assert [c for c in board.calls if c[0] == "POST"] == [("POST", f"/analysis-docs/{DOC}/design/ownership/build")] * 2
+    assert [c for c in board.calls if c[0] == "POST"] == [("POST", f"/analysis-docs/{DOC}/design/ownership/build")] * 3
+    # Its supervisor heard of the link, once.
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=? AND body LIKE '%plan_worker=%'",
+                           (boss.id,)).fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("headers, reached", [
-    pytest.param({}, True, id="an-agent-on-the-socket"),
-    pytest.param({"origin": "https://evil.example"}, False, id="a-browser",
-                 marks=pytest.mark.variant("the no-token door for plan commands must still refuse a browser")),
+@pytest.mark.parametrize("caller, path, session_id, headers, status", [
+    pytest.param("boss", "link", "boss", {}, 200, id="a-supervisor-into-its-own-session"),
+    pytest.param("boss", "link", "other", {}, 403, id="a-supervisor-into-another-session"),
+    pytest.param("worker", "link", "boss", {}, 403, id="a-worker"),
+    pytest.param("boss", "ship", "boss", {}, 403, id="shipping-is-the-persons"),
+    pytest.param("boss", "link", "boss", {"origin": "https://evil.example"}, 403, id="a-browser",
+                 marks=pytest.mark.variant("the no-token door for an agent's link must still refuse a browser")),
 ])
-def test_only_the_plan_cli_routes_admit_a_caller_with_no_token(monkeypatch, headers, reached):
+def test_an_agent_may_only_link_as_a_supervisor_into_its_own_session(
+        db, session, monkeypatch, caller, path, session_id, headers, status):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    db.add_agent(Agent("worker", boss.workspace_id, "developer", "claude", "boss", "async", "idle", "%4", None,
+                       time.time(), headless=1))
+    pid = written_plan(db, boss)
     monkeypatch.setattr(peer, "TCP_ONLY", False)
-    seen: list[str] = []
+    monkeypatch.setattr(peer, "agent_caller", lambda pid: f"the caller runs under brindle agent {caller}")
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {caller})
+    app = build_app(TOKEN)
 
-    async def route(scope, receive, send):
-        seen.append(scope["path"])
+    async def on_the_socket(scope, receive, send):
+        await app({**scope, peer.PEER_PID: 4242}, receive, send)
 
-    async def nothing(*_):
-        return {"type": "http.disconnect"}
-
-    scope = {"type": "http", "method": "POST", "path": "/v1/plans/v_1/link", "query_string": b"",
-             "headers": [(k.encode(), v.encode()) for k, v in headers.items()], peer.PEER_PID: 4242}
-    asyncio.run(Guard(route, TOKEN)(scope, nothing, nothing))
-    assert bool(seen) is reached
+    with TestClient(on_the_socket) as client:
+        got = client.post(f"/v1/plans/{pid}/{path}", json={"session": session_id, "to": "shipped"}, headers=headers)
+    assert got.status_code == status, got.text
 
 
 def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, session, monkeypatch):
@@ -288,11 +361,15 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
     def merge(card):
         db.update_task(task_of(db, pid, card), state="merged")
 
-    assert ready() == []
+    built, board_of = [], plans._board
+    monkeypatch.setattr(plans, "_board", lambda *a: built.append(a) or board_of(*a))
+    assert ready() == [] and not built                 # no goal reached, cards unmerged: ruled out without a board
+    monkeypatch.setattr(plans, "_board", board_of)
     db.add_autopilot("boss", enabled=False)
     db.update_autopilot("boss", state="done")          # the goal is reached with nothing merged
     (item,) = ready()
     assert (item.plan_id, item.merged, item.total, item.not_done) == (pid, 0, 2, ["Schema", "UI"])
+    assert item.plan_version == 1
 
     inbox.dismiss_item(db, item.to_json())             # Not yet
     assert ready() == []

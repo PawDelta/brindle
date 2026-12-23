@@ -9,7 +9,7 @@
       "assigned": {"by": {"id": "u_alex", "name": "Alex"}, "at": 1796000200},
       "build": null,
       "moved": null,
-      "last_release": null,
+      "last_move": null, "last_release": null,
       "awaiting_owner_sync": false,
       "can": {"take": false, "assign": true, "build": false, "release": false, "admin_release": false,
               "move": ["shipped"]}

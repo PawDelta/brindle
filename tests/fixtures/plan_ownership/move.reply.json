@@ -7,7 +7,7 @@
       "assigned": null,
       "build": null,
       "moved": {"stage": "shipped", "by": {"id": "u_priya", "name": "Priya"}, "at": 1796000400},
-      "last_release": null,
+      "last_move": null, "last_release": null,
       "awaiting_owner_sync": false,
       "can": {"take": false, "assign": false, "build": true, "release": false, "admin_release": false,
               "move": ["approved"]}

@@ -8,7 +8,7 @@
       "build": {"by": {"id": "u_priya", "name": "Priya"}, "at": 1796000300, "state": "building", "rev": 3,
                 "merged": 1, "total": 4, "last_heard": 1796000600, "session": "b1245a29"},
       "moved": null,
-      "last_release": null,
+      "last_move": null, "last_release": null,
       "awaiting_owner_sync": false,
       "can": {"take": false, "assign": false, "build": false, "release": true, "admin_release": false,
               "move": ["shipped"]}
