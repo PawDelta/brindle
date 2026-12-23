@@ -34,3 +34,13 @@ it.each([
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(screen.queryByRole("status")).toBeNull();
 });
+
+it("leaves asking about another policy version than its own to the terminal", async () => {
+  const daemon = new FakeDaemon({ activePing: {
+    ...activePingStatus, notice_seen: true, notice_due: true, policy_version: "2099-01-01",
+    enabled: false, active_ping: false, consent_required: true,
+  } });
+  render(<PrivacyNotice client={daemon.client()} onOpenPolicy={() => {}} />);
+  await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  expect(screen.queryByRole("status")).toBeNull();
+});

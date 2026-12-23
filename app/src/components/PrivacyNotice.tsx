@@ -64,8 +64,10 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
         && hasSavedActivePingDecline(status.policy_version);
       const optIn = needsCountConsent(status);
       // A seen notice can still need an opt-in answer. Require an explicit
-      // notice_due in that case so older engines keep their behavior.
-      const unanswered = optIn && status.notice_seen && status.notice_due === true;
+      // notice_due in that case so older engines keep their behavior, and the
+      // engine's policy to be this app's: turnOn can't answer for another one.
+      const unanswered = optIn && status.notice_seen && status.notice_due === true
+        && status.policy_version === privacyPolicy.version;
       const show = !status.notice_in_terminal && !status.notice_held && !declined
         && (unanswered || (!status.notice_seen && (optIn ? status.notice_due !== false : status.enabled)));
       refreshOnForeground = status.notice_held === true || declined || (show && optIn);
