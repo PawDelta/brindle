@@ -500,7 +500,7 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
   expect(activeInstall.textContent).toContain(
     "The background service accepts requests to record the notice, turn on the active-install count or usage counts, or record consent only from the brindle desktop app. It refuses those requests when it detects a coding agent.",
   );
-  expect(activeInstall.textContent).toMatch(/On Windows, the notice.*terminal.*PowerShell or WSL/);
+  expect(activeInstall.textContent).toMatch(/in a terminal or in the desktop app.*engine running in WSL.*WSL terminal instead/);
   const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
   expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
 });

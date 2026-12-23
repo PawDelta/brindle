@@ -214,10 +214,10 @@ ping per day from each of the app and CLI (random install ID, app or CLI, versio
 age range, first-day flag, signed-in state and a flag for staff where applicable), app first-use steps,
 daily usage counts (`brindle usage-stats off`), and requests to forget old install IDs. In the EU, EEA
 and UK (or where brindle can't tell the region) nothing is sent until you turn it on: answer `y` when
-a command first asks in your terminal, run `brindle privacy on`, or use the macOS or Linux app's
+a command first asks in your terminal, run `brindle privacy on`, or use the desktop app's
 Settings. All three turn on the active-install count; the daily usage counts need their own opt-in,
 `brindle usage-stats on` or the app's Settings.
-On Windows, read the notice and turn counts on in the terminal where you run brindle (PowerShell or WSL), with
+If the Windows app uses an engine running in WSL, read the notice and turn counts on in your WSL terminal with
 `brindle privacy on` for the active-install count and `brindle usage-stats on` for usage counts.
 The background service accepts turn-ons from the desktop app. The CLI changes the settings locally and refuses
 agents it can detect. The CLI checks PyPI for updates, and the CLI and the background service fetch
