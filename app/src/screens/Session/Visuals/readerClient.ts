@@ -125,6 +125,7 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
      version out for approval, Build the latest approved one, start or discard a draft, and read the
      versions (an earlier one opens read-only). */
   askPlanApproval?: Call<"askPlanApproval">;
+  withdrawPlanAsk?: Call<"withdrawPlanAsk">;
   approvePlanVersion?: Call<"approvePlanVersion">;
   buildPlanVersion?: Call<"buildPlanVersion">;
   startPlanDraft?: Call<"startPlanDraft">;

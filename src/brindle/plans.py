@@ -350,6 +350,40 @@ def require_kept_owner(db: DB, plan_id: str, *, account: str | None = None) -> N
         raise ServiceError("not_found", "no such plan", 404)
 
 
+def _set_archived(db: DB, plan_id: str, archived: bool) -> dict:
+    from brindle import identity_lock
+    from brindle.pro import shared_docs
+
+    p = _row(db, plan_id, check_kept_owner=True)
+    owner = p["owner"]
+    if not owner:
+        share = db.conn.execute("SELECT owner FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        owner = share["owner"] if share else None
+    if owner and owner != shared_docs.account():
+        raise ServiceError("not_found", "no such plan", 404)
+    if who := identity_lock.locked_by(p["root_id"]):
+        raise ServiceError("locked", identity_lock.message(who), 403)
+    with db.tx() as c:
+        if archived:
+            changed = c.execute(
+                "INSERT OR IGNORE INTO plan_archives (plan_id, archived_at) SELECT id, ? FROM plans WHERE id=?",
+                (time.time(), plan_id),
+            ).rowcount
+        else:
+            changed = c.execute("DELETE FROM plan_archives WHERE plan_id=?", (plan_id,)).rowcount
+    if changed:
+        bus.publish(db, "library.plan_archive_changed", root_id=p["root_id"], visual=plan_id)
+    return {"plan_id": plan_id, "archived": archived}
+
+
+def archive(db: DB, plan_id: str) -> dict:
+    return _set_archived(db, plan_id, True)
+
+
+def unarchive(db: DB, plan_id: str) -> dict:
+    return _set_archived(db, plan_id, False)
+
+
 def _kept_for_delete(db: DB, plan_id: str) -> dict:
     from brindle.pro import shared_docs
 
@@ -579,12 +613,24 @@ def tally(people: dict[str, bool], rules: list[dict], signed: dict[str, float], 
     return rows, policies, required, met, unmet, changes
 
 
+# A caller that doesn't say which plan version is on its screen. None is an answer: it showed none.
+NOT_SAID = object()
+
+
 def _latest_version(c, plan_id: str) -> dict | None:
     """Plan ``plan_id``'s newest version, read on connection ``c`` (DB.latest_plan_version's row)."""
     row = c.execute("SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
                     " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version DESC LIMIT 1",
                     (plan_id,)).fetchone()
     return dict(row) if row else None
+
+
+def _next_version(c, plan_id: str) -> int:
+    """Allocate above live and withdrawn version numbers, using the caller's write transaction."""
+    return c.execute(
+        "SELECT 1 + MAX(COALESCE((SELECT MAX(version) FROM plan_versions WHERE plan_id=?), 0),"
+        " COALESCE((SELECT version FROM plan_version_watermarks WHERE plan_id=?), 0))",
+        (plan_id, plan_id)).fetchone()[0]
 
 
 def _candidate(c, p: dict, rev: int) -> dict:
@@ -595,7 +641,7 @@ def _candidate(c, p: dict, rev: int) -> dict:
     if latest is not None and latest["rev"] == rev:
         return latest
     share = c.execute("SELECT local_rev, remote_rev FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
-    return {"version": latest["version"] + 1 if latest else 1, "rev": rev, "state": V_ASKING, "library_rev": None,
+    return {"version": _next_version(c, p["id"]), "rev": rev, "state": V_ASKING, "library_rev": None,
             "draft": True, "asked_library_rev": share["remote_rev"] if share and share["local_rev"] == rev else None}
 
 
@@ -619,10 +665,19 @@ def _approve_in(c, db: DB, p: dict, v: dict, at: float, library_rev: int | None 
         return c.execute("UPDATE plan_versions SET state=?, approved_at=? WHERE plan_id=? AND version=? AND state=?",
                          (V_APPROVED, at, p["id"], v["version"], V_ASKING)).rowcount == 1
     plan_docs.keep(c, plan_docs.revision(db, p["id"], v["rev"]))      # a version points at a stored revision
-    return c.execute("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
-                     " approved_at, library_rev) VALUES (?,?,?,?,?,?,?,?)",
-                     (p["id"], v["version"], v["rev"], V_APPROVED, plan_docs.PERSON, at, at,
-                      library_rev if library_rev is not None else v["asked_library_rev"])).rowcount == 1
+    claimed = c.execute("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                        " approved_at, library_rev) VALUES (?,?,?,?,?,?,?,?)",
+                        (p["id"], v["version"], v["rev"], V_APPROVED, plan_docs.PERSON, at, at,
+                         library_rev if library_rev is not None else v["asked_library_rev"])).rowcount == 1
+    if claimed:
+        _retire_asks(c, p["id"], v["version"], at)
+    return claimed
+
+
+def _retire_asks(c, plan_id: str, version: int, at: float) -> None:
+    """Archive the unapproved requests older than ``version``, which replaces them."""
+    c.execute("UPDATE plan_versions SET state=?, archived_at=? WHERE plan_id=? AND version<?"
+              " AND state=? AND approved_at IS NULL", (V_ARCHIVED, at, plan_id, version, V_ASKING))
 
 
 def _version_row(c, plan_id: str, version: int) -> dict | None:
@@ -782,16 +837,19 @@ def gate(db: DB, p: dict) -> dict | None:
 
 
 def sharing(db: DB, p: dict) -> dict:
-    """``{shared, team_ended, draft_reviewers, live, live_restore}`` for plan ``p``: shared, draft
-    or not, unless the Team plan it was shared under has ended and that still holds for whoever
-    is signed in (shared_docs.lapse_stands: a personal doc until it comes back); on a shared draft,
-    the reviewers named on it, asked when the person asks for approval (shared_docs._wanted); and
-    whether the Library has a live draft and takes a restore into it, as the gate says. A draft has
-    no gate to say any of these."""
+    """``{shared, team_ended, draft_reviewers, needs_approvers, live, live_restore}`` for plan ``p``:
+    shared, draft or not, unless the Team plan it was shared under has ended and that still holds for
+    whoever is signed in (shared_docs.lapse_stands: a personal doc until it comes back); on a shared
+    draft, the reviewers named on it, asked when the person asks for approval (shared_docs._wanted);
+    whether someone besides the person must approve it (a required reviewer, one named on its draft
+    included, or an org rule; only the Library knows the rules, so a shared plan it hasn't answered
+    about, or whose rules it refused, counts as needing them); and whether the Library has a live
+    draft and takes a restore into it, as the gate says. A draft has no gate to say any of these."""
     from brindle.plan_docs import live_restore
-    from brindle.pro import shared_docs
+    from brindle.pro import review_policies, shared_docs
 
-    out = {"shared": False, "team_ended": False, "draft_reviewers": [], "live": False, "live_restore": False}
+    out = {"shared": False, "team_ended": False, "draft_reviewers": [], "needs_approvers": False,
+           "live": False, "live_restore": False}
     row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
     if row is None:
         return out
@@ -799,8 +857,12 @@ def sharing(db: DB, p: dict) -> dict:
         return {**out, "team_ended": True}
     review = json.loads(row["review"] or "{}")
     draft = review.get("draft")
-    return {**out, "shared": True, "draft_reviewers": shared_docs._wanted(db, p) if is_quiet(db, p["id"]) else [],
-            "live": isinstance(draft, dict),
+    wanted = shared_docs._wanted_in(row)
+    read = _review_rows(review)
+    needs = (read is None or bool(review.get(review_policies.REFUSED)) or bool(read[1])
+             or any(r.get("required") for r in wanted))
+    return {**out, "shared": True, "draft_reviewers": wanted if is_quiet(db, p["id"]) else [],
+            "needs_approvers": needs, "live": isinstance(draft, dict),
             "live_restore": isinstance(draft, dict) and not draft.get("frozen") and live_restore(review)}
 
 
@@ -906,7 +968,7 @@ def to_dto(db: DB, p: dict) -> dict:
                    verdict=p["decision"], queued=queued, shared=share["shared"],
                    draft_reviewers=share["draft_reviewers"], live=share["live"], live_restore=share["live_restore"],
                    created_at=p["created_at"], gate=gate(db, p) if share["shared"] else None,
-                   team_ended=share["team_ended"],
+                   team_ended=share["team_ended"], needs_approvers=share["needs_approvers"],
                    reference=doc_templates.reference_of(db, p["id"]), alongside=alongside(db, p["id"]),
                    outbox=author_delivery(db, p["id"]),
                    paused=paused if paused and paused["plan_id"] == p["id"] else None,
@@ -1006,8 +1068,8 @@ def direct_completion_records(db: DB, p: dict) -> dict[str, Row]:
     from brindle import plan_ownership
 
     rows = db.conn.execute(
-        "SELECT d.worker_id, d.version, d.summary, d.landed, v.rev, r.split FROM plan_card_completions d "
-        "JOIN plan_versions v USING (plan_id, version) "
+        "SELECT d.worker_id, d.version, d.summary, d.landed, d.completed_at, v.rev, r.split "
+        "FROM plan_card_completions d JOIN plan_versions v USING (plan_id, version) "
         "LEFT JOIN plan_revisions r ON r.plan_id=v.plan_id AND r.rev=v.rev "
         "WHERE d.plan_id=? AND v.rev<=? ORDER BY d.version DESC, d.worker_id",
         (p["id"], p["rev"])).fetchall()
@@ -1049,17 +1111,95 @@ def assignment_already_completed(db: DB, plan_id: str, worker_id: str) -> bool:
     return built["rev"] != p["rev"] and worker_id in direct_completion_records(db, built)
 
 
+def link_milestone_task(db: DB, caller_id: str, title: str, task_id: str) -> None:
+    from brindle import autopilot
+
+    root = autopilot.root_of(db, caller_id)
+    with db.tx() as c:
+        _link_milestone(db, c, root, title, task_id)
+
+
+def _link_milestone(db: DB, c, root: str, title: str, task_id: str) -> None:
+    """Link task ``task_id``, assigned for milestone ``title``, to the one card it matches on
+    session ``root``'s building versions, in the caller's write transaction ``c``. A version whose
+    every card is merged takes it only when no card still being built matches and no plan is open:
+    work queued behind an open plan is that plan's, linked at its Build."""
+    milestone = next((m for m in db.milestones(root) if m.title == title), None)
+    if milestone is None:
+        return
+    rows = c.execute("SELECT p.id, p.split FROM plans p JOIN plan_versions v "
+                     "ON v.plan_id=p.id AND v.rev=p.rev WHERE p.root_id=? AND v.state=?",
+                     (root, V_BUILDING)).fetchall()
+    building, finished = [], []
+    for row in rows:
+        done = every_card_merged(_board(db, _row(db, row["id"])))
+        (finished if done else building).extend((row, card) for card in json.loads(row["split"]))
+    for cards in (building, finished if open_plan(db, root) is None else []):
+        tested = [(r, w) for r, w in cards if milestone.check_cmd and w.get("test") == milestone.check_cmd]
+        matches = tested if len(tested) == 1 else [(r, w) for r, w in tested or cards if w.get("title") == title]
+        if len(matches) == 1:
+            row, card = matches[0]
+            c.execute("INSERT OR IGNORE INTO plan_milestone_tasks (plan_id,worker_id,milestone_id,task_id) "
+                      "VALUES (?,?,?,?)", (row["id"], card["id"], milestone.id, task_id))
+        if tested or matches:
+            return      # linked, or more than one card it could be
+
+
+def _link_queued_milestones(db: DB, c, root: str) -> None:
+    """Link the milestone work session ``root`` queued before its version was building (before
+    Build, or during a pause): link_milestone_task found no building version for it then.
+    Work already on a card of its plan keeps that link."""
+    from brindle import autopilot, tasks
+
+    for task in db.list_tasks(state=(*tasks.QUEUED, tasks.UNANSWERED)):
+        title = db.task_milestone(task.id)
+        if not title or not task.caller_id or autopilot.root_of(db, task.caller_id) != root:
+            continue
+        if c.execute("SELECT 1 FROM plan_tasks WHERE task_id=:task UNION ALL SELECT 1 FROM plan_alongside"
+                     " WHERE task_id=:task UNION ALL SELECT 1 FROM plan_milestone_tasks m"
+                     " JOIN plans p ON p.id=m.plan_id, json_each(p.split) w"
+                     " WHERE m.task_id=:task AND json_extract(w.value, '$.id')=m.worker_id",
+                     {"task": task.id}).fetchone() is None:
+            _link_milestone(db, c, root, title, task.id)
+
+
+def card_task_link(db: DB, plan_id: str, worker_id: str) -> Row | None:
+    """The task a card shows: its explicit assignment, else the milestone work linked to it, both
+    kept across the plan's versions. Milestone work assigned after the explicit one was done takes
+    the card over; a cancelled task, or one whose worker is gone, comes last. ``live``: the
+    task's work isn't done yet."""
+    return db.conn.execute(
+        "WITH links AS ("
+        " SELECT task_id, 1 AS explicit FROM plan_tasks WHERE plan_id=:plan AND worker_id=:worker UNION ALL"
+        " SELECT task_id, 0 FROM plan_milestone_tasks WHERE plan_id=:plan AND worker_id=:worker),"
+        " found AS (SELECT l.task_id, l.explicit, t.state, t.created_at,"
+        " CASE WHEN t.state='cancelled' THEN 2 WHEN t.state='started' AND t.agent_id IS NOT NULL"
+        "  AND a.id IS NULL THEN 1 ELSE 0 END AS dead"
+        " FROM links l JOIN tasks t ON t.id=l.task_id LEFT JOIN agents a ON a.id=t.agent_id),"
+        " ranked AS (SELECT *, (NOT dead AND state!='merged') AS live,"
+        " MAX(CASE WHEN explicit AND NOT dead THEN created_at END) OVER () AS explicit_at FROM found)"
+        " SELECT task_id, state, created_at, live FROM ranked"
+        " ORDER BY dead, (live AND (explicit OR created_at > COALESCE(explicit_at, 0))) DESC,"
+        " explicit DESC, live DESC, created_at DESC, task_id LIMIT 1",
+        {"plan": plan_id, "worker": worker_id}).fetchone()
+
+
+def assigned_task_id(db: DB, plan_id: str, worker_id: str) -> str | None:
+    link = card_task_link(db, plan_id, worker_id)
+    return link["task_id"] if link and link["state"] != "cancelled" else None
+
+
 def _board(db: DB, p: dict) -> list[dict]:
     out = []
     milestones = db.milestones(p["root_id"])
     completed = direct_completion_records(db, p)
     for card in p["split"]:
         w = dict(card, state="queued", test_state="not run")
-        if card["id"] in completed:
+        link = card_task_link(db, p["id"], w["id"])
+        done = completed.get(card["id"])
+        if done is not None and not (link and link["live"] and link["created_at"] > done["completed_at"]):
             out.append(dict(w, state="merged"))
             continue
-        link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
-                               (p["id"], w["id"])).fetchone()
         task = db.get_task(link["task_id"]) if link else None
         if task:
             w.update(task_id=task.id, agent_id=task.agent_id, state=_task_state(db, task))
@@ -1068,9 +1208,10 @@ def _board(db: DB, p: dict) -> list[dict]:
             results = [(r["checked_at"], bool(r["ok"])) for r in db.conn.execute(
                 "SELECT checked_at, ok FROM task_check_outcomes WHERE task_id=? AND command=?",
                 (task.id, w.get("test")))]
+            title = db.task_milestone(task.id)
             results.extend((m.checked_at, m.status == "passed") for m in milestones
                            if m.checked_at is not None and m.checked_at >= task.created_at
-                           and m.title == db.task_milestone(task.id) and m.check_cmd == w.get("test"))
+                           and m.title == title and m.check_cmd == w.get("test"))
             if results:
                 w["test_state"] = "passing" if max(results, key=lambda r: r[0])[1] else "failing"
         out.append(w)
@@ -1078,13 +1219,16 @@ def _board(db: DB, p: dict) -> list[dict]:
     return plan_ownership.with_handover(db, p, out)     # a build handed from one builder to the next
 
 
+def every_card_merged(board: list[dict]) -> bool:
+    """Whether the board has cards and each one's work is merged (a cancelled card's isn't done)."""
+    return bool(board) and all(w["state"] == "merged" for w in board)
+
+
 def doc_tasks(db: DB, doc_id: str) -> list[dict] | None:
     """The split of the plan shared as Library doc ``doc_id``, each task with
     its state as the plan's board has it (queued, working, in review, merged
     or cancelled): what the Library reads Building and Shipped from. None when
     no plan on this machine is that doc."""
-    from brindle.service.dto import DesignTaskDTO
-
     row = db.conn.execute("SELECT plan_id FROM plan_shares WHERE doc_id=?", (doc_id,)).fetchone()
     if row is None:
         return None
@@ -1092,7 +1236,16 @@ def doc_tasks(db: DB, doc_id: str) -> list[dict] | None:
         p = _row(db, row["plan_id"])
     except ServiceError:
         return None
-    return [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json() for w in _board(db, p)]
+    return library_progress(db, p)["tasks"]
+
+
+def library_progress(db: DB, p: dict) -> dict:
+    from brindle.service.dto import DesignTaskDTO
+
+    board = _board(db, p)
+    return {"plan_phase": phase_of(p, db.plan_versions(p["id"])),
+            "tasks": [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
+                      for w in board]}
 
 
 def _page(title: str, markdown: str) -> str:
@@ -2003,9 +2156,10 @@ def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[b
 
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,
            note: Any = None, *, approval: Any, attachments: Any = None, confirmed: bool = False,
-           version: Any = None, expected_hold: str | None = None,
+           version: Any = None, on_screen_version: Any = NOT_SAID, expected_hold: str | None = None,
            reply: ApprovalReply | None = None, then_build: bool = False) -> dict:
-    """The person's verdict on the revision on their screen (``rev``):
+    """The person's verdict on the revision on their screen (``rev``, with the plan version
+    it showed in ``on_screen_version``):
     approve, or redirect with their picks and per-section comments. Only a
     verdict an approval source vouches for (brindle.approval_sources) is
     taken: ``approval``, as the trusted caller that received it states it
@@ -2059,6 +2213,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         raise ServiceError("writing", "the supervisor is still writing this plan", 409)
     if p["state"] != "open":
         raise ServiceError("decided", "this revision is already decided", 409)
+    _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync below, which can record a freeze
     if approved and then_build:
         latest = _latest_version(db.conn, p["id"])
         if latest is not None and latest["rev"] == rev and latest["state"] == V_APPROVED:
@@ -2163,6 +2318,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
 
                 plan_ownership.cast_picks(c, p, picks, rev, at)     # a shared plan's picks reach the Library (F1)
         else:
+            # Again, under this write: a request withdrawn since the check above leaves a shared plan's rev as it was.
+            _check_version_on_screen(c, p, on_screen_version)
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
@@ -2438,20 +2595,24 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
 
 # A version's state (plan_versions.state).
 V_ASKING, V_APPROVED, V_BUILDING, V_PAUSED, V_ARCHIVED = "asking", "approved", "building", "paused", "archived"
+# Nothing sets it automatically: a version whose cards are all merged, or whose goal's audit
+# approved, stays ``building``. Only a person marking it shipped would.
+V_SHIPPED = "shipped"
 # The plan's phase as the reader, the Inbox and the Library show it (phase()).
 P_DRAFT, P_ASKING, P_APPROVED, P_BUILDING, P_PAUSED = "draft", "asking", "approved", "building", "paused"
+P_SHIPPED = "shipped"
 
 
 def phase(db: DB, plan_id: str) -> str:
     """Plan ``plan_id``'s phase: ``draft`` while a draft is open and no version builds,
     ``paused`` while a draft is open and version N is paused under it, else the latest
-    version's state (``asking``, ``approved`` or ``building``)."""
+    version's state (``asking``, ``approved``, ``building`` or ``shipped``)."""
     p = _row(db, plan_id)
-    return phase_of(p, db.plan_versions(p["id"]))
+    return phase_of(p, db.plan_versions(plan_id))
 
 
 def phase_of(p: dict, versions: list[dict]) -> str:
-    """phase() for a caller that already holds the plan's row and its versions, oldest first."""
+    """phase() for a caller that already holds the plan's row and its versions."""
     latest = versions[-1] if versions else None
     if _draft_open(p, latest):
         states = {v["state"] for v in versions}
@@ -2478,7 +2639,7 @@ def is_quiet(db: DB, plan_id: str) -> bool:
 def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any = None, asked_by: str = "person",
                      now: float | None = None) -> dict:
     """"Ask for approval" on the draft at ``rev`` (the revision on screen): freeze it as
-    Version N (N = latest + 1) in state ``asking``, close the draft, and only now ask the
+    Version N in state ``asking``, close the draft, and only now ask the
     reviewers (a shared plan's Library freeze, POST /design/freeze). Refused (``stale``)
     when ``rev`` isn't the draft's newest revision, and (``no_draft``) when no draft is open.
     Returns ``{"version": N, "rev": rev}``; for a live draft ``rev`` is the revision the
@@ -2500,33 +2661,115 @@ def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any = None, as
         raise ServiceError("invalid", "approval is asked for by the person or the supervisor", 400)
     p = _row(db, plan_id)
     visuals._unlocked(p["root_id"])
-    _check_draft(db, p, rev)            # before the Library is asked anything
     at = time.time() if now is None else now
-    rev, library_rev = _library_ask(db, p, rev, at)
-    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
+    with plan_docs.revision_guard(db, p["id"]):
+        p = _row(db, p["id"])
+        _check_draft(db, p, rev)            # before the Library is asked anything
+        rev, library_rev = _library_ask(db, p, rev, at)
+        version, inserted = _record_ask(db, p["id"], rev, library_rev, asked_by, at)
+        if inserted:
+            # The quiet is over: ask the reviewers named on the draft.
+            from brindle.pro import shared_docs
+
+            shared_docs.try_send_wanted_reviewers(db, p["id"])
+    if inserted:
+        bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
+    return {"version": version, "rev": rev}
+
+
+def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_by: str,
+                at: float) -> tuple[int, bool]:
+    from brindle import plan_docs
+
+    with db.tx() as c:
         landed = None if library_rev is None else c.execute(
-            "SELECT version, rev FROM plan_versions WHERE plan_id=? AND library_rev=? AND rev=?",
-            (p["id"], library_rev, rev)).fetchone()
+            "SELECT version FROM plan_versions WHERE plan_id=? AND library_rev=? AND rev=?",
+            (plan_id, library_rev, rev)).fetchone()
         if landed is not None:
             # The sync after the Library's freeze recorded this ask already (record_library_freeze).
-            return {"version": landed["version"], "rev": landed["rev"]}
+            return landed["version"], False
         # Read again under the write lock: a revision or another ask may have landed meanwhile.
-        latest = _check_draft(db, _row(db, p["id"]), rev)
-        version = latest["version"] + 1 if latest else 1
-        plan_docs.keep(c, plan_docs.revision(db, p["id"]))      # a version points at a stored revision
-        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
-                  " VALUES (?,?,?,?,?,?,?)",
-                  (p["id"], version, rev, V_ASKING, asked_by, at, library_rev))
+        _check_draft(db, _row(db, plan_id), rev)
+        version = _next_version(c, plan_id)
+        plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
+        _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
         c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state='redirected'",
-                  (at, p["id"]))
-        # The draft is this version now: who was named on it is its to ask, nothing to discard.
-        c.execute("UPDATE plan_shares SET reviewers_at_draft=NULL WHERE plan_id=?", (p["id"],))
-    # The quiet is over: ask the reviewers named on the draft (unreachable now, the gate waits on them).
-    from brindle.pro import shared_docs
+                  (at, plan_id))
+        return version, True
 
-    shared_docs.try_send_wanted_reviewers(db, p["id"])
+
+def _insert_ask(c, plan_id: str, version: int, rev: int, asked_by: str, at: float,
+                library_rev: int | None) -> None:
+    c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+              " VALUES (?,?,?,?,?,?,?)", (plan_id, version, rev, V_ASKING, asked_by, at, library_rev))
+    _retire_asks(c, plan_id, version, at)
+    # The draft is this version now: who was named on it is its to ask, nothing to discard.
+    c.execute("UPDATE plan_shares SET reviewers_at_draft=NULL WHERE plan_id=?", (plan_id,))
+
+
+def withdraw_ask(db: DB, plan_id: str, version: Any, *, by: str) -> dict:
+    """Return the latest unapproved request to draft, after withdrawing shared sign-offs at the Library."""
+    from brindle import plan_docs
+    from brindle.pro import live_docs, shared_docs
+
+    visuals.require_enabled()
+    if by not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
+        raise ServiceError("invalid", "an approval request is withdrawn by the person or the supervisor", 400)
+    n = _version_number(version)
+    p = _row(db, plan_id)
+    visuals._unlocked(p["root_id"])
+    with plan_docs.revision_guard(db, p["id"], withdrawing=True):
+        p = _row(db, p["id"])
+        v = _latest_of(db.conn, p, n)
+        if p["state"] != "open" or v["state"] != V_ASKING or v["approved_at"] is not None:
+            raise ServiceError("not_asking", f"version {n} has no pending approval request", 409)
+        share = db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
+                                (p["id"],)).fetchone()
+        if share is not None:
+            if v["library_rev"] is None:
+                raise ServiceError("library_refused", "The Library has no matching frozen version to reopen.", 409)
+            frozen = _in_library("reopen this plan", lambda: live_docs._library_freeze(
+                share["doc_id"], reopen=True, expected_frozen=v["library_rev"]))
+            if frozen is not None:
+                raise ServiceError("library_refused", "The Library still has a frozen version of this plan.", 409)
+        with db.tx() as c:
+            if share is not None:
+                shared_docs.record_freeze(db, share["doc_id"], v["library_rev"], True, time.time(),
+                                          plan_id=p["id"], by=by, connection=c)
+            # Only for a plan that isn't shared: a Library plan's verdict names its version
+            # (came_in_as), and a revision made here would be sent to the Library.
+            rev = p["rev"]
+            if not db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone():
+                rev = _next_rev_of_same_text(c, db, p)  # before the version an unwritten draft reads from goes
+            _delete_ask(c, p["id"], v)
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
-    return {"version": version, "rev": rev}
+    return {"version": n, "rev": rev}
+
+
+def _next_rev_of_same_text(c, db: DB, p: dict) -> int:
+    """Give plan ``p``'s current text a new revision number, on ``c``: what a window drew at the old
+    one is out of date, so its verdict is refused (``stale``)."""
+    from brindle import plan_docs
+
+    cur = plan_docs.revision(db, p["id"])
+    plan_docs.keep(c, cur)
+    rev = db.next_plan_rev(c, p["id"])
+    at = time.time()
+    plan_docs.insert_revision(c, p["id"], rev, cur["author"], plan_docs.DRAFT, cur["lede"], cur["sections"],
+                              cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], at,
+                              title=cur.get("title"))
+    c.execute("UPDATE plans SET rev=?, updated_at=? WHERE id=?", (rev, at, p["id"]))
+    return rev
+
+
+def _delete_ask(c, plan_id: str, version: dict) -> None:
+    c.execute("DELETE FROM plan_versions WHERE plan_id=? AND version=? AND state=? AND approved_at IS NULL",
+              (plan_id, version["version"], V_ASKING))
+    c.execute("INSERT INTO plan_version_watermarks (plan_id, version) VALUES (?,?)"
+              " ON CONFLICT(plan_id) DO UPDATE SET version=MAX(plan_version_watermarks.version, excluded.version)",
+              (plan_id, version["version"]))
+    c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=? AND json_extract(approve_wanted,'$.rev')=?",
+              (plan_id, version["rev"]))
 
 
 def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | None = None) -> str | None:
@@ -2537,8 +2780,8 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
     event names (the relay's word on who froze it), else ``asked_by``. Recorded
     once per frozen rev: the check and the insert are one transaction, so a second sync, or
     ask_for_approval landing the same freeze, finds it there. A reopen of a freeze nobody
-    has approved here takes its version back (it never counted, and must not stay the
-    latest), so the text is a draft again. Returns ``"asked"``, ``"withdrawn"`` or None."""
+    has approved here takes its version back, so the text is a draft again. Its number
+    stays reserved. Returns ``"asked"``, ``"withdrawn"`` or None."""
     from brindle import plan_docs
 
     at = time.time() if now is None else now
@@ -2557,8 +2800,7 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
                     or latest["library_rev"] is None or latest["rev"] != p["rev"]
                     or not _withdrawn_there(c, plan_id, share, latest["library_rev"])):
                 return None
-            c.execute("DELETE FROM plan_versions WHERE plan_id=? AND version=? AND state=? AND approved_at IS NULL",
-                      (plan_id, latest["version"], V_ASKING))
+            _delete_ask(c, plan_id, latest)
             outcome = "withdrawn"
         else:
             if (type(frozen) is not int or share["remote_rev"] != frozen or share["local_rev"] != p["rev"]
@@ -2571,11 +2813,8 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
             # which is who last wrote the text: a person asking on a teammate's words is the person.
             froze = c.execute("SELECT actor FROM plan_history_events WHERE plan_id=? AND event_key=?",
                               (plan_id, f"freeze:{frozen}")).fetchone()
-            c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
-                      " VALUES (?,?,?,?,?,?,?)",
-                      (plan_id, latest["version"] + 1 if latest else 1, p["rev"], V_ASKING,
-                       froze["actor"] if froze else asked_by, at, frozen))
-            c.execute("UPDATE plan_shares SET reviewers_at_draft=NULL WHERE plan_id=?", (plan_id,))
+            _insert_ask(c, plan_id, _next_version(c, plan_id), p["rev"],
+                        froze["actor"] if froze else asked_by, at, frozen)
             outcome = "asked"
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=plan_id, rev=p["rev"])
     return outcome
@@ -2781,6 +3020,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
                 " RETURNING version", (V_ARCHIVED, at, p["id"], n, V_ARCHIVED)).fetchall()]
             # plans.state 'approved' is building: holding() lets its queued work go.
             c.execute("UPDATE plans SET state='approved', updated_at=? WHERE id=?", (at, p["id"]))
+            _link_queued_milestones(db, c, p["root_id"])
             if reply is not None:
                 reply.hold(db, p["id"], p["root_id"])
     if started:
@@ -2798,13 +3038,15 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     return {"version": n, "state": V_BUILDING, "started": started, "archived": sorted(archived)}
 
 
-def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) -> dict:
+def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen_version: Any = NOT_SAID,
+                now: float | None = None) -> dict:
     """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
     revision or a restore on a frozen version starts one). If that version is building,
     pause it (``paused``): its queued plan work waits, running workers are left running,
     and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``.
     A draft already open (another window started one) is that draft: it is returned, never
-    replaced by a second one."""
+    replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
+    on its screen, is refused (``stale``) once the plan has moved past it."""
     from brindle import plan_docs
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
@@ -2813,11 +3055,16 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
     p = _row(db, plan_id)
     visuals._unlocked(p["root_id"])
     at = time.time() if now is None else now
-    if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
-        _library_draft(db, p, at)       # before anything here: refused or unreachable, no draft is started
+    with plan_docs.revision_guard(db, p["id"]):
+        p = _row(db, p["id"])
+        _check_on_screen(p, rev)
+        _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync, which can record a freeze
+        if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
+            _library_draft(db, p, at)   # before anything here: refused or unreachable, no draft is started
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])
+        _check_on_screen(p, rev)
         versions = db.plan_versions(p["id"])
         latest = versions[-1] if versions else None
         if _draft_open(p, latest):
@@ -2848,6 +3095,21 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
                               draft_rev=notice["draft_rev"], ways_out=notice["ways_out"], text=paused_text(notice))
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
     return {"draft_rev": rev, "paused": paused, "started": True}
+
+
+def _check_on_screen(p: dict, rev: Any) -> None:
+    if rev is not None and rev != p["rev"]:
+        raise ServiceError("stale", f"the plan has a newer revision (r{p['rev']}); read that one", 409, rev=p["rev"])
+
+
+def _check_version_on_screen(c, p: dict, on_screen_version: Any) -> None:
+    """Refuse (``stale``) a window that shows another version than plan ``p``'s latest: an ask made or
+    withdrawn since it was drawn, which a shared plan's revision number doesn't show."""
+    if on_screen_version is NOT_SAID:
+        return
+    latest = _latest_version(c, p["id"])
+    if on_screen_version != (latest["version"] if latest else None):
+        raise ServiceError("stale", "the plan's version has changed; read it again", 409, rev=p["rev"])
 
 
 def _library_draft(db: DB, p: dict, at: float) -> None:
@@ -2899,7 +3161,7 @@ def pause_notice(db: DB, root_id: str) -> dict | None:
 def paused_text(notice: dict) -> str:
     """The pause notice in the person's words, naming its ways out."""
     n = notice["version"]
-    ways = [f"build version {n + 1} (ask for approval, approve, build)"]
+    ways = ["build the next version (ask for approval, approve, build)"]
     if DISCARD_DRAFT in notice["ways_out"]:
         ways.append(f"discard the new draft to resume version {n}")
     return f"Building version {n} is paused while a new draft is open; its queued work waits. To go on, " \
@@ -2995,6 +3257,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         kept = plan_docs.revision(db, p["id"], latest["rev"])
         discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
         resumed = latest["state"] == V_PAUSED
+        built = latest["state"] in (V_PAUSED, V_BUILDING, V_SHIPPED)
         if resumed:
             c.execute("UPDATE plan_versions SET state=?, paused_at=NULL WHERE plan_id=? AND version=?",
                       (V_BUILDING, p["id"], latest["version"]))
@@ -3007,13 +3270,16 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?, updated_at=?,"
                   " decision=CASE WHEN json_extract(decision, '$.approved') THEN decision END WHERE id=?",
                   (latest["rev"], kept["markdown"], json.dumps(kept["decisions"]), json.dumps(kept["split"]),
-                   kept["ask"], "approved" if resumed else "open", at, p["id"]))
-        title = kept.get("title") or _title(kept["markdown"])
+                   kept["ask"], "approved" if built else "open", at, p["id"]))
+        if built:       # after the plans row is back on the version's rev, which linking reads
+            _link_queued_milestones(db, c, p["root_id"])
+        title =kept.get("title") or _title(kept["markdown"])
         if title:
             c.execute("UPDATE visuals SET title=? WHERE id=?", (title, p["id"]))
     if resumed:
         bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=latest["version"])
-        _dispatch_approved_tasks(db, p["root_id"])      # the work the pause held goes on
+    if built:
+        _dispatch_approved_tasks(db, p["root_id"])      # the work the draft held goes on
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=latest["rev"])
     return {"version": latest["version"], "rev": latest["rev"], "resumed": resumed, "discarded": discarded,
             "library_draft_kept": kept_there}
@@ -3022,7 +3288,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
 def _discardable(p: dict, latest: dict | None) -> None:
     """Refuse a discard of plan ``p`` that can't be made: no version to go back to, no draft
     open on the latest version, or the plan is closed."""
-    if latest is None:
+    if latest is None or latest["state"] == V_ARCHIVED:
         raise ServiceError("no_version", "this plan has no version to go back to yet", 409)
     if not _draft_open(p, latest):
         raise ServiceError("no_draft", f"version {latest['version']} has no new draft to discard", 409)

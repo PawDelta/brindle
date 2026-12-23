@@ -12,8 +12,9 @@ import { atPhase } from "../../../test/planSteps";
 afterEach(cleanup);
 const visual: VisualDTO = { id: "plan", kind: "plan", session: "boss", by: "supervisor", title: "Delivery", rev: 1, created_at: 1, unread: false, kept: false };
 function read(extra: Partial<Plan> = {}, reviewer = false, hold?: Promise<void>, work?: Work) {
-  // The latest version is out for approval (frozen: the live version in sign-off).
-  const plan: Plan = atPhase({ ...visual, state: "open", markdown: "# Delivery", lede: "", queued: 0, sections: [{ id: "context", title: "Context", markdown: "Notes" }], decisions: [], split: [], threads: [], ...extra }, "asking");
+  // The latest version is out for approval (frozen: the live version in sign-off), and others must
+  // approve it, so Approve stays its own press.
+  const plan: Plan = atPhase({ ...visual, state: "open", markdown: "# Delivery", lede: "", queued: 0, sections: [{ id: "context", title: "Context", markdown: "Notes" }], decisions: [], split: [], threads: [], needs_approvers: true, ...extra }, "asking");
   const daemon = new FakeDaemon();
   const doc = daemon.seedLive(plan.id, { context: "Notes" }, { plan, author: "sam", me: reviewer ? "alice" : "sam" });
   const signOffs = plan.gate?.reviewers?.flatMap(r => r.sub && r.status === "signed_off" ? [r.sub] : []) ?? [];
@@ -393,11 +394,13 @@ it("withdraws approval and keeps the current revision waiting for its signer", a
   const approve = rail.getByTestId("plan-approve");
   await waitFor(() => expect(approve.dataset.state).toBe("queued"));
   expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
+  expect(screen.queryByTestId("plan-withdraw-ask")).toBeNull();
   fireEvent.click(rail.getByRole("link", { name: "Withdraw" }));
   // Withdrawn, Approve waits on the signer again (the engine takes no approval while the gate is shut).
   await waitFor(() => expect(approve.dataset.state).toBe("blocked"));
   expect(approve.dataset.gate).toBe("waiting");
   expect(rail.queryByRole("link", { name: "Withdraw" })).toBeNull();
+  expect(screen.getByTestId("plan-withdraw-ask")).toBeTruthy();
 });
 
 it("keeps the same stage for both readers when Build is queued", async () => {

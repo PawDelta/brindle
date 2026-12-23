@@ -1610,17 +1610,25 @@ def _listed_plan_shared(doc: dict) -> bool:
                 or doc.get("shared_with") or _doc_has_shares(doc))
 
 
-def _local_plan_drafts(db: DB, session: str | None, listed: set, shared_copies: set) -> list[dict]:
+def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_copies: set,
+                       *, archived: bool = False) -> list[dict]:
     """This Mac's drafts, including written plans retained after their
     session ended. A plan shared from here is the Library's doc
     ``listed`` there; one the Library didn't list (the org signed in now has
     no Library, or isn't the one it was shared from) stays listed from here,
     ``draft.shared``, with the org it was shared under (``draft.org``) to
-    switch back to, rather than vanishing from its author's Library."""
+    switch back to, rather than vanishing from its author's Library.
+    For Archived, these are fallback rows for local plans. A scoped archive
+    passes the document IDs that a fallback row must belong to."""
     from brindle import identity_lock, plans, visuals
 
-    if not visuals.enabled():
+    if not archived and not visuals.enabled():
         return []
+    eligible = (
+        "EXISTS (SELECT 1 FROM plan_archives pa WHERE pa.plan_id=p.id)" if archived else
+        "(p.state IN ('writing', 'open', 'redirected') OR (p.state='closed' AND p.rev>0)"
+        " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
+    )
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
         " p.state, p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version,"
@@ -1628,24 +1636,25 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set, shared_copies: 
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_shares s ON s.plan_id=p.id"
-        " WHERE (p.state IN ('writing', 'open', 'redirected')"
-        " OR (p.state='closed' AND p.rev>0)"
-        " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
+        f" WHERE {eligible}"
         + (" AND p.root_id=?" if session else ""), (session,) if session else (),
     ).fetchall()
+    if archived and listed is not None:
+        rows = [r for r in rows if r["shared"] in listed or r["library_doc_id"] in listed]
+    elif not archived and listed:
+        rows = [r for r in rows if (not r["shared"] or r["shared"] not in listed)
+                and not (r["state"] == "approved" and r["library_doc_id"] in listed)]
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
              **({"latest_version": r["latest_version"]} if r["latest_version"] else {}),
              # Its private Library copy (shared_docs.save_private), which this row stands for in the list.
-             **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
+             **({"private_copy": r["library_doc_id"]} if not archived and r["library_doc_id"] and not r["shared"] else {}),
              **({"kept_plan_id": r["id"]} if r["retained"] and not r["sharing"]
                  and r["library_doc_id"] not in shared_copies else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
-            for r in rows if r["id"] not in hidden and (not r["shared"] or r["shared"] not in listed)
-            and not (r["state"] == "approved" and r["library_doc_id"] in listed)
-            and not identity_lock.locked_by(r["root_id"])]
+            for r in rows if r["id"] not in hidden and not identity_lock.locked_by(r["root_id"])]
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
@@ -1723,24 +1732,102 @@ def _designs_marked(docs: list) -> list:
             for d in docs]
 
 
+def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
+    """Apply this device's archive to local drafts and their filed or shared copies."""
+    from brindle import identity_lock, plans
+    from brindle.pro import shared_docs
+
+    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+    if not listed:
+        return [] if archived else docs
+    sources = {d["doc_id"]: (s["ref"], s["session"]) for d in listed
+               if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
+               and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
+    plan_ids = {d["doc_id"] for d in listed if d.get("draft")}
+    plan_ids.update(ref for ref, _ in sources.values())
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.owner, p.library_doc_id, s.doc_id AS shared_id, s.owner AS shared_owner,"
+        " pa.plan_id IS NOT NULL AS archived FROM plans p"
+        " LEFT JOIN agents a ON a.id=p.root_id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+        " LEFT JOIN plan_archives pa ON pa.plan_id=p.id"
+        " WHERE p.id IN (SELECT value FROM json_each(:plans))"
+        " OR p.library_doc_id IN (SELECT value FROM json_each(:docs))"
+        " OR s.doc_id IN (SELECT value FROM json_each(:docs))"
+        f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
+        {"docs": json.dumps([d["doc_id"] for d in listed]), "plans": json.dumps(sorted(plan_ids))},
+    ).fetchall()
+    if not rows:
+        return [] if archived else docs
+    account = shared_docs.account()
+    hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows], account=account)
+    by_plan, by_doc = {}, {}
+    for row in rows:
+        owner = row["owner"] or row["shared_owner"]
+        if (row["id"] in hidden or (owner and owner != account)
+                or identity_lock.locked_by(row["root_id"])):
+            continue
+        by_plan[row["id"], row["root_id"]] = row
+        if row["shared_id"] and row["shared_owner"] == account:
+            by_doc.setdefault(row["shared_id"], row)
+        if row["library_doc_id"] and (row["library_doc_id"] != row["shared_id"] or row["shared_owner"] == account):
+            by_doc.setdefault(row["library_doc_id"], row)
+
+    out = []
+    for doc in docs:
+        if not isinstance(doc, dict) or not isinstance(doc.get("doc_id"), str):
+            if not archived:
+                out.append(doc)
+            continue
+        doc_id = doc["doc_id"]
+        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
+            row = by_plan.get((doc_id, draft["session"]))
+        else:
+            row = by_doc.get(doc_id) or by_plan.get(sources.get(doc_id))
+        if row and bool(row["archived"]) == archived:
+            out.append(dict(doc, local_plan_id=row["id"], **({"archived": True} if archived else {})))
+        elif row is None and not archived:
+            out.append(doc)
+    return out
+
+
+def _archived_plan_listing(db: DB, docs: list[dict], session: str | None, *, scoped: bool = False) -> list[dict]:
+    """List every archived plan, including earlier imports of a document that represents another plan."""
+    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+    shared = {d["doc_id"] for d in listed if _listed_plan_shared(d)}
+    scope_docs = {d["doc_id"] for d in listed} if scoped else None
+    drafts = _local_plan_drafts(db, session, scope_docs, shared, archived=True)
+    rows = _archive_listing(db, [*docs, *drafts], True)
+    represented = {d["local_plan_id"] for d in rows if not d.get("draft")}
+    return sorted((d for d in rows if not d.get("draft") or d["local_plan_id"] not in represented),
+                  key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
+
+
 @_json
 def analysis_docs(db: DB, request: Request) -> Any:
     """The library's docs (``{"docs": [...]}``, each as the server lists it,
     a design marked ``kind: "design"``), filtered by ``scope`` (user,
     team:<id> or org:<id>; none: every scope the person reads, see
     docs_scopes), ``topic``, ``kind`` and ``session``.
-    The Library list can also request local plan drafts with ``drafts=true``."""
+    The Library list can also request local plan drafts with ``drafts=true``.
+    ``archived=1`` shows locally archived plans."""
     from brindle.daemon.routes_actions import refused_for_now
 
     q = request.query_params
+    archived = q.get("archived") == "1"
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
     scope = q.get("scope")
     listing = (scope or "", tuple(sorted(query.items())))
+    local_drafts_allowed = not query.get("topic") and query.get("kind", "design") == "design"
     if scope and scope != "user":
         got = _kept_listing(request, listing, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
                                                                    scope=scope, query=query))
-        return dict(got, docs=_designs_marked(got["docs"])) if isinstance(got.get("docs"), list) else got
-    include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
+        if not isinstance(got.get("docs"), list):
+            return got
+        docs = _designs_marked(got["docs"])
+        if archived and local_drafts_allowed:
+            return dict(got, docs=_archived_plan_listing(db, docs, query.get("session"), scoped=True))
+        return dict(got, docs=_archive_listing(db, docs, archived))
+    include_drafts = (archived or q.get("drafts") == "true") and local_drafts_allowed
     error = None
     try:
         docs = _kept_listing(request, (*listing, include_drafts), lambda: (_own_docs if scope == "user" else _all_docs)(
@@ -1748,10 +1835,13 @@ def analysis_docs(db: DB, request: Request) -> Any:
     except ServiceError as e:
         # This Mac's plans stand in only where there is no Library to list them (not entitled, another
         # org's): a listing refused for now with none kept is an error, never shared plans as Drafts.
-        if not include_drafts or refused_for_now(e):
+        if not include_drafts or (not archived and refused_for_now(e)):
             raise
         error = e
         docs = []
+    if archived and include_drafts:
+        docs = _with_plan_repos(db, _designs_marked(docs), _repo(request))
+        return {"docs": _archived_plan_listing(db, docs, query.get("session"))}
     drafts = []
     if include_drafts:
         listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
@@ -1771,7 +1861,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
                  and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}
         docs = sorted([*docs, *(d for d in drafts if d["doc_id"] not in saved)],
                       key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
-    return {"docs": docs}
+    return {"docs": _archive_listing(db, docs, archived)}
 
 
 def _topic_counts(docs: list[dict]) -> dict:
@@ -1984,8 +2074,8 @@ def analysis_doc(db: DB, request: Request) -> Any:
                     account, doc_id, server_id, repo, got.get("design", {}).get("folder"),
                     lambda: docs_api("GET", remote_path, repo=repo),
                 )
-    tasks = plan_ownership.card_tasks(db, task_doc_id)
-    return dict(got, tasks=tasks) if isinstance(got, dict) and tasks is not None else got
+    progress = plan_ownership.card_progress(db, task_doc_id)
+    return dict(got, **progress) if isinstance(got, dict) and progress is not None else got
 
 
 # One threshold for "close to the limit", every provider alike: provider_health's.
