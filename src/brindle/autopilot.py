@@ -2356,7 +2356,9 @@ def _grep(path: str, commit: str, show: list[str], texts: list[str]) -> str:
     needn't even be UTF-8."""
     from brindle import git
 
-    search = git.run(["grep", *show, "-I", "-F", "-f", "-", commit, "--"], path, check=False,
+    # The output is read here, so none of the person's own grep settings may decorate or widen it.
+    plain = ["--no-color", "--no-line-number", "--no-column", "--no-recurse-submodules"]
+    search = git.run(["grep", *plain, *show, "-I", "-F", "-f", "-", commit, "--"], path, check=False,
                      input="".join(f"{text}\n" for text in texts))
     if search.returncode not in (0, 1):
         raise git.GitError(f"couldn't search {commit}")

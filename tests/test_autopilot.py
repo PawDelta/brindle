@@ -885,6 +885,8 @@ def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, na
                  marks=pytest.mark.variant("A changed line moved away, the old one put back, is not undone")),
 ])
 def test_after_push_moved_fix_never_pushed(repo, monkeypatch, fixed, moved):
+    git.run(["config", "color.grep", "always"], repo)   # a person's setting: the search must still be read
+
     def commit(files):
         for name, text in files.items():
             (repo / name).unlink() if text is None else (repo / name).write_text(text)
@@ -899,6 +901,25 @@ def test_after_push_moved_fix_never_pushed(repo, monkeypatch, fixed, moved):
     parts = [[base, landed, "Fix"]]
     assert autopilot._push_contains_merges(str(repo), "678", base, parts, session) is False
     assert autopilot._push_contains_merges(str(repo), "678", session, parts, session) is True
+
+
+@pytest.mark.variant("A person's grep settings must not make a line the parent had look new, and so moved")
+def test_after_push_undone_fix_with_decorated_grep(repo, monkeypatch):
+    git.run(["config", "grep.lineNumber", "true"], repo)
+
+    def commit(name, text):
+        (repo / name).write_text(text)
+        git.run(["add", name], repo)
+        git.run(["commit", "-qm", name], repo)
+        return git.head(repo)
+
+    before = "def a():\n    return None\n"
+    base = commit("a.py", before)
+    landed = commit("a.py", before + "    log(x)\n    return None\n")
+    undone = commit("a.py", before)
+    session = commit("other.py", "def b():\n    return None\n")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    assert autopilot._push_contains_merges(str(repo), "678", undone, [[base, landed, "Fix"]], session) is True
 
 
 def test_after_push_branch_edited_directly(db, root, monkeypatch):
