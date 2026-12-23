@@ -2252,7 +2252,7 @@ def _unpushed_to(db: DB, m: Milestone, target: str) -> bool:
     try:
         return git.out(["rev-list", "--count", f"refs/remotes/origin/{ws.branch}..refs/heads/{ws.branch}"],
                        ws.path) != "0"
-    except git.GitError:
+    except (git.GitError, OSError):
         return False
 
 
