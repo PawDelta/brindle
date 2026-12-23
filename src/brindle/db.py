@@ -4675,6 +4675,24 @@ class DB:
         if changed:
             bus.publish_agent(self, "agent.status", agent_id, status=status)
 
+    def record_errored_turn(self, agent: Agent, ended_at: float) -> bool:
+        """Record the transcript's turn end if the worker is still on the observed turn.
+
+        Codex can finish another turn without leaving idle, so its stop time
+        advances even then. Reusing the recorded time makes the notice once per stop.
+        """
+        with self.tx() as c:
+            changed = c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status=? AND status_since IS ?"
+                " AND reopened_at IS ? AND session_ref IS ? AND result IS NULL AND dismissed_at IS NULL"
+                " AND tmux_window IS ? AND tmux_server IS ?",
+                (ended_at, agent.id, agent.status, agent.status_since, agent.reopened_at, agent.session_ref,
+                 agent.tmux_window, agent.tmux_server),
+            ).rowcount
+        if changed and agent.status != "idle":
+            bus.publish_agent(self, "agent.status", agent.id, status="idle")
+        return bool(changed)
+
     def claim_exited(self, agent_id: str, from_status: str, failed_why: str) -> str | None:
         """Atomically mark an agent whose process is gone stopped, if it is
         still in ``from_status`` and not dismissed: 'done' when it has a
