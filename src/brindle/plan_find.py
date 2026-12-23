@@ -158,6 +158,7 @@ def _live(db: DB, owner: Agent) -> bool:
 
 def _library_matches(query: str, owner: str, root_id: str) -> tuple[int, list[dict]]:
     from brindle import keystore
+    from brindle.daemon.routes_read import _designs_marked
     from brindle.pro import analysis_docs, auth, local_library
 
     kept = local_library.records()
@@ -174,8 +175,9 @@ def _library_matches(query: str, owner: str, root_id: str) -> tuple[int, list[di
     for doc in docs:
         if isinstance(doc, dict) and doc.get("doc_id") and doc["doc_id"] not in server_ids:
             rows.setdefault(doc["doc_id"], doc)
+    # Only a design is a plan. The server lists one by its reader's grants, not as kind "design".
     candidates = [{**d, "id": d["doc_id"], "source_id": (d.get("source") or {}).get("ref")}
-                  for d in rows.values() if d.get("kind") == "design" or (d.get("source") or {}).get("kind") == "goal"]
+                  for d in _designs_marked(list(rows.values())) if d.get("kind") == "design"]
     rank, hits = _matches(candidates, query, root_id)
     if rank and failure is not None:     # only an id names one document: the unread list may hold another title match
         raise failure

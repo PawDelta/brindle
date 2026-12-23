@@ -108,7 +108,9 @@ def test_adopts_library_only_plan_and_revises_it(db, setup, monkeypatch):
 
     def library(method, path, body=None, **kwargs):
         if path.startswith("/analysis-docs?"):
-            return 200, {"docs": [{"doc_id": DOC_ID, "kind": "design", "title": "Library roadmap",
+            # As the server lists a design: its reader's kind, and this reader's grants on it.
+            return 200, {"docs": [{"doc_id": DOC_ID, "kind": "feature", "title": "Library roadmap",
+                                   "can_edit": True, "can_comment": True,
                                    "source": {"kind": "goal", "ref": PLAN_ID}}]}
         if path == f"/analysis-docs/{DOC_ID}/design":
             return 200, {"rev": 4, "markdown": MARKDOWN}
@@ -126,6 +128,24 @@ def test_adopts_library_only_plan_and_revises_it(db, setup, monkeypatch):
     revised = plans.propose(db, boss, MARKDOWN + " Updated.", plan_id=plan_id, base=recovered["base"])
     assert revised["rev"] == 2
     assert json.loads(mcp_server.find_plan(DOC_ID))["id"] == plan_id
+
+
+def test_goal_write_up_is_not_offered(db, setup, monkeypatch):
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: SimpleNamespace(sub="me"))
+    monkeypatch.setattr(local_library, "records", lambda: [])
+
+    def library(method, path, body=None, **kwargs):
+        if path.startswith("/analysis-docs?"):
+            return 200, {"docs": [{"doc_id": DOC_ID, "kind": "feature", "title": "Release roadmap",
+                                   "source": {"kind": "goal", "ref": PLAN_ID}}]}
+        if path.endswith("/design"):
+            return 404, {}
+        return 200, {"version": 1, "files": [{"name": "plan.md", "md": MARKDOWN}]}
+
+    monkeypatch.setattr(analysis_docs, "_call", library)
+    with pytest.raises(ToolError):
+        mcp_server.find_plan(DOC_ID)
+    assert not db.conn.execute("SELECT 1 FROM plans").fetchone()
 
 
 def test_recovered_team_plan_keeps_its_required_reviewer(db, setup, monkeypatch, tmp_path, backend):
@@ -265,7 +285,7 @@ def test_local_library_alias_cannot_duplicate_a_live_supervisors_plan(db, setup,
     monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: SimpleNamespace(sub="me"))
     monkeypatch.setattr(analysis_docs, "_call", lambda *a, **kw: (200, {"docs": []}))
     monkeypatch.setattr(local_library, "records", lambda: [{
-        "doc_id": "local-doc", "server_id": "server-doc", "title": "Release roadmap",
+        "doc_id": "local-doc", "server_id": "server-doc", "title": "Release roadmap", "kind": "design",
         "source": {"kind": "goal", "ref": PLAN_ID}, "files": [{"name": "plan.md", "md": MARKDOWN}],
     }])
 
@@ -293,8 +313,8 @@ def test_failed_library_call_leaves_only_an_exact_id_match(db, setup, monkeypatc
     if source == "plan":
         seed(db, old, state="closed", library_id=None)
     else:
-        records = [{"doc_id": "local-doc", "title": "Release roadmap", "source": {"kind": "goal", "ref": PLAN_ID},
-                    "files": [{"name": "plan.md", "md": MARKDOWN}]}]
+        records = [{"doc_id": "local-doc", "title": "Release roadmap", "kind": "design",
+                    "source": {"kind": "goal", "ref": PLAN_ID}, "files": [{"name": "plan.md", "md": MARKDOWN}]}]
     monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: SimpleNamespace(sub="me"))
     monkeypatch.setattr(local_library, "records", lambda: records)
     monkeypatch.setattr(analysis_docs, "_call", lambda *a, **kw: (500, {}))
