@@ -22,6 +22,8 @@ takes back what is finished or has aged out, and nothing else:
   past ``log_mb``, never through a symlink or hard link (settings:
   ``retention`` in ~/.brindle/config.json, see ``Retention``). The database
   itself is never touched;
+- ``clean_pytest_leftovers`` removes idle temp folders from dead pytest runs,
+  daily and on ``brindle clean``;
 - ``low_disk`` holds a new worker, check run or setup while free space is
   under the repo's ``min_free_disk_gb`` (see ``spawn.no_room`` and
   ``workspaces.setup_admitted``);
@@ -39,6 +41,7 @@ daemon serves it at ``GET /v1/storage`` and cleans at ``POST /v1/storage/clean``
 
 from __future__ import annotations
 
+import getpass
 import glob
 import json
 import logging
@@ -55,8 +58,9 @@ import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from tempfile import gettempdir
 
-from brindle import build_caches, config, filelock, git, paths, private_file
+from brindle import build_caches, config, filelock, git, paths, private_file, procs
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +77,7 @@ RETAIN_EVERY = 3600.0                    # the automatic sweep runs at most this
 FRESH = 3600.0                           # a worktree touched this recently is never removed on its own
 _RETAINED = ".retained"                  # the sweep's marker in brindle's home
 _CACHES_RETAINED = ".caches-retained"    # the shared target sweep's daily marker
+_PYTEST_QUIET = 2 * 3600                 # a dead pytest run must also be idle this long
 UPGRADE_SWEPT = ".disk-swept"            # the one-time upgrade sweep has run
 
 MERGED, ABANDONED, ACTIVE = "merged", "abandoned", "active"
@@ -392,7 +397,11 @@ def _reparse_point(entry: os.DirEntry) -> bool:
     """A junction or other reparse point. Python 3.11's DirEntry has no
     is_junction and its is_dir(follow_symlinks=False) is true for a
     junction, so this reads the attribute the listing already holds."""
-    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return _is_reparse(entry.stat(follow_symlinks=False))
+
+
+def _is_reparse(st: os.stat_result) -> bool:
+    attrs = getattr(st, "st_file_attributes", 0)
     return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
@@ -1058,10 +1067,125 @@ def retain(dry_run: bool = False) -> list[Item]:
     return done
 
 
+def _pytest_dir(path: str) -> os.stat_result | None:
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
+        return None
+    if paths.windows():
+        return st if private_file.windows_owned(path) else None
+    return st if st.st_uid == os.getuid() else None
+
+
+def _pytest_stamp(st: os.stat_result) -> tuple[int, int, int, int]:
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _pytest_pid(path: str) -> tuple[int, os.stat_result] | None:
+    st = os.lstat(path)
+    if not _own_regular(st) or _is_reparse(st):
+        return None
+    fd = private_file.open_no_link(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as lock:
+        if _pytest_stamp(os.fstat(lock.fileno())) != _pytest_stamp(st):
+            return None
+        raw = lock.read(33)
+    if len(raw) > 32 or not re.fullmatch(rb"[0-9]+", raw.strip()):
+        return None
+    pid = int(raw)
+    # Windows takes a DWORD; POSIX pid_t is signed. Never let the probe wrap.
+    limit = 0xffffffff if paths.windows() else 0x7fffffff
+    return (pid, st) if 0 < pid <= limit else None
+
+
+@dataclass(frozen=True)
+class _PytestRun:
+    parent: tuple[int, int]
+    directory: tuple[int, int, int, int]
+    lock: tuple[int, int, int, int]
+    pid: int
+
+
+def _pytest_run(root: str, folder: str, cutoff: float) -> _PytestRun | None:
+    """Identity and activity of an eligible run, or None if anything is uncertain."""
+    try:
+        parent = _pytest_dir(root)
+        if parent is None:
+            return None
+        directory = _pytest_dir(folder)
+        if directory is None or max(directory.st_mtime, directory.st_ctime) > cutoff:
+            return None
+        lock_path = os.path.join(folder, ".lock")
+        lock = _pytest_pid(lock_path)
+        if lock is None or procs.alive(lock[0]):
+            return None
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                child = os.lstat(entry.path)
+                if max(child.st_mtime, child.st_ctime) > cutoff:
+                    return None
+        if (not os.path.samestat(os.lstat(root), parent)
+                or _pytest_stamp(os.lstat(folder)) != _pytest_stamp(directory)
+                or _pytest_stamp(os.lstat(lock_path)) != _pytest_stamp(lock[1])):
+            return None
+        return _PytestRun((parent.st_dev, parent.st_ino), _pytest_stamp(directory), _pytest_stamp(lock[1]), lock[0])
+    except OSError:
+        return None
+
+
+def clean_pytest_leftovers(dry_run: bool = False, now: float | None = None) -> list[Path]:
+    """List or remove abandoned numbered pytest temp folders for this user."""
+    try:
+        user = getpass.getuser()
+        if not user or any(c in user for c in "/\\:"):
+            return []
+        root = Path(gettempdir()) / f"pytest-of-{user}"
+        root_path = paths.extended(root)
+        parent = _pytest_dir(root_path)
+        if parent is None:
+            return []
+        with os.scandir(root_path) as entries:
+            names = [e.name for e in entries if re.fullmatch(r"pytest-[0-9]+", e.name)]
+    except (KeyError, OSError):
+        return []
+
+    from brindle import trash
+
+    cutoff = (time.time() if now is None else now) - _PYTEST_QUIET
+    parent_id = parent.st_dev, parent.st_ino
+    removed = []
+    for name in sorted(names):
+        folder = os.path.join(root_path, name)
+        found = _pytest_run(root_path, folder, cutoff)
+        if found is None or found.parent != parent_id:
+            continue
+        if dry_run:
+            removed.append(root / name)
+            continue
+        try:
+            if paths.windows():
+                if _pytest_run(root_path, folder, cutoff) != found:
+                    continue
+                trash.rmtree(folder, protect_links=True)
+            else:
+                fd = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    opened = os.fstat(fd)
+                    if ((opened.st_dev, opened.st_ino) != parent_id
+                            or _pytest_run(root_path, folder, cutoff) != found):
+                        continue
+                    shutil.rmtree(name, dir_fd=fd)
+                finally:
+                    os.close(fd)
+            removed.append(root / name)
+        except (OSError, RecursionError) as e:
+            log.warning("brindle: couldn't remove pytest leftovers at %s: %s", folder, e)
+    return removed
+
+
 def now_and_then(db, now: float | None = None) -> None:
     """From the automatic sweep, at most every ``RETAIN_EVERY`` seconds:
     ``retain``, ``sweep_merged`` and the leftover-worktree sweep
-    (``worktree_cleanup``). Sweep the shared caches once a day. Never raises."""
+    (``worktree_cleanup``). Sweep shared caches and pytest leftovers daily. Never raises."""
     now = time.time() if now is None else now
     marker = config.brindle_home() / _RETAINED
     try:
@@ -1076,6 +1200,7 @@ def now_and_then(db, now: float | None = None) -> None:
         if not cache_marker.exists() or now - cache_marker.stat().st_mtime >= DAY:
             cache_marker.touch()
             os.utime(cache_marker, (now, now))
+            clean_pytest_leftovers(now=now)
             trim_caches_in_background(db)
     except Exception:  # noqa: BLE001
         log.exception("brindle: the hourly disk cleanup failed")

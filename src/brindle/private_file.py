@@ -239,6 +239,26 @@ def is_private(path: str | os.PathLike[str]) -> bool:
         return False
 
 
+def windows_owned(path: str) -> bool:
+    """Whether the Windows owner SID is the current user's. Never changes the ACL."""
+    import ctypes
+
+    kernel32, advapi32 = _windows_libraries()
+    handle = _windows_open(kernel32, path, _READ_CONTROL)
+    descriptor, owner = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        error = advapi32.GetSecurityInfo(handle, _FILE_OBJECT, _OWNER_INFO, ctypes.byref(owner), None, None, None,
+                                         ctypes.byref(descriptor))
+        if error:
+            raise ctypes.WinError(error)  # type: ignore[attr-defined]
+        user = _windows_user_sid(kernel32, advapi32)
+        return bool(user and owner and _windows_sid_text(kernel32, advapi32, owner) == user)
+    finally:
+        if descriptor:
+            kernel32.LocalFree(descriptor)
+        kernel32.CloseHandle(handle)
+
+
 def check_file(fd: int) -> None:
     """Windows: NotPrivate unless the open file ``fd`` is this user's (or Administrators' or
     SYSTEM's) and nobody else is in its ACL but those two."""

@@ -65,15 +65,26 @@ def _in_use(path: Path, e: OSError) -> TrashInUse:
                       f"Windows said: {e.strerror}", str(path))
 
 
-def rmtree(path: str | Path) -> None:
+def rmtree(path: str | Path, *, protect_links: bool = False) -> None:
     """``shutil.rmtree``, which on Windows clears a file's read-only bit when
     deleting it is refused for that (git keeps its objects read-only) and
-    deletes it then. Elsewhere exactly ``shutil.rmtree``."""
+    deletes it then. ``protect_links`` limits permission changes to regular
+    files with a single name. Elsewhere exactly ``shutil.rmtree``."""
     def writable(func, name, info):
         error = info if isinstance(info, BaseException) else info[1]
         if not (_windows() and isinstance(error, PermissionError)):
             raise error
-        os.chmod(name, stat.S_IREAD | stat.S_IWRITE | (stat.S_IEXEC if os.path.isdir(name) else 0))
+        mode = stat.S_IREAD | stat.S_IWRITE
+        if protect_links:
+            if func is not os.unlink or getattr(error, "winerror", None) not in (None, 5):
+                raise error
+            st = os.lstat(name)
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & stat.S_IWRITE
+                    or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise error
+        elif os.path.isdir(name):
+            mode |= stat.S_IEXEC
+        os.chmod(name, mode)
         func(name)
 
     if _ONEXC:
