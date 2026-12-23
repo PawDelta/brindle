@@ -1549,7 +1549,7 @@ def delete_branches_on_merge(repo_root: str) -> bool:
     return proc.returncode == 0
 
 
-def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
+def merge_back(db: DB, ws: Workspace, squash: bool = False, *, commit: str | None = None) -> str:
     """Merge the workspace branch into its base, in whichever checkout has the
     base branch checked out (usually the main one)."""
     base = require_base(ws)
@@ -1563,7 +1563,7 @@ def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
     # already approved this tree.
     if git.dirty_files(ws.path, tracked_only=True):
         raise WorkspaceError(f"{ws.name} has uncommitted changes; commit them first")
-    git.merge_into(ws.repo_root, target, ws.branch, squash)
+    git.merge_into(ws.repo_root, target, commit or ws.branch, squash, branch_label=ws.branch if commit else None)
     from brindle import plan_ownership
 
     try:

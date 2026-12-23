@@ -67,8 +67,10 @@ def test_the_same_regression_is_recorded_once(db, repo, goal):
 
 def test_audit_gaps_naming_no_merged_branch_record_nothing(db, repo, goal):
     history.record(db, str(repo), "merge", branch="feat/ui", task="merge feat/ui into main")
-    autopilot.record_audit(db, "boss", False, "The settings page is missing entirely.")
-    autopilot.record_audit(db, "boss", False, "feat/ui-extra is not merged and unrelated.")
+    for report in ("The settings page is missing entirely.", "feat/ui-extra is not merged and unrelated."):
+        db.update_autopilot("boss", state="auditing")
+        autopilot.record_audit(db, "boss", False, report)
+        assert report in db.get_autopilot("boss").audit_history
     assert escape_rows(db, repo) == []
 
 

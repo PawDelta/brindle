@@ -21,6 +21,7 @@ own checkout instead (``autopilot.check_in_background``)."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 
@@ -40,6 +41,7 @@ class Gate:
     here: bool       # the check runs in the merging branch's repo: it gates this merge
     task_id: str = ""
     waiting: bool = False   # other parts of this integration milestone are still to merge
+    after_push: str | None = None
 
 
 @dataclass
@@ -58,6 +60,16 @@ class Early:
     outcome: Outcome
 
 
+def landing_owner_lock(root_id: str):
+    """Serialize provisional push parts with handover and archive for this goal.
+
+    Take after merge_lock and base_lock, and before a database transaction.
+    """
+    from brindle import pipeline
+
+    return pipeline._reentrant_lock("landing-" + hashlib.sha1(root_id.encode()).hexdigest()[:16])
+
+
 def for_branch(db: DB, ws: Workspace) -> Gate | None:
     """The milestone ``ws``'s branch serves, or None: its worker's task serves
     no milestone with a check, or merges somewhere other than the checkout
@@ -73,10 +85,13 @@ def for_branch(db: DB, ws: Workspace) -> Gate | None:
         if not title or not _lands_in_caller(db, ws, task.caller_ws_id):
             continue
         root = autopilot.root_of(db, task.caller_id)
-        m = next((m for m in db.milestones(root) if m.title == title), None)
-        if m is None or not m.check_cmd:
-            continue
-        return Gate(root, m, _same_repo(db, root, m, ws), task.id, _parts_left(db, root, title, task.id))
+        with db.snapshot():
+            m = next((m for m in db.milestones(root) if m.title == title), None)
+            if m is None:
+                continue
+            target = autopilot.push_target(db, m)
+        return Gate(root, m, bool(m.check_cmd) and not target and _same_repo(db, root, m, ws), task.id,
+                    _parts_left(db, root, title, task.id), target)
     return None
 
 
@@ -205,8 +220,7 @@ def failure(ws: Workspace, gate: Gate, out: str) -> str:
             f"merged code:\n{out}\nSend this to the worker to fix.")
 
 
-def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str,
-                cfg: RepoConfig) -> tuple[str, bool, Workspace | None]:
+def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str) -> tuple[str, bool, Workspace | None]:
     """After the gated branch merged into checkout ``target``: record the
     milestone as passed at the merged commit and move the goal on, or (for a
     milestone checked in another repo) start its check there. Returns the
@@ -215,10 +229,14 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str,
 
     If any earlier pass needs verification, the merge queues the affected
     checks in touched mode, or dispatches the legacy recheck here in merge mode."""
-    m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
     ap = db.get_autopilot(gate.root_id)
     home = _home(db, gate.root_id)
-    if m is None or ap is None or ap.state == "done" or home is None:
+    if ap is None or home is None:
+        return "", False, None
+    if gate.after_push or not gate.milestone.check_cmd:
+        return "", False, None
+    m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
+    if m is None or ap.state == "done":
         return "", False, None
     if not gate.here:
         return f" Milestone {m.position} ({m.title}): {_dispatch(db, gate, home)}", False, None
@@ -234,7 +252,8 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str,
     session_cfg = autopilot.workspace_config(home, session=True)
     in_home = os.path.realpath(target) == os.path.realpath(home.path)
     # An attached repo's milestone (``repo``) ran in its own checkout: its sha says nothing of this one's.
-    if in_home and all(x.status == "passed" and not x.repo and x.checked_sha == sha for x in others):
+    if in_home and all(x.status == "passed" and not x.repo and x.checked_sha == sha
+                       and not autopilot.push_target(db, x) for x in others):
         head = None if git.dirty_files(target, ignore_python_bytecode=True) else sha
         _ms, done, audit, ap = autopilot.settle_checked(db, gate.root_id, session_cfg, head, newly_passed=newly,
                                                         position=m.position)
@@ -256,6 +275,44 @@ def _dispatch(db: DB, gate: Gate, home: Workspace) -> str:
     return autopilot.check_in_background(db, gate.root_id, home, gate.milestone.position, queue=True)
 
 
+def push_milestones(db: DB, root_id: str, title: str, ws: Workspace) -> list[tuple[Milestone, str]]:
+    rows = db.milestones(root_id)
+    source = next((m for m in rows if m.title == title), None)
+    if source is None:
+        return []
+    direct = autopilot.push_target(db, source)
+    if direct:
+        return [(source, direct)] if _same_repo(db, root_id, source, ws) else []
+    result = []
+    for m in rows:
+        if target := autopilot.push_target(db, m):
+            follows = autopilot.push_follows(db, m)
+            if (follows is None or source.title in follows) and _same_repo(db, root_id, m, ws):
+                result.append((m, target))
+    return result
+
+
+def push_baseline(db: DB, m: Milestone, target: str) -> str | None:
+    try:
+        if m.repo:
+            attached = repos.resolve_attached(db, m.root_id, m.repo)
+            checkout = repos.target_workspace(db, m.root_id, attached.repo_root) if attached else None
+        else:
+            checkout = _home(db, m.root_id)
+        return autopilot.remote_head(checkout.path, target) if checkout else None
+    except (git.GitError, workspaces.WorkspaceError):
+        return None
+
+
+def observe_push(db: DB, m: Milestone, target: str) -> str:
+    home = _home(db, m.root_id)
+    if home is None:
+        return ""
+    autopilot.settle_checked(db, m.root_id, autopilot.workspace_config(home, session=True), None,
+                             newly_passed=False, position=m.position, done=False)
+    return f" Milestone {m.position} ({m.title}): waiting for push to {target}."
+
+
 def reconcile(db: DB, gate: Gate) -> str:
     """After a part of an integration milestone merged (its task now marked
     merged) without gating, because other parts were still to merge when it
@@ -264,7 +321,8 @@ def reconcile(db: DB, gate: Gate) -> str:
     milestone's check starts in its checkout. Each part marks its task
     before it looks here, so of parts landing together the last to look
     always sees the rest merged."""
-    if not gate.waiting or _parts_left(db, gate.root_id, gate.milestone.title, gate.task_id):
+    if (not gate.milestone.check_cmd or gate.after_push or not gate.waiting
+            or _parts_left(db, gate.root_id, gate.milestone.title, gate.task_id)):
         return ""
     home = _home(db, gate.root_id)
     ap = db.get_autopilot(gate.root_id)

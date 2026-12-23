@@ -19,6 +19,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
+from typing_extensions import Required, TypedDict
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle import supervisor_recovery
@@ -2464,8 +2465,19 @@ def _session(db: DB) -> tuple[str, Workspace] | str:
     return root_id, ws
 
 
+class _GoalMilestone(TypedDict, total=False):
+    title: Required[str]
+    check: str
+    detail: str
+    profile: str
+    repo: str
+    phase: str
+    after_push: str
+    follows: list[str]
+
+
 @mcp.tool()
-def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = None,
+def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = None,
              summary: str | None = None, new_goal: bool = False,
              drop: list[str] | None = None, asked: str | None = None) -> str:
     """Autopilot: record what we're building. Rewording the goal or adding
@@ -2482,6 +2494,14 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
     alias as "repo", or write the check as "@<alias>: <command>". The optional
     "phase" names the phase a milestone belongs to; the app folds consecutive
     milestones of one phase together.
+    A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
+    a push: give "after_push" (a PR number or remote/branch) and add a separate
+    local regression milestone for the merge gate. Link workers to the local
+    milestone. By default, merges for every local milestone arm the CI check.
+    Set "follows" to a list of milestone titles to narrow that scope. A task
+    linked directly to the CI milestone also arms it. CI must pass on a pushed
+    head that has, on the lines each armed merge changed, what the session
+    branch has now. The pushed head is exported as BRINDLE_PUSHED_SHA.
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to

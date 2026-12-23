@@ -174,6 +174,7 @@ def test_check_milestones_preserves_prior_audit_note_on_re_audit(db, ws, sup, mo
 
 
 def test_audit_history_persists_across_need_user_and_user_spoke(db, ws, sup):
+    db.update_autopilot(sup.id, state="auditing")
     autopilot.record_audit(db, sup.id, False, "Gap 1: Missing auth tests")
     assert "Gap 1: Missing auth tests" in db.get_autopilot(sup.id).audit_history
 
@@ -236,7 +237,7 @@ def test_session_handover_preserves_audit_history_and_accepted_decisions(db, rep
     if completed:
         sha = autopilot._commit(ws, tracked_only=True)
         db.record_check(db.milestones(old_sup.id)[0].id, True, "Verified", sha)
-        db.update_autopilot(old_sup.id, audit_sha=sha)
+        db.update_autopilot(old_sup.id, audit_sha=sha, state="auditing")
         autopilot.record_audit(db, old_sup.id, True, "Delivered")
         autopilot.sync_goals_file(db, old_sup.id)
     old_ap, old_ms = db.get_autopilot(old_sup.id), db.milestones(old_sup.id)
