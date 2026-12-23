@@ -240,7 +240,7 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
 
 
 def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None,
-                         upgrade: Callable[[str], str] = str) -> str | None:
+                         upgrade: Callable[[str], str] = str, repo_root: str | None = None) -> str | None:
     """Resolve an unpinned CLI profile to the model Brindle can pass explicitly. ``upgrade`` moves
     a version brindle chose itself to a newer one the launch can run, never one the person set."""
     from brindle import company_login, model_catalog
@@ -264,24 +264,34 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     model = _claude_configured_model(profile, cwd, effective)
     if not model:
         implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
-        return implicit or upgrade(fallback)
-    if model == "opus":
-        return effective.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or model
-    if model in ("haiku", "sonnet"):
-        return (effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL")
+        if implicit:
+            return implicit
+        # Resolve the default's alias through the org's grants, as a profile naming it does;
+        # only an unresolved alias (no policy) falls back to the shipped version.
+        alias = model_catalog._PROVIDER_DEFAULTS["claude"]
+        granted = claude_launch_model(alias, cwd, repo_root=repo_root, upgrade=upgrade)
+        return granted if granted and granted != alias else upgrade(fallback)
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        family = model.removesuffix("[1m]")
+        override = effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL")
+        if override and model.endswith("[1m]"):
+            return override.removesuffix("[1m]") + "[1m]"
+        return override or model
+    if model == "haiku":
+        return (effective.get("ANTHROPIC_DEFAULT_HAIKU_MODEL")
                 or upgrade(model_catalog.BUILTIN_ALIASES[model]))
     return model
 
 
 def claude_launch_model(model: str | None, cwd: str | None, *, repo_root: str | None = None,
                         upgrade: Callable[[str], str] | None = None) -> str | None:
-    from brindle import company_login
+    from brindle import company_login, model_catalog
 
     model = company_login.claude_model(model, cwd)
-    if model in ("opus", "opus[1m]"):
-        from brindle.pro.team_policy import claude_opus_model
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        from brindle.pro.team_policy import claude_alias_model
 
-        resolved = claude_opus_model(repo_root or cwd or os.getcwd(), model)
+        resolved = claude_alias_model(repo_root or cwd or os.getcwd(), model)
         return upgrade(resolved) if upgrade and resolved and resolved != model else resolved
     return model
 
@@ -1876,7 +1886,7 @@ def _credential_file_denies() -> list[str]:
 
 
 def _pre_tool_matcher(ctx: "LaunchContext") -> str:
-    """Which tools Claude Code's PreToolUse hook sees: Bash always, the edit
+    """Which tools the general Claude Code PreToolUse hook sees: Bash always, the edit
     tools for a plan_first worker, every tool the permission policy rules on
     (the file, fetch and MCP tools, by name pattern: agents._pre_tool_policy
     denies or forces the prompt there) when the policy is on, and the file
@@ -2153,14 +2163,18 @@ class ClaudeCode(Provider):
                 # allowed_tools is approved here, so `cd sub && pytest`
                 # doesn't prompt (Claude Code's own rules match a compound
                 # command only as a whole). Anything else is left to Claude
-                # Code's permission system. The one thing brindle denies is a
-                # file edit by a plan_first worker whose plan isn't approved,
-                # so only those agents run the hook on edit tools too.
+                # Code's permission system. The hook also checks explicit
+                # helper models and gates edits for plan_first workers.
                 # A profile's write or read scope (brindle Pro guardrails)
                 # puts the file tools it covers under the hook too.
-                "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
-                                **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]}],
+                "PreToolUse": [
+                    {"matcher": _pre_tool_matcher(ctx),
+                     **self._hook("pre-tool", ctx.agent_id, fail_closed=(
+                         start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]},
+                    # Claude Code matches tool names before it can inspect their inputs.
+                    # A helper with no model to check must survive a hook startup failure.
+                    {"matcher": "Agent|Workflow", **self._hook("pre-tool", ctx.agent_id, **launch)[0]},
+                ],
                 # When a tool would prompt, brindle's permission policy (off
                 # unless permission_policy is "on"; see brindle.permissions)
                 # may answer allow or deny from the structured request; no

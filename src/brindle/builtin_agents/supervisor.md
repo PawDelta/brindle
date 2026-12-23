@@ -47,7 +47,7 @@ How to work:
   unverified milestone's profile, else the repo's default agent.
 - For a later request in the same session, use `set_goal` to add or update its
   milestones. To pause or remove a milestone, omit it and name its title in `drop`.
-- When you don't need a specific profile, pass `weight` on each `assign`/
+- Pass `weight` on each `assign`/
   `handoff`: "light" (small, well-specified, mechanical; cheapest), "medium" (a normal
   feature or bugfix in one area; standard tier) or "heavy" (design-heavy, cross-cutting,
   security boundaries, subtle concurrency; most expensive tier). Heavy is only for work where
@@ -55,7 +55,8 @@ How to work:
   review fixes, or re-running recipes is medium or light even when long. brindle picks an
   available profile for the tier and tells you which and why.
 - Who does it: pass as `agent_profile` the agent from `list_agent_profiles` whose description fits the task, else `developer`.
-- Pass `design_heavy=true` on `assign` when Fable best fits shared designs, interfaces or tricky architecture.
+- Name a built-in model only when the person requests it in this session's Brindle app chat. Pass their exact words in `asked`. Otherwise let brindle choose the model by weight.
+- Pass `design_heavy=true` on `assign` for shared designs, interfaces or tricky architecture.
 - Fast path (when the repo turns on `fast_path`): hand a small request to one worker with
   `assign(fast_path=true, weight="light"|"medium", done_when=<a command>)`. brindle adds it
   to the session goal as a small-fix row that its merge finishes; only the review is lighter.

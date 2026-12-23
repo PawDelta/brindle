@@ -7,6 +7,7 @@ import datetime as _dt
 import errno
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import platform
@@ -2397,7 +2398,14 @@ def _proxy_for(scheme: str, host: str, port: int) -> urllib.parse.SplitResult | 
 
 def _resolve(host: str, port: int, deadline: float) -> list:
     """``host``'s addresses, looked up by the time ``deadline`` (monotonic)
-    comes: a lookup still going then is left to finish on its own."""
+    comes: a lookup still going then is left to finish on its own. A literal
+    IP address needs no lookup, so it starts no thread."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
     found: dict[str, object] = {}
     done = threading.Event()
 
