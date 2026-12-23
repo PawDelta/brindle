@@ -1825,6 +1825,7 @@ describe("export snapshot", () => {
         const available = { narrow: 390, viewed: 852, wide: 1400 }[width];
         return { getPropertyValue: (name) => {
           if (pseudo) return "";
+          if (fluid && name === "grid-template-columns") return `${available - (original ? 36 : 4)}px`;
           if ((fixed || fluid) && name === "width") {
             if (!original) return `${available - 4}px`;
             return fixed ? "240px" : `${available}px`;
@@ -1850,11 +1851,43 @@ describe("export snapshot", () => {
         .flatMap((name) => [...rules.matchAll(new RegExp(`\\.${name}\\{([^}]*)\\}`, "g"))].map((match) => match[1]))
         .join(";");
       expect(literals(".fluid")).toContain("padding-top:14px !important");
+      expect(literals(".fluid")).toContain("grid-template-columns:minmax(0, 816fr) !important");
       expect(literals(".fluid")).not.toMatch(/(?:^|;)(?:width|(?:min-)?height):/);
       const fixed = literals(".fixed");
       expect(fixed).toMatch(/(?:^|;)width:240px !important/);
       expect(fixed).toMatch(/(?:^|;)min-height:48px !important/);
       expect(fixed).not.toMatch(/(?:^|;)height:/);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it.each([
+    { grid: "two fluid columns", narrow: "188px 188px", viewed: "419px 419px", wide: "693px 693px", exported: "none",
+      expected: "minmax(0, 419fr) minmax(0, 419fr)" },
+    { grid: "a fixed column beside a fluid column", narrow: "200px 176px", viewed: "200px 638px", wide: "200px 1186px", exported: "none",
+      expected: "200px minmax(0, 638fr)" },
+    { grid: "an implicit single column", narrow: "352px", viewed: "814px", wide: "1362px", exported: "852px",
+      expected: "minmax(0, 814fr)" },
+    { grid: "a different column count at narrow widths", narrow: "200px", viewed: "200px 638px", wide: "200px 1186px", exported: "none",
+      expected: "minmax(0, 200fr) minmax(0, 638fr)" },
+  ])("keeps $grid responsive when it needs a literal", ({ narrow, viewed, wide, exported, expected }) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      doc.head.innerHTML = '<style>[data-grid] { width: 95%; }</style>';
+      doc.body.innerHTML = '<div data-grid><p>Text that wraps at narrow widths</p></div>';
+      let width: "narrow" | "viewed" | "wide" = "viewed";
+      const widths = { narrow, viewed, wide };
+      const html = inlineStyles(doc, "light", (element, pseudo) => ({ getPropertyValue: (name) => {
+        if (pseudo || !element.hasAttribute("data-grid")) return "";
+        if (name === "display") return "grid";
+        if (name === "grid-template-columns") return doc.head.firstElementChild!.textContent ? widths[width] : exported;
+        if (name === "grid-template-rows") return width === "narrow" ? "48px" : "24px";
+        return "";
+      } }), (to) => { width = to; });
+      expect(html).toContain(`grid-template-columns:${expected} !important`);
+      expect(html).not.toContain("grid-template-rows:");
     } finally {
       frame.remove();
     }
@@ -1932,7 +1965,7 @@ describe("export snapshot", () => {
     const grid = named('div data-grid=""');
     expect(grid.rule()).toBe("display:grid;row-gap:16px");
     expect(named('div data-grid=""', "brindle-z").rule()).toBe(
-      `padding-left:50px !important;grid-template-columns:${isDark ? "400px 600px" : "500px 500px"} !important`);
+      `padding-left:50px !important;grid-template-columns:${isDark ? "400px 600px" : "minmax(0, 500fr) minmax(0, 500fr)"} !important`);
     expect(html).not.toMatch(/<div class="half[^"]*brindle-z/);
     expect(html).toMatch(/\.half \{\s*grid-template-columns: 25% 25%;?\s*\}/);
     expect(named("path").rule()).toBe("stroke:rgb(4, 4, 4);stroke-dasharray:4 3");

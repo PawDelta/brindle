@@ -72,7 +72,8 @@ const LAYOUT = ["display", "position", "box-sizing", "overflow-x", "overflow-y",
   "border-collapse", "border-spacing", "list-style-type", "text-overflow", "word-break", "overflow-wrap", "visibility", "aspect-ratio"];
 /* Layout values the browser answers in pixels for this window. The page's own declarations of them
    stay (a percentage or an auto margin keeps working at any width), and a literal is written only
-   where the export wouldn't otherwise reproduce them: see inlineStyles. */
+   where the export wouldn't otherwise reproduce them: see inlineStyles. Rows keep their authored
+   rules so text can wrap without pinning the resulting row heights. */
 const SIZED = [...SIDES.flatMap((side) => [`margin-${side}`, `padding-${side}`]), ...SIDES, "grid-template-columns"];
 /* What visual_export.py keeps of the page's own layout CSS: a subset of its property allowlist and
    its value and selector rules, so what counts as kept here is kept there too. */
@@ -418,6 +419,18 @@ type SnapshotPresentation = {
   replace?(doc: Document): ReadonlyMap<Element, Element>;
 };
 
+/* Computed grid columns are used track widths. Keep the viewed proportions for tracks that
+   change with the viewport and preserve fixed tracks when they match at every probe. */
+function responsiveColumns(measured: string[]): string {
+  // The export's CSS allowlist drops line names.
+  const tracks = measured.map((value) => value.replace(/\[[^\]]*\]/g, "").trim().split(/\s+/));
+  const [viewed] = tracks;
+  if (!viewed.every((track) => /^(?:\d*\.)?\d+px$/.test(track))) return measured[0];
+  const sameCount = tracks.every((probe) => probe.length === viewed.length);
+  return viewed.map((track, index) => sameCount && tracks.every((probe) => probe[index] === track)
+    ? track : `minmax(0, ${track.slice(0, -2)}fr)`).join(" ");
+}
+
 /* Write each element's computed presentation and layout as literal classes, remove the page's
    own declarations of those properties, and return the document's HTML. The caller can update
    app-owned colours after the scheme is forced and replace elements
@@ -506,8 +519,12 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
   const writeLiterals = (element: Element, index: number, names: string[]) => {
     if (!names.length) return;
     const viewed = page[0][index]!;
-    const declared = names.filter((name) => viewed[name] && keptValue(viewed[name])).map((name) =>
-      `${name === "height" ? "min-height" : name}:${viewed[name]} !important`).join(";");
+    const declared = names.flatMap((name) => {
+      const value = name === "grid-template-columns"
+        ? responsiveColumns(page.map((probe) => probe[index]?.[name] ?? ""))
+        : viewed[name];
+      return value && keptValue(value) ? [`${name === "height" ? "min-height" : name}:${value} !important`] : [];
+    }).join(";");
     if (declared) element.classList.add(classFor(literals, "brindle-z", [declared], rules));
   };
   try {
