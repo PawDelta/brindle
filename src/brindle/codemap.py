@@ -29,6 +29,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -44,6 +45,8 @@ from brindle import filelock, paths, pidctl, spawn
 if TYPE_CHECKING:
     from brindle.db import Workspace
 
+_logger = logging.getLogger(__name__)
+
 GRAPH =Path("graphify-out") / "graph.json"
 # Read-only graphify commands, pre-approved for Claude agents.
 ALLOWED_TOOLS = ["Bash(graphify query:*)", "Bash(graphify explain:*)", "Bash(graphify path:*)",
@@ -51,7 +54,7 @@ ALLOWED_TOOLS = ["Bash(graphify query:*)", "Bash(graphify explain:*)", "Bash(gra
 MAP_TOP = 10
 STORE_RETENTION_DAYS = 30
 _QUERY_RE = re.compile(r"^\s*graphify\s+(?:query|explain|path|affected)\b")
-_map_cache: dict[str, tuple[float, str]] = {}   # graph path -> (mtime, rendered map)
+_map_cache: dict[Path, tuple[tuple[int, ...], str | None]] = {}   # None records a warning, so the next read can still succeed
 _refresh_lock = threading.RLock()
 
 
@@ -133,7 +136,10 @@ def graph_path(target: Workspace | str | Path) -> Path | None:
 
 def guidance(target: Workspace | str | Path) -> str | None:
     """What to tell an agent about the code map, or None if there isn't one."""
-    path = graph_path(target)
+    return guidance_at(graph_path(target))
+
+
+def guidance_at(path: Path | None) -> str | None:
     if path is None:
         return None
     checkout = path.parent.parent
@@ -166,31 +172,50 @@ def _render_map(graph: dict) -> str:
     hubs = [by_id[i] for i, _ in degree.most_common() if i in by_id and by_id[i].get("source_file")]
     lines = ["Communities (by size): " + ", ".join(f"{names[c]} ({k})" for c, k in sizes.most_common(MAP_TOP))]
     lines.append("Most-connected: " + ", ".join(
-        f"{n.get('label', n['id'])} {n['source_file']}:{str(n.get('source_location', '')).lstrip('L')}"
+        f"{n.get('label', n.get('id'))} {n['source_file']}:{str(n.get('source_location', '')).lstrip('L')}"
         for n in hubs[:MAP_TOP]))
     return "\n".join(lines)
 
 
 def supervisor_map(target: Workspace | str | Path) -> str | None:
     """A compact repo map for a supervisor's prompt, built from the graph (cached
-    per graph mtime), with how to use the graph to plan tasks. None without a graph."""
-    path = graph_path(target)
+    per file revision), with how to use the graph to plan tasks. None without a graph."""
+    return supervisor_map_at(graph_path(target))
+
+
+def graph_revision(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+def supervisor_map_at(path: Path | None) -> str | None:
     if path is None:
         return None
-    key, mtime = str(path), path.stat().st_mtime
-    cached = _map_cache.get(key)
-    if cached is None or cached[0] != mtime:
-        try:
-            body = _render_map(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError, AttributeError):
-            return None
-        _map_cache[key] = cached = (mtime, body)
-    return (
-        f"Repo map:\n{cached[1]}\n"
-        "Before assigning, fill each task's `files` with `graphify affected \"<symbol>\" "
-        f"--graph {path}` (what a change to a symbol reaches) and `graphify query` "
-        "(where something lives), and use them to spot tasks that overlap."
-    )
+    revision = graph_revision(path)
+    if revision is None:
+        return None
+    cached = _map_cache.get(path)
+    if cached is not None and cached[0] == revision and cached[1] is not None:
+        return cached[1]
+    try:
+        body = _render_map(json.loads(path.read_text(encoding="utf-8")))
+        summary = (
+            f"Repo map:\n{body}\n"
+            "Before assigning, fill each task's `files` with `graphify affected \"<symbol>\" "
+            f"--graph {path}` (what a change to a symbol reaches) and `graphify query` "
+            "(where something lives), and use them to spot tasks that overlap."
+        )
+        summary.encode("utf-8")
+    except Exception as error:  # noqa: BLE001 - an optional map must never stop a launch
+        summary = None
+        if cached != (revision, None):
+            _logger.warning("Could not render repo map at %s (%s)", path, type(error).__name__)
+    if graph_revision(path) == revision:    # replaced while it was read: use this map, but don't keep it
+        _map_cache[path] = revision, summary
+    return summary
 
 
 def _automatic_rebuild_allowed(checkout: str | Path) -> bool:

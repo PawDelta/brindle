@@ -680,6 +680,9 @@ describe("settings screen", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
     expect(daemon.requests.filter((r) => r.method === "PUT" && r.path === "/debug").map((r) => r.body)).toEqual([{ enabled: true }]);
     expect(daemon.data.debug.enabled).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect(daemon.data.debug.enabled).toBe(false);
   });
 
   it("staff update: gives staff an Update button that installs the new build and offers a restart, across a look at another tab", async () => {
