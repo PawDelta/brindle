@@ -1297,9 +1297,10 @@ export interface PlanDTO {
   live?: boolean;
   live_restore?: boolean;
   markdown: string;
+  needs_approvers?: boolean;
   outbox?: PlanDeliveryItemDTO[];
   paused?: PlanPausedDTO | null;
-  phase?: "draft" | "asking" | "approved" | "building" | "paused";
+  phase?: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
   queued: number;
   reference?: string | null;
   rev: number;
@@ -1663,7 +1664,7 @@ export interface PlanVersionSummaryDTO {
   draft?: boolean;
   latest?: boolean;
   rev: number;
-  state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
+  state: "draft" | "asking" | "approved" | "building" | "paused" | "shipped" | "archived";
   version?: number | null;
 }
 /**
@@ -1799,7 +1800,7 @@ export interface PlanVersionActionDTO {
   draft_rev?: number | null;
   library_draft_kept?: boolean;
   paused?: boolean;
-  phase: "draft" | "asking" | "approved" | "building" | "paused";
+  phase: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
   plan: PlanDTO;
   plan_id: string;
   resumed?: boolean;
@@ -1829,7 +1830,7 @@ export interface PlanVersionDTO {
   rev: number;
   sections: PlanSectionDTO[];
   split: PlanWorkerDTO[];
-  state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
+  state: "draft" | "asking" | "approved" | "building" | "paused" | "shipped" | "archived";
   title?: string | null;
   version?: number | null;
 }
@@ -2203,9 +2204,10 @@ export interface SharedDesignDTO {
   live_restore?: boolean;
   markdown: string;
   me: string;
+  needs_approvers?: boolean;
   outbox?: PlanDeliveryItemDTO[];
   paused?: PlanPausedDTO | null;
-  phase?: "draft" | "asking" | "approved" | "building" | "paused";
+  phase?: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
   queued: number;
   reference?: string | null;
   rev: number;

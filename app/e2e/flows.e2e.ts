@@ -242,8 +242,8 @@ test("a plan's versions: a draft is asked for approval, approved and built, and 
   await expect(shown).toHaveAttribute("data-state", "approved");
   await page.getByTestId("plan-build").click();
   await expect(shown).toHaveAttribute("data-state", "building");
-  // Changing a building version starts a new draft from it (where Editing was), which holds it.
-  await page.getByTestId("plan-start-draft").click();
+  // Editing a building version starts a new draft from it, which holds it.
+  await page.getByRole("radio", { name: "Editing" }).click();
   const paused = page.getByTestId("plan-paused");
   await expect(paused).toHaveAttribute("data-version", "1");
   await expect(shown).toHaveAttribute("data-state", "draft");

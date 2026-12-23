@@ -3287,6 +3287,18 @@ def _doc_has_shares(doc: dict) -> bool:
                for scope in doc.get("scopes") or [])
 
 
+def archive_plan(db: DB, params: dict, body: Body) -> Any:
+    from brindle import plans
+
+    return plans.archive(db, params["id"])
+
+
+def unarchive_plan(db: DB, params: dict, body: Body) -> Any:
+    from brindle import plans
+
+    return plans.unarchive(db, params["id"])
+
+
 def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
     from brindle import plans
     from brindle.pro import local_library
@@ -4286,6 +4298,8 @@ ROUTES = [
     _post("/analysis-docs/{id}/export", export_doc),
     Route("/v1/analysis-docs/{id}", _endpoint(delete_doc), methods=["DELETE"]),
     Route("/v1/plans/{id}", _endpoint(delete_kept_plan), methods=["DELETE"]),
+    _post("/plans/{id}/archive", archive_plan),
+    _post("/plans/{id}/unarchive", unarchive_plan),
     # Like every route, refused to agent callers by the guard.
     _post("/providers/{provider}/login", provider_login),
     _post("/providers/{provider}/preflight", profile_preflight),

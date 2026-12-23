@@ -83,8 +83,9 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
   refused: LiveRefusal | null;
   onReopen(): void;
   /* The plan's author on this machine: a new draft from the version (the plan route), which keeps
-     its sign-offs, in place of the relay's Reopen (which withdraws them). */
-  onNewDraft?(): void;
+     its sign-offs, in place of the relay's Reopen (which withdraws them). Null: choosing Editing
+     starts that draft, so the strip offers neither. */
+  onNewDraft?: (() => void) | null;
   onHistory?(): void;
 }) {
   return (
@@ -100,8 +101,8 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
       </span>
       <span className="flex-1" />
       {onHistory && <button type="button" className={`${quiet} text-xs`} onClick={onHistory}>See what changed</button>}
-      {isAuthor && (onNewDraft
-        ? <button type="button" className={`${button} text-xs`} data-action="new-draft" title="Unlock a new draft from this version; its approvals are kept" onClick={onNewDraft}>Start a new draft</button>
+      {isAuthor && onNewDraft !== null && (onNewDraft
+        ?<button type="button" className={`${button} text-xs`} data-action="new-draft" title="Unlock a new draft from this version; its approvals are kept" onClick={onNewDraft}>Start a new draft</button>
         : <button type="button" className={`${button} text-xs`} disabled={!connected} title="Withdraw approvals on this version and unlock it for editing" onClick={onReopen}>Reopen</button>)}
       <Refused refused={refused} />
     </section>

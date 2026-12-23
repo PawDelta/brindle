@@ -9,7 +9,7 @@ import { useMemo, type ReactNode } from "react";
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
-import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
+import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
@@ -132,14 +132,15 @@ function withApplied(records: Map<string, DesignRecord>, means?: Ownership | nul
   return out;
 }
 
-export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, archiveClient, ownership: means }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void; archiveClient?: PlanArchiveClient;
   /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
   ownership?: Ownership | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const parts = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
-    if (!means || !ownership) return {};
+    const archive = d.local_plan_id && archiveClient?.archivePlan ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);
     const approved = showsOwner(stage);
@@ -147,10 +148,10 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
       owner: approved ? <OwnerLine ownership={ownership} viewer={means.viewer} /> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} /> : undefined,
+        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
     };
   };
-  const sorted = newestFirst(latestRows(docs, records));
+  const sorted = newestFirst(latestRows(docs.filter((d) => !d.archived), records));
   return (
     <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line" data-testid="library-board">
       {BOARD_STAGES.map((column) => {
