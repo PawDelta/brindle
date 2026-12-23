@@ -1636,6 +1636,9 @@ describe("visuals", () => {
     render(<LibraryDesign client={client} docId="doc_own" version={{ version: 1, readOnly: true }} onBack={() => {}} />);
     const strip = await screen.findByTestId("plan-ownership");
     expect(strip.querySelector("[data-action]")).toBeNull();
+    // The reader goes to the live plan itself: its actions are back with it.
+    fireEvent.click(await screen.findByTestId("plan-version-current"));
+    await waitFor(() => expect(screen.getByTestId("plan-ownership").querySelector('[data-action="move-approved"]')).not.toBeNull());
   });
 
   it("a teammate's archived version never opens as the live latest with its sign-off: it says so, and opens the latest only when asked", async () => {

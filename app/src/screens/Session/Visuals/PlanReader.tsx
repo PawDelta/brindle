@@ -343,10 +343,12 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
   return draft ? <span className="inline-flex items-center gap-1.5">{group}{draft.node}</span> : group;
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState, onArchived }: {
   client: Client;
   /* The plan's state as last read (a copy that changed hands reads `taken`), for the Library's ownership strip. */
   onPlanState?(plan: string, state: Plan["state"]): void;
+  /* Whether an earlier version is on screen, for the same strip: it has no actions over one. */
+  onArchived?(archived: boolean): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
   buildElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
@@ -414,6 +416,9 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const [viewing, setViewing] = useState<{ plan: string; version: number; doc: PlanVersion | null; error: string | null } | null>(
     initialVersion != null ? { plan: visual.id, version: initialVersion, doc: null, error: null } : null);
   const viewed = viewing?.plan === visual.id ? viewing : null;
+  // Before paint, so the strip's actions are never shown over an earlier version's text.
+  const archived = !!viewed;
+  useLayoutEffect(() => { onArchived?.(archived); }, [archived, onArchived]);
   const pickVersion = useCallback((version: number | null) => {
     setViewing(version == null ? null : { plan: visual.id, version, doc: null, error: null });
   }, [visual.id]);
