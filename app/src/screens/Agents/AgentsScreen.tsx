@@ -49,14 +49,16 @@ type Choose = { kind: "auto" } | { kind: "replace"; model: string };
 
 const roleName = (role: string | null): string => (role === "supervisor" ? "Supervises" : role === "reviewer" || role === "backend-auditor" ? "Reviews" : "Writes code");
 
-/* The models each agent is pinned to, for a size's rule: a rule can't avoid one. */
+/* The models each agent is pinned to, backups included, for a size's rule: a rule can't avoid one. */
 function pinsFor(size: string, agents: AgentRow[]): Map<string, string> {
   const pins = new Map<string, string>();
   for (const a of agents) {
     if (size === "reviewer" ? a.name !== "reviewer" : a.name === "reviewer" || a.name === "supervisor") continue;
     for (const s of SIZES) {
-      const id = size === "reviewer" || size === s ? a.models[s]?.model : null;
-      if (id) pins.set(id, a.label);
+      const own = size === "reviewer" || size === s ? a.models[s] : undefined;
+      if (!own?.model) continue;
+      // An unlocked reviewer order is the default reviewer's: its backups aren't pins.
+      for (const id of [own.model, ...(size !== "reviewer" || own.locked ? (own.fallbacks ?? []) : [])]) pins.set(id, a.label);
     }
   }
   return pins;

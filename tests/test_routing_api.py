@@ -51,6 +51,22 @@ def test_rule_write_against_an_older_rule_is_refused(routing_client, tmp_path, s
     assert config.load_repo_config(tmp_path, user_only=True).routing_rules["medium"] == newer
 
 
+@pytest.mark.parametrize("settings,size,backup", [
+    pytest.param({"agent_models": {"qa": {"medium": ["dev.claude-opus", "dev.claude-haiku"]}}}, "medium",
+                 "dev.claude-haiku", id="agent"),
+    pytest.param({"agent_models": {"reviewer": {"medium": ["review.claude-opus", "review.claude-sonnet.high"]}}},
+                 "reviewer", "review.claude-sonnet.high", id="reviewer"),
+    pytest.param({"review_profile": "review.claude-opus", "reviewer_fallbacks": ["review.claude-sonnet.high"]},
+                 "reviewer", "review.claude-sonnet.high", id="older-reviewer-setting"),
+])
+def test_avoid_refuses_a_pinned_backup(routing_client, tmp_path, settings, size, backup):
+    for key, value in settings.items():
+        config.set_user(key, value)
+    response = routing_client.put(f"/v1/routing/rules/{size}",
+                                  json={"repo": str(tmp_path), "scope": "user", "rule": {"avoid": [backup]}})
+    assert response.status_code == 400, response.text
+
+
 @pytest.mark.variant("Avoid must refuse removing every eligible model even when none is pinned")
 def test_avoid_refuses_to_leave_no_model(routing_client, tmp_path):
     response = routing_client.put("/v1/routing/rules/light", json={

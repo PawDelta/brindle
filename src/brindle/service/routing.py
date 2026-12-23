@@ -399,13 +399,14 @@ class RoutingPreview:
         if size == "reviewer":
             review, _ = self._reviewer(cfg, eligible)
             pool = review.order
-            pins = [cfg.review_profile] if cfg.review_profile else []
+            # A pin's backups are pinned too: Avoid would drop them from its order.
+            pins = [cfg.review_profile, *cfg.reviewer_fallbacks] if cfg.review_profile else []
             if not cfg.reviewer_models_inherited:
-                pins.extend(names[0] for names in cfg.agent_models.get("reviewer", {}).values() if names)
+                pins.extend(name for names in cfg.agent_models.get("reviewer", {}).values() for name in names)
         else:
             pool = cascade.workers(cfg, self.library, size, availability=eligible).order
-            pins = [order[0] for agent in cfg.agent_models if agent != "reviewer"
-                    if (order := cascade.agent_pool(cfg, self.library, agent, size))]
+            pins = [name for agent in cfg.agent_models if agent != "reviewer"
+                    for name in cascade.agent_pool(cfg, self.library, agent, size) or []]
         routing_rules.validate_rule(size, rule, pool, pins=[name for name in pins if eligible(name) is None])
 
     def picks(self, *, saving: bool) -> tuple[dict[str, RoutingPickDTO], dict[str, str | None]]:

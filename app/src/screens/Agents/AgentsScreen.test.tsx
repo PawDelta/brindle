@@ -325,13 +325,16 @@ describe("agents page: plan, token use, models and preference issues", () => {
 
   it("a rule can't avoid a model an agent is pinned to, says why, and Escape returns to the row", async () => {
     const { writes } = await scenario("plan-pro", (routing) => {
-      routing.agents!.qa.models!.medium = { model: "dev.gpt", fallbacks: [], locked: true, learned: null };
+      routing.agents!.qa.models!.medium = { model: "dev.gpt", fallbacks: ["dev.claude-sonnet"], locked: true, learned: null };
     });
     await screen.findByTestId("size-medium");
     const dialog = openRule("medium");
-    const pinned = dialog.querySelector<HTMLElement>('[data-avoid="dev.gpt"]')!;
-    expect((within(pinned).getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
-    expect(pinned.querySelector('[data-reason="pinned"]')).toBeTruthy();
+    // The pin and its backup alike.
+    for (const id of ["dev.gpt", "dev.claude-sonnet"]) {
+      const pinned = dialog.querySelector<HTMLElement>(`[data-avoid="${id}"]`)!;
+      expect((within(pinned).getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
+      expect(pinned.querySelector('[data-reason="pinned"]')).toBeTruthy();
+    }
 
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(within(size("medium")).queryByRole("dialog")).toBeNull();
