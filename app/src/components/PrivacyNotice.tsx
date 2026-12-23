@@ -62,15 +62,13 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     const showStatus = (status: ActivePingStatus) => {
       const declined = status.consent !== "granted" && !status.enabled && status.active_ping !== true
         && hasSavedActivePingDecline(status.policy_version);
-      refreshOnForeground = status.notice_held === true || declined;
-      // Once per person and policy: seen on any install of theirs (the engine
-      // says), whichever notice it was, isn't shown again. An engine that
-      // can't take the record from the app (in WSL) has the WSL terminal show
-      // it instead: shown there once, not here as well. A notice held while
-      // the sign-in kept changing waits for a status that knows its account's.
-      const show = !status.notice_seen && !status.notice_in_terminal && !status.notice_held
-        && !declined
-        && (needsCountConsent(status) ? status.notice_due !== false : status.enabled);
+      const optIn = needsCountConsent(status);
+      // A seen notice can still need an opt-in answer. Require an explicit
+      // notice_due in that case so older engines keep their behavior.
+      const unanswered = optIn && status.notice_seen && status.notice_due === true;
+      const show = !status.notice_in_terminal && !status.notice_held && !declined
+        && (unanswered || (!status.notice_seen && (optIn ? status.notice_due !== false : status.enabled)));
+      refreshOnForeground = status.notice_held === true || declined || (show && unanswered);
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
@@ -98,8 +96,8 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
         }
       });
     };
-    /* On return to the app, the sign-in may have settled or the person may
-       have turned counting back on from the terminal. */
+    /* On return to the app, the sign-in or a terminal privacy choice may
+       have changed which notice is due. */
     const onForeground = () => {
       if (refreshOnForeground && document.visibilityState === "visible") read();
     };

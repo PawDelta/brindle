@@ -121,10 +121,12 @@ it("resumes the daily ping after a notice held it and hides the notice on dismis
 
 it.each([
   { optIn: false },
-  // Seen on another install of this person (a CLI, another machine): the opt-in banner isn't shown again either.
+  // An older engine reports no notice due if it was already seen.
   { optIn: true },
 ])("hides the notice once the daemon marks the policy seen (opt-in: $optIn)", async ({ optIn }) => {
-  const { client } = daemon(true, optIn ? { enabled: false, active_ping: false, consent_required: true, consent: null } : {});
+  const { client } = daemon(true, optIn ? {
+    enabled: false, active_ping: false, consent_required: true, consent: null, notice_due: false,
+  } : {});
   await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
 
   expect(screen.queryByRole("status")).toBeNull();
