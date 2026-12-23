@@ -4,7 +4,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import cli, agents, autopilot, cull, history, mcp_server, pidctl, sessions, workspaces
+from brindle import cli, agents, autopilot, config, cull, history, mcp_server, pidctl, sessions, workspaces
 from brindle.cli import app
 from brindle.db import Agent, Workspace
 from brindle.usage import Usage
@@ -119,6 +119,7 @@ def test_records_stay_when_they_cant_be_archived(db, repo, tmp_path):
 
 def test_dropping_a_scratch_session_archives_its_finished_chat(db, tmp_path, monkeypatch):
     # A done chat isn't a paused session, so it went with the workspace unkept.
+    config.set_user("paused_session_retention", "forever")
     (tmp_path / "s").mkdir()
     ws = _row(db, tmp_path, tmp_path / "s", kind="main")
     add(db, ws, "boss", status="done")

@@ -810,15 +810,17 @@ def _recovery_holds() -> set[str] | None:
     return {entry["id"] for entry in entries} | signin.keys()
 
 
-def retention_seconds() -> float:
-    value = os.environ.get("BRINDLE_SESSION_DAYS")
-    if value is None:
-        value = config.paused_session_retention()
+def _days_as_seconds(value: str) -> float:
     try:
         days = float(value)
     except ValueError:
         return math.inf
     return days * 86400 if math.isfinite(days) and days >= 0 else math.inf
+
+
+def retention_seconds() -> float:
+    value = os.environ.get("BRINDLE_SESSION_DAYS")
+    return _days_as_seconds(config.paused_session_retention() if value is None else value)
 
 
 def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
@@ -887,15 +889,15 @@ def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
 
 
 def prune_scratch(db: DB, now: float | None = None) -> int:
-    """Delete expired scratch sessions whose work was
-    transferred (or that never had any), with no agent still running there."""
+    """Remove old scratch folders once their work is transferred and nobody can resume there."""
     from brindle import pipeline
 
     now = time.time() if now is None else now
+    # The folder has its own age. Any paused chats inside follow session retention.
+    folder_age_limit = _days_as_seconds(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
     removed = 0
     for ws in scratch.sessions(db):
-        age = now - ws.created_at
-        if age <= retention_seconds():
+        if now - ws.created_at <= folder_age_limit:
             continue
         if any(agents.is_alive(a) for a in db.list_agents(ws.id)):
             continue
@@ -910,7 +912,7 @@ def prune_scratch(db: DB, now: float | None = None) -> int:
         # Done sessions aren't paused ones: their records go with the workspace.
         if not history.archive(db, ws, db.list_agents(ws.id), "scratch session dropped"):
             continue
-        if (age <= retention_seconds() or paused(db, ws.repo_root, include_moved=True)
+        if (paused(db, ws.repo_root, include_moved=True)
                 or any(agents.is_alive(a) for a in db.list_agents(ws.id))
                 or disk.live_in(db, ws.path, own=ws, stops_work=True)):
             continue  # read afresh, right before its session goes: something came in meanwhile

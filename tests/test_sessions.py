@@ -1737,6 +1737,8 @@ def test_retention_uses_age_for_paused_and_moved_sessions(db, root, monkeypatch,
 def test_retention_spares_recent_and_recovery_held_scratch_sessions(db, root, monkeypatch):
     from dataclasses import replace
 
+    from brindle import config
+
     now = time.time()
     old = now - 8 * 86_400
     add(db, root, "recent", since=now - 60)
@@ -1753,6 +1755,9 @@ def test_retention_spares_recent_and_recovery_held_scratch_sessions(db, root, mo
     assert sessions.prune_scratch(db, now=now) == 0
     assert {a.id for a in db.list_agents()} == {"recent", "restoring"}
     assert lifecycle._record_resume([])
+    config.set_user("paused_session_retention", "forever")
+    assert sessions.prune_scratch(db, now=now + 8 * 86_400) == 0
+    config.set_user("paused_session_retention", "7")
     assert sessions.prune_scratch(db, now=now + 8 * 86_400) == 1
     assert db.get_workspace(root.id) is None
 

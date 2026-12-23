@@ -22,7 +22,7 @@ def _patches() -> list[Path]:
 
 
 def _agent(db, ws_id: str, **fields) -> None:
-    db.add_agent(Agent(fields.pop("id", "w1"), ws_id, "developer", "claude", None, "assign",
+    db.add_agent(Agent(fields.pop("id", "w1"), ws_id, "developer", "claude", None, fields.pop("mode", "assign"),
                        fields.pop("status", "done"), "%1", fields.pop("result", "finished"),
                        time.time(), **fields))
 
@@ -113,6 +113,24 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
+@pytest.mark.parametrize("status", [
+    "paused",
+    pytest.param("failed", marks=pytest.mark.variant("The merged-worktree sweep must also preserve a failed chat")),
+])
+def test_retention_keeps_a_closed_paused_session_during_the_hourly_sweep(db, repo, process_scan, monkeypatch, status):
+    ws = workspaces.create(db, str(repo), "paused-session").workspace
+    now = time.time()
+    _agent(db, ws.id, id="boss", mode="interactive", status=status, result=None)
+    db.update_agent("boss", dismissed_at=now)
+    config.set_user("paused_session_retention", "forever")
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+
+    assert disk.sweep_merged(db, now + LATER) == []
+    worktree_cleanup.sweep(db, now + LATER)
+
+    assert db.get_agent("boss") is not None and Path(ws.path).is_dir()
+
+
 @pytest.mark.parametrize("layout", ["long", pytest.param("short", marks=pytest.mark.variant(
     "the short layout names a session by a number, which was compared with its id: never swept"))])
 def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch, layout):
@@ -129,7 +147,7 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)
     (probe / "trial.txt").write_text("an experiment\n")
     ws = workspaces.adopt_root(db, str(repo))
-    _agent(db, ws.id, status="processing", result=None, session_ref="sess-123")
+    _agent(db, ws.id, mode="interactive", status="processing", result=None, session_ref="sess-123")
     running = [True]
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: running[0])
 
@@ -137,6 +155,10 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     assert (probe / "trial.txt").is_file() and not _patches()
 
     running[0] = False
+    db.update_agent("w1", status="paused", dismissed_at=time.time())
+    worktree_cleanup.sweep(db)
+    assert (probe / "trial.txt").is_file() and not _patches()
+
     db.update_agent("w1", status="done", result="finished")
     worktree_cleanup.sweep(db)
 
