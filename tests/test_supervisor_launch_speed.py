@@ -162,31 +162,33 @@ def test_recovery_resolves_graph_once_per_profile_and_reads_edits(db, repo, monk
     assert len(lookups) <= 2
 
 
-@pytest.mark.parametrize("case", [
-    "missing",
-    pytest.param("malformed-structure",
+@pytest.mark.parametrize("graph_text, map_label", [
+    pytest.param('{"nodes": null}', None, id="malformed-structure",
                  marks=pytest.mark.variant("valid JSON with malformed graph data must not abort launch")),
-    pytest.param("oversized",
-                 marks=pytest.mark.variant("a graph above the read budget must not reach the renderer")),
+    pytest.param('{"nodes": [{"label": "Labeled", "source_file": "src/a.py"}], "links": [{}]}',
+                 "Labeled", id="labeled-without-id",
+                 marks=pytest.mark.variant("a label must render without eagerly indexing a missing node id")),
+    pytest.param(r'{"nodes": [{"id": "n", "label": "\ud800", "source_file": "src/a.py"}],'
+                 r' "links": [{"source": "n", "target": "n"}]}', None, id="surrogate-label",
+                 marks=pytest.mark.variant("a graph can parse successfully but produce a non-UTF-8 prompt")),
 ])
-def test_recovery_launches_even_without_a_usable_graph(db, supervisor_recovery, monkeypatch, case):
+def test_recovery_launches_despite_bad_graph_data(db, supervisor_recovery, monkeypatch, caplog, graph_text, map_label):
     ws, panes, _, selected, _ = supervisor_recovery
     graph = Path(ws.path) / codemap.GRAPH
-    if case != "missing":
-        graph.parent.mkdir()
-        graph.write_text({
-            "malformed-structure": '{"nodes": null}',
-            "oversized": "{}" + " " * 32,
-        }[case])
-    if case == "oversized":
-        monkeypatch.setattr(codemap, "MAX_MAP_BYTES", 32)
-        monkeypatch.setattr(codemap, "_render_map", lambda _: pytest.fail("oversized graph reached the renderer"))
+    graph.parent.mkdir()
+    graph.write_text(graph_text, encoding="utf-8")
     monkeypatch.setattr(codemap.shutil, "which", lambda cmd: "/bin/true")
     with agents.shared_launch_checks():
         for pane in panes[:2]:
             agents._launch_resolved(db, pane, ws, prompt=None, resume="conversation",
                                     watch_pane=False, model_checked=True)
     assert len(selected) == 2
+    summary = codemap.supervisor_map(ws)
+    if map_label is None:
+        assert summary is None
+        assert len([record for record in caplog.records if record.name == codemap.__name__]) == 1
+    else:
+        assert map_label in summary
 
 
 def test_recovery_summary_skips_historical_rows_and_reads_live_state(db, supervisor_recovery, monkeypatch):

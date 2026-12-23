@@ -1197,7 +1197,7 @@ def _join(threads: list[threading.Thread], recovery: Recovery, headed: Callable[
             finished, since = left, time.monotonic()
         wait = since + RESUME_STALL - time.monotonic()
         if wait <= 0:
-            if headed():
+            if len(alive) > 1 and headed():
                 log.warning("brindle: viewed session stalled for %gs; starting other recovery lanes", RESUME_STALL)
                 since = time.monotonic()
                 continue
