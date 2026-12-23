@@ -356,6 +356,26 @@ describe("agents page: plan, token use, models and preference issues", () => {
     expect(writes.map((w) => w.path)).toEqual(["/agents/doctor"]);
   });
 
+  it.each([
+    ["the preference check fails", 500, "size-medium", (routing: RoutingDTO) => routing],
+    ["an older engine sends no sizes", 404, "models-unavailable", (routing: RoutingDTO) => ({ ...routing, sizes: undefined })],
+  ])("the models don't silently disappear when %s", async (_name, status, shown, engine) => {
+    const daemon = new FakeDaemon(data());
+    await daemon.loadScenario("plan-pro");
+    setup(
+      {},
+      (d) => async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/agents/doctor")) return reply({ error: { code: "failed", message: "no" } }, status);
+        const got = await d.fetch(input, init);
+        return path.endsWith("/routing") ? reply(engine((await got.json()) as RoutingDTO)) : got;
+      },
+      daemon,
+    );
+    expect(await screen.findByTestId(shown)).toBeTruthy();
+    expect(screen.getByTestId("preferences-unchecked")).toBeTruthy();
+  });
+
   it("an org's refusal of a rule shows in the popover, with its link opening in the system browser", async () => {
     const url = "https://brindle.example/org/models";
     const daemon = new FakeDaemon(data());

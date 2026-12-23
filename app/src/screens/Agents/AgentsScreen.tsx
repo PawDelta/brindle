@@ -90,6 +90,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
   const [describe, setDescribe] = useState<Record<string, string>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [choicesError, setChoicesError] = useState<string | null>(null);
+  const [doctorError, setDoctorError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -114,24 +115,32 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       if (mine === seq.current) setLoadError(message(e));
       return null;
     }
-    try {
-      const [picked, doctor] = await Promise.all([client.routing(repo, { scope: "user" }), client.agentsDoctor(repo, "user")]);
-      if (mine !== seq.current) return null;
-      setRouting(picked);
-      setFull(picked);
-      setFindings(doctor.findings);
-      setChoicesError(null);
-      return { routing: picked, findings: doctor.findings };
-    } catch (e) {
-      if (mine === seq.current) setChoicesError(message(e));
+    /* Two reads that fail apart: without the preference check (an older engine
+       has none) the models still show. */
+    const [picked, doctor] = await Promise.allSettled([client.routing(repo, { scope: "user" }), client.agentsDoctor(repo, "user")]);
+    if (mine !== seq.current) return null;
+    if (picked.status === "rejected") {
+      setChoicesError(message(picked.reason));
       return null;
     }
+    setRouting(picked.value);
+    setFull(picked.value);
+    setChoicesError(null);
+    if (doctor.status === "rejected") {
+      setFindings([]);
+      setDoctorError(message(doctor.reason));
+      return null;
+    }
+    setFindings(doctor.value.findings);
+    setDoctorError(null);
+    return { routing: picked.value, findings: doctor.value.findings };
   }, [client, repo]);
 
   useEffect(() => {
     setRouting(null);
     setFull(null);
     setFindings([]);
+    setDoctorError(null);
     setOutcome(null);
     setToast(null);
     setEditing(null);
@@ -444,6 +453,19 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
         </div>
       ) : (
         routing && !full && <p className="text-ink-3">Loading model choices…</p>
+      )}
+      {doctorError && (
+        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`} data-testid="preferences-unchecked">
+          <span>Could not check your preferences: {withLinks(doctorError)}</span>
+          <button type="button" className={button} onClick={() => void load()}>
+            Try again
+          </button>
+        </div>
+      )}
+      {full && !full.sizes && (
+        <p className={`${notice} mb-s1 text-sm`} data-testid="models-unavailable">
+          This Brindle engine can’t list the models here. Update the engine to see them.
+        </p>
       )}
       {modelRows.length > 0 && <ModelsTable rows={modelRows} info={info} frozen={frozen} singleProvider={singleProvider} onSave={saveRule} feedback={(size) => under((at) => !at.agent && at.size === size)} />}
 
