@@ -290,6 +290,28 @@ def test_proxy_refuses_anything_but_the_run_secret(proxy, upstream):
     assert upstream.requests == []
 
 
+@pytest.mark.brindle_ci_guard
+def test_proxy_delivers_refusal_while_client_is_still_uploading(proxy, upstream):
+    p, _ = proxy
+    host, port = p.base_url.split("://", 1)[1].split(":")
+    payload = b"x" * (16 * ci_federation.CHUNK)
+    # Keep the upload larger than the socket buffers so it needs a reader.
+    p._server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, ci_federation.CHUNK)
+    with socket.create_connection((host, int(port)), ci_federation.IDLE_TIMEOUT) as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, ci_federation.CHUNK)
+        client.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(payload))
+        with client.makefile("rb") as reply:
+            response = reply.read()
+        # The server has finished sending its refusal before the body arrives.
+        client.sendall(payload)
+        client.shutdown(socket.SHUT_WR)
+
+    headers, body = response.split(b"\r\n\r\n", 1)
+    assert headers.startswith(b"HTTP/1.1 401 ")
+    assert json.loads(body)["error"]["type"] == "authentication_error"
+    assert upstream.requests == []
+
+
 def test_proxy_uses_the_current_token(proxy, upstream):
     p, tokens = proxy
     tokens["current"] = "sk-ant-oat01-rotated"
