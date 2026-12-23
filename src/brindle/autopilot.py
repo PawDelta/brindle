@@ -1005,10 +1005,12 @@ def set_goal(db: DB, root_id: str, goal: str,
                 kept = _ordered_push_parts(part for part in evidence if follows is None or part[2] is None
                                            or part[2] == m.title or part[2] in follows)
                 parts, _, goal_baseline = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
+                if index in retargeted:
+                    goal_baseline = None   # the old target's head says nothing about the new one
                 if kept or goal_baseline is not None:
                     c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                               (root_id, f"push_snapshot:{m.id}", _encode_push_snapshot(kept, goal_baseline)))
-                elif not prev:
+                elif not prev or index in retargeted:
                     new_push_targets.append((m, target))
                 if index in retargeted:
                     # Its history comes along; the old target's verdict doesn't.

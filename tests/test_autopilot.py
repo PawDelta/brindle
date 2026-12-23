@@ -908,6 +908,24 @@ def test_after_push_retarget_keeps_parts(db, scoped_push):
     assert [autopilot.push_target(db, m) for m in db.milestones("boss")] == ["679", "680"]
 
 
+@pytest.mark.variant("A retargeted row with nothing landed must not keep the old target's baseline")
+def test_after_push_retarget_without_parts(db, root, scoped_push, monkeypatch):
+    _, ws = root
+    heads = {"678": "head of 678", "679": "head of 679"}
+    monkeypatch.setattr(autopilot, "remote_head", lambda path, target: heads[target])
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda path, target, env: heads[target])
+    for target in heads:
+        autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks", None, None, None, None, target)])
+
+    def verify():
+        autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "679")
+        return db.milestones("boss")[0].status
+
+    assert verify() == "pending"
+    heads["679"] = "a new push"
+    assert verify() == "passed"
+
+
 @pytest.fixture
 def pushed_ci(db, root, monkeypatch):
     _, ws = root
