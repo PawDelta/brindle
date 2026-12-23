@@ -130,9 +130,8 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
               {mine.map(r => (
                 <span key={r.key} className="flex items-center gap-2" data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
                   <Avatar who={r.who} />
-                  <span className="min-w-0 truncate font-medium">{r.name}</span>
-                  <span className="flex-1" />
-                  <span className={`flex-none whitespace-nowrap ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-2"}`}>
+                  <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+                  <span className={`min-w-0 max-w-[50%] text-right [overflow-wrap:anywhere] ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-2"}`}>
                     {signOffText(r)}
                   </span>
                 </span>
