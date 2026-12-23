@@ -977,6 +977,7 @@ def test_after_push_needs_a_push_since_the_landing(db, root, monkeypatch, later,
     assert db.milestones("boss")[0].status == expected
 
 
+@pytest.mark.variant("A commit landing on the fix's lines during the CI read leaves the pass on the older version")
 def test_after_push_session_commit_while_ci_is_read(db, root, monkeypatch):
     _, ws = root
 
