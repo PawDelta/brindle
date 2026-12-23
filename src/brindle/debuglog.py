@@ -55,6 +55,9 @@ LEVELS = ("debug", "info", "warning", "error")
 
 _lock = threading.Lock()
 _staff: dict[str, tuple[bool | None, float]] = {}
+_staff_answer_writes = threading.Lock()
+# A denial takes effect before the disk write, and survives a failed write.
+_staff_denied: set[tuple[Path, str]] = set()
 _app_version: str | None = None
 _upload_refusals: set[int] = set()
 
@@ -260,24 +263,33 @@ def _staff_records_locked():
         os.close(fd)
 
 
-def _set_record(path: Path, field: str, key: str, value) -> None:
-    """Set ``key``'s entry (None: remove it), leaving every other sign-in's as it is."""
+def _set_record(path: Path, field: str, key: str, value, *, remove_on_failure: bool = False) -> bool:
+    """Set or remove ``key``'s entry, returning whether it was saved or already set."""
     try:
         with _staff_records_locked():
-            entries = dict(_records(path, field))
+            saved = _records(path, field)
+            entries = dict(saved)
             if value is None:
                 if entries.pop(key, None) is None:
-                    return
+                    return True
             else:
                 if entries.get(key) == value:
-                    return
+                    return True
                 entries.pop(key, None)
                 entries[key] = value
                 while len(entries) > MAX_SIGNINS:
                     del entries[next(iter(entries))]
-            config._replace_json(path, {field: entries})
+            try:
+                config._replace_json(path, {field: entries})
+            except (OSError, ValueError):
+                if remove_on_failure and key in saved:
+                    # Keep the same lock so removal can't erase a newer answer.
+                    del saved[key]
+                    config._replace_json(path, {field: saved})
+                return False
     except (OSError, ValueError):
-        pass
+        return False
+    return True
 
 
 def entitlement_sub(creds: dict) -> str | None:
@@ -312,7 +324,14 @@ def remember_staff(base: str, creds: dict, value: bool) -> None:
     :func:`cached_staff`. Only an answer is kept: a failed ask never is."""
     key = _signin_key(base, creds)
     if key is not None:
-        _set_record(_staff_answer_path(), "answers", key, value is True)
+        path = _staff_answer_path()
+        entry = path, key
+        answer = value is True
+        with _staff_answer_writes:
+            if not answer:
+                _staff_denied.add(entry)
+            if _set_record(path, "answers", key, answer, remove_on_failure=not answer) or answer:
+                _staff_denied.discard(entry)
         # And where the daily ping reads it, so its send never reads the
         # credentials: for the sign-in stored now, under its marker.
         from brindle import active_ping
@@ -345,7 +364,15 @@ def cached_staff() -> bool | None:
 
 
 def _staff_answer(key: str | None) -> bool | None:
-    value = _records(_staff_answer_path(), "answers").get(key) if key is not None else None
+    if key is None:
+        return None
+    path = _staff_answer_path()
+    entry = path, key
+    if entry in _staff_denied:
+        return False
+    value = _records(path, "answers").get(key)
+    if entry in _staff_denied:
+        return False
     return value if isinstance(value, bool) else None
 
 

@@ -196,6 +196,7 @@ def test_debuglog_account_switch_to_non_staff_stops_uploads(server):
 
 @pytest.mark.parametrize("revocation", [
     "staff",
+    pytest.param("write-fails", marks=pytest.mark.variant("a failed staff answer write leaves the saved grant stale")),
     pytest.param("sign-in", marks=pytest.mark.variant("revoked refresh credentials invalidate the sign-in marker")),
 ])
 def test_debuglog_upload_stops_recording_after_revocation(server, monkeypatch, revocation):
@@ -208,16 +209,31 @@ def test_debuglog_upload_stops_recording_after_revocation(server, monkeypatch, r
     else:
         s.me["staff"] = False
 
+    recording_during_write = []
     with monkeypatch.context() as patch:
         # A busy active-ping state lock leaves its copy stale.
         patch.setattr(active_ping, "note_staff", lambda *args, **kwargs: None)
+        if revocation == "write-fails":
+            replace_json = debuglog.config._replace_json
+
+            def fail_staff_write(path, value):
+                if path == debuglog._staff_answer_path():
+                    recording_during_write.append(debuglog.enabled())
+                    raise OSError("staff answer write failed")
+                replace_json(path, value)
+
+            patch.setattr(debuglog.config, "_replace_json", fail_staff_write)
         assert debuglog.upload_once() == 0 and not s.posted
         assert not debuglog.record("daemon", "info", "after revocation")
+        if revocation == "write-fails":
+            assert recording_during_write and not any(recording_during_write)
+        if revocation != "sign-in":
+            # A new answer supersedes the denial, even during the write failure.
+            s.me["staff"] = True
+            assert _send("GET", "/v1/debug?fresh=1")[1]["enabled"] is True
+            assert debuglog.record("daemon", "info", "after staff access is restored")
     if revocation == "sign-in":
         assert not s.creds
-    else:
-        s.me["staff"] = True
-        assert _send("GET", "/v1/debug?fresh=1")[1]["enabled"] is True
 
 
 def test_debuglog_toggle_off_during_upload_keeps_the_batch_pending(server, monkeypatch):
