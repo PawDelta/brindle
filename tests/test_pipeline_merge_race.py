@@ -5,6 +5,7 @@ merge (#216), and an approval leads to a merge or a clear message (#217)."""
 import json
 import threading
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,29 @@ def approved(db, repo, monkeypatch):
     real_run = gates.run
     monkeypatch.setattr(gates, "run", lambda *a, **k: (runs.append(1), real_run(*a, **k))[1])
     return ws, runs
+
+
+@pytest.mark.variant("an aged later review must not overtake an approved branch's milestone")
+def test_automatic_merge_retains_report_order(db, approved, brindle_home, monkeypatch):
+    ws, _ = approved
+    now = 100
+    db.update_agent("w1", pipeline="ready", reviewing_since=now)
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    queue = brindle_home / "locks" / "check-queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    now += 10
+    later = gates._enqueue(queue, now, 1, session_id="boss")
+    now += 180
+
+    def milestone(*args):
+        with gates._check_slot(1, lambda: True, session_id="boss", kind="milestone"):
+            return None
+
+    monkeypatch.setattr(pipeline.milestone_gate, "for_branch", milestone)
+    try:
+        assert pipeline._finish(db, db.get_agent("w1"), ws, None).startswith("Merged")
+    finally:
+        gates._dequeue(later)
 
 
 @pytest.mark.variant("race from a live incident (#197): two merges into one base; the only test of the ordering")

@@ -788,11 +788,16 @@ def _repo_checks(repo_root: str) -> list[Check]:
             elif any((Path(repo_root) / name).is_file() for name in detect.COMPOSE_FILES):
                 out.append(Check(OK, "services", "docker compose found: parallel workers share its "
                                  "containers; per-worktree databases are `services` (brindle Pro)"))
-            if (Path(repo_root) / "graphify-out" / "graph.json").is_file():
+            if cfg.graphify is False:
+                out.append(Check(OK, "code map", 'off: this repo sets "graphify": false'))
+            elif (Path(repo_root) / "graphify-out" / "graph.json").is_file():
                 out.append(Check(OK, "code map", "graphify-out/graph.json"))
             else:
-                out.append(Check(WARN, "code map",
-                                 "no graphify graph: agents find code by grepping. Run /graphify once."))
+                installed = shutil.which("graphify")
+                out.append(Check(OK if installed else WARN, "code map",
+                                 "brindle builds a code map automatically when enabled; to build now, "
+                                 "run `graphify extract . --code-only` from the repo root" if installed else
+                                 "install graphify with `pip install graphifyy` to enable the code map"))
         except ValueError as e:
             out.append(Check(FAIL, "repo config", str(e)))
     return out

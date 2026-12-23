@@ -22,11 +22,14 @@ class _DTO(BaseModel):
 
 class RepoDTO(_DTO):
     """A repo brindle has worked in. ``demo``: brindle's practice repo (under the
-    demo folder), which the app does not offer as a project to start in."""
+    demo folder), which the app does not offer as a project to start in.
+    ``last_used``: when brindle last worked there (epoch seconds), for the
+    pickers' recent-first order; the list itself keeps first-opened order."""
 
     repo_root: str
     name: str
     demo: bool = False
+    last_used: float | None = None
 
 
 class OrgIdentityDTO(_DTO):

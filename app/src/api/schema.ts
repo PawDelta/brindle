@@ -1905,12 +1905,15 @@ export interface StoppedAgentDTO {
 /**
  * A repo brindle has worked in. ``demo``: brindle's practice repo (under the
  * demo folder), which the app does not offer as a project to start in.
+ * ``last_used``: when brindle last worked there (epoch seconds), for the
+ * pickers' recent-first order; the list itself keeps first-opened order.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RepoDTO".
  */
 export interface RepoDTO {
   demo?: boolean;
+  last_used?: number | null;
   name: string;
   repo_root: string;
 }
