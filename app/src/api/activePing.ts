@@ -16,7 +16,8 @@ export type ActivePingStatus = Omit<ActivePingStatusDTO, OptionalStatusFields> &
    daemon refuses (409) one that isn't its current policy. */
 type ActivePingSettings = { enabled: boolean } | { usage_stats: boolean };
 type NoticeAcknowledgment = { notice_seen: true; policy_version: string };
-type ActivePingUpdate = NoticeAcknowledgment | ActivePingSettings | ({ enabled: true } & NoticeAcknowledgment);
+type LegacyDecline = { enabled: false; unless_consent_granted: true };
+type ActivePingUpdate = NoticeAcknowledgment | ActivePingSettings | LegacyDecline | ({ enabled: true } & NoticeAcknowledgment);
 
 export function needsCountConsent(status: ActivePingStatus): boolean {
   return status.consent_required === true && status.consent !== "granted";
@@ -52,9 +53,13 @@ function rememberDecline(policyVersion: string): void {
   localStorage.removeItem(LEGACY_DECLINE);
 }
 
-async function persistDecline(client: DaemonClient, policyVersion: string): Promise<ActivePingStatus> {
-  const status = await client.activePing().update({ enabled: false });
-  if (status.enabled || status.active_ping === true) throw new Error("Active-install count is still on");
+async function persistDecline(client: DaemonClient, policyVersion: string, migrating = false): Promise<ActivePingStatus> {
+  const status = await client.activePing().update(migrating
+    ? { enabled: false, unless_consent_granted: true }
+    : { enabled: false });
+  if (!(migrating && status.consent === "granted") && (status.enabled || status.active_ping === true)) {
+    throw new Error("Active-install count is still on");
+  }
   rememberDecline(policyVersion);
   publishSettings(client, status);
   return status;
@@ -80,7 +85,7 @@ export function migrateActivePingDecline(client: DaemonClient): Promise<ActivePi
   if (!legacy) return undefined;
   return trackDecline(client, client.activePing().read().then((status) => {
     // An explicit turn-on grants consent even in a region that defaults to on.
-    if (status.consent !== "granted") return persistDecline(client, legacy);
+    if (status.consent !== "granted") return persistDecline(client, legacy, true);
     rememberDecline(legacy);
     return status;
   }, (cause: unknown) => {

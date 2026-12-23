@@ -239,6 +239,24 @@ it("keeps the notice hidden if the CLI switched the count off on this install", 
   expect(recorded).toEqual([]);
 });
 
+it("shows the unseen notice when the CLI turns counting on after an app decline", async () => {
+  const { client, status, recorded } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, notice_due: true,
+  });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const decline = await screen.findByRole("button", { name: "No thanks" });
+  await act(async () => { fireEvent.click(decline); });
+  status.notice_due = true;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(screen.queryByRole("status")).toBeNull();
+
+  Object.assign(status, { consent: "granted", enabled: true, active_ping: true });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(screen.getByRole("status")).toBeTruthy();
+  await advanceFrames();
+  expect(recorded).toEqual([privacyPolicy.version]);
+});
+
 it("keeps the opt-in choice visible when a decline fails to save", async () => {
   const { client, failDecline } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true,
@@ -453,7 +471,7 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
   expect(activeInstall.textContent).toContain(
     "The background service accepts requests to record the notice, turn on the active-install count or usage counts, or record consent only from the brindle desktop app. It refuses those requests when it detects a coding agent.",
   );
-  expect(activeInstall.textContent).toMatch(/Windows preview.*notice.*WSL terminal/);
+  expect(activeInstall.textContent).toMatch(/On Windows, the notice.*terminal.*PowerShell or WSL/);
   const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
   expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
 });

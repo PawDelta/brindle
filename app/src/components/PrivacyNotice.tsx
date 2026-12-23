@@ -51,20 +51,22 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     const current = ++generation.current;
     let settingsChanges = 0;
     let reads = 0;
-    let held = false;
+    let refreshOnForeground = false;
     setNotice(null);
     setSaving(false);
     setError(null);
     setMigrationError(null);
     const showStatus = (status: ActivePingStatus) => {
-      held = status.notice_held === true;
+      const declined = status.consent !== "granted" && !status.enabled && status.active_ping !== true
+        && hasSavedActivePingDecline(status.policy_version);
+      refreshOnForeground = status.notice_held === true || declined;
       // Once per person and policy: seen on any install of theirs (the engine
       // says), whichever notice it was, isn't shown again. An engine that
       // can't take the record from the app (in WSL) has the WSL terminal show
       // it instead: shown there once, not here as well. A notice held while
       // the sign-in kept changing waits for a status that knows its account's.
       const show = !status.notice_seen && !status.notice_in_terminal && !status.notice_held
-        && !hasSavedActivePingDecline(status.policy_version)
+        && !declined
         && (needsCountConsent(status) ? status.notice_due !== false : status.enabled);
       setNotice(show ? { client, status } : null);
     };
@@ -86,16 +88,15 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
         }
       }, (cause: unknown) => {
         if (isCurrent() && migration) {
-          held = true;
+          refreshOnForeground = true;
           setMigrationError({ client, state: cause instanceof ActivePingDeclineReadError ? "load-failed" : "save-failed" });
         }
       });
     };
-    /* A held notice is asked about again each time the app comes forward:
-       by then the sign-in has usually settled, and the engine knows whether
-       the account signed in now saw it. */
+    /* On return to the app, the sign-in may have settled or the person may
+       have turned counting back on from the terminal. */
     const onForeground = () => {
-      if (held && document.visibilityState === "visible") read();
+      if (refreshOnForeground && document.visibilityState === "visible") read();
     };
     read();
     window.addEventListener("focus", onForeground);

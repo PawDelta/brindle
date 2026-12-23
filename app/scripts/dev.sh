@@ -54,7 +54,6 @@ esac
 APP="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
 CARGO_OUT="${CARGO_TARGET_DIR:-$APP/src-tauri/target}"
-export BRINDLE_NO_ACTIVE_PING=1
 
 echo "dev.sh: quit the installed brindle app first; it refuses a daemon started by hand (engine conflict)." >&2
 
@@ -67,7 +66,7 @@ if [ "$MODE" = bundle ]; then
     exit 1
   fi
   echo "dev.sh: opening $BUNDLE_APP"
-  open --env BRINDLE_NO_ACTIVE_PING=1 "$BUNDLE_APP"
+  open "$BUNDLE_APP"
   exit 0
 fi
 
@@ -80,6 +79,10 @@ fi
 LOG_DIR="${BRINDLE_HOME:-$HOME/.brindle}"
 LOG="$LOG_DIR/dev-daemon.log"
 mkdir -p "$LOG_DIR"
+# The daemon keeps this opt-out in its home, so only set it for an isolated home.
+if [[ -n "${BRINDLE_HOME:-}" && ! "$LOG_DIR" -ef "$HOME/.brindle" && -z "${BRINDLE_NO_ACTIVE_PING+x}" ]]; then
+  export BRINDLE_NO_ACTIVE_PING=1
+fi
 if [[ "${BRINDLE_TIMING:-}" == 1 ]]; then
   export VITE_BRINDLE_TIMING=1
   TIMING_START=0
