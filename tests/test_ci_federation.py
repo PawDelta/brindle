@@ -291,6 +291,7 @@ def test_proxy_refuses_anything_but_the_run_secret(proxy, upstream):
 
 
 @pytest.mark.brindle_ci_guard
+@pytest.mark.variant("a refusal sent mid-upload was lost to a connection reset")
 def test_proxy_delivers_refusal_while_client_is_still_uploading(proxy, upstream):
     p, _ = proxy
     host, port = p.base_url.split("://", 1)[1].split(":")
