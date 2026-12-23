@@ -241,7 +241,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
           {currentError?.kind === "turn-on" && <span role="alert">Couldn’t turn on the active-install count.</span>}
           {currentError?.kind === "decline" && <span role="alert">{declineError}</span>}
           <button type="button" className={button} disabled={saving} onClick={() => void turnOn()}>Turn on</button>
-          <button type="button" className={quiet} disabled={saving} onClick={() => void decline()}>No thanks</button>
+          <button type="button" className={button} disabled={saving} onClick={() => void decline()}>No thanks</button>
         </div>
       ) : (
         <button
