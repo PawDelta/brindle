@@ -213,6 +213,7 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
     monkeypatch.setattr(agents, "_launch", launch)
     delivered = db.enqueue("root", "Previously delivered context", None)
     db.mark_delivered(delivered)
+    startup = db.enqueue("root", "Generated launch input for the old supervisor", None, generated_startup=True)
     queued = [db.enqueue("root", f"Pending instruction [{i}]", None) for i in range(12)]
     held = db.enqueue_held("root", "Held instruction", None)
     transfer = sessions._hand_over_rows
@@ -227,6 +228,7 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
                            (delivered, queued[-1])).fetchall()
     mail = {row["id"]: row for row in rows}
     assert (mail[delivered]["agent_id"], mail[delivered]["delivered_at"]) == ("root", NOW)
+    assert db.get_message(successor.id, startup) is None
     for message in [*queued, held]:
         row = mail[message]
         assert (row["agent_id"], row["delivered_at"], row["held"]) == (successor.id, None, 1 if message == held else None)
@@ -234,15 +236,15 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
     assert mail[delivered]["body"] in successor.task
 
 
-@pytest.mark.variant("After the source is resumed with a new goal, a second switch must move the new work, not return the earlier successor")
+@pytest.mark.variant("After the source takes on a new goal and resumes, a second switch must move the new work")
 def test_reclaimed_source_switches_new_goal(db, repo, world, monkeypatch):
     _session(db, repo)
     monkeypatch.setattr(agents, "_launch", launch)
     autopilot.set_goal(db, "root", "Original work", [("First milestone", None, None)])
     first = session_switch.switch(db, "root", "codex", NOW)
     assert session_switch.switch(db, "root", "codex", NOW) == first
-    agents.resume(db, "root")
     autopilot.set_goal(db, "root", "New work", [("New milestone", None, None)], replace=True)
+    agents.resume(db, "root")
     following = session_switch.switch(db, "root", "antigravity", NOW)["root_id"]
     assert db.get_agent(following).provider == "antigravity"
     assert db.get_autopilot(following).goal == "New work"
@@ -281,6 +283,12 @@ def test_branch_handover_moves_provider_pin(db, setup, monkeypatch):
     assert (moved.provider, moved.parent_id) == ("codex", successor.id)
     assert session_switch.routing_pin(db, successor.id) == "codex"
     assert session_switch.routing_pin(db, "boss") is None
+    with pytest.raises(agents.AgentError, match=successor.id):
+        session_switch.switch(db, "boss", "claude", NOW)
+    # A handover can leave its original chat running, with new workers of its own.
+    fresh = replace(moved, id="fresh", parent_id="boss", status="starting")
+    db.add_agent(fresh)
+    session_switch.check_launch_owner(db, "boss", fresh)
 
 
 def test_branch_handover_rechecks_destination_goal(db, setup, monkeypatch):
@@ -431,7 +439,7 @@ def test_quota_inbox_preserves_pinned_pending_move(db, repo, world, monkeypatch)
 
 
 @pytest.mark.parametrize("resume", [False, pytest.param(True, marks=pytest.mark.variant(
-    "A concurrent resume must survive process cleanup after the recorded pane exits"))])
+    "A concurrent resume of newly claimed work must survive cleanup after the recorded pane exits"))])
 def test_replay_closes_owned_pane_after_pause_recorded(db, repo, world, monkeypatch, resume):
     from brindle import procs, tmux
 
@@ -504,6 +512,7 @@ def _resume_during_cleanup(db, panes, monkeypatch):
                     pass
             except BlockingIOError:
                 progressed.set()
+            autopilot.set_goal(connection, "root", "New work", [("New milestone", None, None)], replace=True)
             return agents.resume(connection, "root")
         finally:
             progressed.set()

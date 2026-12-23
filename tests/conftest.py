@@ -872,6 +872,7 @@ def brindle_home(tmp_path, monkeypatch, ambient_brindle_env):
     home = tmp_path / "brindle-home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
     monkeypatch.setenv("BRINDLE_NO_ACTIVE_PING", "1")  # CLI tests use no live active-ping transport.
+    monkeypatch.setenv("BRINDLE_NO_UPDATE_CHECK", "1")  # ... nor PyPI or the published model list.
     monkeypatch.setenv("BRINDLE_CACHE_DIR", str(tmp_path / "brindle-cache"))   # not ~/Library/Caches
     # A fresh store is a new person's: the Autonomous preset, which runs what no
     # rule covers. The tests' policy is Standard (asks), so a test that wants the
@@ -1141,7 +1142,7 @@ def codex_default_model(monkeypatch):
     from brindle import providers
 
     resolve = providers.codex_default_model
-    monkeypatch.setattr(providers, "codex_default_model", lambda cwd, *, env=None: "gpt-5.3-codex")
+    monkeypatch.setattr(providers, "codex_default_model", lambda cwd, **kw: "gpt-5.3-codex")
     return resolve
 
 

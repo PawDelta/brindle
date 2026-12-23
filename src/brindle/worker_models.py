@@ -55,6 +55,9 @@ def model_tiers(model: str) -> tuple[str, ...]:
     return found.tiers if found else ()
 
 
+# A pick is described by the catalog brindle shipped with: the published list can
+# name a version the account doesn't have.
+@model_catalog.one_list(model_catalog.NOTHING_LISTED)
 def _pick(pick_id: str, model: str, how: str, provider: str, profile: str,
           tiers: tuple[str, ...] = ()) -> Model:
     return Model(pick_id, model_names.model_name(model, provider).display, how, provider, profile,
@@ -78,10 +81,13 @@ CATALOG: tuple[Model, ...] = (
     _pick("or-qwen3-coder", "qwen/qwen3-coder", KEY, "native", "developer-or-qwen3-coder", ("light", "medium")),
     _pick("or-glm-4.6", "z-ai/glm-4.6", KEY, "native", "developer-or-glm-4.6", ("medium", "heavy")),
     _pick("or-kimi-k2", "moonshotai/kimi-k2", KEY, "native", "developer-or-kimi-k2", ("medium", "heavy")),
+    _pick("or-glm-5.3", "z-ai/glm-5.3", KEY, "native", "developer-or-glm-5.3", ("medium", "heavy")),
+    _pick("or-kimi-k3", "moonshotai/kimi-k3", KEY, "native", "developer-or-kimi-k3", ("medium", "heavy")),
 )
 
 
-# Saved routing choices follow the upgraded built-in profiles.
+# Saved routing choices follow the upgraded built-in profiles. Hosted (KEY) models are
+# never moved: a newer one can cost several times more, so the person picks it.
 _PICK_ALIASES = {"gpt-6.1-sol": "gpt-6.2-sol", "gpt-6-astra": "gpt-6.2-astra"}
 
 

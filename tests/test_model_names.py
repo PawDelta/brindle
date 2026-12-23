@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from brindle import learning, model_names, profiles
@@ -42,9 +44,10 @@ def test_catalog_models_reach_pricing_display_and_worker_tiers():
             assert (pick.label, pick.tiers) == (found.name.display, found.tiers)
 
 
-@pytest.mark.variant("a GPT version bump must preserve tier priority and saved worker picks")
-def test_gpt_worker_routes_upgrade_in_place():
-    from brindle.config import DEFAULT_ROUTING
+@pytest.mark.variant("a version bump must preserve tier priority and saved worker picks")
+def test_worker_routes_upgrade_in_place(monkeypatch):
+    from brindle import doctor, worker_models
+    from brindle.config import DEFAULT_ROUTING, RepoConfig, user_profiles_dir
     from brindle.worker_models import find, runs
 
     assert DEFAULT_ROUTING["medium"] == [
@@ -53,15 +56,28 @@ def test_gpt_worker_routes_upgrade_in_place():
     assert DEFAULT_ROUTING["heavy"] == [
         "dev.claude-opus", "dev.gemini", "developer", "dev.gpt", "dev.gpt-sol", "dev.gpt-astra",
     ]
-    for profile, old_id, model in (
-        ("dev.gpt-sol", "gpt-6.1-sol", "gpt-6.2-sol"),
-        ("dev.gpt-astra", "gpt-6-astra", "gpt-6.2-astra"),
+    monkeypatch.setattr(worker_models, "_signed_in", None)
+    monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["codex"])
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    old = user_profiles_dir() / "developer-or-glm-4.6.md"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    original = "---\nextends: developer-local\nmodel: z-ai/glm-4.6\n---\nPersonal instructions"
+    old.write_text(original)
+    for profile, old_id, new_id, provider, model in (
+        ("dev.gpt-sol", "gpt-6.1-sol", "gpt-6.2-sol", "codex", "gpt-6.2-sol"),
+        ("dev.gpt-astra", "gpt-6-astra", "gpt-6.2-astra", "codex", "gpt-6.2-astra"),
+        # A hosted pick is never moved to a newer (pricier) model behind the person's back.
+        ("developer-or-glm-4.6", "or-glm-4.6", "or-glm-4.6", "native", "z-ai/glm-4.6"),
     ):
+        cfg = RepoConfig()
+        worker_models.apply(cfg, {"routing_heavy": old_id})
+        assert cfg.routing["heavy"] == [profile]
         assert profiles.load_profile(profile).model == model
-        pick = find(model)
+        pick = find(new_id)
         assert pick is not None and pick.profile == profile
         assert find(old_id) == pick
-        assert runs(pick) == ("codex", model)
+        assert runs(pick) == (provider, model)
+    assert old.read_text() == original
 
 
 @pytest.mark.parametrize("model, provider, family, display", [
@@ -92,16 +108,24 @@ def test_gemini_worker_launch_selects_the_catalog_model(monkeypatch):
     assert argv[argv.index("--effort") + 1] == "high"
 
 
-@pytest.mark.parametrize("profile, provider, model, display", [
-    ("review.gpt", "codex", "gpt-6.2-sol", "GPT‑6.2 Sol"),
-    pytest.param("review.opencode", "opencode", "opencode/beam-free", "Beam Free", marks=pytest.mark.variant(
+@pytest.mark.parametrize("profile, provider, model, display, env", [
+    ("review.gpt", "codex", "gpt-6.2-sol", "GPT‑6.2 Sol", {}),
+    pytest.param("review.opencode", "opencode", "opencode/beam-free", "Beam Free", {}, marks=pytest.mark.variant(
         "OpenCode must prefer its merged configured model to the catalog fallback")),
-    pytest.param("developer", "claude", "opus", "Claude Opus 5.6", marks=pytest.mark.variant(
+    pytest.param("developer", "claude", "opus", "Claude Opus 5.6", {}, marks=pytest.mark.variant(
         "a configured Opus alias must reach Claude Code so older accounts can still run it")),
+    pytest.param("developer", "claude", "sonnet", "Claude Sonnet 5.6", {}, marks=pytest.mark.variant(
+        "a configured Sonnet alias must stay floating even when it matches the default model family")),
+    pytest.param("developer", "claude", "claude-sonnet-5-5[1m]", "Claude Sonnet 5.5",
+                 {"ANTHROPIC_MODEL": "sonnet[1m]", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5"},
+                 id="sonnet-context", marks=pytest.mark.variant("a family override must preserve the requested context")),
+    pytest.param("developer", "claude", "claude-opus-5-5[1m]", "Claude Opus 5.5",
+                 {"ANTHROPIC_MODEL": "opus[1m]", "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]"},
+                 id="opus-context", marks=pytest.mark.variant("a context-qualified override must not double the suffix")),
 ])
 @pytest.mark.variant("each provider must show the chosen model for an unpinned profile")
 def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_default_model, launches, detached,
-                                                  profile, provider, model, display):
+                                                  profile, provider, model, display, env):
     from types import SimpleNamespace
 
     from brindle import agents, codex_hook, model_availability, policy, providers, spawn, view, workspaces
@@ -124,7 +148,7 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
     monkeypatch.setattr(providers, "codex_default_model", codex_default_model)
     monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
         discover=lambda request, limit: model_availability.Catalog(frozenset(), "codex", complete=False)))
-    monkeypatch.setattr(agents, "_effective_window_env", lambda *args: {})
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *args: env)
     monkeypatch.setattr(codex_hook, "launch_flags", lambda *args, **kwargs: [])
     monkeypatch.setattr(providers, "trust_codex_project", lambda *args: None)
     if provider == "opencode":
@@ -136,17 +160,20 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
             return read(argv, *args, **kwargs)
 
         monkeypatch.setattr(spawn, "read", configured)
-    if provider == "claude":
+    if env:
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+    elif provider == "claude":
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
         settings = repo / ".claude" / "settings.json"
         settings.parent.mkdir()
-        settings.write_text('{"model":"opus"}')
+        settings.write_text(json.dumps({"model": model}))
     ws = workspaces.adopt_root(db, str(repo))
-    assert policy._profile_fields(profile, ws.repo_root) == (provider, model)
-    assert RoutingPolicy.load(ws.repo_root).runs(profile) == (provider, model)
     agent = agents.spawn(db, ws, profile, mode="assign" if provider == "claude" else "review", background_setup=True)
     [argv] = launches
     assert flag(argv, "--model") == model
+    assert policy._profile_fields(profile, ws.repo_root) == (provider, model)
+    assert RoutingPolicy.load(ws.repo_root).runs(profile) == (provider, model)
     entry = view.agent_entry(db, agent, alive=False)
     assert (entry["model"], entry["model_display"]) == (model, display)
 
@@ -197,18 +224,23 @@ def test_hosted_native_agent_shows_its_profile_model_before_any_reply(db, repo, 
     assert entry["model_display"] == "GPT‑5.4 Mini"
 
 
-@pytest.mark.variant("an effort-suffixed id must price as its base model and report the effort")
-def test_discovered_effort_variant_uses_canonical_price_and_reports_effort():
-    from brindle import pricing, worker_models
+@pytest.mark.parametrize("base, display, successor", [
+    ("gemini-4-argon", "Gemini 4 Argon", "gemini-4-neon"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen", "gemini-helium"),
+])
+@pytest.mark.variant("effort must survive a model rename even when the successor drops its version")
+def test_discovered_effort_variant_uses_canonical_price_and_reports_effort(base, display, successor):
+    from brindle import model_catalog, pricing, worker_models
     from brindle.usage import Usage, usage_cost
 
-    model = "gemini-4-argon-high"
+    model = f"{base}-high"
     p = profiles.Profile(name="discovered", description="", provider="antigravity", prompt="", model=model)
     shown = model_names.describe(p)
-    assert shown["display"] == "Gemini 4 Argon" and shown["effort"] == "high"
-    price = pricing.price_for("gemini-4-argon")
+    assert shown["display"] == display and shown["effort"] == "high"
+    price = pricing.price_for(base)
     assert usage_cost(Usage(input_tokens=1_000_000, model=model)) == price.input
-    assert worker_models.model_tiers(model) == worker_models.model_tiers("gemini-4-argon")
+    assert worker_models.model_tiers(model) == worker_models.model_tiers(base)
+    assert f"{successor}-high" in model_catalog.newer_versions(model)
 
 
 @pytest.mark.parametrize("name, reviewer", [

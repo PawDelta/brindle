@@ -20,7 +20,7 @@
    (a rewind dismisses the worker before its fresh one exists) and the
    view falls back to the supervisor. Its end is said there either way. */
 
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { DaemonClient, Rewound, SwitchProviderTarget, Transferred } from "../../api/client";
 import { providerLabel } from "../../api/providers";
 import type { AgentDTO, ProfileDTO, WorkspaceDTO } from "../../api/schema";
@@ -62,11 +62,54 @@ export interface CloseSessionItem {
   close(): void;
 }
 
+/* A wrapped trigger can sit near the sidebar. In narrow windows, align the
+   popup to the session header and use the space below it for the whole menu. */
+function useNarrowMenuStyle(host: RefObject<HTMLDivElement | null>, visible: boolean) {
+  const [style, setStyle] = useState<CSSProperties>();
+  useLayoutEffect(() => {
+    const header = visible ? host.current?.closest("header") : null;
+    if (!header) {
+      setStyle(undefined);
+      return;
+    }
+    const place = () => {
+      if (window.innerWidth >= 820) {
+        setStyle(undefined);
+        return;
+      }
+      const bounds = header.getBoundingClientRect();
+      const right = Math.min(bounds.right, window.innerWidth) - 8;
+      const top = bounds.bottom + 4;
+      setStyle({
+        position: "fixed",
+        right: window.innerWidth - right,
+        top,
+        marginTop: 0,
+        maxWidth: Math.max(0, right - Math.max(0, bounds.left) - 8),
+        maxHeight: Math.max(0, window.innerHeight - top - 4),
+        overflowY: "auto",
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(header);
+    const section = header.closest("section");
+    if (section) observer?.observe(section);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [host, visible]);
+  return style;
+}
+
 /* The session's ⋯ when no agent of it is in the snapshot (a paused or
    failed session's root isn't): Close session alone, one click. */
 export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }) {
   const [menu, setMenu] = useState(false);
   const host = useRef<HTMLDivElement>(null);
+  const menuStyle = useNarrowMenuStyle(host, menu);
   useEffect(() => {
     if (!menu) return;
     const away = (e: MouseEvent) => {
@@ -81,11 +124,11 @@ export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }
         ⋯
       </button>
       {menu && (
-        <div role="menu" className={`${panel} absolute right-0 top-full z-10 mt-1 flex min-w-32 flex-col py-1 shadow-lg`}>
+        <div role="menu" style={menuStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 flex min-w-32 flex-col py-1 shadow-lg`}>
           <button
             type="button"
             role="menuitem"
-            className="whitespace-nowrap px-s2 py-1 text-left text-sm hover:bg-surface-2"
+            className={`${menuStyle ? "whitespace-normal" : "whitespace-nowrap"} px-s2 py-1 text-left text-sm hover:bg-surface-2`}
             data-testid="close-session"
             onClick={() => (setMenu(false), closeSession.close())}
           >
@@ -131,6 +174,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const supervisor = agent.id === root;
   const pending = busy || job.busy;
   const switching = supervisor && switchRoot === root;
+  const popupStyle = useNarrowMenuStyle(host, Boolean((menu && !gone) || open || note));
   const closeMenu = () => (setMenu(false), setSwitchRoot(null));
 
   // Another agent picked: what was open for the last one goes, unless it is still running.
@@ -206,7 +250,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
       )}
       {/* The old root can leave the feed before the switch reply reaches the app. */}
       {menu && (!gone || (switching && busy)) && (
-        <div role="menu" className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
+        <div role="menu" style={popupStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
           {raw && (
             <button
               type="button"
@@ -268,7 +312,8 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
             <button
               type="button"
               role="menuitem"
-              className={`${item} whitespace-nowrap border-t border-line`}
+              // The switch form and narrow windows cap the menu width, so the label can wrap.
+              className={`${item} ${switching || popupStyle ? "" : "whitespace-nowrap"} border-t border-line`}
               data-testid="close-session"
               disabled={switching && busy}
               onClick={() => (closeMenu(), closeSession.close())}
@@ -279,7 +324,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
         </div>
       )}
       {(open || note) && (
-        <div className={`${panel} absolute right-0 top-full z-10 mt-1 flex w-80 flex-col gap-1 px-s2 py-s1 shadow-lg`} role="dialog" aria-label={open ? `Confirm ${open.action}` : "Result"}>
+        <div className={`${panel} absolute right-0 top-full z-10 mt-1 flex w-80 flex-col gap-1 px-s2 py-s1 shadow-lg`} style={popupStyle} role="dialog" aria-label={open ? `Confirm ${open.action}` : "Result"}>
           {open?.action === "rewind" && (
             <RewindForm
               client={client}
