@@ -52,7 +52,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
-from brindle import bus, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
+from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -1923,6 +1923,7 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                       if not k.startswith("MallocStackLogging")}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
+    check_share.started(proc)
     if cancel is None:
         try:
             stdout, stderr = proc.communicate(timeout=timeout)

@@ -1,14 +1,18 @@
 import importlib.util
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
 
 from conftest import sh
 from portable import py
-from brindle import autopilot, codemap, config, gates, spawn, workspaces
+from brindle import autopilot, check_share, codemap, config, gates, pidctl, spawn, workspaces
 from brindle.db import Agent
+
+# The machine's own readers, before conftest's fakes take their place.
+read_processes, read_available = check_share.process_memory, spawn.available_memory
 
 
 def _script(name):
@@ -212,6 +216,67 @@ def test_slow_baseline_warning_mentions_the_load_average_when_it_is_high(db, rep
 
     [msg] = sent
     assert ("load average" in msg) is mentioned
+
+
+def test_a_checks_next_run_is_sized_by_the_moving_average_of_its_last(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    cmd, start = py("pass"), spawn.start
+    lines = (cmd, spawn.shell_line(cmd))     # as run_check starts it here, and on Windows
+    pids, looked, mib = [], threading.Event(), 2**20
+    left, admitted, live = [], [], []        # left: the MiB each look still to come sees
+
+    def start_check(argv, **kwargs):     # the check ends only once every look was taken
+        proc = start(argv, **kwargs)
+        if argv in lines:
+            admitted.extend(ticket.memory / mib for ticket in check_share.running_tickets())
+            pids[:] = [proc.pid]
+            finish = proc.communicate
+
+            def communicate(**kw):
+                looked.wait(10)
+                live.extend((ticket.memory / mib, ticket.used / mib) for ticket in check_share.running_tickets())
+                return finish(**kw)
+
+            monkeypatch.setattr(proc, "communicate", communicate)
+        return proc
+
+    def look():
+        if not left:
+            looked.set()
+            return {}
+        [pid], part = pids, left.pop(0) * mib // 15
+        return {pid: (1, pid, part),
+                901: (pid, pid, 8 * part), 902: (901, 902, 4 * part),   # a child, and its child in a group of its own
+                903: (1, pid, 2 * part),                                # one whose parent ended
+                904: (1, 904, 9000 * mib)}                              # someone else's
+
+    def run(samples):
+        if (sampler := getattr(check_share, "_sampler", None)) is not None:
+            sampler.join(10)     # the last run's: it must not take this one's looks
+        looked.clear()
+        left[:] = samples
+        assert gates._run_queued(db, ws, cmd, {}, 30)[0]
+
+    monkeypatch.setattr(spawn, "start", start_check)
+    monkeypatch.setattr(check_share, "process_memory", look)
+    monkeypatch.setattr(check_share, "MEMORY_SAMPLE_SECONDS", 0)
+    monkeypatch.setattr(check_share, "worker_width", lambda *args: (1.0, 1))
+    db.set_check_memory(ws.repo_root, cmd, 1000 * mib, 1)
+    run([3000] * 20)     # 20 looks, 3 seconds apart, are one half-life
+    run([750] * 20)
+    run([])
+    assert admitted == pytest.approx([1000, 2000, 1375], abs=0.01)
+    assert live[0] == pytest.approx((2000, 3000), abs=0.01)     # what other processes read while it runs
+
+
+def test_memory_readers_see_this_machine():
+    processes = read_processes()
+    if pidctl.WINDOWS:
+        assert processes == {}     # it has no reader: runs keep the sizes they reserved
+    else:
+        parent, _, resident = processes[os.getpid()]
+        assert parent == os.getppid() and resident > 2**20
+    assert 0 < read_available() < config._memory_gb() * 2**30
 
 
 @pytest.mark.parametrize("slot, legacy, approves", [("", True, True)])
