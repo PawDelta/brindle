@@ -280,7 +280,7 @@ def test_a_slow_first_connection_takes_nothing_from_the_time_to_ask_again(
                 raise TimeoutError("timed out") from None
             read = io.BytesIO(json.dumps(body).encode()).read
             return types.SimpleNamespace(status=status, reason="", msg=http.client.HTTPMessage(), read=read,
-                                         isclosed=lambda: True, will_close=True)
+                                         isclosed=lambda: True, will_close=True, length=0)
 
         def close(self):
             pass
@@ -295,6 +295,41 @@ def test_a_slow_first_connection_takes_nothing_from_the_time_to_ask_again(
         with pytest.raises(TransportError):
             auth.refresh(client, store)
         assert spent(backend) == ["cpr_1"] and store.load()["refresh_token"] == "cpr_1"
+
+
+@pytest.mark.variant("the status arrives and the tokens don't: that must count as a lost reply, not as an answer")
+def test_a_reply_cut_off_after_its_headers_is_asked_for_again(store, backend, monkeypatch):
+    seed(store, backend)
+    cut = [b""]
+
+    losing_replies(backend, lost=0)
+    class Connection:
+        sock, debuglevel = None, 0
+
+        def __init__(self, host, **kwargs):
+            self.host = host
+
+        def connect(self):
+            pass
+
+        def request(self, method, path, body, headers, **kwargs):
+            form = dict(urllib.parse.parse_qsl((body or b"").decode()))
+            self.asked = method, f"https://{self.host}{path}", form, headers
+
+        def getresponse(self):
+            status, body = backend.request(*self.asked)
+            body = json.dumps(body).encode()
+            raw = b"HTTP/1.1 %d OK\r\nContent-Length: %d\r\n\r\n" % (status, len(body)) + (cut.pop() if cut else body)
+            reply = http.client.HTTPResponse(types.SimpleNamespace(makefile=lambda mode: io.BytesIO(raw)))
+            reply.begin()
+            return reply
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    assert auth.refresh(auth.Client(BASE, auth.UrllibTransport()), store).plan == "pro"
+    assert spent(backend) == ["cpr_1", "cpr_1"] and store.load()["refresh_token"] == "cpr_2"
 
 
 def test_a_recovery_whose_connection_takes_too_long_sends_nothing(store, backend, monkeypatch):
@@ -435,7 +470,8 @@ def long_policy(keychain, backend, monkeypatch):
     monkeypatch.setattr("brindle.model_availability.reportable_models", lambda names: None)
     monkeypatch.setattr(auth, "UrllibTransport", lambda *a, **k: backend)
     backend.routes["GET /entitlement"] = entitlement()
-    backend.routes["GET /entitlement?org_id=org_2"] = entitlement(org_id="org_2")
+    for org in ("org_1", "org_2"):
+        backend.routes[f"GET /entitlement?org_id={org}"] = entitlement(org_id=org)
     device_backend(backend, ["ISSUE"])
     auth.login(auth.Client(BASE, backend), credentials.default_store(), show=lambda text: None)
 
@@ -494,11 +530,13 @@ def test_another_process_saving_a_long_sign_in_does_not_sign_this_one_out(
     has its own brindle home, but the same keychain."""
     ours = credentials.default_store()
     assert ours.load()["entitlement"]
-    with monkeypatch.context() as m:
-        m.setattr(keystore, "_keychain_reads", {})
-        m.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
-        auth.switch_org(client, credentials.default_store(), "org_2")
-    assert license.verify(ours.load()["entitlement"], issuer=BASE).org_id == "org_2"
+    cached = {}
+    for org in ("org_2", "org_1", "org_2"):     # within the time a record is cached
+        with monkeypatch.context() as m:
+            m.setattr(keystore, "_keychain_reads", cached)
+            m.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
+            auth.switch_org(client, credentials.default_store(), org)
+        assert license.verify(ours.load()["entitlement"], issuer=BASE).org_id == org
 
 
 @pytest.mark.parametrize("damage", [

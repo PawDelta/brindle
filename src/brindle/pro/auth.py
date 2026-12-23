@@ -335,6 +335,8 @@ class _KeepAlive:
                     conn, reused = None, False
                     continue
                 body = r.read() if self.max_bytes is None else r.read(self.max_bytes + 1)
+                if r.length and len(body) <= (self.max_bytes or 0):   # a bounded read ends quietly when cut short
+                    raise http.client.IncompleteRead(body, r.length)
             except (OSError, http.client.HTTPException) as e:
                 conn.close()
                 raise urllib.error.URLError(e) from None

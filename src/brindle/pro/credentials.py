@@ -57,7 +57,8 @@ class KeychainStore(keystore.KeychainStore):
             # If it is simply lost, once is enough for as long as the record is cached.
             with contextlib.suppress(CredentialError), keystore.uncached_reading():
                 creds = _whole(super().load())
-            _read_again = self._read.expires
+            if "entitlement" not in (creds or {}):
+                _read_again = self._read.expires
         return creds
 
     def save(self, creds: dict, *, publish_revision: bool = False) -> None:
@@ -138,7 +139,7 @@ def _remove_entitlements(but: str | None = None) -> None:
             pid = path.name.split(".")[-2]
             if pid.isdecimal() and not pidctl.exists(int(pid)):
                 path.unlink(missing_ok=True)
-    except OSError as e:        # the next save or logout removes it
+    except (OSError, OverflowError) as e:       # OverflowError: no pid is that long; the next save tries again
         log.warning("couldn't remove an old brindle Pro entitlement file (%s)", e)
 
 
