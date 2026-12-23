@@ -426,10 +426,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # The checkout is the pull request merged into main as it is now: its first parent.
-          # The event's base.sha can be the older commit the branch started from, which would
-          # count every test merged into main since then as this pull request's own.
-          BASE_SHA=$(git rev-parse HEAD^1)
           # The label is read live (not from the event), so labelling the pull
           # request and re-running this job is enough; only the labeller counts.
           approver=""
