@@ -520,6 +520,22 @@ it("counts a plain reply to send, and not one that asked brindle, which went to 
   expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
 });
 
+it("holds the build while a reply is still in its box, unless it asks brindle", async () => {
+  const plan = doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "teammate:u-maya", at: 1, text: "A note.", kind: "comment",
+    status: "open", anchor: { kind: "section", section: "summary", state: "current" }, sent: true }] });
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-approve");
+  fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
+  const box = within(screen.getByTestId("thread-1")).getByRole("textbox", { name: "Reply" });
+
+  fireEvent.change(box, { target: { value: "One more thing." } });
+  expect(screen.queryByTestId("plan-approve")).toBeNull();
+  fireEvent.change(box, { target: { value: "@brindle why?" } });
+  expect(screen.getByTestId("plan-approve")).toBeTruthy();
+  fireEvent.change(box, { target: { value: "" } });
+});
+
 it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-maya"],

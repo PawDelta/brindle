@@ -72,7 +72,7 @@ import { planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
-import { PlanDraftScope, usePlanDraft } from "./planDrafts";
+import { PlanDraftScope, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
 import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
 
@@ -1350,9 +1350,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const nothingNew = followUp && !feedbackCount && (!typedComment ||
     (canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)));
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
+  // A reply still in its box counts too (a box shows only on an open thread). While a write is out
+  // nothing can be pressed, and the reply being sent is still in its box.
+  const draftScope = usePlanDraftScope();
+  const typedReply = useSyncExternalStore(subscribePlanDrafts, () =>
+    typedReplies(draftScope, feedback.filter((t) => t.status === "open").map((t) => t.id))
+      .some((d) => !(canAskBrindle && mentionsBrindle(d.text, d.picked))));
   // Something the person wrote that brindle hasn't had (a comment, reply or suggested edit): Send
   // back is the action until it is sent or resolved, so building never drops it.
-  const unsent = !teammate && (unsentThreads.length + unsentReplies.length > 0
+  const unsent = !teammate && (unsentThreads.length + unsentReplies.length > 0 || (typedReply && !busy)
     || !!(typedComment && !(canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)))
     || (draft?.kind === "suggest" && suggestionReady)
     || !!receivedPlan.outbox?.some((item) => (item.tail === "/comments" || item.tail === "/suggestions") && item.body.thread_item === undefined
