@@ -36,6 +36,7 @@ from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
     PR_FOOTER as PR_FOOTER,
+    PR_LOGO as PR_LOGO,
     RepoConfig,
     brindle_home,
     load_repo_config,
@@ -1092,8 +1093,6 @@ def sync_with_base(ws: Workspace) -> SyncResult:
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
 _PR_FOOTER_LINE = re.compile(rf"(?:<img [^>]*> )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
 _CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
-PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
-           'width="18" height="13" alt="">')
 _LOGO_TAG = re.compile(r'<img src="[^"]*brindle-mark\.png"[^>]*>')   # any size brindle ever wrote
 
 
@@ -1160,22 +1159,27 @@ def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str
     if not load_repo_config(repo_root).pr_footer:
         return body
     body = _drop_claude_footer(body)
-    if _has_full_footer(body):
-        return body
     lines = body.rstrip().split("\n")
-    if any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
+    # The footer Claude is given at launch has no counts: with ``ws`` they can still be added.
+    launched = ws is not None and lines[-1] == f"{PR_LOGO} {PR_FOOTER}"
+    if _has_full_footer(body) and not launched:
+        return body
+    if not launched and any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
         # brindle's footer with an older logo size: resize it, don't add a second.
         return "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines)
-    if lines and _PR_FOOTER_LINK.fullmatch(lines[-1].strip()):
-        body = "\n".join(lines[:-1])   # a bare text-only footer at the end: the full one replaces it
+    unsigned = body
+    if launched or _PR_FOOTER_LINK.fullmatch(lines[-1].strip()):
+        unsigned = "\n".join(lines[:-1])   # a footer without the logo or counts at the end: the full one replaces it
     parts = []
     if ws is not None:
         try:
             parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
         except Exception:
             parts = []  # unknown: say nothing rather than guess
+    if launched and not parts:
+        return body
     footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
-    return f"{body.rstrip()}\n\n{footer}" if body.strip() else footer
+    return f"{unsigned.rstrip()}\n\n{footer}" if unsigned.strip() else footer
 
 
 def pull_request(ws: Workspace, title: str | None = None, draft: bool = False,

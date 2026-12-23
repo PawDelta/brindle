@@ -27,7 +27,7 @@ def test_claude_launch_attribution_respects_repo_opt_out(tmp_path):
 
     argv = provider.command(ctx)
     settings = json.loads(argv[argv.index("--settings") + 1])
-    assert settings["attribution"] == {"commit": "", "pr": workspaces.PR_FOOTER}
+    assert settings["attribution"] == {"commit": "", "pr": f"{workspaces.PR_LOGO} {workspaces.PR_FOOTER}"}
 
     config.write_text(json.dumps({"pr_footer": False}))
     ctx.resume = "session"

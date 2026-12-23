@@ -699,7 +699,10 @@ def test_pr_footer_counts_come_from_the_db_and_skip_unknown_parts(db, repo, feat
     for tid, aid, state in (("t3", "gone3", "cancelled"),):
         db.add_task(Task(tid, feature.repo_root, aid, "sup", feature.id, "developer", "x", "assign", 1,
                          None, None, None, None, state, 0.0, 0.0))
-    assert _sent_body(feature, monkeypatch, "x").endswith(workspaces.PR_FOOTER + " · 4 workers · 1 review")
+    for body in ("x", bare):   # ``bare`` ends with the footer Claude is given at launch: it gains the counts
+        sent = _sent_body(feature, monkeypatch, body)
+        assert sent.endswith(workspaces.PR_FOOTER + " · 4 workers · 1 review")
+        assert sent.count(workspaces.PR_LOGO) == 1
 
 
 def test_pr_footer_counts_only_workers_in_this_pr_range(db, repo, feature, monkeypatch):
