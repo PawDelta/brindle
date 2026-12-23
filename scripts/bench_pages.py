@@ -164,6 +164,7 @@ def main(repo: str | None, rounds: int) -> None:
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].startswith("--home="):
         os.environ["BRINDLE_HOME"] = sys.argv.pop(1).split("=", 1)[1]
+    os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
     flags = [a for a in sys.argv[1:] if a.startswith("--")]
     sys.argv = [sys.argv[0], *[a for a in sys.argv[1:] if not a.startswith("--")]] + flags
     main(sys.argv[1] if len(sys.argv) > 1 else None, int(sys.argv[2]) if len(sys.argv) > 2 else 3)

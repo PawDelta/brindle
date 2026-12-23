@@ -365,6 +365,7 @@ class Engine:
     def env(self, home: Path) -> dict:
         """The engine's bin first on PATH (as the app starts it), a home and a psmux server of the check's own."""
         return dict(os.environ, BRINDLE_HOME=str(home / ".brindle"), USERPROFILE=str(home),
+                    BRINDLE_NO_ACTIVE_PING="1",
                     BRINDLE_TMUX_SOCKET=SOCKET, PATH=str(self.folder / "bin") + os.pathsep + os.environ.get("PATH", ""))
 
     def brindle(self, home: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:

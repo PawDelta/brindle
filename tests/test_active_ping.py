@@ -149,6 +149,7 @@ def ping(tmp_path, monkeypatch):
     # A person at a terminal runs the commands (CliRunner captures both streams).
     monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
     monkeypatch.setattr(cli, "_stdout_is_terminal", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_in_foreground", lambda fd: True)
     # ... with no coding agent among the command's ancestors (pytest's may be one).
     monkeypatch.setattr(cli, "_coding_agent_ancestor", lambda: None, raising=False)
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)
@@ -803,9 +804,9 @@ def test_privacy_status_lists_every_field_a_ping_sends(ping):
 ])
 def test_a_command_that_takes_the_screen_never_uses_up_the_notice(ping, args, shown):
     """A pager (`diff`) or a tmux attach (`new --attach`) would hide the
-    notice the moment it is written: it isn't shown or recorded, so a
-    later command shows it. (Each `new` here stops at its usage error,
-    after its trigger.)"""
+    notice the moment it is written: with no terminal on stdin to press
+    Enter at (CliRunner's), it isn't shown or recorded, so a later command
+    shows it. (Each `new` here stops at its usage error, after its trigger.)"""
     assert (active_ping.NOTICE in CliRunner().invoke(cli.app, args).stderr) is shown
     assert ping.app.get("/v1/active-ping").json()["notice_seen"] is shown
 
@@ -895,7 +896,7 @@ def test_new_policy_notice_holds_sends(ping, monkeypatch):
     ping.app.post(route + "/send")
     ping.drain()
     assert ping.requests == []
-    assert ping.command().stderr.strip() == active_ping.NOTICE
+    assert ping.command().stderr.strip() == active_ping.NOTICE_CHANGED
     ping.drain()
     assert len(ping.requests) == 1
 
@@ -998,7 +999,7 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
     _region(request, monkeypatch, zone, locales)
     # The app is told to show the notice though nothing may go yet.
     assert ping.app.get(route).json()["notice_due"] is True
-    ping.command()      # shows the notice: seen, and no consent
+    ping.app.post(route, json=seen())       # seen, and no consent
     status = ping.app.get(route).json()
     assert (status["notice_seen"], status["consent_required"], status["consent"]) == (True, True, None)
     assert (status["active_ping"], status["enabled"]) == (False, False)
@@ -1309,7 +1310,7 @@ def test_once_per_person_app_then_cli_on_one_machine_shows_it_once(ping, request
     else:
         _region(request, monkeypatch, US_ZONE, ["en_US.UTF-8"])
     result = ping.command()
-    assert active_ping.NOTICE not in result.stderr and active_ping.NOTICE_OPT_IN not in result.stderr
+    assert active_ping.POLICY_URL not in result.stderr
     ping.drain()
     # Outside the opt-in region, sending after the notice seen by the app is fine.
     assert len(_bodies(ping)) == (1 if cli == "other_region" else 0)
@@ -1323,7 +1324,7 @@ def test_once_per_person_a_new_policy_version_is_shown_once_more(ping, monkeypat
     accounts.install("second")
     assert active_ping.NOTICE not in ping.command().stderr
     monkeypatch.setattr(active_ping, "POLICY_VERSION", "2027-01-15")
-    monkeypatch.setattr(active_ping, "NOTICE", "the policy changed again")
+    monkeypatch.setattr(active_ping, "NOTICE_CHANGED", "the policy changed again")
     assert "the policy changed again" in ping.command().stderr
     accounts.install("first")
     assert "the policy changed again" not in ping.command().stderr
@@ -1342,7 +1343,7 @@ def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_noth
     accounts.install("desktop", machine="desktop")
     accounts.sign_in("ann")
     result = ping.command()
-    assert active_ping.NOTICE_OPT_IN not in result.stderr
+    assert active_ping.POLICY_URL not in result.stderr
     status = ping.app.get(route).json()
     assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, False, None)
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
@@ -1403,6 +1404,59 @@ def test_an_app_opt_in_through_the_daemon_is_recorded_as_consent(ping, monkeypat
     assert ping.app.post(route, json={"enabled": False}).json()["consent"] is None
     assert _bodies(ping, "/forget") == [{"install": sent["install"]}]
     assert "consent" not in _state()
+
+
+@pytest.mark.variant("the app shared a notice acceptance even though a new opt-out arrived while its grant was written")
+@pytest.mark.parametrize("opt_out", [
+    "switch",
+    pytest.param("BRINDLE_NO_ACTIVE_PING", marks=pytest.mark.variant("an environment opt-out arrived during the grant")),
+])
+def test_an_app_notice_acceptance_does_not_share_a_grant_overridden_by_an_opt_out(ping, monkeypatch, opt_out):
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    replace = config._replace_json
+
+    def write(path, data):
+        if path == active_ping._state_path() and data.get(active_ping.CONSENT) == active_ping.GRANTED:
+            if opt_out == "switch":
+                config.mark_opted_out("active_ping")
+            else:
+                monkeypatch.setenv(opt_out, "1")
+        replace(path, data)
+
+    monkeypatch.setattr(config, "_replace_json", write)
+    status = ping.app.post("/v1/active-ping", json={**seen(), "enabled": True}).json()
+
+    assert status["notice_seen"] is True
+    assert status["enabled"] is False
+    if opt_out == "switch":
+        assert status["active_ping"] is False
+    assert active_ping.CONSENT_NOTICE not in _state()
+    assert active_ping._person()["policy_version"] == active_ping.POLICY_VERSION
+    assert not active_ping._person_answered()
+
+
+@pytest.mark.variant("a failed answer marker write must leave the grant in place and still purge usage counts")
+def test_an_unwritable_answer_marker_does_not_prevent_purging_usage(ping, monkeypatch):
+    from brindle import usage_events
+
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    spool = usage_events.spool_path()
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.write_text(json.dumps({ping.clock.day.isoformat(): {str(Path.cwd()): {"session_started": 1}}}))
+    replace = config._replace_json
+
+    def write(path, data):
+        if path == active_ping._state_path() and active_ping.CONSENT_NOTICE in data:
+            raise OSError("no space left")
+        replace(path, data)
+
+    monkeypatch.setattr(config, "_replace_json", write)
+    status = ping.app.post("/v1/active-ping", json={**seen(), "enabled": True, "usage_stats": False}).json()
+
+    assert (status["consent"], status["notice_seen"]) == ("granted", True)
+    assert not spool.exists()
+    assert active_ping.CONSENT_NOTICE not in _state()
+    assert not active_ping._person_answered()
 
 
 @pytest.mark.variant("an explicit CLI forget rotates the ID under a process-wide air gap but must queue the deletion")
@@ -2672,6 +2726,35 @@ def test_privacy_off_asks_the_server_to_forget_the_old_id_then_rotates(ping):
     assert len(_bodies(ping)) == 1
 
 
+def test_legacy_decline_preserves_consent_granted_after_the_app_read(ping, monkeypatch):
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    assert ping.app.get(route).json()["consent"] is None
+
+    usage_events.count("session_started")
+    spool = usage_events.spool_path()
+    counts = spool.read_bytes()
+    snapshot = usage_events.snapshot_roots
+
+    def turn_on_before_the_state_lock():
+        snapshot()
+        ping.command("privacy", "on")
+
+    monkeypatch.setattr(usage_events, "snapshot_roots", turn_on_before_the_state_lock)
+    response = ping.app.post(route, json={"enabled": False, "unless_consent_granted": True})
+
+    assert response.is_success, response.json()
+    assert response.json()["consent"] == "granted"
+    assert response.json()["enabled"] is True
+    assert response.json()["forget_pending"] is False
+    assert _state()["install"] == old
+    assert _bodies(ping, "/forget") == []
+    assert spool.read_bytes() == counts
+
+
 def test_a_forget_dispatch_waits_for_one_in_flight_and_never_sends_an_id_twice(ping, monkeypatch):
     """The day's dispatch of a waiting forget is held up in its POST; a
     privacy command's dispatch waits for it, then finds nothing left to send."""
@@ -3639,7 +3722,8 @@ def test_an_opt_out_is_on_disk_before_a_disable_waits_on_anything(ping, monkeypa
 
 def test_a_command_that_takes_the_screen_over_never_records_the_notice(ping, monkeypatch):
     """Bare `brindle` attaches tmux at once, which would hide the notice:
-    it isn't shown or recorded, and the next command's output shows it."""
+    with no terminal on stdin (CliRunner's) it isn't shown or recorded, and
+    the next command's output shows it (test_cli_notice_takes_screen: with one)."""
     started = []
     monkeypatch.setattr(cli, "start", lambda **kwargs: started.append(kwargs))
     result = CliRunner().invoke(cli.app, [])
