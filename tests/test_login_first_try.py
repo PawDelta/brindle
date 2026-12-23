@@ -109,6 +109,8 @@ def test_a_login_whose_tokens_cannot_be_stored_ends_cleanly(store, backend, monk
     keystore.CredentialError("the store refused it"),
     pytest.param(RuntimeError("the store broke"), marks=pytest.mark.variant(
         "an error no store is meant to raise: the login must not take it for its own and revoke the stored pair")),
+    pytest.param(keystore.TooLong("too long"), marks=pytest.mark.variant(
+        "the save itself works, without the entitlement: the app must still be told of it until the next refresh")),
 ])
 def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(
         store, backend, monkeypatch, local_terminal, error):

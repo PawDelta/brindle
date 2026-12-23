@@ -217,6 +217,10 @@ class CredentialError(Exception):
     """The store couldn't be used safely. Never contains a secret."""
 
 
+class TooLong(CredentialError):
+    """The record is longer than the store takes; nothing was written."""
+
+
 class KeychainReadBlocked(CredentialError):
     """An unanswered or refused keychain dialog has blocked credential reads."""
 
@@ -378,7 +382,7 @@ class KeychainStore:
                 f'-l "{self.label}" -w "{_encode(creds)}"\n')
         if len(line) > MAX_SECURITY_LINE:
             # `security` would run the part that fits, putting half a secret over the stored one.
-            raise CredentialError("the credentials are too long for the keychain")
+            raise TooLong("the credentials are too long for the keychain")
         listing = _listing()
         with self._read.lock, listing.lock:
             # Invalidate even on failure: a command may have changed the store

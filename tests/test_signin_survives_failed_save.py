@@ -13,9 +13,9 @@ import time
 
 import pytest
 
-from brindle import keystore, private_file, spawn
+from brindle import filelock, keystore, private_file, spawn
 from brindle.daemon import lifecycle
-from brindle.pro import auth, credentials
+from brindle.pro import auth, credentials, license
 from brindle.pro.auth import AuthError, TransportError
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 
@@ -323,17 +323,42 @@ def test_a_record_too_long_for_security_never_replaces_the_stored_one(keychain):
     assert keychain == ["-i"] and store.load() == {"refresh_token": "cpr_1"}
 
 
-@pytest.mark.variant("a signal lands during the save: every rotation runs these lines, none other is interrupted")
-@pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="no signal masks on Windows")
-def test_ctrl_c_between_the_reply_and_the_save_waits_for_the_save(store, backend, client, monkeypatch):
+def test_a_longer_pair_is_stored_without_the_entitlement_that_no_longer_fits(keychain, backend, client, monkeypatch):
+    """The new tokens are longer, and the record passes what the keychain takes: the pair
+    alone still fits. The entitlement, which can't be kept, is fetched whenever it is needed."""
+    store = credentials.KeychainStore()
     seed(store, backend)
-    real = store.save
+    rotate = backend.routes["POST /token/refresh"]
 
-    def save(record):
+    def longer(form, headers):
+        status, body = rotate(form, headers)
+        access = body["access_token"] + "x" * 2500
+        backend.access_tokens.add(access)
+        return status, {**body, "access_token": access}
+
+    backend.routes["POST /token/refresh"] = longer
+    assert auth.refresh(client, store).plan == "pro"
+    assert store.load()["refresh_token"] == "cpr_2"
+    monkeypatch.setattr(credentials, "default_store", lambda *a: store)
+    monkeypatch.setattr(auth, "UrllibTransport", lambda *a, **k: backend)
+    license.clear_cache()       # another brindle, which has only the store
+    assert license.current().plan == "pro"
+    assert spent(backend) == ["cpr_1"]
+
+
+@pytest.mark.variant("a signal lands as the reply arrives: every rotation runs these lines, none other is interrupted")
+@pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="no signal masks on Windows")
+def test_ctrl_c_as_the_reply_arrives_waits_for_the_save(store, backend, client):
+    """The server has rotated: from here to the save, only this process can have the pair."""
+    seed(store, backend)
+    rotate = backend.routes["POST /token/refresh"]
+
+    def refresh(form, headers):
+        answer = rotate(form, headers)
         signal.raise_signal(signal.SIGINT)
-        real(record)
+        return answer
 
-    monkeypatch.setattr(store, "save", save)
+    backend.routes["POST /token/refresh"] = refresh
     before = signal.signal(signal.SIGINT, signal.default_int_handler)      # pytest-xdist's workers ignore it
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -396,7 +421,7 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
     """The store refused the pair and works again by the time the daemon stops, while another
     refresh, which has the refresh lock, waits for its turn: the pair must not end with the
     process, and whoever stops the daemon must be told to wait. The rotation under way took
-    40 seconds of the exit's time, which leaves plenty for a save."""
+    65 of the exit's 85 seconds, and the lock is taken for a moment more: there is time."""
     seed(store, backend)
     replace, ends = refused("replace")
     monkeypatch.setattr(private_file, "replace", replace)
@@ -407,6 +432,15 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
     waits, asked_for_time, left_with, failed = threading.Event(), [], [], []
     late, clock = [0.0], time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: clock() + late[0])
+    exiting, take, taken = threading.current_thread(), filelock.acquire, [True]
+
+    def acquire(fd, **how):
+        if threading.current_thread() is exiting and taken:
+            taken.clear()
+            raise BlockingIOError
+        return take(fd, **how)
+
+    monkeypatch.setattr(filelock, "acquire", acquire)
 
     class Rotating:
         """auth's lock, which says when the other refresh waits for it."""
@@ -415,7 +449,7 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
             lock.acquire()
             other.start()
             assert waits.wait(30)
-            late[0] = 40.0
+            late[0] = 65.0
             return True
 
         def release(self):

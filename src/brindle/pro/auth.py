@@ -992,11 +992,10 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
             except Exception:
                 store.delete()
                 raise
-            signed_in = whole = True        # whatever fails from here on undoes nothing
+            signed_in, whole = True, False      # whatever fails from here on undoes nothing
             try:
-                _save(store, {**creds, "entitlement": got[0]})
+                whole = _save(store, {**creds, "entitlement": got[0]})
             except Exception as e:  # noqa: BLE001 - see above
-                whole = False
                 log.warning("signed in, but the entitlement isn't stored yet (%s)", _sanitize(e))
             for tell in (_note_signin, license.clear_cache):
                 try:
@@ -1135,8 +1134,7 @@ def finish_rotation(limit: float) -> bool:
     _leaving.set()
     _rotating.release()
     try:
-        # The lock is waited for only as long as the write still has its time; a free one is taken.
-        with _announced(spends=False), refresh_lock(max(0.0, by - time.monotonic() - keystore.STORE_WRITE_LIMIT)):
+        with _announced(spends=False), refresh_lock(max(0.0, by - time.monotonic())):
             store = credentials.default_store()
             with spawn.deadline(by - time.monotonic()):
                 cur = store.load() or {}
@@ -1255,17 +1253,27 @@ def _uninterrupted():
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
-def _save(store, record: dict, tries: int = SAVE_TRIES) -> None:
+def _save(store, record: dict, tries: int = SAVE_TRIES) -> bool:
     """Store a sign-in the server just changed, with the refresh lock held. A store that
     refuses is asked again at once, ``tries`` times in all, then AuthError ``not_saved``.
     The deadline of the request this runs for doesn't apply: what the server did can't be
-    undone, so a keychain write that never starts would lose it."""
-    began = time.monotonic()
+    undone, so a keychain write that never starts would lose it.
+
+    A record too long for the store is saved without its entitlement, which can be fetched
+    again, where the tokens can't; the answer is False then."""
+    whole, began = True, time.monotonic()
     for left in reversed(range(tries)):
         try:
             with spawn.after_response():
-                store.save(record)
-            return
+                try:
+                    store.save(record)
+                except keystore.TooLong as e:
+                    if "entitlement" not in record:
+                        raise
+                    log.warning("the entitlement isn't stored with the brindle Pro sign-in (%s)", _sanitize(e))
+                    whole, record = False, {k: v for k, v in record.items() if k != "entitlement"}
+                    store.save(record)
+            return whole
         except (keystore.CredentialError, OSError, spawn.Busy) as e:
             if not left or time.monotonic() - began > SPEND_WITHIN:
                 raise AuthError(f"couldn't save the brindle Pro sign-in: {_sanitize(e)}", code=NOT_SAVED) from e
@@ -1392,7 +1400,11 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         try:
             if not recovers:
                 _check_room(store, own_file)
-            return _buy(client, store, cur, now, adopt, recovers)
+            # From the first send: once the server has rotated, only this process can have the
+            # pair. A Ctrl-C waits as long as the answer and its save take, a second or so, at
+            # worst ROTATION_LIMIT (a server and a store that both hang).
+            with _uninterrupted():
+                return _buy(client, store, cur, now, adopt, recovers)
         finally:
             if key not in _unsaved:
                 _unclaim(key)
@@ -1480,16 +1492,15 @@ def refresh(client: Client, store, seen: dict | None = None, *, now: float | Non
             if ent is not None:
                 license.clear_cache()
                 return ent
-        ent = _refresh_locked(client, store, cur, now, force=force and not elsewhere, adopt=True,
-                              explicit=explicit)
-    license.clear_cache()
-    return ent
+        return _refresh_locked(client, store, cur, now, force=force and not elsewhere, adopt=True,
+                               explicit=explicit)
 
 
 def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
                     force: bool = False, adopt: bool = False,
                     explicit: bool = False) -> license.Entitlement:
-    """Fetch and save an entitlement for the credentials selected under the refresh lock."""
+    """Fetch and save an entitlement for the credentials selected under the refresh lock,
+    and clear what was cached of the one before."""
     t = time.time() if now is None else now
     fresh_access = bool(cur.get("access_token")) and \
         float(cur.get("access_expires_at") or 0) > t + ACCESS_SLACK
@@ -1512,7 +1523,10 @@ def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
     if license.paid(cur.get("entitlement")) and not license.paid(got[0]):
         cur["subscription_ended"] = True     # told once, by license.take_ended_notice
     cur["entitlement"] = got[0]
-    _save(store, cur)
+    whole = _save(store, cur)
+    license.clear_cache()
+    if not whole:       # as in login: a read of the store wouldn't find it
+        license.hold(got[1], t)
     return got[1]
 
 
@@ -1553,7 +1567,6 @@ def refresh_after_provider_update() -> None:
             client = Client(record.get("base_url"))
             # Keep the fetch bound to this issuer if an older client writes outside the lock.
             _refresh_locked(client, store, record, None)
-        license.clear_cache()
     except Exception:  # noqa: BLE001 - an optional report must not fail an install
         log.debug("couldn't refresh the entitlement after the provider update")
 
