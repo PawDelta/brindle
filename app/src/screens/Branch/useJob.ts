@@ -4,7 +4,7 @@
 
 import { useContext, useEffect, useRef, useState } from "react";
 import type { Job } from "../../api/client";
-import type { AppStore } from "../../store/store";
+import type { BusEvent } from "../../api/events";
 import { StoreContext } from "../../store/useStore";
 
 export interface JobState {
@@ -21,68 +21,107 @@ export interface JobState {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// The daemon can finish a login after the screen that started it closes.
-function followCompletion(store: AppStore, { job, onCompleted }: Job, after: number) {
-  if (!onCompleted) return;
-  const check = () => {
-    const end = store.getState().recent.find((event) => event.id > after && event.payload.job === job
-      && (event.kind === "job.done" || event.kind === "job.failed"));
-    if (!end) return;
-    unsubscribe();
-    if (end.kind === "job.done") onCompleted();
-  };
-  const unsubscribe = store.subscribe(check);
-  check();
-}
-
 export function useJob() {
   const store = useContext(StoreContext);
   if (!store) throw new Error("useJob needs a <StoreContext.Provider>");
   const [job, setJob] = useState<JobState | null>(null);
-  /* The newest event id already looked at, and what to do when the job ends. */
-  const seen = useRef(0);
-  const onDone = useRef<((result: unknown) => void) | undefined>(undefined);
+  const mounted = useRef(true);
+  const unmountCleanups = useRef(new Set<() => void>());
+  const latestInvocation = useRef(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      for (const cleanup of [...unmountCleanups.current]) cleanup();
+    };
+  }, []);
 
   const start = async (label: string, run: () => Promise<Job>, done?: (result: unknown) => void) => {
-    // Taken before the request: a quick job can end before its 202 arrives.
-    const after = store.getState().lastEventId;
-    seen.current = after;
-    onDone.current = done;
-    setJob({ label, status: "starting", progress: [] });
-    try {
-      const started = await run();
-      followCompletion(store, started, after);
-      setJob({ label, status: "running", id: started.job, progress: [] });
-    } catch (e) {
-      setJob({ label, status: "failed", progress: [], error: message(e), code: (e as { code?: string }).code });
-    }
-  };
+    const invocation = ++latestInvocation.current;
+    let seen = store.getState().lastEventId;
+    let started: Job | undefined;
+    let requestPending = true;
+    let terminal = false;
+    let completed = false;
+    const held: BusEvent[] = [];
+    let unsubscribe = () => {};
 
-  const id = job?.status === "running" ? job.id : undefined;
-  useEffect(() => {
-    if (!id) return;
-    const check = () => {
-      const fresh = store.getState().recent.filter((e) => e.id > seen.current);
-      if (fresh.length === 0) return;
-      seen.current = fresh.at(-1)!.id;
-      for (const e of fresh) {
-        if (e.payload.job !== id) continue;
-        if (e.kind === "job.progress") {
-          // A job's text, a URL to open, or a line a command printed (git's, an installer's).
-          const line = typeof e.payload.text === "string" ? e.payload.text : typeof e.payload.url === "string" ? e.payload.url : typeof e.payload.line === "string" ? e.payload.line : null;
-          if (line) setJob((j) => (j && j.id === id ? { ...j, progress: [...j.progress, line] } : j));
-        } else if (e.kind === "job.done") {
-          setJob((j) => (j && j.id === id ? { ...j, status: "done", result: e.payload.result } : j));
-          onDone.current?.(e.payload.result);
-        } else if (e.kind === "job.failed") {
-          const err = e.payload.error as { message?: string; code?: string } | undefined;
-          setJob((j) => (j && j.id === id ? { ...j, status: "failed", error: err?.message ?? "the job failed", code: err?.code } : j));
+    const cleanup = () => {
+      if (terminal) return;
+      terminal = true;
+      unsubscribe();
+      unmountCleanups.current.delete(cleanupOnUnmount);
+    };
+
+    const cleanupOnUnmount = () => {
+      if (!requestPending && !started?.onCompleted) cleanup();
+    };
+
+    const apply = (event: BusEvent) => {
+      if (terminal || !started || event.payload.job !== started.job) return;
+      const jobId = started.job;
+      if (event.kind === "job.progress") {
+        const line = typeof event.payload.text === "string" ? event.payload.text : typeof event.payload.url === "string" ? event.payload.url : typeof event.payload.line === "string" ? event.payload.line : null;
+        if (line && mounted.current) setJob((current) => (current && current.id === jobId ? { ...current, progress: [...current.progress, line] } : current));
+      } else if (event.kind === "job.done") {
+        if (mounted.current) {
+          setJob((current) => (current && current.id === jobId ? { ...current, status: "done", result: event.payload.result } : current));
         }
+        cleanup();
+        if (!completed) {
+          completed = true;
+          started.onCompleted?.();
+        }
+        if (mounted.current) done?.(event.payload.result);
+      } else if (event.kind === "job.failed") {
+        if (mounted.current) {
+          const err = event.payload.error as { message?: string; code?: string } | undefined;
+          setJob((current) => (current && current.id === jobId ? { ...current, status: "failed", error: err?.message ?? "the job failed", code: err?.code } : current));
+        }
+        cleanup();
       }
     };
-    check();
-    return store.subscribe(check);
-  }, [id, store]);
+
+    const collect = () => {
+      const fresh = store.getState().recent.filter((event) => event.id > seen);
+      if (fresh.length === 0) return;
+      seen = fresh.at(-1)!.id;
+      for (const event of fresh) {
+        if (!event.kind.startsWith("job.") || typeof event.payload.job !== "string") continue;
+        if (started) apply(event);
+        else held.push(event);
+      }
+    };
+
+    unsubscribe = store.subscribe(collect);
+    unmountCleanups.current.add(cleanupOnUnmount);
+    if (mounted.current) setJob({ label, status: "starting", progress: [] });
+    let response: Job;
+    try {
+      collect();
+      response = await run();
+    } catch (e) {
+      requestPending = false;
+      cleanup();
+      if (mounted.current && invocation === latestInvocation.current) {
+        setJob({ label, status: "failed", progress: [], error: message(e), code: (e as { code?: string }).code });
+      }
+      return;
+    }
+
+    collect();
+    started = response;
+    requestPending = false;
+    if (mounted.current && invocation === latestInvocation.current) {
+      setJob({ label, status: "running", id: started.job, progress: [] });
+    }
+    for (const event of held) {
+      if (terminal) break;
+      apply(event);
+    }
+    if (!mounted.current && !started.onCompleted) cleanup();
+  };
 
   const busy = job?.status === "starting" || job?.status === "running";
   return { job, busy, start, clear: () => setJob(null) };
