@@ -14,8 +14,9 @@ Goal: the shortest wall-clock CI run. Runner minutes are not the constraint (the
   `ci_shards.py matrix` and hands the matrices to the test jobs; each matrix entry carries its own
   count, so the matrix and `--test-shard K/N` (Linux, macOS: `scripts/pytest_shard.py`) or
   `--part K/N` (Windows: `scripts/windows/known_failures.py run`) cannot disagree.
-- `test-windows` still downloads every `windows-results-*` artifact and fails when a test file has no
-  result, so a part that did not finish, or a file no part ran, fails the gate.
+- Each Windows part checks its own results against the known-failures list and fails when a file of
+  its share has no result; `test-windows` passes when every part did. The `windows-results-*`
+  artifacts feed the timings and the list, and decide nothing.
 - Each Linux and macOS shard runs its files' parallel tests (`-n auto -m 'not serial'`), then its
   files' serial tests (`-m serial`; a shard with none exits 5, which the step accepts), and uploads its
   junit XML as `timings-<system>-<shard>`.
@@ -188,9 +189,9 @@ floor of 88 s plus its seconds under its part's job):
 2. Weigh it by its seconds beside itself (467 s): it gets a part entirely alone, and the four workers
    still share it. 4.6 min by `MODEL`; run 48348332830 is all but this layout (3.6 min, one failure).
 3. Split its tests across parts. Each part's result file would need a name of its own (they are named
-   per file, and `test-windows` downloads every part's into one folder); `known_failures.outcomes`
-   and `check` already merge tests by name, and `ci_shards.read_run` already sums a file's seconds
-   over result files. A slice still spreads over its part's workers unless kept on one. Two halves,
+   per file), and each part's `check` would need to know which of the file's tests are its own;
+   `known_failures.outcomes` already merges tests by name, and `ci_shards.read_run` already sums a
+   file's seconds over result files. A slice still spreads over its part's workers unless kept on one. Two halves,
    each on one worker: 3.4 min by `MODEL` (floor 88 + 113 s), level with the rest of the plan.
 4. Keep its tests on one worker: 5.2 min by `MODEL` (88 + 226 s), from 10 parts up. Measured parts
    whose longest file ran on one worker took 38 to 88 s over that file's seconds (`test_pipeline.py`

@@ -1,8 +1,9 @@
-"""scripts/windows/known_failures.py: the ratchet the test-windows CI job ends with."""
+"""scripts/windows/known_failures.py: the ratchet each test-windows-part CI job ends with."""
 
 import importlib.util
 import json
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,16 +44,49 @@ def test_check_compares_a_run_with_the_list(tmp_path, listed, outcome, agrees):
     assert (known_failures.check(results, known, tmp_path) == []) is agrees
 
 
-def test_check_reads_only_the_newest_attempt_of_a_re_run_part(tmp_path):
-    """A re-run part leaves both attempts' artifacts; 10 sorts before 9, so path order alone keeps the stale one."""
-    results = tmp_path / "results"
-    results.mkdir()
-    _results(results / "windows-results-12-attempt-9", {"tests/test_a.py::test_x": "failed"})
-    _results(results / "windows-results-12-attempt-10", {"tests/test_a.py::test_x": "passed"})
-    known = tmp_path / "known.txt"
-    known.write_text(known_failures.HEADER, encoding="utf-8")
+BOTH_LISTED = "tests/test_a.py::test_x fails\ntests/test_b.py::test_y fails\n"
 
-    assert known_failures.check(results, known, tmp_path) == []
+
+@pytest.mark.parametrize("listed, outcomes, code", [
+    pytest.param(BOTH_LISTED, {"tests/test_a.py::test_x": "failed"}, 0, id="only-listed-failures"),
+    pytest.param(BOTH_LISTED, {"tests/test_a.py::test_x": "failed", "tests/test_a.py::test_new": "failed"}, 1,
+                 id="a-new-failure", marks=pytest.mark.variant(
+                     "the same lines as a passing part: a verdict that passes every part would go unseen")),
+    pytest.param("tests/test_deleted.py::test_z fails\n", {"tests/test_a.py::test_x": "passed"}, 1,
+                 id="a-listed-file-is-deleted", marks=pytest.mark.variant(
+                     "no part runs a deleted file: each must still name its lines, or none does")),
+    pytest.param("", None, 1, id="no-result-for-its-file", marks=pytest.mark.variant(
+        "a part that did not finish: judging only the results it has would pass it")),
+])
+def test_a_part_is_judged_on_its_own_files_alone(tmp_path, monkeypatch, listed, outcomes, code):
+    """Part 1 of 2 runs test_a.py; test_b.py and its listed failure are part 2's to judge."""
+    _suite(tmp_path, {"test_a.py": "", "test_b.py": ""})
+    timings = tmp_path / "timings.json"
+    timings.write_text(json.dumps({"seconds": {"tests/test_a.py": 2, "tests/test_b.py": 1}}), encoding="utf-8")
+    results = tmp_path / "results"
+    if outcomes is None:
+        results.mkdir()
+    else:
+        _results(results, outcomes)
+    known = tmp_path / "known.txt"
+    known.write_text(known_failures.HEADER + listed, encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["known_failures.py", "check", str(results), "--part", "1/2",
+                                      "--list", str(known), "--root", str(tmp_path), "--timings", str(timings)])
+
+    assert known_failures.main() == code
+
+
+def test_write_lists_tests_and_never_a_runs_own_failures(tmp_path):
+    """A run's own id (pytest's exit, a hang no file has alone) is in no part's files: listed, every
+    part would report it gone."""
+    results = _results(tmp_path / "results", {"tests/test_a.py::test_x": "failed"})
+    (results / "suite-run.json").write_text(json.dumps({"file": "suite-run", "tests": {
+        "suite-run::<pytest exited 3>": {"outcome": "error"},
+        "suite-run::<collection or exit>": {"outcome": "hung"}}}), encoding="utf-8")
+
+    known_failures.write(results, tmp_path / "known.txt")
+
+    assert known_failures.read(tmp_path / "known.txt") == {"tests/test_a.py::test_x": "fails"}
 
 
 def test_a_listed_hang_is_left_out_of_the_run(tmp_path, monkeypatch):
