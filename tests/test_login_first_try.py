@@ -84,6 +84,7 @@ def _fails(error):
 @pytest.mark.parametrize("module, step, error", [
     (auth, "me", keystore.CredentialError("keychain read failed")),
     (company_login, "apply_current", OSError("disk full")),
+    (auth, "_note_signin", RuntimeError("a hook failed")),
 ])
 def test_a_failure_after_the_tokens_are_stored_is_not_a_failed_login(
         store, backend, monkeypatch, local_terminal, module, step, error):
@@ -92,6 +93,7 @@ def test_a_failure_after_the_tokens_are_stored_is_not_a_failed_login(
     code, out, err = run(["login"], store=store, transport=backend)
     assert code == 0, err
     assert "Logged in as" in out and store.load()["refresh_token"] == "cpr_1"
+    assert "POST /token/revoke" not in backend.paths()
 
 
 def test_a_login_whose_tokens_cannot_be_stored_ends_cleanly(store, backend, monkeypatch, local_terminal):
@@ -103,7 +105,13 @@ def test_a_login_whose_tokens_cannot_be_stored_ends_cleanly(store, backend, monk
     assert "POST /token/revoke" in backend.paths() and store.load() is None
 
 
-def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(store, backend, monkeypatch, local_terminal):
+@pytest.mark.parametrize("error", [
+    keystore.CredentialError("the store refused it"),
+    pytest.param(RuntimeError("the store broke"), marks=pytest.mark.variant(
+        "an error no store is meant to raise: the login must not take it for its own and revoke the stored pair")),
+])
+def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(
+        store, backend, monkeypatch, local_terminal, error):
     """The tokens are stored and the store then refuses the entitlement: the person is
     signed in, the app is told so meanwhile, and the next refresh stores the entitlement."""
     device_backend(backend, ["ISSUE"])
@@ -111,7 +119,7 @@ def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(store, bac
 
     def save(record):
         if record.get("entitlement"):
-            raise keystore.CredentialError("the store refused it")
+            raise error
         real(record)
 
     monkeypatch.setattr(store, "save", save)

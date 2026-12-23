@@ -976,6 +976,7 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
     # This sign-in's own id: refreshes and org switches keep it, a new sign-in gets another
     # (brindle.pro.team_seat switches only the sign-in it decided for).
     creds["signin"] = os.urandom(8).hex()
+    signed_in = False
     try:
         # Before the lock, which another brindle may hold for a while.
         if watch is not None and not watch.commit():
@@ -991,18 +992,22 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
             except Exception:
                 store.delete()
                 raise
-            whole = True
+            signed_in = whole = True        # whatever fails from here on undoes nothing
             try:
                 _save(store, {**creds, "entitlement": got[0]})
-            except AuthError as e:
+            except Exception as e:  # noqa: BLE001 - see above
                 whole = False
-                log.warning("signed in, but the entitlement isn't stored yet (%s)", e)
-            _note_signin()
-            license.clear_cache()
+                log.warning("signed in, but the entitlement isn't stored yet (%s)", _sanitize(e))
+            for tell in (_note_signin, license.clear_cache):
+                try:
+                    tell()
+                except Exception as e:  # noqa: BLE001 - see above
+                    log.warning("signed in, but not all of brindle was told (%s)", _sanitize(e))
             if not whole:       # under the lock: a logout or switch comes after it, and clears it
                 license.hold(got[1], clock())
     except Exception:
-        _revoke_quietly(client, creds.get("refresh_token"))
+        if not signed_in:
+            _revoke_quietly(client, creds.get("refresh_token"))
         raise
     return got[1]
 
@@ -1110,10 +1115,39 @@ def _announced(*, spends: bool):
         on_rotation(False)
 
 
+# The process is ending with pairs in _unsaved, which finish_rotation saves: nothing else rotates.
+_leaving = threading.Event()
+
+
 def finish_rotation(limit: float) -> bool:
     """The process is about to end: wait, at most ``limit`` seconds, for a rotation under way
-    on another thread to be saved, and let none start after it. False: it is still going on."""
-    return _rotating.acquire(timeout=limit)
+    on another thread to be saved, and let none start after it. A pair the store refused is
+    offered to it once more, as it ends with the process. False: something isn't saved."""
+    from brindle.pro import credentials
+
+    began = time.monotonic()
+    if not _rotating.acquire(timeout=limit):
+        return False
+    if not _unsaved:
+        return True
+    # A thread that waits to rotate has the refresh lock, needed here: it must give up, not wait.
+    _leaving.set()
+    _rotating.release()
+    left = limit - (time.monotonic() - began) - SPEND_WITHIN - keystore.STORE_WRITE_LIMIT
+    if left <= 0:       # no time for a save; the store refused this pair only moments ago
+        return False
+    try:
+        with _announced(spends=False), refresh_lock(left):
+            store = credentials.default_store()
+            cur = store.load() or {}
+            _forget_replaced(cur.get("refresh_token") or "")
+            for key, pair in list(_unsaved.items()):
+                _keep(key[0], store, cur, pair)
+                _unclaim(key)
+    except Exception as e:  # noqa: BLE001 - the process ends all the same
+        log.warning("couldn't save the renewed brindle Pro sign-in before leaving (%s)", _sanitize(e))
+        return False
+    return True
 
 
 def _claim_path(key: tuple[str, str]) -> Path:
@@ -1324,6 +1358,8 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     that one). It holds nothing back for a token whose reply was lost moments ago: the
     server's grace for it would be over first."""
     with _rotating:
+        if _leaving.is_set():
+            raise AuthError("the brindle Pro sign-in wasn't refreshed, as brindle is stopping", code=NOT_SAVED)
         return _rotate_now(_capped(client), store, cur, now, adopt, explicit)
 
 

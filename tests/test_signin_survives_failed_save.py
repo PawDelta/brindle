@@ -20,6 +20,14 @@ from brindle.pro.auth import AuthError, TransportError
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 
 
+@pytest.fixture(autouse=True)
+def new_process(monkeypatch):
+    """Each test is a process of its own: what another left unanswered or unsaved isn't its."""
+    for name in ("_unsaved", "_claims", "_unanswered"):
+        monkeypatch.setattr(auth, name, {}, raising=False)
+    monkeypatch.setattr(auth, "_leaving", threading.Event(), raising=False)
+
+
 @pytest.fixture
 def store(tmp_path):
     return credentials.FileStore(tmp_path / "pro")
@@ -381,6 +389,62 @@ def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, 
     lifecycle.leave()
     renewal.join(30)
     assert left_with == ["cpr_2"] and asked_for_time == [True]
+    assert not lifecycle._says_saving(os.getpid())
+
+
+def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, client, monkeypatch):
+    """The store refused the pair and works again by the time the daemon stops, while another
+    refresh, which has the refresh lock, waits for its turn: the pair must not end with the
+    process, and whoever stops the daemon must be told to wait."""
+    seed(store, backend)
+    replace, ends = refused("replace")
+    monkeypatch.setattr(private_file, "replace", replace)
+    with pytest.raises(AuthError):
+        auth.refresh(client, store)
+    ends()
+    lock, real = threading.RLock(), store.save
+    waits, asked_for_time, left_with, failed = threading.Event(), [], [], []
+
+    class Rotating:
+        """auth's lock, which says when the other refresh waits for it."""
+
+        def acquire(self, **limit):
+            lock.acquire()
+            other.start()
+            assert waits.wait(30)
+            return True
+
+        def release(self):
+            lock.release()
+
+        def __enter__(self):
+            waits.set()
+            return lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    def refresh():
+        try:
+            auth.refresh(client, store)
+        except AuthError as e:
+            failed.append(e.revoked)
+
+    def save(record):
+        asked_for_time.append(lifecycle._says_saving(os.getpid()))
+        real(record)
+
+    other = threading.Thread(target=refresh, daemon=True)
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(credentials, "default_store", lambda *a: store)
+    monkeypatch.setattr(lifecycle.atexit, "_run_exitfuncs", lambda: None)
+    monkeypatch.setattr(os, "_exit", lambda code: left_with.append(store.load()["refresh_token"]))
+    monkeypatch.setattr(auth, "_rotating", Rotating())
+    monkeypatch.setattr(auth, "on_rotation", lifecycle.say_saving)      # as serve() sets it
+    lifecycle.leave()
+    assert left_with == ["cpr_2"] and asked_for_time == [True]
+    other.join(30)
+    assert failed == [False] and spent(backend) == ["cpr_1"]
     assert not lifecycle._says_saving(os.getpid())
 
 
