@@ -1649,14 +1649,14 @@ def load_note(db: DB) -> str:
 
 
 def _notify_interrupted(db: DB, t: Task) -> None:
-    if t.caller_id:
+    if t.caller_id and db.task_owner_open(t.caller_id):
         with contextlib.suppress(agents.AgentError):
-            agents.send_message(
-                db, t.caller_id,
-                f"Task {t.id} launch was interrupted. A worker may already be running. "
-                "Check for an existing worker before assigning the work again.",
-                sender_id=None,
-            )
+            agents.send_message(db, t.caller_id, _interrupted_message(t), sender_id=None)
+
+
+def _interrupted_message(t: Task) -> str:
+    return (f"Task {t.id} launch was interrupted. A worker may already be running. "
+            "Check for an existing worker before assigning the work again.")
 
 
 def _release_failed_start(db: DB, t: Task, *, forced: bool = False) -> str | None:
@@ -1686,8 +1686,10 @@ def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
         slot.enter_context(filelock.locked(os.path.realpath(db.path) + ".forced.lock", blocking=False))
     except BlockingIOError:
         return False
-    if interrupted := db.recover_forced_start():
-        _notify_interrupted(db, interrupted)
+    _recover_dead_guard(db, "forced")
+    for t in db.list_tasks(state="starting"):
+        if t.forced and not launch_in_progress(db, t):
+            settle_abandoned_start(db, t)
     return True
 
 
@@ -1714,7 +1716,7 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     if session_sync.resolver_wait(db, t.id):
         raise ValueError(f"Task {task_id} waits for its session to be quiet.")
     caller_ws = db.get_workspace(t.caller_ws_id)
-    if not caller_ws or session_paused(db, t):
+    if not caller_ws or not db.task_owner_open(t.caller_id) or session_paused(db, t):
         raise ValueError(f"Task {task_id} can't start now (its session is paused or gone).")
     if open_plan_holds(db, t):
         raise ValueError(f"Task {task_id} waits on the session's plan: it starts when the person approves it "
@@ -1748,6 +1750,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
             raise ValueError(f"Task {task_id} was just started or cancelled.")
         try:
             worker = start_queued(db, t)
+        except _StartClaimLost as e:
+            raise ValueError(str(e)) from e
         except BaseException as e:
             _release_failed_start(db, t, forced=True)
             if isinstance(e, agents.AgentError):
@@ -1807,7 +1811,12 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
     pause = threading.Event()
     while True:
         t = db.get_task(task_id)
-        if t is None or t.state != "pending" or held(db, t):
+        if t is None or t.state != "pending":
+            return False
+        if not db.task_owner_open(t.caller_id):
+            settle_orphaned_queue(db, t)
+            return False
+        if held(db, t):
             return False
         why = task_wait(db, t)
         if why is None:
@@ -2152,25 +2161,37 @@ class _SessionPaused(agents.AgentError):
     """The session paused between queue admission and launch."""
 
 
+class _StartClaimLost(agents.AgentError):
+    """Preflight's claim is no longer ours to update or release."""
+
+
 def start_queued(db: DB, task: Task) -> Agent | None:
     with session_queue_lock(db, task.caller_id):
+        current = db.get_task(task.id)
+        if current and current.state == "pending":
+            with _start_lock(db) as token:
+                return _start_owned_task(db, task, guard=token)
         return _start_owned_task(db, task)
 
 
-def _start_owned_task(db: DB, task: Task) -> Agent | None:
+def _start_owned_task(db: DB, task: Task, *, guard: str | None = None) -> Agent | None:
     """Launch the admitted profile, including normal provider preflight."""
     from brindle import cascade, preflight, session_switch
 
     current = db.get_task(task.id)
     # Direct starts use the same policy and model resolution as a queue sweep.
-    if current and current.state == "pending":
-        claimed, refusal = _claim_admitted(db, task, db.claim_task)
+    if guard is not None:
+        if current is None or current.state != "pending":
+            raise agents.AgentError("Queued task is no longer available to launch")
+        claimed, refusal = _claim_admitted(db, task, lambda tid: db.claim_task(tid, guard=guard))
         if not claimed:
             raise agents.AgentError(refusal or "Queued task is no longer available to launch")
         current = db.get_task(task.id)
     if not current or current.state != "starting" or current.caller_id != task.caller_id:
         raise agents.AgentError("Queued task ownership changed before launch")
     task = current
+    if not db.task_owner_open(task.caller_id):
+        raise agents.AgentError("Queued task's session is closed or gone")
     # A switch releases the queue lock between pausing and transferring ownership.
     if session_paused(db, task):
         raise _SessionPaused("The session paused before the worker could start.")
@@ -2204,11 +2225,21 @@ def _start_owned_task(db: DB, task: Task) -> Agent | None:
         if consent is None:
             raise
         with db.tx() as c:
+            if not db.task_owner_open(task.caller_id):
+                raise _StartClaimLost("Queued task's session is closed or gone")
+            queued = c.execute(
+                "UPDATE tasks SET state='pending', started_at=NULL, forced=NULL, waiting=?, waiting_since=NULL "
+                "WHERE id=? AND caller_id IS ? AND state='starting' AND agent_id IS NULL "
+                "AND id NOT IN (SELECT task_id FROM task_launches) "
+                "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
+                "AND id NOT IN (SELECT task_id FROM task_interruptions)",
+                (CLAUDE_CONSENT_WAIT, task.id, task.caller_id),
+            ).rowcount
+            if not queued:
+                raise _StartClaimLost("Queued task is no longer available to launch")
             c.execute("INSERT OR REPLACE INTO task_worker_consents (task_id, item) VALUES (?, ?)",
                       (task.id, json.dumps(consent.to_json())))
-            c.execute("UPDATE tasks SET state='pending', started_at=NULL, forced=NULL, waiting=?, waiting_since=NULL "
-                      "WHERE id=?", (CLAUDE_CONSENT_WAIT, task.id))
-        bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
+            bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
         return None
     db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
     if task.pipeline:
@@ -2314,6 +2345,7 @@ def launching_workers(db: DB, repo_root: str, workers: list[Agent]) -> int:
     worker among ``workers`` (``policy.worker_agents``) yet: each is about to
     be one more worker at work. Reserve registered workers even for interrupted
     launches before matching unregistered workers by caller and claim time."""
+    recover_abandoned_starts(db, repo_root)
     launches = dict(db.conn.execute("SELECT task_id, agent_id FROM task_launches"))
     worker_ids = {a.id for a in workers}
     linked = {t.agent_id for t in db.list_tasks(repo_root) if t.agent_id}
@@ -2321,6 +2353,8 @@ def launching_workers(db: DB, repo_root: str, workers: list[Agent]) -> int:
     spare = sorted((a for a in workers if a.id not in linked), key=lambda a: a.created_at)
     count = 0
     for t in db.list_tasks(repo_root, state="starting"):
+        if not db.task_owner_open(t.caller_id):
+            continue
         if t.id in launches:
             if launches[t.id] not in worker_ids:
                 count += 1
@@ -2332,6 +2366,30 @@ def launching_workers(db: DB, repo_root: str, workers: list[Agent]) -> int:
         else:
             spare.remove(mine)
     return count
+
+
+def workers_with_live_launches(db: DB, workers: list[Agent]) -> list[Agent]:
+    """Workers normally use their reported state. A launch registration alone
+    is provisional: count it once its worker is live or while its claim is held."""
+    from brindle import procs
+
+    registered = {agent_id: (token, caller_id) for agent_id, token, caller_id in db.conn.execute(
+        "SELECT l.agent_id, g.token, t.caller_id FROM task_launches l JOIN tasks t ON t.id=l.task_id "
+        "LEFT JOIN task_start_guards g ON g.task_id=l.task_id"
+    )}
+    missing_panes = set()
+    for agent in workers:
+        if agent.id not in registered:
+            continue
+        token, caller_id = registered[agent.id]
+        if _start_guard_active(db, token) and db.task_owner_open(caller_id):
+            continue
+        if not agents.is_alive(agent):
+            missing_panes.add(agent.id)
+    if not missing_panes:
+        return workers
+    tagged = procs.agent_pids(missing_panes, through_ancestors=True)
+    return [a for a in workers if a.id not in missing_panes or a.id in tagged]
 
 
 @contextlib.contextmanager
@@ -2357,6 +2415,7 @@ def _launch_refusal(db: DB, t: Task) -> str | None:
     from brindle.config import load_repo_config
 
     try:
+        recover_abandoned_starts(db, t.repo_root)
         # One snapshot: a start that finishes between the two reads (its
         # task 'started', its worker made) would be in neither.
         with db.snapshot():
@@ -2386,6 +2445,7 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
     with _launch_lock(t.repo_root):
         now = db.get_task(t.id)
         if (now is None or now.state != "pending" or now.caller_id != t.caller_id
+                or not db.task_owner_open(now.caller_id)
                 or now.caller_ws_id != t.caller_ws_id or _consent_holds(db, now)):
             return False, None
         pin = session_switch.routing_pin(db, now.caller_id)
@@ -2399,7 +2459,8 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
         # Policy and model selection can take time. Commit their exact inputs
         # with the claim only if a handover or queue edit hasn't superseded them.
         with db.tx() as c:
-            if db.get_task(t.id) != now or session_switch.routing_pin(db, now.caller_id) != pin:
+            if (db.get_task(t.id) != now or not db.task_owner_open(now.caller_id)
+                    or session_switch.routing_pin(db, now.caller_id) != pin):
                 return False, None
             if refused:
                 return False, refused
@@ -2418,24 +2479,118 @@ def _guard_path(db: DB, token: str) -> str:
 
 
 @contextlib.contextmanager
-def _guarded_claim(db: DB, t: Task) -> Iterator[tuple[bool, str | None, str | None]]:
-    """Publish a locked token with the claim. Keep only its lock through
-    delegate, releasing the machine and repo admission locks before launch."""
+def _start_lock(db: DB) -> Iterator[str]:
+    """Keep the claim's token locked through delegation."""
     token = os.urandom(16).hex()
     path = _guard_path(db, token)
     try:
         with filelock.locked(path):
-            previous = _start_guard.set(token)
-            try:
-                result = _claim_fair(db, t)
-            finally:
-                _start_guard.reset(previous)
-            yield result
+            yield token
     finally:
         # An unwound launcher can leave a claim just like a dead process.
         if not db.conn.execute("SELECT 1 FROM task_start_guards WHERE token=? AND task_id IS NOT NULL",
                                (token,)).fetchone():
             _drop_guard(db, token)
+
+
+@contextlib.contextmanager
+def _guarded_claim(db: DB, t: Task) -> Iterator[tuple[bool, str | None, str | None]]:
+    """Publish a locked token with the claim, releasing admission locks before launch."""
+    with _start_lock(db) as token:
+        previous = _start_guard.set(token)
+        try:
+            result = _claim_fair(db, t)
+        finally:
+            _start_guard.reset(previous)
+        yield result
+
+
+def _start_guard_active(db: DB, token: str | None) -> bool | None:
+    """The guard is held, released, or absent (None)."""
+    if token is None:
+        return None
+    path = os.path.realpath(db.path) + ".forced.lock" if token == "forced" else _guard_path(db, token)
+    try:
+        with open(path, "r+b") as lock, filelock.held(lock, blocking=False):
+            return False
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return True  # held, or inaccessible: we cannot conclude the launcher exited
+
+
+def launch_in_progress(db: DB, t: Task) -> bool:
+    """A held guard, a live registration, or a legacy claim still in its preflight window."""
+    if t.state != "starting":
+        return False
+    guard = db.conn.execute("SELECT token FROM task_start_guards WHERE task_id=?", (t.id,)).fetchone()
+    active = _start_guard_active(db, guard[0] if guard is not None else None)
+    if active is not None:
+        return active
+    worker = db.conn.execute("SELECT agent_id FROM task_launches WHERE task_id=?", (t.id,)).fetchone()
+    if worker is not None:
+        agent = db.get_agent(worker[0])
+        return agent is not None and bool(workers_with_live_launches(db, [agent]))
+    # Older launchers share this database and may still be in preflight without a guard.
+    return (guard is None and t.agent_id is None and db.task_owner_open(t.caller_id)
+            and (t.started_at is None or time.time() - t.started_at <= 3600))
+
+
+def _queue_interrupted_notice(db: DB, t: Task) -> None:
+    from brindle import autopilot
+
+    if t.caller_id and db.task_owner_open(t.caller_id):
+        db.enqueue(autopilot.root_of(db, t.caller_id), _interrupted_message(t), sender_id=None)
+
+
+def _recover_dead_guard(db: DB, token: str) -> None:
+    """With the guard acquired, record the interruption and its notice together."""
+    with db.tx():
+        task = db.recover_forced_start() if token == "forced" else db.recover_guarded_start(token)
+        if task is not None:
+            _queue_interrupted_notice(db, task)
+
+
+def settle_abandoned_start(db: DB, t: Task) -> None:
+    """Recheck the claim under the write lock, then retain it as interrupted.
+
+    Queue the notice in the same transaction so a second observer or an
+    interrupted recovery cannot duplicate it or lose it before delivery.
+    """
+    with db.tx() as c:
+        now = db.get_task(t.id)
+        if now is None or now != t or now.state != "starting" or launch_in_progress(db, now):
+            return
+        if now.agent_id is not None:
+            c.execute("UPDATE tasks SET state='started' WHERE id=?", (now.id,))
+            return
+        db.interrupt_start(c, now.id)
+        _queue_interrupted_notice(db, now)
+
+
+def recover_abandoned_starts(db: DB, repo_root: str | None = None) -> None:
+    """Look at locks before taking the load snapshot. A launcher that releases
+    its lock while the snapshot is read still shows up as a claim or a worker."""
+    if db.conn.in_transaction:
+        return
+    for t in db.list_tasks(repo_root, state="starting"):
+        if not launch_in_progress(db, t):
+            settle_abandoned_start(db, t)
+
+
+def settle_orphaned_queue(db: DB, t: Task) -> None:
+    """Keep a missing session's unstarted task as cancelled, even if it never had dependencies."""
+    with db.tx() as c:
+        now = db.get_task(t.id)
+        if (now is None or now != t or now.state not in (UNANSWERED, *QUEUED) or now.agent_id is not None
+                or db.task_owner_open(now.caller_id)):
+            return
+        if db.cancelled_hold(now.id) and db.task_owner_open(now.caller_id, include_dismissed=True):
+            return  # a closed plan's retained hold is still for its supervisor on resume
+        c.execute("UPDATE tasks SET state='cancelled' WHERE id=?", (now.id,))
+        c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (now.id,))
+        bus.publish(db, "task.cancelled", repo_root=now.repo_root, task_id=now.id,
+                    reason="its session was closed or removed")
 
 
 def _drop_guard(db: DB, token: str) -> None:
@@ -2469,13 +2624,11 @@ def recover_removal_starts(db: DB, ws: Workspace) -> None:
                 # The forced slot can already belong to a different workspace.
                 if claim not in registrations():
                     continue
-                interrupted = db.recover_forced_start() if forced else db.recover_guarded_start(token)
+                _recover_dead_guard(db, token)
         except OSError as exc:
             raise ValueError(f"Cannot remove workspace while task {task_id} may be starting.") from exc
         if not forced:
             _drop_guard(db, token)
-        if interrupted:
-            _notify_interrupted(db, interrupted)
     if registrations():
         raise ValueError("Cannot remove workspace while a worker is starting.")
 
@@ -2486,15 +2639,13 @@ def _recover_guarded_starts(db: DB) -> None:
         try:
             # Never recreate a missing lock: its owner's status is unknown.
             with open(_guard_path(db, token), "r+b") as guard, filelock.held(guard, blocking=False):
-                interrupted = db.recover_guarded_start(token)
+                _recover_dead_guard(db, token)
         except FileNotFoundError:
             db.release_start_guard(token)
             continue
         except OSError:
             continue
         _drop_guard(db, token)
-        if interrupted:
-            _notify_interrupted(db, interrupted)
 
 
 def _claim_fair(db: DB, t: Task) -> tuple[bool, str | None, str | None]:
@@ -2582,6 +2733,9 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     (``requeue`` makes a new one). Returns whether it started."""
     from brindle import session_sync
 
+    if not db.task_owner_open(t.caller_id):
+        settle_orphaned_queue(db, t)
+        return False
     if session_sync.resolver_wait(db, t.id):
         return False
     caller_ws = db.get_workspace(t.caller_ws_id)
@@ -2617,6 +2771,8 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             return False
         try:
             new_worker = start_queued(db, t)
+        except _StartClaimLost:
+            return False
         except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
             state = _release_failed_start(db, t)
             if isinstance(e, agents.Cancelled):
@@ -2681,11 +2837,8 @@ def sweep(db: DB) -> int:
     hand). Recover recorded merges even when launch was interrupted after
     worker registration. Safe to repeat: ``_start_if_ready``
     claims each task. Returns how many started."""
+    recover_abandoned_starts(db)
     _recover_guarded_starts(db)
-    # A dead forced launcher may have left the only task in the queue.
-    if any(t.forced for t in db.list_tasks(state="starting")):
-        with contextlib.ExitStack() as slot:
-            _take_forced_slot(db, slot)
     # A registered worker can merge before the launcher links its task.
     # Recover that link even if there are no dependents waiting yet.
     launches = db.conn.execute(
@@ -2697,6 +2850,9 @@ def sweep(db: DB) -> int:
         if _worker_merged(db, workspace_id, created_at):
             db.merge_worker_tasks(root, worker_id)
     settle_ended_launches(db)
+    for t in db.list_tasks(state=(UNANSWERED, "held")):
+        if not db.task_owner_open(t.caller_id):
+            settle_orphaned_queue(db, t)
     pending = db.list_tasks(state="pending")
     if not pending:
         return 0
@@ -2850,6 +3006,8 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
             raise ValueError(f"Requeued {label} as {new.id}, but it didn't start: {reason}.")
         try:
             worker = start_queued(db, new)
+        except _StartClaimLost as e:
+            raise ValueError(str(e)) from e
         except BaseException as e:
             if _release_failed_start(db, new) == "pending" and not isinstance(e, _SessionPaused):
                 _cancel(db, new.id, f"it could not start: {e}")

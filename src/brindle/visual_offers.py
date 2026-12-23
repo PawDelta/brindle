@@ -326,7 +326,6 @@ def _ask_starts(sentence: str) -> list[int]:
 
 def begin_input(db: DB, agent: Agent, expires_at: float | None = None) -> int:
     """A new authenticated terminal observer supersedes earlier observers."""
-    visuals.require_enabled()
     with db.tx() as c:
         if expires_at is not None and time.time() >= expires_at:
             raise ServiceError("stale", "this input observation expired", 409)
@@ -345,7 +344,6 @@ def refresh_input(db: DB, agent: Agent, observer: int, submitted_at: float, expi
     refresh cannot relabel old input with a later direct message's context. A replaced
     terminal cannot acquire a fresh context using its old observer identity.
     """
-    visuals.require_enabled()
     with db.tx() as c:
         if expires_at is not None and time.time() >= expires_at:
             raise ServiceError("stale", "this input observation expired", 409)
@@ -377,15 +375,16 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     theirs, so the app's mark for that Enter (see keep_typed) can't stand for it.
     ``staged_only``: a repeated report from a rollout only confirms an input
     still staged, atomically, so concurrent hooks cannot renew its grant."""
-    if not visuals.enabled():
-        return
+    from brindle import model_choice
+
+    visual_input_enabled = visuals.enabled()
     root, ws = visuals._session(db, agent)
     if root.id != agent.id:
         return
     message_at = said_at if said_at is not None else submitted_at
     if message_at is None:
         message_at = time.time()
-    scope = request_intent(text)
+    scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
     prefetch = None
     own_words = False
@@ -417,14 +416,32 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                       "VALUES (?,1,0,0,?) ON CONFLICT(root_id) DO UPDATE SET "
                       "generation=generation+1, invalidated_at=MAX(invalidated_at,excluded.invalidated_at)",
                       (root.id, wall_clock()))
-        if not fold_only:
+        if visual_input_enabled and not fold_only:
             turn = take_turn(c, root.id)   # a model call reading earlier messages sees it came in
-        if not mid_turn:
+        if visual_input_enabled and not mid_turn:
             c.execute("UPDATE visual_offers SET state='answered', changed_at=? WHERE root_id=? AND state='open'",
                       (time.time(), root.id))
-        if fold_visuals:
+        if visual_input_enabled and fold_visuals:
             closed_prompts = visuals.answered_in_chat(c, root.id, message_at, text)
         cancelled = not fold_only and _cancels(text)
+        if typed and not fold_only:
+            own_words = cancelled or not visual_input_enabled or _keep_words(c, root.id, text) is None
+        elif cli_prompt and not carries_delivery:
+            confirmed = c.execute("UPDATE visual_person_words SET staged=0 WHERE id=(SELECT MAX(id) FROM visual_person_words "
+                                  "WHERE root_id=? AND words=? AND staged=1 AND created_at<?)",
+                                  (root.id, _words(text), time.time() if said_at is None else said_at + SAID_AT_TICK)).rowcount
+            if not confirmed and not staged_only:
+                confirmed = _fill_mark(c, root.id, text, said_at)
+            own_words = own_words or bool(confirmed)
+        elif carries_delivery:
+            c.execute("UPDATE visual_person_words SET source='pasted' WHERE root_id=? "
+                      "AND staged=1 AND words='' AND created_at<=?", (root.id, message_at))
+        if own_words and not fold_only:
+            model_choice.note_person_words(c, root.id, text, message_at)
+        if cancelled:
+            c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=?", (root.id, _words(text)))
+        if not visual_input_enabled:
+            return
         if cancelled:
             adopt_visual_grants(c, root.id)
             names_plan = bool(re.search(r"\bplan|think\b", text, re.I))
@@ -437,20 +454,6 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             cutoff = time.time() if said_at is None else min(said_at, time.time())
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
-        elif typed and not fold_only:
-            own_words = _keep_words(c, root.id, text) is None
-        elif cli_prompt:
-            confirmed = c.execute("UPDATE visual_person_words SET staged=0 WHERE id=(SELECT MAX(id) FROM visual_person_words "
-                                  "WHERE root_id=? AND words=? AND staged=1 AND created_at<?)",
-                                  (root.id, _words(text), time.time() if said_at is None else said_at + SAID_AT_TICK)).rowcount
-            if carries_delivery and not confirmed:
-                # This Enter included brindle's body: unseen keys cannot vouch
-                # for that body when its transcript is read back later either.
-                c.execute("UPDATE visual_person_words SET source='pasted' WHERE root_id=? "
-                          "AND staged=1 AND words='' AND created_at<=?", (root.id, message_at))
-            if not confirmed and not carries_delivery and not staged_only:
-                confirmed = _fill_mark(c, root.id, text, said_at)
-            own_words = own_words or bool(confirmed)
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
@@ -504,8 +507,6 @@ def keep_typed(db: DB, agent: Agent, text: str | None, expires_at: float, submit
     an Enter that sent something not typed (a paste), staged too, so the order
     of Enters is known and a paste's prompt can't take another Enter's mark."""
     # Each refusal goes to the debug log (why and how late, never the words), so a real one can be seen.
-    if not visuals.enabled():
-        return _typed_refused(agent, "visuals are off")
     root, _ = visuals._session(db, agent)
     if root.id != agent.id:
         return _typed_refused(agent, "not a session's root")
@@ -530,8 +531,6 @@ def keep_typed(db: DB, agent: Agent, text: str | None, expires_at: float, submit
                 c.execute("INSERT INTO visual_person_words (root_id, words, source, staged, created_at) "
                           "VALUES (?,'',?,1,?)", (root.id, kind, now))
                 kept = None
-            elif _cancels(text):
-                kept = "it cancels a request"
             else:
                 kept = _keep_words(c, root.id, text, staged=True, created_at=received_at)
     except ServiceError as e:
@@ -594,6 +593,11 @@ def _word_count(words: str) -> int:
     return sum(len(_IDEOGRAPH.findall(w)) or any(ch.isalnum() for ch in w) for w in words.split())
 
 
+def word_quote(quote: str) -> re.Pattern:
+    """Match a literal quote at word boundaries."""
+    return re.compile(rf"(?<!\w){re.escape(quote)}(?!\w)")
+
+
 def _keep_words(c, root: str, text: str, staged: bool = False, *, created_at: float | None = None) -> str | None:
     """Keep a typed message for ``asked`` to be checked against, briefly. Why it wasn't kept, if it wasn't."""
     now = time.time()
@@ -646,7 +650,7 @@ def _spend_quote(c, root: str, asked: str, now: float) -> bool:
     if not quote or _NEGATES.search(quote):
         return False
     # Whole words, and not a piece cut from "don't render it".
-    pattern = re.compile(rf"(?<!\w){re.escape(quote)}(?!\w)")
+    pattern = word_quote(quote)
     for row in c.execute("SELECT id, words, source FROM visual_person_words WHERE root_id=? AND staged=0 "
                          "AND created_at>? ORDER BY id DESC", (root, now - FOLD)).fetchall():
         words = row["words"]

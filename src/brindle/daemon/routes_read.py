@@ -56,7 +56,7 @@ from brindle import (
 )
 from brindle.daemon import session_review
 from brindle.daemon.routes_actions import (
-    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes,
+    DOC_SCOPES, _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes,
     forget_docs_scopes, library_on_this_mac, own_scope, read_edit_target,
 )
 from brindle.db import DB, READERS
@@ -301,7 +301,8 @@ def list_sessions(db: DB, request: Request) -> Any:
     for root_id in recovery.resuming() if recovery else ():
         root = db.get_agent(root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
-        if not root or not ws or ws.repo_root != repo or root.dismissed_at is not None or root.status == "done":
+        if (not root or not ws or ws.repo_root != repo or root.dismissed_at is not None or root.status == "done"
+                or db.mark(root.id, sessions.TRANSFERRED_TO)):
             continue
         # A launch's starting root may not have a live pane yet, so neither list includes it.
         row = listed.setdefault(root_id, SessionDTO.from_agent(root, sessions.goal_line(db, root)).to_json())
@@ -1307,10 +1308,16 @@ def get_cost(db: DB, request: Request) -> Any:
 
 
 def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *, plan_repos: bool = False) -> list[dict]:
+    return _read_with_kept(request, query, lambda: [{"docs": ask()}], plan_repos=plan_repos)(set())
+
+
+def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *,
+                    plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
     one), newest first. With the library on this Mac, a server out of reach
-    leaves just the kept docs."""
+    leaves just the kept docs. Merge the scope answers after checking team
+    access, so a removed team's copy cannot displace a retained one."""
     from brindle.pro import local_library
 
     repo = _repo(request)
@@ -1330,10 +1337,19 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
         if not library_on_this_mac(repo):
             raise
         got = []
-    for d in got:
-        if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
-            seen.setdefault(d["doc_id"], d)
-    return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
+
+    active = _listing_read.get()
+
+    def merge(removed_teams: set[str]) -> list[dict]:
+        for answer in got:
+            if removed_teams and active is not None and active.response_teams.get(id(answer)) in removed_teams:
+                continue
+            for d in answer.get("docs") or []:
+                if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
+                    seen.setdefault(d["doc_id"], d)
+        return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
+
+    return merge
 
 
 class _RefusedForNow(Exception):
@@ -1368,11 +1384,11 @@ def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
                       plan_repos=plan_repos)
 
 
-def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
+def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs of every scope of docs_scopes and those kept on this Mac, each doc once, newest first."""
-    return _with_kept(request, query, _for_now(request, lambda: [
-        d for got in docs_everywhere("/analysis-docs", _repo(request), query) for d in got.get("docs") or []]),
-        plan_repos=plan_repos)
+    return _read_with_kept(request, query,
+                           _for_now(request, lambda: docs_everywhere("/analysis-docs", _repo(request), query)),
+                           plan_repos=plan_repos)
 
 
 # The last answer of each Library listing, per account and org (F-library-rules-6): a listing the server
@@ -1381,7 +1397,17 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
 LISTINGS_KEPT = 64
 LISTINGS_KEPT_SECONDS = 180
 READ_REFUSALS_KEPT = 256
-_listings: dict[tuple, tuple[str, float, Any]] = {}
+
+
+@dataclasses.dataclass(frozen=True)
+class _KeptListing:
+    signin: str
+    kept_at: float
+    value: Any
+    teams: frozenset[str]
+
+
+_listings: dict[tuple, _KeptListing] = {}
 _read_refusals: set[tuple[str, str, str, str]] = set()
 _listings_lock = threading.Lock()
 _listings_revision = 0
@@ -1409,14 +1435,30 @@ def _forget_library_reads() -> None:
     forget_docs_scopes()
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq=False)
 class _ListingRead:
-    account: str
+    account: tuple[str, str]
     revision: int
     access_refused: bool = False
+    teams: set[str] = dataclasses.field(default_factory=set)
+    allowed_teams: set[str] | None = None
+    response_teams: dict[int, str] = dataclasses.field(default_factory=dict)
 
 
 _listing_read: contextvars.ContextVar[_ListingRead | None] = contextvars.ContextVar("listing_read", default=None)
+_listing_reads: set[_ListingRead] = set()
+
+
+def _retain_listed_teams(account: tuple[str, str], signin: str, teams: set[str]) -> None:
+    """Drop fallbacks for omitted teams, with _listings_lock held."""
+    for key, kept in list(_listings.items()):
+        if key[:2] == account and kept.signin == signin and not kept.teams <= teams:
+            del _listings[key]
+    for active in _listing_reads:
+        if active.account == account:
+            # A pending team response may arrive after the scope refresh. Even
+            # if a later refresh restores access, that old read cannot refill the cache.
+            active.allowed_teams = teams if active.allowed_teams is None else active.allowed_teams & teams
 
 
 def _invalidate_library_listings(account: str, status: int) -> None:
@@ -1424,7 +1466,7 @@ def _invalidate_library_listings(account: str, status: int) -> None:
     revision = _listings_revision
     _forget_listings(account)
     active = _listing_read.get()
-    if active is not None and active.account == account:
+    if active is not None and active.account[0] == account:
         # A partial answer can still replace its own old entry. Any earlier
         # invalidation by a different request still prevents that write, and so
         # does a 401: what its other scopes answered came before that refusal.
@@ -1433,7 +1475,8 @@ def _invalidate_library_listings(account: str, status: int) -> None:
         active.access_refused = True
 
 
-def _library_read_status(account: str, signin: str | None, path: str | None, status: int) -> None:
+def _library_read_status(account: str, signin: str | None, path: str | None, status: int,
+                         org: str | None = None, response: dict | None = None) -> None:
     with _listings_lock:
         # A delayed response can still go to its caller, but the sign-in that
         # replaced it may already have populated this account's cache.
@@ -1448,6 +1491,20 @@ def _library_read_status(account: str, signin: str | None, path: str | None, sta
             key = (account, signin, *scope)
             if status == 200:
                 _read_refusals.discard(key)
+                if org is not None and response is not None:
+                    identity = (account, org)
+                    if scope[0] == "scopes" and isinstance(scopes := response.get("scopes"), list):
+                        _retain_listed_teams(identity, signin, {
+                            s["id"] for s in scopes if isinstance(s, dict) and s.get("kind") == "group"
+                            and isinstance(s.get("id"), str)
+                        })
+                    elif scope[0] == "group" and url.path == "/analysis-docs" and response.get("docs"):
+                        # Keep the source scope even when a doc has no scope in its metadata.
+                        active = _listing_read.get()
+                        if active is not None and active.account == identity:
+                            active.teams.add(scope[1])
+                            # docs_everywhere returns these same response dictionaries.
+                            active.response_teams[id(response)] = scope[1]
                 return
             # Some scopes always refuse, for example teams without the feature.
             # Their refusal can't invalidate a listing that was read without them,
@@ -1470,8 +1527,11 @@ library_api._read_status_hooks.append(_library_read_status)
 
 
 def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
-    """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
-    from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
+    """Keep ``read()`` under ``key``, falling back to the last answer on a temporary refusal.
+
+    A combined read returns a callable to assemble its answer after removed teams are known.
+    """
+    from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now, upstream_error
     from brindle.pro import credentials
 
     signin = auth.signin_generation_or_none()
@@ -1483,10 +1543,12 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
     except ServiceError:
         # No Library account to keep a listing under (not entitled, signed out): the read answers as it
         # always did, so this Mac's plans still stand in for the Library's.
-        return read()
+        got = read()
+        return got(set()) if callable(got) else got
     account = (ent.sub, ent.org_id)
+    kind, _, team = key[0].partition(":")
     key = (*account, *key)
-    active = _ListingRead(ent.sub, revision)
+    active = _ListingRead(account, revision, teams={team} if DOC_SCOPES.get(kind) == "group" else set())
 
     def same_account() -> bool:
         if signin is None or auth.signin_generation_or_none() != signin:
@@ -1499,6 +1561,8 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
                 return False
         return (live.sub, live.org_id) == account
 
+    with _listings_lock:
+        _listing_reads.add(active)
     token = _listing_read.set(active)
     try:
         got = read()
@@ -1513,24 +1577,32 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
             kept = _listings.get(key)
             if active.revision != _listings_revision or auth.signin_generation_or_none() != signin:
                 kept = None
-            if kept is not None and (kept[0] != signin or time.monotonic() - kept[1] >= LISTINGS_KEPT_SECONDS):
+            if kept is not None and (kept.signin != signin or time.monotonic() - kept.kept_at >= LISTINGS_KEPT_SECONDS):
                 _listings.pop(key)
                 kept = None
         if kept is None:
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         log.info("library listing refused for now (%s): answered with the last one", error.code)
-        return copy.deepcopy(kept[2])
+        return copy.deepcopy(kept.value)
+    else:
+        keep = same_account()
+        with _listings_lock:
+            removed_teams = set() if active.allowed_teams is None else active.teams - active.allowed_teams
+            if team in removed_teams:
+                raise upstream_error(library_api.Refused.from_response(403, {"error": "forbidden"}))
+            if callable(got):
+                got = got(removed_teams)
+            if (keep and not removed_teams and active.revision == _listings_revision
+                    and auth.signin_generation_or_none() == signin):
+                _listings.pop(key, None)
+                _listings[key] = _KeptListing(signin, time.monotonic(), copy.deepcopy(got), frozenset(active.teams))
+                if len(_listings) > LISTINGS_KEPT:
+                    _listings.pop(next(iter(_listings)))
+        return got
     finally:
         _listing_read.reset(token)
-    if not same_account():
-        return got
-    with _listings_lock:
-        if active.revision == _listings_revision and auth.signin_generation_or_none() == signin:
-            _listings.pop(key, None)
-            _listings[key] = (signin, time.monotonic(), copy.deepcopy(got))
-            if len(_listings) > LISTINGS_KEPT:
-                _listings.pop(next(iter(_listings)))
-    return got
+        with _listings_lock:
+            _listing_reads.discard(active)
 
 
 def _listed_plan_shared(doc: dict) -> bool:
@@ -1805,9 +1877,13 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
     of :func:`_all_docs` without one."""
     scope = request.query_params.get("scope")
     if scope:
-        return _kept_listing(request, ("topics", scope), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
+        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
                              else docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope))
-    return _kept_listing(request, ("topics", ""), lambda: _topic_counts(_all_docs(request, {})))
+    def read() -> Callable[[set[str]], dict]:
+        docs = _all_docs(request, {})
+        return lambda removed_teams: _topic_counts(docs(removed_teams))
+
+    return _kept_listing(request, ("", "topics"), read)
 
 
 @_json

@@ -170,11 +170,11 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   // The pane's foot as last read, for the agent it was read from: another agent's view starts with nothing cropped.
   const [prompt, setPrompt] = useState<{ agent: string; region: PromptRegion } | null>(null);
   const client = useContext(DaemonContext);
-  const visualsGateRef = useRef<ReturnType<typeof visualsGate> | null>(null);
+  const inputGate = useRef<ReturnType<typeof visualsGate> | null>(null);
   useEffect(() => {
     const gate = visualsGate(client);
-    visualsGateRef.current = gate;
-    return () => { gate.close(); visualsGateRef.current = null; };
+    inputGate.current = gate;
+    return () => { gate.close(); inputGate.current = null; };
   }, [client]);
   const attempt = recovery.attempt;
   const [checked, setChecked] = useState<PaneCheck | null>(null);
@@ -271,7 +271,9 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   // CLIs need the shell's input observed before their native PTY write. The
   // hooks can't say what was typed rather than pasted, so those two report that.
   const observedOpen = useMemo(() => ready && client && agent
-    ? (["claude", "opencode"].includes(agent.provider) ? withTypedWords : withVisualInput)(client, agent.id, ready.open, () => visualsGateRef.current?.enabled() ?? true)
+    ? (["claude", "opencode"].includes(agent.provider) ? withTypedWords : withVisualInput)(
+      client, agent.id, ready.open, () => inputGate.current?.enabled() ?? true,
+      text => inputGate.current?.modelInput(text) ?? false)
     : ready?.open, [ready?.open, client, agent?.id, agent?.provider]);
   const target = agent?.window ?? null;
   const attachments = useMemo(() => client && agent ? {

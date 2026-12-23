@@ -124,19 +124,22 @@ class Session:
 
 
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
-           owners: dict[str, str] | None = None) -> list[Session]:
-    """Paused sessions whose chat ran in ``repo_root``, newest first. A
+           owners: dict[str, str] | None = None, *, include_moved: bool = False) -> list[Session]:
+    """Paused sessions that still own their work in ``repo_root``, newest first. A
     "failed" chat whose pane is still running isn't one: that status also
     marks a live chat (a brief whose delivery wasn't confirmed, an auth error
     on one turn), and dropping it (see enforce) would close it mid-session.
     ``panes`` and ``owners``: a snapshot and its pane_owners to read instead
-    of asking tmux (both or neither)."""
+    of asking tmux (both or neither). Retention includes moved sessions."""
     out = []
     if panes is None or owners is None:
         panes = owners = None
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if a.mode == "interactive" and a.status == "failed":
+            if (a.mode != "interactive" or a.status not in ("paused", "failed")
+                    or (not include_moved and db.mark(a.id, TRANSFERRED_TO))):
+                continue
+            if a.status == "failed":
                 if panes is None:
                     panes = tmux.list_panes()
                     owners = agents.pane_owners(db, panes)
@@ -144,14 +147,13 @@ def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
                 mine = owners if agents.same_server(a, panes) else None
                 if agents.is_alive(a, panes) and agents.owns_pane(db, a, mine):
                     continue
-            if a.mode == "interactive" and a.status in ("paused", "failed"):
-                members = agents.tree(db, a.id)
-                branches = []
-                for m in members[1:]:
-                    mws = db.get_workspace(m.workspace_id)
-                    if mws and mws.kind == "worktree" and mws.branch not in branches:
-                        branches.append(mws.branch)
-                out.append(Session(a, ws, members, branches))
+            members = agents.tree(db, a.id)
+            branches = []
+            for m in members[1:]:
+                mws = db.get_workspace(m.workspace_id)
+                if mws and mws.kind == "worktree" and mws.branch not in branches:
+                    branches.append(mws.branch)
+            out.append(Session(a, ws, members, branches))
     return sorted(out, key=lambda s: s.paused_at, reverse=True)
 
 
@@ -345,9 +347,31 @@ TRANSFERRED_TO = "session-transferred-to"
 OWNERSHIP_REVISION = "session-ownership-revision"
 
 
+def transfer_destination(db: DB, root_id: str) -> str | None:
+    """Where the session's work went, following successive handovers."""
+    with db.snapshot():
+        seen = {root_id}
+        destination = None
+        while successor := db.mark(destination or root_id, TRANSFERRED_TO):
+            if successor in seen:
+                raise agents.AgentError(f"Session {root_id}'s handovers need reconciliation.")
+            seen.add(successor)
+            destination = successor
+        return destination
+
+
+def _redirect_transfers(c, root_id: str, successor: str) -> None:
+    """Keep earlier sessions pointing at their work after this hop is retired."""
+    c.execute("UPDATE agent_marks SET value=? WHERE kind=? AND value=?",
+              (successor, TRANSFERRED_TO, root_id))
+
+
 def reclaim_work(c, root_id: str) -> None:
     """Retire the previous transfer and its cleanup when this root takes on new work."""
-    if c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, TRANSFERRED_TO)).rowcount:
+    previous = c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? RETURNING value",
+                         (root_id, TRANSFERRED_TO)).fetchone()
+    if previous:
+        _redirect_transfers(c, root_id, previous["value"])
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (root_id, OWNERSHIP_REVISION, uuid.uuid4().hex))
         c.execute("DELETE FROM session_switches WHERE root_id=? AND state='done'", (root_id,))
@@ -565,6 +589,14 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         if worker_routes is not None:
             session_switch.move_paused_workers(db, old_root_id, new.provider, worker_routes)
         _hand_over_goal(db, old_root_id, new.id)
+        reclaim_work(c, new.id)
+        c.execute("INSERT INTO person_model_grants SELECT ?,profile,words,said_at "
+                  "FROM person_model_grants WHERE root_id=? "
+                  "ON CONFLICT(root_id, profile) DO UPDATE SET words=excluded.words, said_at=excluded.said_at "
+                  "WHERE excluded.said_at>said_at", (new.id, old_root_id))
+        c.execute("DELETE FROM person_model_grants WHERE root_id=?", (old_root_id,))
+        c.execute("INSERT OR REPLACE INTO agent_milestone_profiles SELECT ?,title,profile "
+                  "FROM agent_milestone_profiles WHERE root_id=?", (new.id, old_root_id))
         # Completed goals and sessions without autopilot have no blocked-goal note.
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (old_root_id, TRANSFERRED_TO, new.id))
@@ -573,7 +605,6 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
                   (old_root_id, provider_switch.HANDOFF_ARCHIVE + "*"))
         if snapshot:
             provider_switch.save_handoff(c, new.id, *snapshot)
-        reclaim_work(c, new.id)
         session_switch.transfer_pin(db, old_root_id, new)
         # Preserve only messages this supervisor sent while it still owned
         # these descendants. A sender-wide alias would also trust unrelated
@@ -688,6 +719,10 @@ def _forget(db: DB, s: Session) -> None:
         db.archive_goals(root_id=s.root.id)
     except GoalArchiveError:
         return  # kept for a later try
+    with db.tx() as c:
+        if successor := db.mark(s.root.id, TRANSFERRED_TO):
+            # Workspace removal can delete this root and its transfer mark.
+            _redirect_transfers(c, s.root.id, successor)
     worktrees = {}
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
@@ -732,15 +767,19 @@ def _forget(db: DB, s: Session) -> None:
 
 
 def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
-    """Keep the KEEP newest paused sessions in ``repo_root`` that are younger
-    than MAX_AGE_DAYS. Returns how many were dropped."""
+    """Keep up to KEEP recent paused sessions and KEEP recent moved sessions.
+
+    Both use MAX_AGE_DAYS. Returns how many were dropped."""
     now = now or time.time()
     dropped = 0
-    for i, s in enumerate(paused(db, repo_root)):
+    seen = {False: 0, True: 0}
+    for s in paused(db, repo_root, include_moved=True):
+        moved = db.mark(s.root.id, TRANSFERRED_TO) is not None
         too_old = now - s.paused_at > MAX_AGE_DAYS * 86400
-        if i >= KEEP or too_old:
+        if seen[moved] >= KEEP or too_old:
             _forget(db, s)
             dropped += 1
+        seen[moved] += 1
     if dropped:
         # _forget deletes agent rows; a dropped agent's usage mark (if its
         # history rows are gone too, e.g. never reported) is now dead weight.

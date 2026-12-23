@@ -54,7 +54,7 @@ from pathlib import Path
 
 from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
-from brindle.db import DB, Agent, GoalArchiveError, Workspace
+from brindle.db import ARGV_PENDING, ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH, DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
 
 # An agent this new may not have its window recorded yet.
@@ -367,12 +367,25 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     for a in db.list_agents():
         oldest = db.oldest_pending(a.id)
         waiting = oldest is not None and oldest <= before
+        check_hooks = False
+        check_submitted = False
+        if waiting and a.provider == "claude":
+            launch = db.mark(a.id, CLAUDE_LAUNCH) or ""
+            if launch.startswith(ARGV_PROMPT_SUBMITTED):
+                # A live waiter checks the startup prompt itself. Otherwise flush can reconcile an interrupted turn.
+                waiting = not wake.live(a)
+                check_submitted = waiting
+            elif launch.startswith(ARGV_PENDING):
+                check_hooks = bool(a.hooks_off) or agents.unreported_claude_launch(db, a, now) is not None
         stranded = (a.mode == "interactive" and a.parent_id is None
                     and db.stranded_handoff(a.id, before) is not None)
-        if ((waiting or stranded) and a.status == "idle"
+        if ((waiting or stranded) and (a.status == "idle" or check_hooks or check_submitted)
                 and not a.headless and a.dismissed_at is None and agents.runs_process(a)
                 and here(a) and alive(a)):
             try:
+                if check_hooks:
+                    # With no startup hook, this agent may still look busy in the DB.
+                    agents.screen_status(db, a, samples=2, gap=0)
                 if (stranded and agents.recover_handoff(db, a.id, before)) or (waiting and agents.flush(db, a.id)):
                     done.append(f"delivered a queued message to {a.id}")
             except (agents.AgentError, tmux.TmuxError):
@@ -1475,8 +1488,8 @@ def note_model_refused(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
                                       repo_root=ws.repo_root if ws else None)
         if swapped is not None:
             cause, to = swapped
-            move = (f"Other tasks of its weight tier go to {to} for the next hour; re-assign this "
-                    f"one with agent_profile={to}." if to
+            move = (f"Other tasks of its weight tier go to {to} for the next hour. Re-assign this "
+                    "one with its weight and omit agent_profile." if to
                     else "No other profile in its weight tier is left to take over.")
             body = (f"Worker {a.id} ({a.profile}){where} can't call its model: {cause.line()}. "
                     f"{move}")
