@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import type { VisualDTO } from "../../../api/client";
 import { forceScheme } from "./frame";
+import { InlineChoices } from "./InlineChoices";
 import { VisualReader } from "./VisualReader";
 
 afterEach(() => {
@@ -248,9 +249,9 @@ function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) 
   };
   const activeRules = (): CSSStyleRule[] => {
     const out: CSSStyleRule[] = [];
-    for (const sheet of Array.from(doc.styleSheets)) {
-      if (!matchesMedia(sheet.media?.mediaText ?? "")) continue;
-      try { collectRules(sheet.cssRules, out); } catch { /* ignore */ }
+    for (const style of doc.querySelectorAll("style")) {
+      if (!style.sheet || !matchesMedia(style.media)) continue;
+      try { collectRules(style.sheet.cssRules, out); } catch { /* ignore */ }
     }
     return out;
   };
@@ -331,8 +332,9 @@ function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) 
     return "rgba(0, 0, 0, 0)";
   };
   view.getComputedStyle = ((element: Element, pseudo?: string | null) => {
-    const base = realComputed(element, pseudo);
-    if (pseudo) return base;
+    // jsdom has no pseudo-element computed styles.
+    if (pseudo) return doc.createElement("span").style;
+    const base = realComputed(element);
     const rules = activeRules();
     const colorScheme = readColorScheme(rules);
     const bg = readColorProp(element, "background-color", rules, colorScheme);
@@ -363,6 +365,71 @@ function stubSystemScheme(system: () => Scheme) {
     removeEventListener() {},
   }));
 }
+
+it("exports literal colours in both schemes with the current choice state", async () => {
+  const row = {
+    ...visual,
+    choices: [visual.choices![0]],
+    inline_html: themedPageHtml.replace("Option A", "Option A <small>my pick</small>")
+      + '<style>fieldset { margin-top: 14px; } button { padding: 12px 16px; width: 240px; height: 48px; }</style>'
+      + '<style media="(prefers-color-scheme: dark)">small { color: var(--line); }</style>'
+      + '<script>document.body.remove()</script>',
+  };
+  document.documentElement.dataset.theme = "light";
+  const snapshots: string[] = [];
+  const picks = { first: "B" };
+  const page = (snapshotRequest: number) => (
+    <InlineChoices visual={row} picks={picks} zoom={1} onPick={() => {}} onBack={() => {}}
+      snapshotRequest={snapshotRequest} onSnapshot={html => snapshots.push(html)} />
+  );
+  const load = (frame: HTMLIFrameElement) => {
+    const doc = frame.contentDocument!;
+    const parsed = new DOMParser().parseFromString(frame.srcdoc, "text/html");
+    doc.documentElement.innerHTML = parsed.documentElement.innerHTML;
+    for (const attr of parsed.documentElement.attributes) doc.documentElement.setAttribute(attr.name, attr.value);
+    installBrowserStyles(doc, () => "light");
+    fireEvent.load(frame);
+    return doc;
+  };
+  const { rerender } = render(page(0));
+  const visible = screen.getByTitle<HTMLIFrameElement>(row.title);
+  await act(async () => { load(visible); });
+  const live = visible.contentDocument!;
+  const before = live.documentElement.outerHTML;
+
+  rerender(page(1));
+  const hidden = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]');
+  if (hidden) await act(async () => { load(hidden); });
+
+  expect(snapshots).toHaveLength(1);
+  const result = new DOMParser().parseFromString(snapshots[0], "text/html");
+  const [light, dark] = result.head.lastElementChild!.textContent!.split("@media (prefers-color-scheme: dark){");
+  const rule = (css: string | undefined, selector: string, prefix = "brindle-s") => {
+    const name = Array.from(result.querySelector(selector)!.classList).find(value => value.startsWith(prefix));
+    return new RegExp(`\\.${name}\\{([^}]*)\\}`).exec(css ?? "")?.[1] ?? "";
+  };
+  expect(rule(light, "body")).toContain("background-color:rgb(251, 251, 250)");
+  expect(rule(dark, "body")).toContain("background-color:rgb(24, 24, 26)");
+  const group = result.querySelector('div[role="group"]');
+  const picked = 'span[aria-label="Option B"]';
+  expect(group?.querySelector(`${picked} svg path`)).toBeTruthy();
+  expect(group?.querySelector(picked)?.textContent).toBe(row.choices[0].options[1].label);
+  expect(group?.querySelector('span[aria-label="Option A"] svg')).toBeNull();
+  expect(result.querySelector("fieldset, legend, button, [data-choice], [data-option]")).toBeNull();
+  expect(rule(light, picked)).toContain("background-color:rgb(255, 255, 255)");
+  expect(rule(dark, picked)).toContain("background-color:rgb(32, 32, 35)");
+  expect(rule(light, 'div[role="group"]', "brindle-z")).toContain("margin-top:14px !important");
+  const pickedSize = rule(light, picked, "brindle-z");
+  expect(pickedSize).toContain("padding-top:12px !important");
+  expect(pickedSize).toContain("padding-left:16px !important");
+  expect(pickedSize).toContain("width:240px !important");
+  expect(pickedSize).toContain("height:48px !important");
+  expect(rule(dark, "small")).toContain("color:rgb(46, 46, 50)");
+  expect(group?.querySelector('span[aria-label="Option A"] small')?.textContent).toBe("my pick");
+  expect(result.querySelector("script")).toBeNull();
+  expect(live.documentElement.outerHTML).toBe(before);
+  expect(document.querySelector('iframe[aria-hidden="true"]')).toBeNull();
+});
 
 it.each([
   { label: "app forced light while system is dark", forced: "light" as const, system: "dark" as const, expected: "light" as const },
