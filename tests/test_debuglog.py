@@ -150,6 +150,10 @@ def test_debuglog_daemon_rechecks_a_non_staff_account_for_promotion(server, monk
 
     s.me["staff"] = True
     now += debuglog.STAFF_TTL_S
+    uploader._run()     # nearly every account isn't staff: not asked again on each pass
+    assert not debuglog.record("daemon", "info", "not asked again yet")
+
+    now += debuglog.NOT_STAFF_RECHECK_S
     uploader._run()
     assert debuglog.record("daemon", "info", "after promotion")
 

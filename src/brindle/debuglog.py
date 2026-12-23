@@ -50,6 +50,7 @@ STAFF_TTL_S = 300.0
 # After ``/me`` couldn't be asked (offline, a server error), no process asks
 # again for this long: an offline install doesn't try on every command.
 STAFF_BACKOFF_S = 3600.0
+NOT_STAFF_RECHECK_S = 86400.0   # the daemon's own re-ask for an account that isn't staff: most aren't
 LEVELS = ("debug", "info", "warning", "error")
 
 _lock = threading.Lock()
@@ -663,6 +664,7 @@ class Uploader:
     def __init__(self, interval: float = INTERVAL_S) -> None:
         self.interval = interval
         self._stop = threading.Event()
+        self._not_staff_at: float | None = None     # when a not-staff account was last re-asked
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="brindle-debuglog", daemon=True).start()
@@ -680,7 +682,11 @@ class Uploader:
                     if is_staff is True:
                         sweep_timing.run("debug_log_upload", upload_once)
                     elif signed_in is not False:
-                        staff()
+                        now = time.time()
+                        last = self._not_staff_at
+                        if is_staff is None or last is None or not 0 <= now - last < NOT_STAFF_RECHECK_S:
+                            self._not_staff_at = now
+                            staff()
             except Exception:  # noqa: BLE001 - the next interval tries again
                 log.debug("brindle: debug log upload pass failed", exc_info=True)
             if self._stop.wait(self.interval):
