@@ -644,8 +644,10 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             recorded = db.check_memory(ws.repo_root, cmd)
             # A number the command names is what it starts, whatever brindle says;
             # only "-n auto" takes a smaller one, sized by what a scoped run selects.
+            # Any other command runs as it did last, however many workers brindle
+            # counts for it: it is neither narrowed nor sized down.
             named = check_scope.named_workers(cmd)
-            least = max(1, named) if isinstance(named, int) else 1
+            scales = named == "auto"
             selected = getattr(cmd, "selected", None) if named == "auto" else None
             history = db.test_durations(ws.repo_root, sorted({s.partition("::")[0] for s in selected})) \
                 if selected else {}
@@ -679,13 +681,13 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                                                            loaded)
                     waited_out = now >= give_up
                     cpu_fits = width >= 1 or waited_out
-                    width = least if isinstance(named, int) else max(1, width)
+                    width = max(1, named if isinstance(named, int) else width)
                     if selected:
                         width = check_share.workers_for(selected, width, history, startup, estimated=cmd.estimated,
                                                         limit=timeout if waiting > 1 else None)
                     # Fewer workers than the CPU allows rather than a wait for memory.
                     fit = (check_share.choose_width(width, recorded, spawn.available_memory(), total_memory,
-                                                    tickets, mine, least) if cpu_fits else None)
+                                                    tickets, mine, scales=scales) if cpu_fits else None)
                     if fit is not None:
                         width, memory = fit
                         publish(width, memory)
@@ -695,7 +697,7 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                         # Too little CPU only makes a run slow, so that wait ends here. Too
                         # little memory takes the machine down: go on waiting, but reserve
                         # what its fewest workers need so that no later run is let past this one.
-                        mine = publish(0, check_share.memory_size(least, recorded))
+                        mine = publish(0, check_share.memory_size(1 if scales else width, recorded, scales=scales))
                     idle_since = now if free > 0 else None
                 if not marked_wait:
                     budget_wait.enter_context(marker("checks-room", ws.id))

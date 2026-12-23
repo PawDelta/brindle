@@ -470,17 +470,26 @@ def test_memory_run_too_big_for_free_memory_waits_while_a_smaller_one_starts(mem
     assert memory_machine.runs("big")
 
 
-@pytest.mark.parametrize("free, workers", [
-    pytest.param(3.75, 1, marks=pytest.mark.variant("a narrower run that fits must start, not wait for the CPU's width")),
-    pytest.param(4.1, 2, marks=pytest.mark.variant("narrowing stops at the widest run that fits")),
+@pytest.mark.parametrize("cmd, recorded, free, workers", [
+    pytest.param("pytest -n auto", None, 3.75, 1,
+                 marks=pytest.mark.variant("a narrower run that fits must start, not wait for the CPU's width")),
+    pytest.param("pytest -n auto", None, 4.1, 2,
+                 marks=pytest.mark.variant("narrowing stops at the widest run that fits")),
+    pytest.param("cargo build", (3 * GIB, 8), 5, None,     # None: it waits
+                 marks=pytest.mark.variant("a command that ignores the width must not be sized down by it")),
 ])
-def test_memory_run_starts_narrower_rather_than_wait(memory_machine, free, workers):
+def test_memory_run_starts_narrower_rather_than_wait(memory_machine, cmd, recorded, free, workers):
     memory_machine.start("running", None)     # one worker, never measured
     assert memory_machine.runs("running")
     memory_machine.free, memory_machine.width = free, 4
-    memory_machine.start("next", None)
-    assert memory_machine.runs("next")
-    assert memory_machine.widths["next"] == workers
+    if recorded:
+        memory_machine.db.set_check_memory(memory_machine.ws.repo_root, cmd, *recorded)
+    memory_machine.start(cmd, None)
+    if workers is None:
+        assert memory_machine.waits(cmd)
+    else:
+        assert memory_machine.runs(cmd)
+        assert memory_machine.widths[cmd] == workers
 
 
 @pytest.mark.variant("every running check's memory comes from one sampler's listing, not a ps each")

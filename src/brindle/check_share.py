@@ -197,23 +197,25 @@ def _times(selected: dict[str, int], history: dict[str, float]) -> list[float]:
     return times + [sum(times) / len(times)] * untimed if times else []
 
 
-def memory_size(width: int, recorded: tuple[int, int] | None) -> int:
+def memory_size(width: int, recorded: tuple[int, int] | None, *, scales: bool = True) -> int:
     """The bytes a run with ``width`` workers is taken to need. ``recorded``:
     its command's (moving average bytes, workers) at the end of its last run,
     None when never measured. Each worker more or fewer than then moves it by
-    one worker's share, never below what any run is taken to need."""
+    one worker's share, never below what any run is taken to need. A command
+    that doesn't take that width (not ``scales``) runs as it did: its average."""
     if recorded is None:
         return MEMORY_UNKNOWN_BASE + width * MEMORY_PER_WORKER
     average, workers = recorded
-    return max(MEMORY_LEAST, average + (width - workers) * MEMORY_PER_WORKER)
+    return max(MEMORY_LEAST, average + ((width - workers) * MEMORY_PER_WORKER if scales else 0))
 
 
 def choose_width(width: int, recorded: tuple[int, int] | None, available: int | None, total: int,
-                 tickets: list[RunningTicket], mine: RunningTicket, least: int = 1) -> tuple[int, int] | None:
-    """The most workers, from ``width`` down to ``least``, whose run fits in
-    memory (``memory_fits``), and its size; None when not even ``least``'s does."""
-    for workers in range(width, least - 1, -1):
-        size = memory_size(workers, recorded)
+                 tickets: list[RunningTicket], mine: RunningTicket, *, scales: bool = True) -> tuple[int, int] | None:
+    """The most workers, from ``width`` down to one, whose run fits in memory
+    (``memory_fits``), and its size; None when not even the fewest does. A
+    command that doesn't take the width (not ``scales``) isn't narrowed."""
+    for workers in range(width, 0 if scales else width - 1, -1):
+        size = memory_size(workers, recorded, scales=scales)
         if memory_fits(size, available, total, tickets, mine):
             return workers, size
     return None
