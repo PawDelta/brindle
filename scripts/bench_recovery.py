@@ -316,7 +316,7 @@ def run_once(args, checkout: Path, fake: Path, n: int) -> float:
         HOMES.append(home)
         server = f"brindle-bench-recovery-{os.getpid()}-{n}"
         os.environ.update(BRINDLE_HOME=str(home), BRINDLE_TMUX_SOCKET=server, BRINDLE_CLAUDE_BIN=str(fake),
-                          CLAUDE_CONFIG_DIR=str(home / "claude"))
+                          BRINDLE_NO_ACTIVE_PING="1", CLAUDE_CONFIG_DIR=str(home / "claude"))
         backup = home / "source.db"
         with sqlite3.connect((args.source.resolve() / "brindle.db").as_uri() + "?mode=ro", uri=True) as source:
             roots = args.roots or pick(source, args.source, args.sessions)

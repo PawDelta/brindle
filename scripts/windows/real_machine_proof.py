@@ -331,6 +331,7 @@ class Vm:
         home = self.p["home"]
         self.p["app_cmd"].write_text(
             f'@set "BRINDLE_HOME={home}"\r\n@set "BRINDLE_TMUX_SOCKET={self.socket}"\r\n@set "BRINDLE_ENGINE=native"\r\n'
+            '@set "BRINDLE_NO_ACTIVE_PING=1"\r\n'
             f'@set "DO_NOT_TRACK=1"\r\n@start "" "{self.app_exe()}"\r\n', encoding="utf-8")
         powershell(f"if (-not (Get-ScheduledTask -TaskName '{self.task}' -ErrorAction SilentlyContinue)) {{ "
                    f"Register-ScheduledTask -TaskName '{self.task}' -Action (New-ScheduledTaskAction -Execute "
@@ -395,6 +396,7 @@ class Vm:
 
     def engine_env(self, engine: Path) -> dict:
         return {**os.environ, "BRINDLE_HOME": str(self.p["home"]), "BRINDLE_TMUX_SOCKET": self.socket,
+                "BRINDLE_NO_ACTIVE_PING": "1",
                 "DO_NOT_TRACK": "1", "PATH": str(engine / "bin") + os.pathsep + os.environ["PATH"]}
 
     def brindle(self, engine: Path, *args: str) -> subprocess.CompletedProcess:

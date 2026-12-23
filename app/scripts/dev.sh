@@ -78,7 +78,13 @@ fi
 
 LOG_DIR="${BRINDLE_HOME:-$HOME/.brindle}"
 LOG="$LOG_DIR/dev-daemon.log"
+# The daemon keeps this opt-out in its home. Compare directories after creation
+# so an alternate spelling of a previously missing default home still matches.
 mkdir -p "$LOG_DIR"
+if [[ -n "${BRINDLE_HOME:-}" && -z "${BRINDLE_NO_ACTIVE_PING+x}" && ! "$LOG_DIR" -ef "$HOME/.brindle" ]] &&
+   first_entry=$(find "$LOG_DIR/." -mindepth 1 -maxdepth 1 -print -quit) && [[ -z "$first_entry" ]]; then
+  export BRINDLE_NO_ACTIVE_PING=1
+fi
 if [[ "${BRINDLE_TIMING:-}" == 1 ]]; then
   export VITE_BRINDLE_TIMING=1
   TIMING_START=0

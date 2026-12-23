@@ -17,6 +17,7 @@ export const activePingStatus: ActivePingStatus = {
   environment_opt_out: false,
   policy_url: "https://getbrindle.io/privacy/",
   policy_version: "2026-12-02", // The engine's POLICY_VERSION.
+  supports_legacy_decline: true,
 };
 
 export const REPO = "/home/u/proj";

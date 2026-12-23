@@ -36,6 +36,7 @@ def main():
     checkout = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix=".bench-startup-", dir=checkout) as home:
         os.environ["BRINDLE_HOME"] = home
+        os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
         with sqlite3.connect((args.source.resolve() / "brindle.db").as_uri() + "?mode=ro", uri=True) as source:
             with sqlite3.connect(Path(home) / "source.db") as target:
                 source.backup(target)
