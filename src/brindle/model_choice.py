@@ -42,11 +42,17 @@ _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
                        r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
 _DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|let\s+brindle)\b", re.I)
+_SEPARATOR = r"[\s\-\u2010\u2011]+"
+_VERSION = r"\d+(?:\.\d+)*"
 _QUOTE_ENDS = dict(zip("`'\"“«「『„‘", "`'\"”»」』“’"))
 
 
 class ModelChoiceError(ValueError):
     pass
+
+
+def _model_key(name: str) -> str:
+    return re.sub(_SEPARATOR, " ", name).casefold()
 
 
 @lru_cache(maxsize=1)
@@ -56,35 +62,45 @@ def _model_labels() -> dict[str, set[str]]:
         if not profile.startswith(("dev.", "review.")):
             continue
         family = profile.split(".")[1]
-        names = {profile, family, family.replace("-", " ")}
+        names = {profile, family}
         if family.startswith(("claude-", "gpt-")):
             names.add(family.split("-", 1)[1])
         raw = profiles._builtin_text("brindle.builtin_agents", profile)
         if raw:
             model = profiles._frontmatter(raw)[0].get("model")
             if model:
-                names.update((model, model.replace("-", " ")))
+                names.add(model)
         for name in names:
-            labels.setdefault(name.casefold(), set()).add(profile)
+            labels.setdefault(_model_key(name), set()).add(profile)
     for old, current in model_names.ALIASES.items():
-        labels.setdefault(old, set()).add(current)
+        labels.setdefault(_model_key(old), set()).add(current)
     return labels
 
 
 def input_terms() -> list[str]:
     """Terms the terminal can recognize before sending potential consent for verification."""
-    return sorted(_model_labels().keys() | {"default", "defaults", "let brindle"})
+    names = _model_labels().keys()
+    return sorted(names | {name.replace(" ", "-") for name in names} | {"default", "defaults", "let brindle"})
 
 
 @lru_cache(maxsize=1)
 def _model_mention() -> re.Pattern:
-    names = sorted(_model_labels(), key=len, reverse=True)
-    return re.compile(r"(?<![\w.-])(" + "|".join(map(re.escape, names)) + r")(?![\w-]|\.\w)", re.I)
+    """A model's name with hyphens or spaces, and any version before, inside or after it."""
+    between = _SEPARATOR + "(?:" + _VERSION + _SEPARATOR + ")?"
+    names = [(_SEPARATOR if re.search(r"\d", name) else between).join(map(re.escape, name.split(" ")))
+             for name in sorted(_model_labels(), key=len, reverse=True)]
+    return re.compile(r"(?<![\w.-])(?:\d+\.\d+" + _SEPARATOR + ")?(" + "|".join(names)
+                      + r")(?:-\d+(?:[.-]\d+)*)?(?![\w-]|\.\w)", re.I)
+
+
+def _mentioned(mention: re.Match[str]) -> set[str]:
+    name = _model_key(mention[1])
+    return _model_labels().get(name) or _model_labels().get(re.sub(" " + _VERSION + "(?= )", "", name), set())
 
 
 def _mask_quote(match: re.Match[str]) -> str:
     span = match[0]
-    if span[-1] == _QUOTE_ENDS.get(span[0], span[0]) and span[1:-1].casefold() in _model_labels():
+    if span[-1] == _QUOTE_ENDS.get(span[0], span[0]) and _model_mention().fullmatch(span[1:-1]):
         return span       # a quoted model is a name, not a quoted directive
     return "\0" * len(span)
 
@@ -114,14 +130,13 @@ def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
 
 def _instructions(text: str) -> dict[str, list[str]]:
     """Map profiles to authorizing sentences, or an empty list for withdrawal."""
-    labels = _model_labels()
     choices: dict[str, list[str]] = {}
     for sentence, original in _sentences(text):
         mentions = list(_model_mention().finditer(sentence))
-        named = {profile for mention in mentions for profile in labels[mention[0].casefold()]}
+        named = {profile for mention in mentions for profile in _mentioned(mention)}
         if not named:
             if _DEFAULTS.search(sentence):
-                choices = {profile: [] for models in labels.values() for profile in models}
+                choices = {profile: [] for models in _model_labels().values() for profile in models}
         elif _WITHDRAW.search(sentence):
             choices.update((profile, []) for profile in named)
         elif (len({profile.split(".")[1] for profile in named}) == 1
