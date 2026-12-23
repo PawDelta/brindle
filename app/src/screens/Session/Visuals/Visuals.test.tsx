@@ -2049,13 +2049,18 @@ describe("export snapshot", () => {
     }
     // Asked for, then the reader moved to another visual while the frame was still rendering it.
     view.rerender(page(first, 2));
-    act(() => {
-      native.events.get("visual:message")!(snapshot("v_1", "<p>stale</p>", 2));
-      view.rerender(page(second, 3));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", expect.objectContaining({ attempt: 2 })));
+    native.events.get("visual:message")!(snapshot("v_1", "<p>stale</p>", 2));
+    const staleFrame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
+    view.rerender(page(second, 3));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", expect.objectContaining({ attempt: 3 })));
+    await act(async () => {
+      fireEvent.load(staleFrame);
+      native.events.get("visual:message")!(snapshot("v_2", "<p>two</p>", 3));
+      const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[aria-hidden="true"]'));
+      fireEvent.load(frames.find((frame) => frame !== staleFrame)!);
     });
-    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", expect.objectContaining({ id: "v_2" })));
-    await act(async () => native.events.get("visual:message")!(snapshot("v_2", "<p>two</p>", 3)));
-    await waitFor(() => expect(got).toHaveLength(2));
+    expect(got).toHaveLength(2);
     expect(got[1]).toEqual([{ type: "brindle.snapshot", attempt: 3, html: "<p>two</p>" }, second]);
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
   });
