@@ -240,7 +240,7 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
 
 
 def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None,
-                         upgrade: Callable[[str], str] = str) -> str | None:
+                         upgrade: Callable[[str], str] = str, repo_root: str | None = None) -> str | None:
     """Resolve an unpinned CLI profile to the model Brindle can pass explicitly. ``upgrade`` moves
     a version brindle chose itself to a newer one the launch can run, never one the person set."""
     from brindle import company_login, model_catalog
@@ -264,24 +264,34 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     model = _claude_configured_model(profile, cwd, effective)
     if not model:
         implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
-        return implicit or upgrade(fallback)
-    if model == "opus":
-        return effective.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or model
-    if model in ("haiku", "sonnet"):
-        return (effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL")
+        if implicit:
+            return implicit
+        # Resolve the default's alias through the org's grants, as a profile naming it does;
+        # only an unresolved alias (no policy) falls back to the shipped version.
+        alias = model_catalog._PROVIDER_DEFAULTS["claude"]
+        granted = claude_launch_model(alias, cwd, repo_root=repo_root, upgrade=upgrade)
+        return granted if granted and granted != alias else upgrade(fallback)
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        family = model.removesuffix("[1m]")
+        override = effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL")
+        if override and model.endswith("[1m]"):
+            return override.removesuffix("[1m]") + "[1m]"
+        return override or model
+    if model == "haiku":
+        return (effective.get("ANTHROPIC_DEFAULT_HAIKU_MODEL")
                 or upgrade(model_catalog.BUILTIN_ALIASES[model]))
     return model
 
 
 def claude_launch_model(model: str | None, cwd: str | None, *, repo_root: str | None = None,
                         upgrade: Callable[[str], str] | None = None) -> str | None:
-    from brindle import company_login
+    from brindle import company_login, model_catalog
 
     model = company_login.claude_model(model, cwd)
-    if model in ("opus", "opus[1m]"):
-        from brindle.pro.team_policy import claude_opus_model
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        from brindle.pro.team_policy import claude_alias_model
 
-        resolved = claude_opus_model(repo_root or cwd or os.getcwd(), model)
+        resolved = claude_alias_model(repo_root or cwd or os.getcwd(), model)
         return upgrade(resolved) if upgrade and resolved and resolved != model else resolved
     return model
 
