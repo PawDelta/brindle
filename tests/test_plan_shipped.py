@@ -22,37 +22,50 @@ def building(db, session):
     return pid
 
 
-def test_milestone_work_ships_completed_board(db, building, session):
+def test_only_merged_work_finishes_cards_and_nothing_ships_the_plan(db, building, session):
     boss, _ = session
     db.set_milestones(boss.id, [("Another title", "check one", None), ("Second", "integration check", None)])
-    first, second = db.milestones(boss.id)
-    for milestone in (first, second):
+    for milestone in db.milestones(boss.id):
         task = tasks.enqueue(db, boss, db.get_workspace(boss.workspace_id), "developer", "implement", "async",
                              isolate=True, branch=None, done_when=None, files=None, depends_on=None,
                              milestone=milestone.title)
-        board = plans._board(db, plans.get(db, building))
-        assert board[milestone.position - 1]["task_id"] == task.id
-        assert plans.phase(db, building) == "building"
+        assert plans._board(db, plans.get(db, building))[milestone.position - 1]["task_id"] == task.id
         db.record_check(milestone.id, True, "ok")
-    assert [w["state"] for w in plans._board(db, plans.get(db, building))] == ["merged", "merged"]
-    assert plans.phase(db, building) == "shipped"
+    assert [w["state"] for w in plans._board(db, plans.get(db, building))] == ["queued", "queued"]
+    for task in db.list_tasks():
+        db.update_task(task.id, state="merged")
+    p = plans.get(db, building)
+    assert [w["state"] for w in plans._board(db, p)] == ["merged", "merged"]
+    assert plans.phase(db, building) == "building"
+    _shared(db, building, {})
+    assert plans.library_progress(db, p)["plan_phase"] == "building"
 
 
-@pytest.mark.variant("An approved final audit must ship the plan even when every board card is still queued.")
-def test_final_audit_ships_building_version(db, building, session, monkeypatch):
+@pytest.mark.variant("An approved final audit must not ship a plan whose cards are still queued.")
+def test_final_audit_leaves_the_plan_building(db, building, session, monkeypatch):
     boss, _ = session
-    # A task left over on a card must not reopen a version the audit shipped.
     task = tasks.enqueue(db, boss, db.get_workspace(boss.workspace_id), "developer", "left over", "async",
                          isolate=True, branch=None, done_when=None, files=None, depends_on=None)
     db.conn.execute("INSERT INTO plan_tasks VALUES (?,?,?)", (building, "one", task.id))
-    db.update_autopilot("boss", audit_sha="abc")
+    db.set_milestones(boss.id, [("Delivered", "true", None)])
+    db.record_check(db.milestones(boss.id)[0].id, True, "ok")
+    db.update_autopilot("boss", audit_sha="abc", state="auditing")
     monkeypatch.setattr(autopilot, "_commit", lambda *args, **kwargs: "abc")
     autopilot.record_audit(db, "boss", True, "Verified delivery")
-    p = plans.get(db, building)
-    assert plans.to_dto(db, p)["phase"] == "shipped"
-    _shared(db, building, {})
-    assert plans.library_progress(db, p)["plan_phase"] == "shipped"
-    assert [w["state"] for w in plans.doc_tasks(db, "doc")] == ["queued", "queued"]
+    assert db.get_autopilot(boss.id).state == "done"
+    assert plans.to_dto(db, plans.get(db, building))["phase"] == "building"
+
+
+@pytest.mark.variant("A version an audit stored as shipped goes back to building, once: a later mark survives.")
+def test_migration_unships_automatically_shipped_versions_once(db, building):
+    state = lambda: db.plan_versions(building)[0]["state"]
+    db.conn.execute("ALTER TABLE plan_versions DROP COLUMN shipped_at")     # as an older brindle left it
+    db.conn.execute("UPDATE plan_versions SET state='shipped'")
+    db.migrate_automatic_shipped()
+    assert state() == "building"
+    db.conn.execute("UPDATE plan_versions SET state='shipped'")
+    db.migrate_automatic_shipped()
+    assert state() == "shipped"
 
 
 def test_status_of_merged_and_cancelled_cards(db, building, session):
@@ -80,66 +93,31 @@ def assign_card(db, building, monkeypatch):
     return assign
 
 
-@pytest.mark.variant("A milestone that passed before its work was queued must not merge the card or ship the plan.")
-def test_stale_milestone_pass_does_not_ship(db, building, assign_card):
-    assign_card("other", "two")
-    other, = db.list_tasks()
-    db.update_task(other.id, state="merged")
-    milestone, = db.milestones("boss")
-    db.record_check(milestone.id, True, "ok")
-    assign_card("new work")
-    assert plans._board(db, plans.get(db, building))[0]["state"] == "queued"
-    assert plans.phase(db, building) == "building"
-    db.record_check(milestone.id, True, "ok")
-    assert plans.phase(db, building) == "shipped"
-
-
 @pytest.mark.parametrize("done_by", [
-    pytest.param("milestone", marks=pytest.mark.variant("The pass that shipped the card must not hide later work.")),
     pytest.param("task", marks=pytest.mark.variant("A merged explicit assignment must not hide later work.")),
     pytest.param("supervisor", marks=pytest.mark.variant("A direct completion must not hide later work.")),
 ])
-def test_milestone_work_after_shipping_builds_again(db, building, assign_card, git_session, done_by):
+def test_milestone_work_after_every_card_merged_takes_the_card(db, building, assign_card, git_session, done_by):
     assign_card("other", "two")
     other, = db.list_tasks()
     db.update_task(other.id, state="merged")
     if done_by == "supervisor":
         plan_completion.complete_plan_card(db, git_session[0], building, "one", 1, "finished")
-    elif done_by == "task":
+    else:
         assign_card("first", "one")
         first = next(t for t in db.list_tasks() if t.task_text == "first")
         db.update_task(first.id, state="merged")
-    else:
-        assign_card("first")
-        db.record_check(db.milestones("boss")[0].id, True, "ok")
-    assert plans.phase(db, building) == "shipped"
     assign_card("more work")
     more = next(t for t in db.list_tasks() if t.task_text == "more work")
     card = plans._board(db, plans.get(db, building))[0]
     assert (card.get("task_id"), card["state"]) == (more.id, "queued")
-    assert plans.phase(db, building) == "building"
-    db.update_task(more.id, state="merged")
-    assert plans.phase(db, building) == "shipped"
-
-
-@pytest.mark.variant("A draft on a shipped plan must read as a draft, not a paused build, and its discard as shipped.")
-def test_draft_on_shipped_plan_pauses_nothing(db, building, assign_card):
-    for card in ("one", "two"):
-        assign_card(card, card)
-    for task in db.list_tasks():
-        db.update_task(task.id, state="merged")
-    assert plans.start_draft(db, building, author=plan_docs.PERSON)["paused"] is False
-    assert plans.phase(db, building) == "draft"
-    assert plan_docs.version_dto(db, building, 1)["state"] == "shipped"
-    plans.discard_draft(db, building, approval=PERSON_IN_APP)
-    assert plans.phase(db, building) == "shipped"
 
 
 @pytest.mark.parametrize("queued_first", [
-    pytest.param(False, marks=pytest.mark.variant("A shipped plan's matching card must not make the link ambiguous.")),
-    pytest.param(True, marks=pytest.mark.variant("Work queued behind an open plan must not reopen the shipped one.")),
+    pytest.param(False, marks=pytest.mark.variant("A finished plan's matching card must not make the link ambiguous.")),
+    pytest.param(True, marks=pytest.mark.variant("Work queued behind an open plan must not go to the finished one.")),
 ])
-def test_milestone_work_goes_to_the_new_plan_not_the_shipped_one(db, building, assign_card, session, queued_first):
+def test_milestone_work_goes_to_the_new_plan_not_the_finished_one(db, building, assign_card, session, queued_first):
     for card in ("one", "two"):
         assign_card(card, card)
     for task in db.list_tasks():
@@ -153,7 +131,7 @@ def test_milestone_work_goes_to_the_new_plan_not_the_shipped_one(db, building, a
         assign_card("new work")
     task = next(t for t in db.list_tasks() if t.task_text == "new work")
     assert plans._board(db, plans.get(db, newer))[0].get("task_id") == task.id
-    assert plans.phase(db, building) == "shipped"
+    assert plans._board(db, plans.get(db, building))[0]["state"] == "merged"
 
 
 @pytest.mark.variant("Later work whose worker was removed must not keep a finished card from reading as merged.")
@@ -164,9 +142,9 @@ def test_removed_worker_does_not_hold_a_finished_card(db, building, assign_card)
         db.update_task(task.id, state="merged")
     assign_card("more work")
     more = next(t for t in db.list_tasks() if t.task_text == "more work")
-    assert plans.phase(db, building) == "building"
+    assert plans._board(db, plans.get(db, building))[0]["state"] == "queued"
     db.update_task(more.id, state="started", agent_id="removed")
-    assert plans.phase(db, building) == "shipped"
+    assert plans._board(db, plans.get(db, building))[0]["state"] == "merged"
 
 
 @pytest.mark.parametrize("paused", [
@@ -206,8 +184,6 @@ def test_milestone_work_carries_to_the_next_version(db, building, assign_card):
     board = plans._board(db, plans.get(db, building))
     assert [(w.get("task_id"), w["state"]) for w in board] == [
         (by_text["done"].id, "merged"), (by_text["running"].id, "working")]
-    db.update_task(by_text["running"].id, state="merged")
-    assert plans.phase(db, building) == "shipped"
 
 
 @pytest.mark.variant("A cancelled explicit link must not ship a card whose milestone replacement is running.")
@@ -220,11 +196,8 @@ def test_cancelled_assignment_replaced_by_milestone(db, building, assign_card):
     by_text = {t.task_text: t for t in db.list_tasks()}
     tasks.start_queued(db, by_text["replacement"])
     db.update_task(by_text["other"].id, state="merged")
-    assert plans.phase(db, building) == "building"
     card = plans._board(db, plans.get(db, building))[0]
     assert (card["task_id"], card["state"]) == (by_text["replacement"].id, "working")
-    db.update_task(by_text["replacement"].id, state="merged")
-    assert plans.phase(db, building) == "shipped"
 
 
 @pytest.mark.variant("A milestone-only assignment must block a supervisor from completing its card directly.")

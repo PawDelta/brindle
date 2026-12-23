@@ -549,7 +549,7 @@ def _plan_state(db: DB, p: dict) -> dict:
     from brindle import plans
     from brindle.pro import shared_docs
 
-    versions = plans.shown_versions(db, p)
+    versions = db.plan_versions(p["id"])
     latest = versions[-1] if versions else None
     gate = plans.gate(db, p)
     notice = plans.pause_notice(db, p["root_id"])

@@ -1,7 +1,7 @@
 /* Where each design stands, for the Library's list, board and sidebar counts. A design reaches
    five stages in turn (the board's columns): Drafting, In review (shared or awaiting review),
    Approved (it has a sign-off and its review is complete, or its plan was approved), Building (a task
-   of its plan has started) and Shipped (every task of its plan merged). Building and Shipped are
+   of its plan has started) and Shipped (marked so: merged tasks alone don't ship it). Building is
    read from the plan's tasks (GET /analysis-docs/{id} `tasks`, the plan's board on this machine).
    "Needs you" is not a stage but a mark over one: the person's own queue (the Inbox's
    review_requested / changes_requested cards, service/inbox.py) says what waits on them. The
@@ -131,7 +131,6 @@ export function stageOf(doc: string | AnalysisDoc, queue: Queue, record?: Design
   if (record?.plan_phase === "shipped" || build?.state === "shipped") return "shipped";
   if (build) return "building";
   const tasks = live(record?.tasks);
-  if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
   if (tasks.some((t) => t.state !== "queued")) return "building";
   const design = record?.design;
   if (queue.get(id) === "changes" && !record?.verdict?.approved) return "in-review";

@@ -33,7 +33,7 @@ FAILED, REFUSED = "failed", "refused"     # plan_progress.owed
 # plans.state of a plan whose build runs: approved, or open again (or redirected) while a draft
 # revises it: its running workers run on, and their progress is still the claim's.
 BUILT_STATES = ("approved", "open", "redirected")
-BUILDING = ("building", "paused", "shipped")  # versions whose build claim can still owe progress
+BUILDING = ("building", "paused")            # versions whose build claim can still owe progress
 
 
 def claim_of(review: Any) -> int | None:

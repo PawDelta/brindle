@@ -1649,7 +1649,7 @@ def fields(db: DB, p: dict) -> dict:
             replies.setdefault(r["parent_id"], []).append(r)
     from brindle import plans
 
-    rows_of = plans.shown_versions(db, p)
+    rows_of = db.plan_versions(p["id"])
     versions = _version_summaries(p, rows_of)
     return {"lede": cur["lede"], "sections": cur["sections"], "decisions": decisions,
             "phase": plans.phase_of(p, rows_of), "version": next((v for v in versions if not v.get("draft")), None),
@@ -1719,7 +1719,7 @@ def version_dto(db: DB, plan_id: str, version: Any) -> dict:
     n = int(version) if isinstance(version, str) and version.isdigit() else version
     if not isinstance(n, int) or isinstance(n, bool):
         raise ServiceError("invalid", "version is a number from 1", 400)
-    versions = plans.shown_versions(db, p)
+    versions = db.plan_versions(p["id"])
     v = next((v for v in versions if v["version"] == n), None)
     if v is None:
         raise ServiceError("not_found", f"this plan has no version {n}", 404)

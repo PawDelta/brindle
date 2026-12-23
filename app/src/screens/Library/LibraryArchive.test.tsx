@@ -23,7 +23,7 @@ it("archives a shipped plan from its row and restores it from the Archived view"
       case "/v1/analysis-docs":
         return Response.json({ docs: (url.searchParams.get("archived") === "1") === archived ? [{ ...plan, archived }] : [] });
       case "/v1/analysis-docs/saved":
-        return Response.json({ id: plan.doc_id, tasks: [{ id: "task", state: "merged" }] });
+        return Response.json({ id: plan.doc_id, plan_phase: "shipped", tasks: [{ id: "task", state: "merged" }] });
       case "/v1/plans/v_rollout/archive":
       case "/v1/plans/v_rollout/unarchive":
         if (init?.method !== "POST") return Response.json({}, { status: 405 });

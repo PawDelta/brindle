@@ -38,7 +38,7 @@ def complete_plan_card(db: DB, caller: Agent, plan_id: str, worker_id: str, vers
         if p["root_id"] != caller.id:
             raise ServiceError("not_found", "no such plan in this session", 404)
         v = plans._latest_of(c, p, version)
-        phase = plans.phase_of(p, plans.shown_versions(db, p))
+        phase = plans.phase_of(p, db.plan_versions(plan_id))
         if phase == plans.P_SHIPPED and plans.direct_completions(db, plan_id).get(worker_id) == summary:
             return result
         if p["state"] != "approved" or phase != plans.P_BUILDING or v["rev"] != p["rev"]:

@@ -3307,6 +3307,7 @@ class DB:
             # What these shares saw before it was kept is unknown: nothing may be assumed unreviewed.
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
         self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
+        self.migrate_automatic_shipped()
         self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
@@ -7918,6 +7919,21 @@ class DB:
                 by, at = (asked["actor"], asked["at"]) if asked else ("person", p["updated_at"])
                 c.execute(insert, (p["id"], p["rev"] if local is None else local, "asking", by, at, None, None,
                                    frozen))
+
+    def migrate_automatic_shipped(self) -> None:
+        """A version stored ``shipped`` was put there by a goal's completion audit, which no
+        longer ships anything: it is building again. Adding plan_versions.shipped_at (when a
+        person marks one shipped) marks the move as made, so it runs once."""
+        def made(c: sqlite3.Connection) -> bool:
+            return "shipped_at" in {r["name"] for r in c.execute("PRAGMA table_info(plan_versions)")}
+
+        if made(self.conn):
+            return
+        with self.tx() as c:
+            if made(c):
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plan_versions ADD COLUMN shipped_at REAL")
+            c.execute("UPDATE plan_versions SET state='building' WHERE state='shipped'")
 
     def migrate_reviewed_drafts(self) -> None:
         """Add plan_shares.reviewers_wanted (reviewers named while the plan is a quiet draft,

@@ -1121,20 +1121,20 @@ def link_milestone_task(db: DB, caller_id: str, title: str, task_id: str) -> Non
 
 def _link_milestone(db: DB, c, root: str, title: str, task_id: str) -> None:
     """Link task ``task_id``, assigned for milestone ``title``, to the one card it matches on
-    session ``root``'s building versions, in the caller's write transaction ``c``. One that reads
-    as shipped takes it (and builds again) only when no card still being built matches and no
-    plan is open: work queued behind an open plan is that plan's, linked at its Build."""
+    session ``root``'s building versions, in the caller's write transaction ``c``. A version whose
+    every card is merged takes it only when no card still being built matches and no plan is open:
+    work queued behind an open plan is that plan's, linked at its Build."""
     milestone = next((m for m in db.milestones(root) if m.title == title), None)
     if milestone is None:
         return
     rows = c.execute("SELECT p.id, p.split FROM plans p JOIN plan_versions v "
                      "ON v.plan_id=p.id AND v.rev=p.rev WHERE p.root_id=? AND v.state=?",
                      (root, V_BUILDING)).fetchall()
-    building, shipped = [], []
+    building, finished = [], []
     for row in rows:
-        reads_shipped = shown_versions(db, _row(db, row["id"]))[-1]["state"] == V_SHIPPED
-        (shipped if reads_shipped else building).extend((row, card) for card in json.loads(row["split"]))
-    for cards in (building, shipped if open_plan(db, root) is None else []):
+        done = every_card_merged(_board(db, _row(db, row["id"])))
+        (finished if done else building).extend((row, card) for card in json.loads(row["split"]))
+    for cards in (building, finished if open_plan(db, root) is None else []):
         tested = [(r, w) for r, w in cards if milestone.check_cmd and w.get("test") == milestone.check_cmd]
         matches = tested if len(tested) == 1 else [(r, w) for r, w in tested or cards if w.get("title") == title]
         if len(matches) == 1:
@@ -1166,24 +1166,19 @@ def _link_queued_milestones(db: DB, c, root: str) -> None:
 def card_task_link(db: DB, plan_id: str, worker_id: str) -> Row | None:
     """The task a card shows: its explicit assignment, else the milestone work linked to it, both
     kept across the plan's versions. Milestone work assigned after the explicit one was done takes
-    the card over; a cancelled task, or one whose worker is gone, comes last. ``milestone_passed``:
-    the card's milestone passed since the task was queued (a pass from before says nothing about
-    it). ``live``: the task's work isn't done yet."""
+    the card over; a cancelled task, or one whose worker is gone, comes last. ``live``: the
+    task's work isn't done yet."""
     return db.conn.execute(
         "WITH links AS ("
-        " SELECT task_id, 1 AS explicit, NULL AS milestone_id FROM plan_tasks"
-        " WHERE plan_id=:plan AND worker_id=:worker UNION ALL"
-        " SELECT task_id, 0, milestone_id FROM plan_milestone_tasks WHERE plan_id=:plan AND worker_id=:worker),"
+        " SELECT task_id, 1 AS explicit FROM plan_tasks WHERE plan_id=:plan AND worker_id=:worker UNION ALL"
+        " SELECT task_id, 0 FROM plan_milestone_tasks WHERE plan_id=:plan AND worker_id=:worker),"
         " found AS (SELECT l.task_id, l.explicit, t.state, t.created_at,"
         " CASE WHEN t.state='cancelled' THEN 2 WHEN t.state='started' AND t.agent_id IS NOT NULL"
-        "  AND a.id IS NULL THEN 1 ELSE 0 END AS dead,"
-        " (MAX(CASE WHEN m.status='passed' THEN m.checked_at END) OVER () >= t.created_at) IS TRUE"
-        "  AS milestone_passed"
-        " FROM links l JOIN tasks t ON t.id=l.task_id LEFT JOIN agents a ON a.id=t.agent_id"
-        " LEFT JOIN milestones m ON m.id=l.milestone_id),"
-        " ranked AS (SELECT *, (NOT dead AND state!='merged' AND NOT milestone_passed) AS live,"
+        "  AND a.id IS NULL THEN 1 ELSE 0 END AS dead"
+        " FROM links l JOIN tasks t ON t.id=l.task_id LEFT JOIN agents a ON a.id=t.agent_id),"
+        " ranked AS (SELECT *, (NOT dead AND state!='merged') AS live,"
         " MAX(CASE WHEN explicit AND NOT dead THEN created_at END) OVER () AS explicit_at FROM found)"
-        " SELECT task_id, state, created_at, milestone_passed, live FROM ranked"
+        " SELECT task_id, state, created_at, live FROM ranked"
         " ORDER BY dead, (live AND (explicit OR created_at > COALESCE(explicit_at, 0))) DESC,"
         " explicit DESC, live DESC, created_at DESC, task_id LIMIT 1",
         {"plan": plan_id, "worker": worker_id}).fetchone()
@@ -1219,11 +1214,14 @@ def _board(db: DB, p: dict) -> list[dict]:
                            and m.title == title and m.check_cmd == w.get("test"))
             if results:
                 w["test_state"] = "passing" if max(results, key=lambda r: r[0])[1] else "failing"
-            if link["milestone_passed"]:
-                w["state"] = "merged"
         out.append(w)
     from brindle import plan_ownership
     return plan_ownership.with_handover(db, p, out)     # a build handed from one builder to the next
+
+
+def every_card_merged(board: list[dict]) -> bool:
+    """Whether the board has cards and each one's work is merged (a cancelled card's isn't done)."""
+    return bool(board) and all(w["state"] == "merged" for w in board)
 
 
 def doc_tasks(db: DB, doc_id: str) -> list[dict] | None:
@@ -1245,7 +1243,7 @@ def library_progress(db: DB, p: dict) -> dict:
     from brindle.service.dto import DesignTaskDTO
 
     board = _board(db, p)
-    return {"plan_phase": phase_of(p, shown_versions(db, p, board)),
+    return {"plan_phase": phase_of(p, db.plan_versions(p["id"])),
             "tasks": [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
                       for w in board]}
 
@@ -2595,8 +2593,8 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
 
 # A version's state (plan_versions.state).
 V_ASKING, V_APPROVED, V_BUILDING, V_PAUSED, V_ARCHIVED = "asking", "approved", "building", "paused", "archived"
-# Stored only when the goal's completion audit approved (autopilot.record_audit). A version whose
-# cards are all merged stays ``building`` in storage and reads as shipped (shown_versions).
+# Nothing sets it automatically: a version whose cards are all merged, or whose goal's audit
+# approved, stays ``building``. Only a person marking it shipped would.
 V_SHIPPED = "shipped"
 # The plan's phase as the reader, the Inbox and the Library show it (phase()).
 P_DRAFT, P_ASKING, P_APPROVED, P_BUILDING, P_PAUSED = "draft", "asking", "approved", "building", "paused"
@@ -2608,30 +2606,11 @@ def phase(db: DB, plan_id: str) -> str:
     ``paused`` while a draft is open and version N is paused under it, else the latest
     version's state (``asking``, ``approved``, ``building`` or ``shipped``)."""
     p = _row(db, plan_id)
-    return phase_of(p, shown_versions(db, p))
-
-
-def shown_versions(db: DB, p: dict, board: list[dict] | None = None) -> list[dict]:
-    """Plan ``p``'s versions, oldest first, as they are shown: a building one reads as shipped
-    while every card is merged (a cancelled card's work isn't done), so new work on a card makes
-    it building again. Nothing is stored. ``board``: _board(db, p), if the caller has it."""
-    versions = db.plan_versions(p["id"])
-    for v in versions:
-        if v["state"] != V_BUILDING:
-            continue
-        if v["rev"] == p["rev"]:
-            cards = board if board is not None else _board(db, p)
-            shipped = bool(cards) and all(w["state"] == "merged" for w in cards)
-        else:
-            # A later draft is open: start_draft pauses a version still being built, so this one had shipped.
-            shipped = p["state"] != "approved"
-        if shipped:
-            v["state"] = V_SHIPPED
-    return versions
+    return phase_of(p, db.plan_versions(plan_id))
 
 
 def phase_of(p: dict, versions: list[dict]) -> str:
-    """phase() for a caller that already holds the plan's row and its shown_versions."""
+    """phase() for a caller that already holds the plan's row and its versions."""
     latest = versions[-1] if versions else None
     if _draft_open(p, latest):
         states = {v["state"] for v in versions}
@@ -3084,7 +3063,7 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])
         _check_on_screen(p, rev)
-        versions = shown_versions(db, p)
+        versions = db.plan_versions(p["id"])
         latest = versions[-1] if versions else None
         if _draft_open(p, latest):
             return {"draft_rev": p["rev"], "paused": any(v["state"] == V_PAUSED for v in versions),
@@ -3276,7 +3255,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         kept = plan_docs.revision(db, p["id"], latest["rev"])
         discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
         resumed = latest["state"] == V_PAUSED
-        built = latest["state"] in (V_PAUSED, V_BUILDING, V_SHIPPED)    # building: it had shipped (shown_versions)
+        built = latest["state"] in (V_PAUSED, V_BUILDING, V_SHIPPED)
         if resumed:
             c.execute("UPDATE plan_versions SET state=?, paused_at=NULL WHERE plan_id=? AND version=?",
                       (V_BUILDING, p["id"], latest["version"]))
