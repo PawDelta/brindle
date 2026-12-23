@@ -3534,19 +3534,22 @@ def _forget_targets(state: dict, old: str) -> list[dict]:
     return [{"install": old, "base": base} for base in bases or []]
 
 
-def forget(*, turn_off: bool = False, app: bool = False, send: bool = True) -> str:
+def forget(*, turn_off: bool = False, app: bool = False, send: bool = True,
+           unless_consent_granted: bool = False) -> str:
     """:func:`_forget`; "busy" when the switch-off didn't get its locks in
     time (_disabling): the ping's switch is written off all the same, and
     its purge and forget request are queued for the next holder of the
-    state's lock (_record_opt_out), sent from there as any waiting forget."""
+    state's lock (_record_opt_out), sent from there as any waiting forget.
+    A legacy decline must check consent under the lock before recording any opt-out."""
     try:
-        return _forget(turn_off=turn_off, app=app, send=send)
+        return _forget(turn_off=turn_off, app=app, send=send, unless_consent_granted=unless_consent_granted)
     except _Busy:
-        _record_opt_out(enabled=False, usage_stats=None, forget=True)
+        if not unless_consent_granted:
+            _record_opt_out(enabled=False, usage_stats=None, forget=True)
         return "busy"
 
 
-def _forget(*, turn_off: bool = False, app: bool = False, send: bool = True) -> str:
+def _forget(*, turn_off: bool, app: bool, send: bool, unless_consent_granted: bool) -> str:
     """Ask the server to forget this install, then give it a new id, which
     never creates an install record (FORGET_ROTATED). ``turn_off`` first
     turns the ping off (purging as any disable does). The request goes to
@@ -3562,7 +3565,7 @@ def _forget(*, turn_off: bool = False, app: bool = False, send: bool = True) -> 
     wasn't to be) or "nothing" (the id was never sent, and no older one waits)."""
     from brindle import usage_events
 
-    if turn_off:
+    if turn_off and not unless_consent_granted:
         mark_opt_outs(enabled=False, usage_stats=None)
     today = _today()
     if turn_off:
@@ -3571,6 +3574,10 @@ def _forget(*, turn_off: bool = False, app: bool = False, send: bool = True) -> 
         # The switch-off (its purge, and the air gap it keeps for the forget)
         # and the forget request it queues: one transaction.
         if turn_off:
+            if unless_consent_granted:
+                if _granted(config._read_json(_state_path())):
+                    return "nothing"
+                mark_opt_outs(enabled=False, usage_stats=None)
             _update_locked(enabled=False)
         else:
             _discard_supervisor_prompts()

@@ -2668,6 +2668,35 @@ def test_privacy_off_asks_the_server_to_forget_the_old_id_then_rotates(ping):
     assert len(_bodies(ping)) == 1
 
 
+def test_legacy_decline_preserves_consent_granted_after_the_app_read(ping, monkeypatch):
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    assert ping.app.get(route).json()["consent"] is None
+
+    usage_events.count("session_started")
+    spool = usage_events.spool_path()
+    counts = spool.read_bytes()
+    snapshot = usage_events.snapshot_roots
+
+    def turn_on_before_the_state_lock():
+        snapshot()
+        ping.command("privacy", "on")
+
+    monkeypatch.setattr(usage_events, "snapshot_roots", turn_on_before_the_state_lock)
+    response = ping.app.post(route, json={"enabled": False, "unless_consent_granted": True})
+
+    assert response.is_success, response.json()
+    assert response.json()["consent"] == "granted"
+    assert response.json()["enabled"] is True
+    assert response.json()["forget_pending"] is False
+    assert _state()["install"] == old
+    assert _bodies(ping, "/forget") == []
+    assert spool.read_bytes() == counts
+
+
 def test_a_forget_dispatch_waits_for_one_in_flight_and_never_sends_an_id_twice(ping, monkeypatch):
     """The day's dispatch of a waiting forget is held up in its POST; a
     privacy command's dispatch waits for it, then finds nothing left to send."""

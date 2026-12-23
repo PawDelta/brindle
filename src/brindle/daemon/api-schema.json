@@ -279,6 +279,11 @@
           "title": "Policy Version",
           "type": "string"
         },
+        "supports_legacy_decline": {
+          "default": false,
+          "title": "Supports Legacy Decline",
+          "type": "boolean"
+        },
         "usage_stats": {
           "title": "Usage Stats",
           "type": "boolean"

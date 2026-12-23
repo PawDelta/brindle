@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { version } from "../../package.json";
-import { reportFunnelStep, sendActivePingOnUse, type ActivePingStatus } from "../api/activePing";
+import { reportFunnelStep, sendActivePingOnOpen, sendActivePingOnUse, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
@@ -75,6 +75,9 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refus
         if (typeof update.enabled === "boolean") {
           if (!update.enabled) {
             declines += 1;
+            if (update.unless_consent_granted && !status.supports_legacy_decline) {
+              return new Response(null, { status: 400 });
+            }
             if (declineFailed) return new Response(null, { status: 500 });
             await beforeCountUpdate?.(false);
           }
@@ -239,6 +242,24 @@ it("keeps the notice hidden if the CLI switched the count off on this install", 
   expect(recorded).toEqual([]);
 });
 
+it("shows the unseen notice when the CLI turns counting on after an app decline", async () => {
+  const { client, status, recorded } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, notice_due: true,
+  });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const decline = await screen.findByRole("button", { name: "No thanks" });
+  await act(async () => { fireEvent.click(decline); });
+  status.notice_due = true;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(screen.queryByRole("status")).toBeNull();
+
+  Object.assign(status, { consent: "granted", enabled: true, active_ping: true });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(screen.getByRole("status")).toBeTruthy();
+  await advanceFrames();
+  expect(recorded).toEqual([privacyPolicy.version]);
+});
+
 it("keeps the opt-in choice visible when a decline fails to save", async () => {
   const { client, failDecline } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true,
@@ -309,12 +330,38 @@ it("distinguishes a failed migration read from a failed decline write", async ()
   expect(declines()).toBe(0);
 });
 
+it("keeps a legacy decline and pauses app reports until the engine can migrate it", async () => {
+  const key = "brindle.privacy.declinedPolicy";
+  localStorage.setItem(key, privacyPolicy.version);
+  const { client, status, declines, noticeSeenAtSend, openedWithCountOn } = daemon(true, {
+    supports_legacy_decline: undefined,
+  });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  expect((await screen.findByRole("alert")).dataset.state).toBe("engine-upgrade-required");
+
+  await Promise.all([
+    sendActivePingOnOpen(client), sendActivePingOnUse(client), reportFunnelStep(client, "opened"),
+  ]);
+  expect(localStorage.getItem(key)).toBe(privacyPolicy.version);
+  expect(declines()).toBe(0);
+  expect(noticeSeenAtSend).toEqual([]);
+  expect(openedWithCountOn()).toBeUndefined();
+
+  status.supports_legacy_decline = true;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(status.enabled).toBe(false);
+  await reportFunnelStep(client, "opened");
+  expect(openedWithCountOn()).toBe(false);
+});
+
 it.each([
   { consent: null, enabled: false },
   { consent: "granted", enabled: true },
 ] as const)("migrates an earlier decline before reporting launch, preserving consent $consent", async ({ consent, enabled }) => {
   localStorage.setItem("brindle.privacy.declinedPolicy", privacyPolicy.version);
-  const first = daemon(true, { consent });
+  const first = daemon(true, { consent, supports_legacy_decline: consent === "granted" ? undefined : true });
   // A legacy decline can already be marked seen and the region can now default to on.
   await reportFunnelStep(first.client, "opened");
   expect(first.openedWithCountOn()).toBe(enabled);
@@ -453,7 +500,7 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
   expect(activeInstall.textContent).toContain(
     "The background service accepts requests to record the notice, turn on the active-install count or usage counts, or record consent only from the brindle desktop app. It refuses those requests when it detects a coding agent.",
   );
-  expect(activeInstall.textContent).toMatch(/Windows preview.*notice.*WSL terminal/);
+  expect(activeInstall.textContent).toMatch(/On Windows, the notice.*terminal.*PowerShell or WSL/);
   const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
   expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
 });
