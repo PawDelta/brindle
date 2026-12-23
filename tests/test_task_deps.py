@@ -1175,7 +1175,7 @@ def test_repeating_an_assign_queued_for_room_never_starts_a_second_worker(db, re
 
 
 @pytest.mark.parametrize(("tool", "dry_run"), [
-    ("assign", False),
+    pytest.param("assign", False, marks=pytest.mark.variant("a refused live assign must create neither a task nor a workspace")),
     pytest.param("assign", True, marks=pytest.mark.variant("preview must enforce the same choice rule")),
     pytest.param("handoff", False, marks=pytest.mark.variant("handoff has a separate admission path")),
 ])
@@ -1213,6 +1213,7 @@ def test_model_choice_needs_person_on_goal(db, repo, boss):
     assert out.startswith("Dry run") and "profile: dev.gpt-sol" not in out
 
 
+@pytest.mark.variant("editing an imported person's goal must preserve its model without requiring a chat grant")
 def test_model_choice_needs_person_preserves_persons_goal_file(db, repo, boss):
     from brindle import autopilot
 

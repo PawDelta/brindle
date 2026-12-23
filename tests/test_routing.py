@@ -329,6 +329,7 @@ def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkey
     assert len(db.list_tasks(str(repo))) == 2
 
 
+@pytest.mark.variant("staged terminal words grant a model only after CLI confirmation and survive spending the visual quote")
 def test_model_choice_needs_person_confirmed_terminal_words(db, repo, boss):
     root = db.get_agent("boss")
     asked = "Use Opus for this task"
@@ -364,7 +365,8 @@ def test_model_choice_needs_person_native_chat(db, repo, boss, monkeypatch):
     assert out.startswith("Dry run") and "Requested by the person" in out
 
 
-def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db, boss):
+@pytest.mark.variant("a terminal prompt filled from a bare Enter mark cannot quote its own cancelled request")
+def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db, boss, distinct_clock):
     from brindle.service.errors import ServiceError
 
     root = db.get_agent("boss")
@@ -431,7 +433,8 @@ def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, wit
 
 
 @pytest.mark.parametrize(("message", "asked", "typed"), [
-    ('The example says “Use Opus.”', "Use Opus.", True),
+    pytest.param('The example says “\nUse Opus.\n”', "Use Opus.", True,
+                 marks=pytest.mark.variant("a directive alone on a line inside a quoted example does not grant a model")),
     pytest.param("Please use Opus", "Please use Opus", False,
                  marks=pytest.mark.variant("a pasted or unverified prompt cannot grant a model choice")),
     pytest.param("Use Opus.", "Use Opus. Run the tests.", True,
