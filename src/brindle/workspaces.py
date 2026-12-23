@@ -35,6 +35,7 @@ from brindle import build_caches, disk, git, history, paths, rewind, services, s
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
+    PR_FOOTER as PR_FOOTER,
     RepoConfig,
     brindle_home,
     load_repo_config,
@@ -1088,8 +1089,9 @@ def sync_with_base(ws: Workspace) -> SyncResult:
     return SyncResult("synced", new_sha=new_sha, old_sha=before)
 
 
-PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
+_PR_FOOTER_LINE = re.compile(rf"(?:<img [^>]*> )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
+_CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
            'width="18" height="13" alt="">')
 _LOGO_TAG = re.compile(r'<img src="[^"]*brindle-mark\.png"[^>]*>')   # any size brindle ever wrote
@@ -1139,12 +1141,26 @@ def _has_full_footer(body: str) -> bool:
     return any(PR_LOGO in line and _PR_FOOTER_LINK.search(line) for line in body.split("\n"))
 
 
+def _drop_claude_footer(body: str) -> str:
+    """``body`` without a Claude Code attribution among its closing footer lines, in either order with
+    brindle's; the same words anywhere above them are the person's. Unchanged when there is none."""
+    lines = body.split("\n")
+    end = len(lines)
+    # Only the end is stripped: an indented line is a Markdown code block, so the person's own example.
+    while end and (not (line := lines[end - 1].rstrip()) or line == _CLAUDE_PR_FOOTER or _PR_FOOTER_LINE.fullmatch(line)):
+        end -= 1
+    kept = [line for line in lines[end:] if line.rstrip() != _CLAUDE_PR_FOOTER]
+    return body if len(kept) == len(lines) - end else "\n".join(lines[:end] + kept).rstrip()
+
+
 def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str | None = None) -> str:
     """``body`` ending with brindle's footer (logo, "Built with brindle" and,
-    given ``ws``, what its DB records say), added once (a body that already
-    has the old or new one is left alone), unless the repo turned it off
-    (``"pr_footer": false``)."""
-    if not load_repo_config(repo_root).pr_footer or _has_full_footer(body):
+    given ``ws``, what its DB records say), added once and in place of a
+    closing Claude Code attribution. When the footer is off for the repo, the body is left alone."""
+    if not load_repo_config(repo_root).pr_footer:
+        return body
+    body = _drop_claude_footer(body)
+    if _has_full_footer(body):
         return body
     lines = body.rstrip().split("\n")
     if any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
@@ -1336,8 +1352,9 @@ def ensure_pr_footer(pr: dict, sha: str, cwd: str) -> None:
     if not isinstance(info, dict) or info.get("state") != "OPEN" or not isinstance(info.get("body"), str):
         return
     body = info["body"]
-    if not _has_full_footer(body):
-        edit = spawn.action(["gh", "pr", "edit", url, "--body", with_footer(body, ws.repo_root, ws, sha)], cwd=cwd)
+    wanted = with_footer(body, ws.repo_root, ws, sha)
+    if wanted != body:
+        edit = spawn.action(["gh", "pr", "edit", url, "--body", wanted], cwd=cwd)
         if edit.returncode != 0:
             return
     with db.conn:

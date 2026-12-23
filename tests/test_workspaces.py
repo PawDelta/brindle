@@ -740,8 +740,17 @@ def test_pr_footer_counts_deleted_worker_branch_from_merge_subject(db, repo, fea
     assert workspaces.footer_summary(db, feature, head) == ["1 worker"]
 
 
-def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch):
-    state = {"body": "Made by hand.", "edits": 0}
+@pytest.mark.parametrize("closing", [
+    "{bare}\n\n{claude}\n",
+    pytest.param("{claude}\n\n{bare}\n", marks=pytest.mark.variant("Claude's line above brindle's survived")),
+    pytest.param("{full}\n\n{claude}\n", marks=pytest.mark.variant("a body with the full footer was skipped")),
+])
+def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch, closing):
+    claude_footer = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+    description = f"Made by hand.\n\n{claude_footer}\n\nThe new one reads {workspaces.PR_FOOTER}.\n\n    {claude_footer}"
+    closing = closing.format(bare=workspaces.PR_FOOTER, claude=claude_footer,
+                             full=f"{workspaces.PR_LOGO} {workspaces.PR_FOOTER}")
+    state = {"body": f"{description}\n\n{closing}", "edits": 0}
     monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/usr/bin/gh")
     monkeypatch.setattr(workspaces.spawn, "read", lambda args, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps({"state": "OPEN", "body": state["body"]})))
@@ -755,6 +764,7 @@ def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch):
     pr = {"url": "https://gh.test/pr/9"}
     workspaces.ensure_pr_footer(pr, "sha", feature.path)
     assert state["edits"] == 1 and workspaces._has_full_footer(state["body"])
+    assert state["body"].rsplit("\n\n", 1)[0] == description
     state["body"] = "A person rewrote it."
     workspaces.ensure_pr_footer(pr, "sha", feature.path)
     assert state["edits"] == 1 and state["body"] == "A person rewrote it."
