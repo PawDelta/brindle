@@ -1188,7 +1188,7 @@ def test_model_choice_needs_person_before_dispatch(db, repo, boss, tool, dry_run
     assert len(db.find_workspaces(str(repo))) == 1
 
 
-def test_model_choice_needs_person_on_goal(db, repo, boss):
+def test_model_choice_needs_person_on_goal(db, repo, boss, distinct_clock):
     from brindle import autopilot, visual_offers
 
     db.add_autopilot("boss")

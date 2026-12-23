@@ -308,7 +308,7 @@ def test_a_pinned_profile_or_model_runs_as_itself(db, repo, boss, requested):
 
 
 @pytest.mark.variant("one request covers several launches, and withdrawing one model leaves the others")
-def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkeypatch):
+def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkeypatch, distinct_clock):
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     config(repo, pipeline=False)
     monkeypatch.setenv("BRINDLE_VISUALS", "0")
@@ -419,7 +419,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Go back to the defaults.", set(), {"opus", "sonnet", "haiku"}),
 ])
 @pytest.mark.variant("sentence-level directives accept clear choices and withdraw earlier grants")
-def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, withdrawn):
+def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, withdrawn, distinct_clock):
     from brindle import model_choice
 
     root = db.get_agent("boss")
