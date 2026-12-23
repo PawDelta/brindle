@@ -198,6 +198,8 @@ def test_debuglog_account_switch_to_non_staff_stops_uploads(server):
 
 @pytest.mark.parametrize("revocation", [
     "staff",
+    pytest.param("write-fails", marks=pytest.mark.variant("a failed staff answer write leaves the saved grant stale")),
+    pytest.param("remove-fails", marks=pytest.mark.variant("denial still applies locally when the grant cannot be removed")),
     pytest.param("sign-in", marks=pytest.mark.variant("revoked refresh credentials invalidate the sign-in marker")),
 ])
 def test_debuglog_upload_stops_recording_after_revocation(server, monkeypatch, revocation):
@@ -210,16 +212,44 @@ def test_debuglog_upload_stops_recording_after_revocation(server, monkeypatch, r
     else:
         s.me["staff"] = False
 
+    recording_during_write = []
+    write_fails = revocation in ("write-fails", "remove-fails")
     with monkeypatch.context() as patch:
         # A busy active-ping state lock leaves its copy stale.
         patch.setattr(active_ping, "note_staff", lambda *args, **kwargs: None)
+        if write_fails:
+            replace_json = debuglog.config._replace_json
+
+            def fail_staff_write(path, value):
+                if path == debuglog._staff_answer_path() and not s.me["staff"]:
+                    recording_during_write.append(debuglog.enabled())
+                    raise OSError("staff answer write failed")
+                replace_json(path, value)
+
+            patch.setattr(debuglog.config, "_replace_json", fail_staff_write)
+        if revocation == "remove-fails":
+            unlink = Path.unlink
+
+            def fail_staff_removal(path, *args, **kwargs):
+                if path == debuglog._staff_answer_path():
+                    raise OSError("staff answer removal failed")
+                return unlink(path, *args, **kwargs)
+
+            patch.setattr(Path, "unlink", fail_staff_removal)
         assert debuglog.upload_once() == 0 and not s.posted
         assert not debuglog.record("daemon", "info", "after revocation")
+        if write_fails:
+            assert recording_during_write and not any(recording_during_write)
+            # A fresh process sees only the saved answer.
+            with monkeypatch.context() as fresh_process:
+                fresh_process.setattr(debuglog, "_staff_denied", set())
+                assert debuglog.enabled() is (revocation == "remove-fails")
+        if revocation != "sign-in":
+            s.me["staff"] = True
+            assert _send("GET", "/v1/debug?fresh=1")[1]["enabled"] is True
+            assert debuglog.record("daemon", "info", "after staff access is restored")
     if revocation == "sign-in":
         assert not s.creds
-    else:
-        s.me["staff"] = True
-        assert _send("GET", "/v1/debug?fresh=1")[1]["enabled"] is True
 
 
 @pytest.mark.variant("The off switch can land while an upload is starting")
