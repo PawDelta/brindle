@@ -46,6 +46,8 @@ OPT_IN_QUESTION = "Share basic usage data? (y/n)"
 # the region requires one, nothing is sent without it; seeing the notice isn't one.
 CONSENT = "consent"
 CONSENT_AT = "consent_at"
+# The policy at which this grant answered the notice, for _share_local_seen.
+CONSENT_NOTICE = "consent_notice"
 GRANTED = "granted"
 # Seconds one request gets in all: name lookup, connecting (a proxy's tunnel
 # and TLS included), writing it and its answer (_connect, _request, _answer).
@@ -595,6 +597,7 @@ def _drain_disables() -> None:
         if intent.get("consent"):
             changed.pop(CONSENT, None)
             changed.pop(CONSENT_AT, None)
+            changed.pop(CONSENT_NOTICE, None)
         if changed != state:
             config._replace_json(state_path, changed)
         if intent.get("steps") or intent.get("forget"):
@@ -1410,8 +1413,29 @@ def _note_person_seen(version: str | None = None, *, account: str | None = None,
 
 def _share_local_seen(state: dict) -> None:
     """An install that recorded the current notice before the person's record
-    existed (or whose write of it failed) gives it to the person's record."""
-    if state.get("notice_seen") == POLICY_VERSION and (_person_seen() or "") < POLICY_VERSION:
+    existed (or whose write of it failed) gives it to the person's record,
+    including a yes at the notice while that grant still holds."""
+    version = _policy(state.get(CONSENT_NOTICE)) if _granted(state) else None
+    seen_here = state.get("notice_seen") == POLICY_VERSION
+    if not version and not seen_here:
+        return
+    person = _person()
+    seen = _policy(person.get("policy_version")) or ""
+    if version and (person.get(PERSON_ANSWERED) is not True or seen < version):
+        path = _state_path()
+        try:
+            with _locked(path, shell=False):
+                # A switch-off or forget may have cleared it since the trigger read it.
+                current = config._read_json(path)
+                version = _policy(current.get(CONSENT_NOTICE))
+                if version and _granted(current) and config.active_ping_setting():
+                    if current.get("notice_seen") == POLICY_VERSION:
+                        version = max(version, POLICY_VERSION)
+                    _note_person_seen(version, answered=True)
+                    return
+        except (OSError, ValueError):
+            pass
+    if seen_here and seen < POLICY_VERSION:
         _note_person_seen()
 
 
@@ -1920,18 +1944,21 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
             _discard_supervisor_prompts()
         changed.pop(ENV_OPT_OUT, None)
         _queued_path().unlink(missing_ok=True)
+    answered = notice_seen and enabled is True and consent_required()     # the app's notice, accepted
     if enabled is True:
         # Only the person's: update refuses an agent's.
         changed = _with_consent(changed)
+        if answered:
+            changed[CONSENT_NOTICE] = POLICY_VERSION
     if enabled is False:
         _discard_supervisor_prompts()
         changed = _without_unsent_steps(changed)
         # Withdrawn: a later send needs a new opt-in where one is required.
         changed.pop(CONSENT, None)
         changed.pop(CONSENT_AT, None)
+        changed.pop(CONSENT_NOTICE, None)
     if changed != state:
         config._replace_json(path, changed)
-    answered = notice_seen and enabled is True and consent_required()     # the app's notice, accepted
     if acknowledged or answered:
         _note_person_seen(answered=answered)    # no other install of theirs shows it again (_notice_due)
     for key, marks in seen.items():     # the turn-on and its consent are written
@@ -1951,7 +1978,9 @@ def _with_consent(state: dict) -> dict:
         return state
     if consent_required():
         state = _without_unsent_steps(state)
-    return {**state, CONSENT: GRANTED, CONSENT_AT: _today()}
+    granted = {**state, CONSENT: GRANTED, CONSENT_AT: _today()}
+    granted.pop(CONSENT_NOTICE, None)
+    return granted
 
 
 def _today() -> str:
@@ -2182,6 +2211,7 @@ def _record_locked(path: Path, state: dict, *, opted_in: bool = False) -> None:
         # none was set as last checked, and one made since stands.
         config.update_user("active_ping", lambda _: True)
         state = _with_consent(state)
+        state[CONSENT_NOTICE] = POLICY_VERSION
     config._replace_json(path, state)
     _note_person_seen(answered=opted_in)    # no other install of theirs shows it again (_notice_due)
     # A send waiting elsewhere (the daemon's, another command's helper) goes
@@ -3671,6 +3701,7 @@ def _queue_forget_locked(today: str) -> tuple[list[dict], list[dict]]:
     every forget now waiting)."""
     path = _state_path()
     state = config._read_json(path)
+    state.pop(CONSENT_NOTICE, None)
     old = state.get("install")
     targets = _forget_targets(state, old) if old else []
     if old:

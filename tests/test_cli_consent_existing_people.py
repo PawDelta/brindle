@@ -2,6 +2,8 @@
 the region requires one, the next command asks them, once."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
 from typer.testing import CliRunner
 
@@ -183,6 +185,67 @@ def test_a_yes_to_the_apps_notice_is_an_answer(person, monkeypatch, tmp_path):  
     _another_install(monkeypatch, tmp_path)
     assert active_ping.POLICY_URL not in _command()
     assert person.asked == 0
+
+
+@contextmanager
+def _unwritable_person_record(monkeypatch):
+    replace = config._replace_json
+
+    def write(path, data):
+        if path == active_ping._person_path():
+            raise OSError("no space left")
+        replace(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "_replace_json", write)
+        yield
+
+
+@pytest.mark.parametrize("surface", [
+    pytest.param("cli", marks=pytest.mark.variant("a CLI yes failed to reach the shared record after the local grant")),
+    pytest.param("app", marks=pytest.mark.variant("an app yes can be recorded without a local notice when seen elsewhere")),
+])
+def test_a_locally_saved_notice_answer_is_shared_on_the_next_run(person, monkeypatch, tmp_path, surface):  # noqa: F811
+    if surface == "app":
+        _saw_the_notice(monkeypatch, "os-user")
+    with _unwritable_person_record(monkeypatch):
+        if surface == "app":
+            active_ping.update(notice_seen=True, enabled=True, caller_checked=True)
+        else:
+            _command()
+    assert active_ping.enabled()
+    assert not active_ping._person_answered()
+
+    if surface == "app":
+        active_ping.app_trigger(count_activity=False)
+    else:
+        _command()
+    asked = person.asked
+    _another_install(monkeypatch, tmp_path)
+    _command()
+    assert (person.asked, active_ping.consented()) == (asked, False)
+
+
+@pytest.mark.variant("a pending yes at the app notice was shared after a no in the terminal withdrew it")
+def test_a_no_withdraws_a_pending_shared_answer(person, monkeypatch, tmp_path):  # noqa: F811
+    saved = []
+
+    def app_yes_then_cli_no():
+        with _unwritable_person_record(monkeypatch):
+            active_ping.update(notice_seen=True, enabled=True, caller_checked=True)
+        saved.append(_state().get("consent_notice"))
+        return "n\n"
+
+    person.answers = [app_yes_then_cli_no]
+    _command()
+    assert saved == [active_ping.POLICY_VERSION]
+    assert not active_ping.consented()
+    _command("privacy", "on")
+    _command()
+    _another_install(monkeypatch, tmp_path)
+    person.answers = ["n\n"]
+    _command()
+    assert (person.asked, config.active_ping_setting(), active_ping._person_answered()) == (2, False, False)
 
 
 @pytest.mark.parametrize("meanwhile", [

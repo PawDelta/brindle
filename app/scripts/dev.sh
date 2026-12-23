@@ -78,10 +78,12 @@ fi
 
 LOG_DIR="${BRINDLE_HOME:-$HOME/.brindle}"
 LOG="$LOG_DIR/dev-daemon.log"
-mkdir -p "$LOG_DIR"
-# The daemon keeps this opt-out in its home, so only set it for an isolated home.
-if [[ -n "${BRINDLE_HOME:-}" && ! "$LOG_DIR" -ef "$HOME/.brindle" && -z "${BRINDLE_NO_ACTIVE_PING+x}" ]]; then
+# The daemon keeps this opt-out in its home, so only set it for a new explicit home.
+if [[ -n "${BRINDLE_HOME:-}" && ! -e "$LOG_DIR" && -z "${BRINDLE_NO_ACTIVE_PING+x}" ]] &&
+   mkdir -p "$(dirname -- "$LOG_DIR")" 2>/dev/null && mkdir -- "$LOG_DIR" 2>/dev/null; then
   export BRINDLE_NO_ACTIVE_PING=1
+else
+  mkdir -p "$LOG_DIR"
 fi
 if [[ "${BRINDLE_TIMING:-}" == 1 ]]; then
   export VITE_BRINDLE_TIMING=1

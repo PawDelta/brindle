@@ -141,17 +141,20 @@ def test_a_refusal_is_not_told_to_the_persons_other_installs(person, monkeypatch
     assert person.asked == (2 if required else 1)
 
 
-@pytest.mark.parametrize("where", [
-    pytest.param("os-user", marks=pytest.mark.variant(
-        "an older version seen on another install of this OS user was shown as a first notice")),
-    pytest.param("account", marks=pytest.mark.variant(
-        "an older version the signed-in account saw on another machine was shown as a first notice")),
+@pytest.mark.parametrize("where, yes", [
+    pytest.param("os-user", True, marks=pytest.mark.variant(
+        "an older version seen on another install of this OS user kept this install from asking")),
+    pytest.param("account", False, marks=pytest.mark.variant(
+        "an older version the signed-in account saw on another machine kept this install from asking")),
 ])
-def test_an_older_policy_seen_on_another_install_counts_as_changed(person, monkeypatch, where):
+def test_an_older_policy_seen_on_another_install_counts_as_changed(person, monkeypatch, where, yes):
     if where == "account":
         monkeypatch.setattr(active_ping, "_current_account", lambda state: "ann")
     active_ping._note_person_seen(OLDER, account="ann" if where == "account" else None)
-    assert active_ping.NOTICE_CHANGED in _command()
+    person.answers = ["y\n" if yes else "n\n"]
+    _command()
+    assert (person.asked, config.active_ping_setting(), active_ping.consented()) == (1, yes, yes)
+    assert _state().get("notice_seen") == (active_ping.POLICY_VERSION if yes else None)
 
 
 @pytest.mark.variant("a person who opted in already was asked again, or left without the changed policy's notice")
