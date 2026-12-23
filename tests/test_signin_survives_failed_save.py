@@ -139,25 +139,17 @@ def test_a_lost_reply_is_asked_for_again_at_once(store, backend, client):
     assert spent(backend) == ["cpr_1", "cpr_1"] and store.load()["refresh_token"] == "cpr_2"
 
 
-def test_no_wait_holds_back_a_refresh_whose_reply_was_just_lost(store, backend, client):
-    """Every send of one refresh lost its reply: the wait that follows a failure would
-    outlast the server's grace, so the next caller asks at once."""
-    seed(store, backend)
-    losing_replies(backend, lost=3)
-    with pytest.raises(TransportError):
-        auth.refresh(client, store)
-    assert auth.refresh(client, store).plan == "pro"
-    assert store.load()["refresh_token"] == "cpr_2"
-
-
 @pytest.mark.parametrize("in_the_way", [
-    "marker", pytest.param("entitlement", marks=pytest.mark.variant(
+    pytest.param("marker", marks=pytest.mark.variant(
+        "the daemon can't say it renews the sign-in: that refuses a first send, and must not refuse this one")),
+    pytest.param("entitlement", marks=pytest.mark.variant(
         "the wait after a failed entitlement fetch is checked before the rotation's own")),
     pytest.param("disk", marks=pytest.mark.skipif(private_file.WINDOWS, reason="Windows locks no folder"))])
 def test_nothing_local_holds_back_the_recovery_of_a_lost_reply(store, backend, client, monkeypatch, in_the_way):
-    """The server rotated and every reply was lost. What keeps a token from being spent (a
-    stop that couldn't be told, a full disk, a wait) comes up before the next refresh: held
-    back, that one would come after the server's grace, with a token that ends the session."""
+    """The server rotated and every reply was lost, which starts the wait after a failed
+    rotation. Something else that keeps a token from being spent (a stop that couldn't be
+    told, a full disk, another wait) comes up as well: held back by any of them, the next
+    refresh would come after the server's grace, with a token that ends the session."""
     seed(store, backend)
     losing_replies(backend, lost=3)
     with pytest.raises(TransportError):
