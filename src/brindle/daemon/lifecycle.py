@@ -1408,13 +1408,13 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             return True
 
         with agents.shared_launch_checks():
-            # What every launch reads per repo first (managed models, the supervisor choice), worked
-            # out once each beside the sessions' key loads, not inside the first launch.
+            # Warm the viewed session's inputs alongside its key load. Warming peers here
+            # makes their graph reads and account probes compete with the viewed chat.
             db = DB()
             try:
                 with recovery.lock:
                     returning = sorted(recovery.returning)
-                warmers = agents.warm_launch_profiles(db, returning)
+                warmers = agents.warm_launch_profiles(db, [lead_id] if lead_id else returning)
 
                 def warmed() -> None:
                     for warmer in warmers:

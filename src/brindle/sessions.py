@@ -187,6 +187,12 @@ def goal_line(db: DB, root: Agent) -> str:
     return line if len(line) <= 60 else line[:59] + "…"
 
 
+def live_chat_candidate(agent: Agent) -> bool:
+    from brindle.view import past_worker
+
+    return agent.mode == "interactive" and agent.status not in ("paused", "done") and not past_worker(agent)
+
+
 def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
          owners: dict[str, str] | None = None) -> list[LiveSession]:
     """Live interactive sessions in every workspace of ``repo_root`` (the
@@ -204,8 +210,7 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     out = []
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if (not past_worker(a) and a.mode == "interactive" and a.status not in ("paused", "done")
-                    and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
+            if live_chat_candidate(a) and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners):
                 running = [m for m in agents.tree(db, a.id)[1:]
                            if not past_worker(m) and m.mode != "interactive" and m.status not in ("paused", "done", "failed")
                            and agents.is_alive(m, panes)]
