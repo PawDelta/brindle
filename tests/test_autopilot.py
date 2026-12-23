@@ -880,6 +880,9 @@ def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, na
     pytest.param({"a.py": "fix_one()\nfix_two()\n" + REST},
                  {"a.py": REST, "helper.py": "fix_one()\nfix_two(arg)\n"}, id="moved-and-edited",
                  marks=pytest.mark.variant("A moved block with one line edited is no longer found whole")),
+    pytest.param({"a.py": REST.replace("line 3", "fix")}, {"a.py": REST, "helper.py": "fix\n"},
+                 id="moved-and-original-restored",
+                 marks=pytest.mark.variant("A changed line moved away, the old one put back, is not undone")),
 ])
 def test_after_push_moved_fix_never_pushed(repo, monkeypatch, fixed, moved):
     def commit(files):

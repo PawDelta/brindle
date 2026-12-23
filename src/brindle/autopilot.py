@@ -2351,28 +2351,31 @@ def _lines(path: str, commit: str, name: str) -> list[str]:
     return git.out_once(["cat-file", "blob", f"{commit}:{name}"], path, raw=True).split("\n")
 
 
-def _holding(path: str, commit: str, text: str) -> list[str]:
-    """The text files of ``commit`` with ``text`` in them. Only these are read: others needn't even be UTF-8."""
+def _grep(path: str, commit: str, show: list[str], texts: list[str]) -> str:
+    """``git grep`` of ``commit``'s text files for any of ``texts``. Only what matches is read, so other files
+    needn't even be UTF-8."""
     from brindle import git
 
-    search = git.run(["grep", "-z", "-l", "-I", "-F", "-e", text, commit, "--"], path, check=False)
+    search = git.run(["grep", *show, "-I", "-F", "-f", "-", commit, "--"], path, check=False,
+                     input="".join(f"{text}\n" for text in texts))
     if search.returncode not in (0, 1):
         raise git.GitError(f"couldn't search {commit}")
-    return [entry.split(":", 1)[1] for entry in search.stdout.split("\0") if entry]
+    return search.stdout
 
 
-def _added(path: str, merged: str, ours: str, wanted: list[str]) -> list[tuple[str, int, int]]:
-    """Where ``ours`` has the lines ``wanted`` together among what it added since ``merged``, indented any way,
-    each as ``(name, start, end)``."""
+def _added(path: str, merged: str, ours: str, blocks: list[list[str]]) -> list[tuple[str, int, int]]:
+    """Where ``ours`` has the lines of one of ``blocks`` together among what it added since ``merged``, indented
+    any way, each as ``(name, start, end)``."""
     changed = _touched(path, merged, ours)
     before = {new: old for old, new in _renames(path, merged, ours).items()}
     found = []
-    for name in _holding(path, ours, max(wanted, key=len)):
+    holding = _grep(path, ours, ["-z", "-l"], [max(block, key=len) for block in blocks])
+    for name in (entry.split(":", 1)[1] for entry in holding.split("\0") if entry):
         if name in changed:
             there = [line.strip() for line in _lines(path, ours, name)]
             for _, _, at, length in _hunks(path, merged, ours, before.get(name, name), name) or []:
-                found += [(name, i, i + len(wanted)) for i in range(at, at + length - len(wanted) + 1)
-                          if there[i:i + len(wanted)] == wanted]
+                found += [(name, i, i + len(block)) for block in blocks
+                          for i in range(at, at + length - len(block) + 1) if there[i:i + len(block)] == block]
     return found
 
 
@@ -2384,10 +2387,18 @@ def _moved(path: str, parent: str, merged: str, ours: str, lines: list[str]) -> 
     telling = [line for line in dict.fromkeys(wanted) if any(c.isalnum() for c in line)]
     if not telling:
         return []
-    return _added(path, merged, ours, wanted) or [
-        place for line in telling
-        if not any(line == old.strip() for name in _holding(path, parent, line) for old in _lines(path, parent, name))
-        for place in _added(path, merged, ours, [line])]
+    if found := _added(path, merged, ours, [wanted]):
+        return found
+    old = {line.strip() for line in _grep(path, parent, ["-h"], telling).split("\n")}
+    alone = [[line] for line in telling if line not in old]
+    return _added(path, merged, ours, alone) if alone else []
+
+
+def _restored(path: str, parent: str, ours: str, name: str, here: str, at: int, length: int) -> bool:
+    """Whether ``ours`` (where ``name`` is ``here``) has any of the ``length`` lines at ``at`` that ``parent``
+    had and a landing replaced: they were put back."""
+    hunks = _hunks(path, parent, ours, name, here) or []
+    return sum(max(0, min(start + removed, at + length) - max(start, at)) for start, removed, _, _ in hunks) < length
 
 
 def _hunks(path: str, old: str, new: str, name: str,
@@ -2448,12 +2459,13 @@ def _same_lines(path: str, parent: str, merged: str, ours: str, theirs: str, nam
         if after is not None:   # else the landing removed the file, which is compared whole
             changed, since = _hunks(path, parent, merged, name), _hunks(path, merged, ours, name, here)
         places: dict[str, list[tuple[int, int]]] = {here: []}
-        for _, _, at, length in (changed or []) if since is not None else []:
+        for old_at, old_length, at, length in (changed or []) if since is not None else []:
             places[here].append(_follow(since, at, at + length))
             for start, removed, _, added in since:
                 first, last = max(at, start), min(at + length, start + removed)
-                # Removed outright, not changed where they are: look where they went.
-                if first < last and not added:
+                # Removed outright, or what was there before put back: look where they went. Lines changed
+                # to something new are compared where they are.
+                if first < last and (not added or _restored(path, parent, ours, name, here, old_at, old_length)):
                     for moved, *found in _moved(path, parent, merged, ours, _lines(path, merged, name)[first:last]):
                         places.setdefault(moved, []).append(tuple(found))
         for place, ranges in places.items():
