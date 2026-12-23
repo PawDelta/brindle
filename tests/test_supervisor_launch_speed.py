@@ -47,7 +47,7 @@ def supervisor_recovery(db, tmp_path, monkeypatch):
         selected.append(ctx.profile.model)
         return ["claude"]
 
-    monkeypatch.setattr(agents, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(agents, "time", SimpleNamespace(monotonic=lambda: clock, time=lambda: clock))
     monkeypatch.setattr(agents, "unusable", probe)
     monkeypatch.setattr(provider_health, "check", lambda provider, *, model, **kw:
                         SimpleNamespace(ok=model != "opus", reason="unavailable"))
@@ -56,7 +56,8 @@ def supervisor_recovery(db, tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "_with_default_model", lambda profile, *a: profile)
     monkeypatch.setattr(agents, "_airgap_check", lambda *a: None)
     monkeypatch.setattr(agents, "get_provider", lambda name: SimpleNamespace(
-        name=name, launches_process=True, prompt_after_ready=False, uses_hooks=True, command=command))
+        name=name, launches_process=True, prompt_after_ready=False, uses_hooks=True, command=command,
+        hooks_disabled=lambda *a: None))
     monkeypatch.setattr(agents.company_login, "claude_model", lambda model, path: model)
     monkeypatch.setattr(agents.company_identity, "launch_check", lambda *a, **kw: (None, None, None))
     monkeypatch.setattr(signin_pause, "record_launch", lambda *a: None)
@@ -152,7 +153,7 @@ def test_recovery_shares_policy_reads_and_sees_policy_edits(db, supervisor_recov
 
     defaults, pane_reads = [], []
 
-    def default_model(profile, cwd, *, env=None):
+    def default_model(profile, cwd, **kw):
         defaults.append(profile.name)
         return "sonnet-4-6"
 

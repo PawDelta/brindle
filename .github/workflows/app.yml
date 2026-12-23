@@ -92,9 +92,41 @@ jobs:
       - name: E2E
         run: npm --prefix app run test:e2e -- --project=chromium e2e/flows.e2e.ts
 
+  shell-changes:
+    # Whether the desktop shell (Rust) needs building: a pull request that
+    # changes only the front end or the engine skips the three cargo jobs.
+    # Every push to main runs them, for the release gate. Any doubt runs them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shell: ${{ steps.touched.outputs.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # the pull request's merge commit and main as it is now
+      - id: touched
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # What the shell compiles or reads: its own folder, the version in package.json,
+          # the engine launcher it embeds, the licences it bundles, and these workflows.
+          shell='^(app/src-tauri/|app/package\.json$|app/scripts/|scripts/engine/|LICENSE$|SCHEDULE-A$|\.github/workflows/app)'
+          if [ "$EVENT" != pull_request ]; then
+            echo "shell=true" >> "$GITHUB_OUTPUT"
+          elif ! changed=$(git diff --name-only HEAD^1 HEAD); then
+            echo "shell=true" >> "$GITHUB_OUTPUT"
+          elif grep -qE "$shell" <<< "$changed"; then
+            echo "shell=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "shell=false" >> "$GITHUB_OUTPUT"
+          fi
+
   rust:
     # macOS, where the app runs: the pane-view tests drive a real tmux, and need
     # a current one (Ubuntu 22.04's apt tmux is too old for three of them).
+    needs: shell-changes
+    if: needs.shell-changes.outputs.shell == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -130,6 +162,8 @@ jobs:
     # platform the app ships for, and a listener that must see nothing
     # (app/src-tauri/tests/visual_probes.rs). WKWebView, WebView2 and
     # WebKitGTK each have their own request blocker, so each runs.
+    needs: shell-changes
+    if: needs.shell-changes.outputs.shell == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -184,6 +218,8 @@ jobs:
     # The shell has Windows-only and Unix-only code, and only a stable release
     # built it for Windows: 0.6.0's Windows build failed on a libc constant
     # no pull request had compiled.
+    needs: shell-changes
+    if: needs.shell-changes.outputs.shell == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

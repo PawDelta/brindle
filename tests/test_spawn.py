@@ -241,13 +241,19 @@ def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     assert started == ([line, line] if WINDOWS else [command, ["/bin/sh", "-c", command]])
 
 
-def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo):
+def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo, monkeypatch):
     # A request's own read starts at once however busy the machine is: on a
     # machine above its core count, 0.5.8 made these wait and starved every request.
-    t0 = time.monotonic()
-    with spawn.deadline(0.3):
-        git.run(["status"], repo)
-    assert time.monotonic() - t0 < 0.3
+    # Checked by the gate never waiting, not a stopwatch: starting git.exe on a
+    # loaded Windows runner can itself take longer than a tight deadline.
+    class NeverWaits(threading.Condition):
+        def wait(self, *_args, **_kwargs):
+            raise AssertionError("a request's own read waited for room")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(spawn, "_cond", NeverWaits())
+        with spawn.deadline(30):
+            git.run(["status"], repo)
     # ...at normal priority: at background priority macOS starved the caller
     # check's `ps` on a busy machine and every request waited on it (0.5.9).
     assert spawn._background(["ps"]) == ["ps"]

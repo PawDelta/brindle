@@ -993,7 +993,7 @@ def poll_merged(db: DB) -> None:
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
                 read = sweep_timing.timed("check_pr_merged")(workspaces.merged_pull_request)
-                check = spawn.carry(read)
+                check = spawn.carry_deadline(read)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
                                        " WHERE url IS NOT NULL AND merged_at IS NULL").fetchall()
@@ -1941,15 +1941,16 @@ class ReadinessWatch:
     def sweep_safely(self) -> None:
         db = DB()
         try:
+            session_sync.recover_dispatched_checks(db)
             roots = tuple(tuple(row) for row in db.conn.execute(
                 "SELECT id, workspace_id, status FROM agents"
                 " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))
             sync_pending = (roots != self._swept_roots
                             or session_sync.sweep_pending(db, self.idle_fetched_at, self.sync_seen))
-            if not sync_pending and not self._pr_work_pending(db):
-                return
-            self.sweep(db, sync_pending=sync_pending)
-            self._swept_roots = roots
+            if sync_pending or self._pr_work_pending(db):
+                self.sweep(db, sync_pending=sync_pending)
+                self._swept_roots = roots
+            session_sync.dispatch_released_checks(db)
         except Exception:  # noqa: BLE001 - a missed notice never stops the daemon
             self._swept_roots = None
             log.exception("brindle: the PR readiness sweep failed")

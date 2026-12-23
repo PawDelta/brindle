@@ -64,6 +64,8 @@ class _RequestCredentials:
     def __init__(self):
         self.lock = Lock()
         self.default = None
+        self.pinned = None
+        self.signin = None
         self.records = {}
 
 
@@ -80,26 +82,72 @@ def reading():
         _request.reset(token)
 
 
-def request_store():
+def request_store(*, pin: bool = False):
+    """Return the request's store, optionally bound to the daemon's held sign-in."""
     request = _request.get()
     if request is None:
         return None
     with request.lock:
         if request.default is None:
             request.default = default_store()
-        return request.default
+        if not pin:
+            return request.default
+        if request.pinned is None:
+            from brindle.pro import auth
+
+            signin = auth.signin_generation_or_none()
+            pinned = auth.warm_pin(request.default)
+            if pinned is not None and signin != auth.signin_generation_or_none():
+                raise auth.AuthError("the brindle Pro sign-in changed during this request; try again",
+                                     code="record_changed")
+            request.signin = signin
+            request.pinned = pinned[0] if pinned is not None else request.default
+        return request.pinned
+
+
+def request_signin_generation() -> str | None:
+    """The generation pinned for this request, or the live one outside a request."""
+    from brindle.pro import auth
+
+    request = _request.get()
+    if request is not None and request.pinned is not None:
+        return request.signin
+    return auth.signin_generation_or_none()
+
+
+def check_request_signin(store) -> None:
+    """A live read or refresh of a cold pinned store must still be for the same sign-in."""
+    request = _request.get()
+    if request is not None and store is not None and request.pinned is store and request.default is store:
+        from brindle.pro import auth
+
+        signin = auth.signin_generation_or_none()
+        if request.signin is None or signin is None:
+            raise auth.AuthError("couldn't read the brindle Pro sign-in marker", code="record_changed")
+        if request.signin != signin:
+            raise auth.AuthError("the brindle Pro sign-in changed during this request; try again",
+                                 code="record_changed")
+
+
+def _load_request_record(store):
+    check_request_signin(store)
+    record = store.load()
+    check_request_signin(store)
+    return record
 
 
 def request_load(store):
     """Read the request's record. Refresh and mutations use the live store directly."""
     request = _request.get()
-    if request is None or keystore.reading_uncached():
+    if request is None:
         return store.load()
+    if keystore.reading_uncached():
+        return _load_request_record(store)
     with request.lock:
         # Preserve identity even for a store with custom equality or no hash.
         key = id(store)
         if key not in request.records:
-            request.records[key] = store, store.load()
+            request.records[key] = store, _load_request_record(store)
         return request.records[key][1]
 
 

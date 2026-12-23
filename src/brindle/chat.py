@@ -195,6 +195,10 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
         progress(state["stage"])
         raise
     db.set_mark(agent.id, "chat-paste", None)
+    if agent.parent_id is None:
+        from brindle import session_sync
+
+        session_sync.on_session_use(db, agent.id)
 
 
 # -- queue owner --------------------------------------------------------------

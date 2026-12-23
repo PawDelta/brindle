@@ -81,8 +81,9 @@ def prefetch_kinds(text: str) -> list[str]:
 def _ask(prompt: str, budget: float) -> str | None:
     """The real model call to the cheapest Claude model: the Messages API when an Anthropic key is
     set, else one no-tools claude CLI call."""
-    from brindle import airgap, model_access, pricing
+    from brindle import airgap, model_access
     from brindle.config import brindle_home
+    from brindle.model_catalog import BUILTIN_ALIASES
     from brindle.providers import claude_binary
 
     if airgap.enabled():
@@ -92,7 +93,8 @@ def _ask(prompt: str, budget: float) -> str | None:
         from brindle.native.catalog import DEFAULT_BASE_URLS
         from brindle.native.client import Client, Endpoint
 
-        endpoint = Endpoint(DEFAULT_BASE_URLS["anthropic"], pricing.ALIASES[MODEL], api="anthropic", api_key=key,
+        # The built-in version: no org policy is checked here, so the published model list can't pick another.
+        endpoint = Endpoint(DEFAULT_BASE_URLS["anthropic"], BUILTIN_ALIASES[MODEL], api="anthropic", api_key=key,
                             max_tokens=8, retries=0,
                             timeout=budget)
         return Client(endpoint).complete(None, [{"role": "user", "content": prompt}], []).text
