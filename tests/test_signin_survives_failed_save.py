@@ -268,7 +268,13 @@ def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, 
 
 
 @pytest.mark.parametrize("denied", [
-    (), ("daemon", "cli"), ("daemon",), ("cli",)], ids=["", "both", "daemon", "cli"])
+    pytest.param((), id="none"),
+    pytest.param(("daemon", "cli"), id="both", marks=pytest.mark.variant(
+        "neither may make a claim file: a folder lock only the ones that may write look at would miss this")),
+    pytest.param(("daemon",), id="daemon", marks=pytest.mark.variant(
+        "the holder has only the folder's lock: a CLI that makes its own claim file must look at that lock too")),
+    pytest.param(("cli",), id="cli"),
+])
 def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, backend, client, monkeypatch, denied):
     """The daemon spent the token, can't save the pair and keeps it. A CLI that shares the
     store still reads the spent token: sending it would end the session for both. ``denied``:
