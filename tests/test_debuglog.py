@@ -4,6 +4,7 @@ the uploader posts what was written."""
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_daemon_actions import _send
@@ -21,6 +22,7 @@ class _Server:
         self.creds = {"refresh_token": "r-a", "access_token": "a", "access_expires_at": time.time() + 3600,
                       "base_url": "https://brindle.test/v1", "signin": "sign-in-a"}
         self.refresh_refused = False
+        self.me_status = 200
         self.upload_status = 202
 
     def load(self):
@@ -35,7 +37,7 @@ class _Server:
     def request(self, method, url, form, headers):
         if url.endswith("/me"):
             self.asked.append((url, headers.get("Authorization")))
-            return 200, self.by_token.get(headers.get("Authorization"), self.me)
+            return self.me_status, self.by_token.get(headers.get("Authorization"), self.me)
         if url.endswith("/token/refresh"):
             if self.refresh_refused:
                 return 400, {"error": "invalid_grant"}
@@ -105,6 +107,22 @@ def test_debuglog_refusal_warns_once_and_preserves_the_batch(server, caplog):
     assert debuglog.upload_once() == 0
 
 
+def test_debuglog_keeps_recording_during_staff_check_outage(server):
+    s = server({"staff": True})
+    assert _send("GET", "/v1/debug")[1]["enabled"] is True
+    assert debuglog.record("daemon", "info", "before the outage")
+    s.me_status = 503
+
+    assert debuglog.upload_once() == 0 and not s.posted
+    assert debuglog.record("daemon", "info", "during the outage")
+    assert _send("GET", "/v1/debug?fresh=1")[1]["staff"] is False
+    assert debuglog.record("daemon", "info", "after the fresh check failed")
+    assert debuglog.cached_staff() is True
+
+    s.me_status = 200
+    assert debuglog.upload_once() == 3
+
+
 def test_debuglog_daemon_learns_staff_without_a_settings_request(server, monkeypatch):
     s = server({"staff": True})
     uploader = debuglog.Uploader()
@@ -119,6 +137,21 @@ def test_debuglog_daemon_learns_staff_without_a_settings_request(server, monkeyp
     assert debuglog.record("daemon", "info", "desktop connected")
     assert debuglog.upload_once() == 1
     assert s.posted[-1][1]["client"]["app_version"] == version
+
+
+def test_debuglog_daemon_rechecks_a_non_staff_account_for_promotion(server, monkeypatch):
+    s = server({"staff": False})
+    now = time.time()
+    monkeypatch.setattr(debuglog, "time", SimpleNamespace(time=lambda: now))
+    uploader = debuglog.Uploader()
+    monkeypatch.setattr(uploader._stop, "wait", lambda _: True)
+    uploader._run()
+    assert not debuglog.record("daemon", "info", "before promotion")
+
+    s.me["staff"] = True
+    now += debuglog.STAFF_TTL_S
+    uploader._run()
+    assert debuglog.record("daemon", "info", "after promotion")
 
 
 def test_debuglog_staff_default_and_saved_off(server, monkeypatch):

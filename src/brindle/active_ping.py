@@ -2172,24 +2172,24 @@ def drop_staff() -> None:
         pass
 
 
-def debug_staff() -> bool | None:
-    """The current sign-in's staff answer for local logging, read from disk."""
+def debug_account() -> tuple[bool | None, bool | None]:
+    """Whether an account is signed in and its staff answer, read from disk."""
     from brindle import debuglog
 
     try:
         state = config._read_json(_state_path())
     except (OSError, ValueError):
-        return None
+        return None, None
     signed_in = _kept_signed_in(state)
     if signed_in is not True:
-        return signed_in
+        return signed_in, None
     kept = state.get(STAFF)
     if not isinstance(kept, dict) or kept.get("signin") != state[SIGNED_IN]["signin"]:
-        return None
+        return signed_in, None
     key = kept.get("key")
     # The ping's copy may lag when its state lock is busy. The per-sign-in
     # record has the latest staff decision, including revocations.
-    return debuglog._staff_answer(key) if isinstance(key, str) else None
+    return signed_in, debuglog._staff_answer(key) if isinstance(key, str) else None
 
 
 def _kept_staff(state: dict) -> bool | None:

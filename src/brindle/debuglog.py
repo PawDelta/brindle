@@ -6,10 +6,11 @@
   Secret-shaped values are redacted and the home directory becomes ``~``
   before anything is written. It never raises.
 * Logging defaults to on once ``/me`` confirms staff. A saved choice to turn
-  it off persists. A lost staff answer disables logging without saving a choice.
+  it off persists. A failed staff check keeps the last confirmed answer for
+  local recording. A sign-in change or confirmed loss of staff access stops it.
 * :class:`Uploader` runs in the daemon and posts what was written since its
   last upload to ``POST /debug/logs`` on the account's brindle Pro base URL,
-  every :data:`INTERVAL_S`, with the account's auth.
+  every :data:`INTERVAL_S`, after a fresh staff check with the account's auth.
 
 Recovery timings are buffered separately, then emitted to the daemon log
 only for a confirmed staff account. Account checks run after recovery on
@@ -76,7 +77,7 @@ def _wanted() -> bool:
 def enabled() -> bool:
     from brindle import active_ping
 
-    return _wanted() and active_ping.debug_staff() is True
+    return _wanted() and active_ping.debug_account()[1] is True
 
 
 # -- scrubbing --------------------------------------------------------------------------------
@@ -305,12 +306,12 @@ def _signin_key(base: str, creds: dict) -> str | None:
     return hashlib.sha256(f"{base}\0{who}".encode()).hexdigest()
 
 
-def remember_staff(base: str, creds: dict, value: bool | None) -> None:
+def remember_staff(base: str, creds: dict, value: bool) -> None:
     """Keep ``/me``'s answer for ``creds``' sign-in (on ``base``), for
-    :func:`cached_staff`. A failed check removes the answer for that sign-in."""
+    :func:`cached_staff`. Only an answer is kept: a failed ask never is."""
     key = _signin_key(base, creds)
     if key is not None:
-        _set_record(_staff_answer_path(), "answers", key, value)
+        _set_record(_staff_answer_path(), "answers", key, value is True)
         # And where the daily ping reads it, so its send never reads the
         # credentials: for the sign-in stored now, under its marker.
         from brindle import active_ping
@@ -410,12 +411,12 @@ def staff(refresh: bool = False) -> bool | None:
         _note_staff_failure(account)
     else:
         _forget_staff_failure(account)
-    if snap:
-        remember_staff(client.base, snap, value)
-    else:
-        from brindle import active_ping
+        if snap:
+            remember_staff(client.base, snap, value)
+        else:
+            from brindle import active_ping
 
-        active_ping.learn_staff()
+            active_ping.learn_staff()
     _staff.clear()      # only the current account's answer is kept
     _staff[_identity(client, snap or {})] = (value, now)
     return value
@@ -428,7 +429,7 @@ def checked(fresh: bool = False) -> dict:
 
     generation = auth.signin_generation_or_none()
     answer = staff(refresh=fresh)
-    kept = active_ping.debug_staff()
+    _, kept = active_ping.debug_account()
     if generation is None or generation != auth.signin_generation_or_none():
         return {"enabled": False, "staff": False}
     is_staff = (answer if fresh or kept is None else kept) is True
@@ -628,14 +629,13 @@ def upload_once() -> int:
         snap = _fresh(client, store, snap)
         if snap is None:
             return 0
-        is_staff = None
-        try:
-            is_staff = _ask_staff(client, snap)
-        finally:
-            remember_staff(client.base, snap, is_staff)
-            _staff.clear()
-            _staff[_identity(client, snap)] = (is_staff, time.time())
-        if is_staff is not True:
+        is_staff = _ask_staff(client, snap)
+        if is_staff is None:
+            return 0
+        remember_staff(client.base, snap, is_staff)
+        _staff.clear()
+        _staff[_identity(client, snap)] = (is_staff, time.time())
+        if not is_staff:
             return 0
         token = snap["access_token"]
         entries, cursor = _pending()
@@ -675,10 +675,12 @@ class Uploader:
 
         while not self._stop.is_set():
             try:
-                if _wanted() and active_ping.debug_staff() is None:
-                    staff()
-                else:
-                    sweep_timing.run("debug_log_upload", upload_once)
+                if _wanted():
+                    signed_in, is_staff = active_ping.debug_account()
+                    if is_staff is True:
+                        sweep_timing.run("debug_log_upload", upload_once)
+                    elif signed_in is not False:
+                        staff()
             except Exception:  # noqa: BLE001 - the next interval tries again
                 log.debug("brindle: debug log upload pass failed", exc_info=True)
             if self._stop.wait(self.interval):
