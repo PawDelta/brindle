@@ -1376,6 +1376,7 @@ def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
         assert db.milestones("boss")[0].status == "pending"
 
 
+@pytest.mark.variant("a PR number must read refs/pull/N/head exactly, never a branch of a similar name")
 def test_after_push_remote_head_reads_exact_ref(repo):
     sha = git.head(repo)
     git.run(["push", "-q", "origin", "HEAD:refs/pull/42/head", "HEAD:refs/heads/fix"], repo)
