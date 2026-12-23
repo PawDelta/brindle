@@ -323,9 +323,12 @@ def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session
 
 
 @pytest.mark.parametrize("caller, path, session_id, headers, status", [
-    pytest.param("boss", "link", "boss", {}, 200, id="a-supervisor-into-its-own-session"),
-    pytest.param("boss", "link", "other", {}, 403, id="a-supervisor-into-another-session"),
-    pytest.param("worker", "link", "boss", {}, 403, id="a-worker"),
+    pytest.param("boss", "link", "boss", {}, 200, id="a-supervisor-into-its-own-session", marks=pytest.mark.variant(
+        "the one agent request that must get through with no token")),
+    pytest.param("boss", "link", "other", {}, 403, id="a-supervisor-into-another-session", marks=pytest.mark.variant(
+        "a supervisor must not give a plan to a session other than its own")),
+    pytest.param("worker", "link", "boss", {}, 403, id="a-worker", marks=pytest.mark.variant(
+        "a worker must not link, even into its supervisor's session")),
     pytest.param("boss", "ship", "boss", {}, 403, id="shipping-is-the-persons"),
     pytest.param("boss", "link", "boss", {"origin": "https://evil.example"}, 403, id="a-browser",
                  marks=pytest.mark.variant("the no-token door for an agent's link must still refuse a browser")),
