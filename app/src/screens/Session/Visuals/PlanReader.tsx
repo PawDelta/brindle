@@ -72,7 +72,7 @@ import { planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
-import { PlanDraftScope, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
+import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
 import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
 
@@ -1347,17 +1347,17 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
   const feedbackCount = unsentThreads.length + unsentReplies.length + (followUp ? 0 : edits.length + changedPicks.length);
   const typedComment = draft?.kind === "comment" && drafting?.text.trim() ? drafting : null;
-  const nothingNew = followUp && !feedbackCount && (!typedComment ||
+  // A reply still in its box counts too (a box shows only on an open thread).
+  const draftScope = usePlanDraftScope();
+  const replyThreads = feedback.filter((t) => t.status === "open").map((t) => t.id);
+  const typedReply = useSyncExternalStore(subscribePlanDrafts, () => typedReplies(draftScope, replyThreads)
+    .some(({ draft }) => !(canAskBrindle && mentionsBrindle(draft.text, draft.picked))));
+  const nothingNew = followUp && !feedbackCount && !typedReply && (!typedComment ||
     (canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)));
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
-  // A reply still in its box counts too (a box shows only on an open thread). While a write is out
-  // nothing can be pressed, and the reply being sent is still in its box.
-  const draftScope = usePlanDraftScope();
-  const typedReply = useSyncExternalStore(subscribePlanDrafts, () =>
-    typedReplies(draftScope, feedback.filter((t) => t.status === "open").map((t) => t.id))
-      .some((d) => !(canAskBrindle && mentionsBrindle(d.text, d.picked))));
   // Something the person wrote that brindle hasn't had (a comment, reply or suggested edit): Send
-  // back is the action until it is sent or resolved, so building never drops it.
+  // back is the action until it is sent or resolved, so building never drops it. (While a write is
+  // out nothing can be pressed, and a reply being sent is still in its box.)
   const unsent = !teammate && (unsentThreads.length + unsentReplies.length > 0 || (typedReply && !busy)
     || !!(typedComment && !(canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)))
     || (draft?.kind === "suggest" && suggestionReady)
@@ -1373,6 +1373,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // The verdict collects posted threads. Finish the open comment first, only on this version.
     if (typedComment &&
         (!(await sendDraft()) || !alive.current || sendBackNow.current !== sendBackOn)) return;
+    // So do the replies still in their boxes, or the verdict would leave them behind.
+    for (const { thread, draft } of typedReplies(draftScope, replyThreads)) {
+      if (!(await actions.reply(thread, draft)) || !alive.current || sendBackNow.current !== sendBackOn
+          || !clearSentReply(draftScope, thread, draft)) return;
+    }
     failedControl.current = "changes";
     setSending("changes");
     const version = reviewVersion;

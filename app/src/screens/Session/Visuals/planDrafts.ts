@@ -68,11 +68,18 @@ export function usePlanDraft<T>(field: string) {
 export type ReplyDraft = { text: string; picked: PickedMention[]; identity: object };
 
 /* What is typed in these threads' reply boxes and not yet sent. */
-export function typedReplies(scope: Scope, threadIds: number[]): ReplyDraft[] {
-  return threadIds.flatMap((id) => {
-    const draft = readPlanDraft<ReplyDraft>(scope, `reply:${id}`);
-    return draft?.text.trim() ? [draft] : [];
+export function typedReplies(scope: Scope, threadIds: number[]): { thread: number; draft: ReplyDraft }[] {
+  return threadIds.flatMap((thread) => {
+    const draft = readPlanDraft<ReplyDraft>(scope, `reply:${thread}`);
+    return draft?.text.trim() ? [{ thread, draft }] : [];
   });
+}
+
+/* Empty a reply box once `sent` has gone: false when it was edited meanwhile, and is kept. */
+export function clearSentReply(scope: Scope, thread: number, sent: ReplyDraft): boolean {
+  if (readPlanDraft(scope, `reply:${thread}`) !== sent) return false;
+  savePlanDraft(scope, `reply:${thread}`, null);
+  return true;
 }
 
 export function useReplyDraft(thread: number) {

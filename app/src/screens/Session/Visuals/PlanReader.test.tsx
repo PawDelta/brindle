@@ -520,20 +520,39 @@ it("counts a plain reply to send, and not one that asked brindle, which went to 
   expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
 });
 
-it("holds the build while a reply is still in its box, unless it asks brindle", async () => {
-  const plan = doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "teammate:u-maya", at: 1, text: "A note.", kind: "comment",
+/* A plan with one open thread, its client recording what is sent, and the thread's reply box. */
+const replying = async (more: Partial<Plan> = {}) => {
+  const plan = doc(1, "Read this", { ...more, threads: [{ id: 1, rev: 1, author: "teammate:u-maya", at: 1, text: "A note.", kind: "comment",
     status: "open", anchor: { kind: "section", section: "summary", state: "current" }, sent: true }] });
-  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  const sent: string[] = [];
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    replyPlan: async (_id: string, _thread: number, text: string) => { sent.push(`reply ${text}`); return plan; },
+    decidePlan: async () => { sent.push("verdict"); return plan; } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  await screen.findByTestId("plan-approve");
+  await screen.findByTestId("plan-send-back");
   fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
-  const box = within(screen.getByTestId("thread-1")).getByRole("textbox", { name: "Reply" });
+  return { sent, box: within(screen.getByTestId("thread-1")).getByRole("textbox", { name: "Reply" }) };
+};
+const sendBackNow = () => act(async () => { fireEvent.click(screen.getByTestId("plan-send-back")); });
+
+it("holds the build while a reply is still in its box, unless it asks brindle, and Send back sends it first", async () => {
+  const { sent, box } = await replying();
 
   fireEvent.change(box, { target: { value: "One more thing." } });
   expect(screen.queryByTestId("plan-approve")).toBeNull();
   fireEvent.change(box, { target: { value: "@brindle why?" } });
   expect(screen.getByTestId("plan-approve")).toBeTruthy();
-  fireEvent.change(box, { target: { value: "" } });
+  fireEvent.change(box, { target: { value: "One more thing." } });
+  await sendBackNow();
+  expect(sent).toEqual(["reply One more thing.", "verdict"]);
+  expect(box).toHaveProperty("value", "");
+});
+
+it("sends a typed reply on a plan already sent back, where it is all there is to send", async () => {
+  const { sent, box } = await replying({ state: "redirected", verdict: { approved: false, at: 13, rev: 1 } });
+  fireEvent.change(box, { target: { value: "And this." } });
+  await sendBackNow();
+  expect(sent).toEqual(["reply And this.", "verdict"]);
 });
 
 it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
