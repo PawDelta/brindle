@@ -537,7 +537,8 @@ def say_saving(under_way: bool) -> None:
         _write_private(_saving_path(), f"{os.getpid()}\n")
         return
     try:
-        _saving_path().unlink(missing_ok=True)
+        if _says_saving(os.getpid()):       # not a daemon's that took over while this one ends
+            _saving_path().unlink(missing_ok=True)
     except OSError:     # at worst, a stop gives this daemon longer than it needs
         log.warning("brindle: couldn't say that the sign-in is saved", exc_info=True)
 

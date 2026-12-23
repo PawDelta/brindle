@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 
-from brindle import keystore
+from brindle import keystore, pidctl
 from brindle.keystore import ACCOUNT, MAX_BLOB, CredentialError, TooLong, _decode, _encode  # noqa: F401
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ LABEL = "brindle Pro"
 
 
 ENTITLEMENT_FILE = "entitlement_file"   # in a keychain record: the SHA-256 of the entitlement kept in a file
+_read_again = 0.0       # when the cached record expires that was read again for its lost file (KeychainStore.load)
 
 
 class KeychainStore(keystore.KeychainStore):
@@ -47,12 +48,16 @@ class KeychainStore(keystore.KeychainStore):
         super().__init__(service, account, LABEL)
 
     def load(self) -> dict | None:
+        global _read_again
         creds = super().load()
         named, creds = _names_file(creds), _whole(creds)
-        if named and "entitlement" not in creds and not keystore.reading_uncached():
+        if named and "entitlement" not in creds and not keystore.reading_uncached() \
+                and _read_again != self._read.expires:
             # Another process may have saved since this record was read or cached, and removed its file.
+            # If it is simply lost, once is enough for as long as the record is cached.
             with contextlib.suppress(CredentialError), keystore.uncached_reading():
                 creds = _whole(super().load())
+            _read_again = self._read.expires
         return creds
 
     def save(self, creds: dict, *, publish_revision: bool = False) -> None:
@@ -70,9 +75,10 @@ class KeychainStore(keystore.KeychainStore):
         _remove_entitlements(but=digest)
 
     def delete(self) -> bool:
-        if self.account == ACCOUNT:
+        gone = super().delete()
+        if gone and self.account == ACCOUNT:    # a record that is still there keeps its file
             _remove_entitlements()
-        return super().delete()
+        return gone
 
 
 def _names_file(creds: dict | None) -> bool:
@@ -121,11 +127,16 @@ def _write_entitlement(token: str) -> str | None:
 
 
 def _remove_entitlements(but: str | None = None) -> None:
-    """Remove every entitlement file, or every one ``but`` that digest's."""
+    """Remove every entitlement file, or every one ``but`` that digest's, and what a process
+    that ended while it wrote one left (_files.write_private's ``.<name>.<pid>.tmp``)."""
     try:
         keep = _entitlement_path(but or "")
         for path in keep.parent.glob("entitlement-*.jwt"):
             if path != keep:
+                path.unlink(missing_ok=True)
+        for path in keep.parent.glob(".entitlement-*.jwt.*.tmp"):
+            pid = path.name.split(".")[-2]
+            if pid.isdecimal() and not pidctl.exists(int(pid)):
                 path.unlink(missing_ok=True)
     except OSError as e:        # the next save or logout removes it
         log.warning("couldn't remove an old brindle Pro entitlement file (%s)", e)

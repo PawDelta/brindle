@@ -17,9 +17,9 @@ import urllib.parse
 
 import pytest
 
-from brindle import filelock, keystore, private_file, spawn
+from brindle import filelock, keystore, pidctl, private_file, spawn
 from brindle.daemon import lifecycle
-from brindle.pro import auth, credentials, license
+from brindle.pro import auth, credentials, license, warm_token
 from brindle.pro.auth import AuthError, TransportError
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 from test_pro_auth import device_backend
@@ -533,6 +533,77 @@ def test_a_long_entitlement_leaves_no_file_behind(long_policy, client, backend):
     assert entitlement_files() == [] and store.load() is None
 
 
+def test_a_failed_logout_delete_leaves_the_long_sign_in_whole(long_policy, monkeypatch):
+    before, security = credentials.default_store().load(), subprocess.run
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "")
+                  if argv[1].startswith("delete") else security(argv, **kw))
+        assert not credentials.default_store().delete()
+    restart(monkeypatch)
+    assert credentials.default_store().load() == before
+
+
+def test_a_half_written_entitlement_file_goes_once_its_writer_is_dead(long_policy, monkeypatch):
+    folder = entitlement_files()[0].parent
+    dead, alive = (folder / f".entitlement-{'0' * 64}.jwt.{pid}.tmp" for pid in (111, 222))
+    for path in (dead, alive):
+        path.write_text("half")
+    monkeypatch.setattr(pidctl, "exists", lambda pid: pid == 222)
+    credentials.default_store().delete()
+    assert not dead.exists() and alive.exists()
+
+
+@pytest.mark.variant("many loads of one cached record: reading the keychain again at each runs the same lines")
+def test_a_lost_entitlement_file_is_looked_for_once_while_its_record_is_cached(long_policy, keychain, monkeypatch):
+    entitlement_files()[0].unlink()
+    restart(monkeypatch)
+    keychain.clear()
+    for _ in range(4):
+        assert "entitlement" not in credentials.default_store().load()
+    assert keychain == ["find-generic-password"] * 2      # the read, and the one again
+
+
+def renewed_warm(client, store):
+    entitlement_files()[0].unlink()     # the daemon starts with nothing entitled, so it renews
+    holder = warm_token.WarmToken(store, client.transport, jitter=lambda: 0.0)
+    for _ in range(2):      # takes up the stored sign-in, then the entitlement
+        holder.renew()
+        with holder._cond:
+            assert holder._cond.wait_for(lambda: holder._flight is None, 30)
+
+
+@pytest.mark.parametrize("change, org", [
+    pytest.param(lambda client, store: auth.switch_org(client, store, "org_2"), "org_2", marks=pytest.mark.variant(
+        "the person's own choice of org: a switch that only saves leaves them signed out")),
+    (renewed_warm, "org_1"),
+    pytest.param(lambda client, store: auth.refresh_captured(store, store.load(), client.transport), "org_1",
+                 marks=pytest.mark.variant("a caller of its own of the save: one that only saves holds nothing")),
+], ids=["switch", "warm", "captured"])
+def test_an_entitlement_without_a_file_is_still_answered_with(long_policy, client, monkeypatch, change, org):
+    """The entitlement fits neither the keychain nor, as the folder can't be written, a file."""
+    create = private_file.create
+
+    def denied(path):
+        if ".jwt" in str(path):
+            raise OSError(errno.EACCES, "Permission denied")
+        return create(path)
+
+    monkeypatch.setattr(private_file, "create", denied)
+    restart(monkeypatch)
+    change(client, credentials.default_store())
+    assert "entitlement" not in credentials.default_store().load()
+    assert license.current(refresh=False).org_id == org
+
+
+@pytest.mark.variant("the marker names another daemon: the other tests clear their own, or find none")
+def test_a_daemon_that_ends_leaves_what_its_replacement_says(brindle_home):
+    other = os.getppid()
+    brindle_home.mkdir(exist_ok=True)
+    lifecycle._write_private(lifecycle._saving_path(), f"{other}\n")
+    lifecycle.say_saving(False)
+    assert lifecycle._says_saving(other)
+
+
 @pytest.mark.variant("a signal lands as the reply arrives: every rotation runs these lines, none other is interrupted")
 @pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="no signal masks on Windows")
 def test_ctrl_c_as_the_reply_arrives_waits_for_the_save(store, backend, client):
@@ -628,6 +699,14 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
         return take(fd, **how)
 
     monkeypatch.setattr(filelock, "acquire", acquire)
+    let_go, said_then = filelock.release, []
+
+    def release(fd):        # another daemon may say it is saving from here on
+        if threading.current_thread() is exiting:
+            said_then.append(lifecycle._says_saving(os.getpid()))
+        let_go(fd)
+
+    monkeypatch.setattr(filelock, "release", release)
 
     class Rotating:
         """auth's lock, which says when the other refresh waits for it."""
@@ -667,7 +746,7 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
     monkeypatch.setattr(auth, "_rotating", Rotating())
     monkeypatch.setattr(auth, "on_rotation", lifecycle.say_saving)      # as serve() sets it
     lifecycle.leave()
-    assert left_with == ["cpr_2"] and asked_for_time == [True]
+    assert left_with == ["cpr_2"] and asked_for_time == [True] and said_then == [False]
     other.join(30)
     assert failed == [False] and spent(backend) == ["cpr_1"]
     assert not lifecycle._says_saving(os.getpid())

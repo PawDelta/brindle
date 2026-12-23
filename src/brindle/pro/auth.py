@@ -999,18 +999,8 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
             except Exception:
                 store.delete()
                 raise
-            signed_in, whole = True, False      # whatever fails from here on undoes nothing
-            try:
-                whole = _save(store, {**creds, "entitlement": got[0]})
-            except Exception as e:  # noqa: BLE001 - see above
-                log.warning("signed in, but the entitlement isn't stored yet (%s)", _sanitize(e))
-            for tell in (_note_signin, license.clear_cache):
-                try:
-                    tell()
-                except Exception as e:  # noqa: BLE001 - see above
-                    log.warning("signed in, but not all of brindle was told (%s)", _sanitize(e))
-            if not whole:       # under the lock: a logout or switch comes after it, and clears it
-                license.hold(got[1], clock(), creds["refresh_token"])
+            signed_in = True        # whatever fails from here on undoes nothing
+            _save_entitled(store, {**creds, "entitlement": got[0]}, got[1], clock(), changed=True, login=True)
     except Exception:
         if not signed_in:
             _revoke_quietly(client, creds.get("refresh_token"))
@@ -1141,7 +1131,10 @@ def finish_rotation(limit: float) -> bool:
     _leaving.set()
     _rotating.release()
     try:
-        with _announced(spends=False), refresh_lock(max(0.0, by - time.monotonic())):
+        # Said while it waits for the lock, and again under it: that one is over before the lock is
+        # free, so what a daemon that took over says next is never cleared here.
+        with (_announced(spends=False), refresh_lock(max(0.0, by - time.monotonic())),
+              _announced(spends=False)):
             store = credentials.default_store()
             with spawn.deadline(by - time.monotonic()):
                 cur = store.load() or {}
@@ -1287,6 +1280,30 @@ def _save(store, record: dict, tries: int = SAVE_TRIES) -> bool:
                 raise AuthError(f"couldn't save the brindle Pro sign-in: {_sanitize(e)}", code=NOT_SAVED) from e
 
 
+def _save_entitled(store, record: dict, ent: license.Entitlement, now: float, *,
+                   changed: bool = False, login: bool = False) -> None:
+    """:func:`_save` a ``record`` with the entitlement ``ent`` just fetched for it, and drop what
+    was cached of the one before; the marker too, when who is signed in, or their org, ``changed``.
+    An entitlement the store has no room for is held for this process, where a read of the store
+    wouldn't find it. All under the refresh lock: a logout or switch comes after it, and clears it.
+    A ``login`` has its tokens stored already: a step that fails is logged, and undoes nothing."""
+    whole = False
+
+    def save() -> None:
+        nonlocal whole
+        whole = _save(store, record)
+
+    for step in (save, *((_note_signin,) if changed else ()), license.clear_cache):
+        try:
+            step()
+        except Exception as e:  # noqa: BLE001 - see above
+            if not login:
+                raise
+            log.warning("signed in, but not all of it is stored or told yet (%s)", _sanitize(e))
+    if not whole:
+        license.hold(ent, now, record["refresh_token"])
+
+
 def _check_room(store, writable: bool) -> None:
     """AuthError ``not_saved`` when a new pair plainly couldn't be saved now (a full disk).
     The keychain and the Secret Service have no harmless write to try: they are on the
@@ -1414,8 +1431,9 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
             if not recovers:
                 _check_room(store, own_file)
             # From the first send: once the server has rotated, only this process can have the
-            # pair. A Ctrl-C waits as long as the answer and its save take, a second or so, at
-            # worst ROTATION_LIMIT (a server and a store that both hang).
+            # pair. On this thread, a Ctrl-C waits as long as the answer and its save take, a second
+            # or so, at worst ROTATION_LIMIT (a server and a store that both hang); a process with
+            # other threads can still be ended through them.
             with _uninterrupted():
                 return _buy(client, store, cur, now, adopt, recovers)
         finally:
@@ -1536,10 +1554,7 @@ def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
     if license.paid(cur.get("entitlement")) and not license.paid(got[0]):
         cur["subscription_ended"] = True     # told once, by license.take_ended_notice
     cur["entitlement"] = got[0]
-    whole = _save(store, cur)
-    license.clear_cache()
-    if not whole:       # as in login: a read of the store wouldn't find it
-        license.hold(got[1], t, cur["refresh_token"])
+    _save_entitled(store, cur, got[1], t)
     return got[1]
 
 
@@ -1560,8 +1575,7 @@ def refresh_captured(store, record: dict, transport: Transport | None = None, *,
         if got == 401:
             raise AuthError("backend refused a fresh access token", code="invalid_token")
         new = {**new, "entitlement": got[0]}
-        _save(store, new)
-    license.clear_cache()
+        _save_entitled(store, new, got[1], time.time() if now is None else now)
     return new
 
 
@@ -1618,9 +1632,7 @@ def switch_org(client: Client, store, org_id: str | None, *,
         else:
             cur["org_id"] = org_id
         _invalidate_signin()
-        _save(store, cur)
-        _note_signin()
-    license.clear_cache()
+        _save_entitled(store, cur, got[1], t, changed=True)
     return got[1]
 
 

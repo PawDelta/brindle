@@ -84,7 +84,8 @@ def _fails(error):
 @pytest.mark.parametrize("module, step, error", [
     (auth, "me", keystore.CredentialError("keychain read failed")),
     (company_login, "apply_current", OSError("disk full")),
-    (auth, "_note_signin", RuntimeError("a hook failed")),
+    pytest.param(auth, "_note_signin", RuntimeError("a hook failed"), marks=pytest.mark.variant(
+        "the sign-in is stored whole and telling of it fails: a refused save is forgiven by the same lines")),
 ])
 def test_a_failure_after_the_tokens_are_stored_is_not_a_failed_login(
         store, backend, monkeypatch, local_terminal, module, step, error):
