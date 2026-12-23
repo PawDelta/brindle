@@ -2232,20 +2232,20 @@ def _keep_answer(yes: bool, shown: str, signin: str | None, seen: bool) -> bool:
 @contextmanager
 def _reserved_question():
     """Reserve the opt-in question while it is up, for all this OS user's
-    installs: False while another terminal has it up. Where it can't be
-    reserved at all (~/.brindle can't be written), it is asked all the same.
+    installs: False while another terminal has it up, or where it can't be
+    reserved (~/.brindle can't be written): then it is left to a later command.
     Closing the file lets it go, however the question (or its command) ended."""
     path = _person_path().with_name("privacy-question.lock")
-    fd, ours = None, True
+    fd = None
     try:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
             filelock.acquire(fd, blocking=False)
-        except BlockingIOError:
-            ours = False
         except OSError:
-            pass
+            ours = False
+        else:
+            ours = True
         yield ours
     finally:
         if fd is not None:

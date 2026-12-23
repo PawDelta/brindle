@@ -164,6 +164,18 @@ def test_while_one_terminal_asks_no_other_does(person, monkeypatch, tmp_path, sa
     assert (person.asked, active_ping.enabled()) == (1 if ends == "y" else 2, True)
 
 
+@pytest.mark.variant("asked with no reservation when its lock couldn't be opened: two terminals could ask at once")
+def test_a_question_that_cannot_be_reserved_is_left_to_a_later_command(person, monkeypatch):  # noqa: F811
+    _saw_the_notice(monkeypatch)
+    lock = active_ping._person_path().with_name("privacy-question.lock")
+    lock.mkdir()        # can't be opened as a file
+    assert active_ping.POLICY_URL not in _command()
+    assert (person.asked, active_ping.enabled()) == (0, False)
+    lock.rmdir()
+    _command()
+    assert (person.asked, active_ping.enabled()) == (1, True)
+
+
 @pytest.mark.variant("another install asked a person who had turned the count on at the app's notice")
 def test_a_yes_to_the_apps_notice_is_an_answer(person, monkeypatch, tmp_path):  # noqa: F811
     _saw_the_notice(monkeypatch, "os-user")
