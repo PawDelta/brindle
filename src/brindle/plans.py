@@ -2986,6 +2986,8 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
         p = _row(db, p["id"])
         v = _latest_of(c, p, n)
+        if v["state"] == V_SHIPPED and v["built_at"] is None:       # its work waits: shipping approved no Build
+            raise ServiceError("not_approved", f"version {n} is marked shipped: move it back before building it", 409)
         started = v["state"] not in (V_BUILDING, V_SHIPPED)
         if started:
             if p["state"] != "open":

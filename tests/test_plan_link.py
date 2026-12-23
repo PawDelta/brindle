@@ -146,6 +146,10 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     plans.discard_draft(db, pid, approval=PERSON_IN_APP)
     assert not started and plans.holding(db, boss.id)["id"] == pid
     assert listed_phase() == ["shipped"]               # its session is still there: it must not drop off the list
+    # So it still holds the session: no other plan is linked in behind it, and Build doesn't claim to have built it.
+    waiting = written_plan(db, supervisor(db, boss, "third"))
+    refused(po.SESSION_HAS_PLAN, lambda: po.link_session(db, waiting, boss.id))
+    refused("not_approved", lambda: plans.build(db, pid, 1, approval=PERSON_IN_APP))
     assert po.ship(db, pid, "approved")["phase"] == "approved"
     assert shipped_at() is None
     assert plans.get(db, pid)["state"] == "open" and db.get_task(queued).state != "cancelled"
@@ -264,18 +268,22 @@ def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, m
     assert [tuple(r) for r in db.conn.execute("SELECT root_id, rev FROM plans")] == left
 
 
-@pytest.mark.parametrize("shared", [
-    pytest.param(True, id="shared"),
-    pytest.param(False, id="never-shared", marks=pytest.mark.variant(
+@pytest.mark.parametrize("shared, here", [
+    pytest.param(True, False, id="shared"),
+    pytest.param(False, True, id="never-shared", marks=pytest.mark.variant(
         "a plan already here moves without the Library: its repository is checked on its own path")),
+    pytest.param(True, True, id="shared-copy-here", marks=pytest.mark.variant(
+        "a shared plan with a copy here skips the checkout search: the copy's repository is checked")),
 ])
-def test_a_link_into_a_session_of_another_repository_is_refused(db, session, board, tmp_path, shared):
+def test_a_link_into_a_session_of_another_repository_is_refused(db, session, board, tmp_path, shared, here):
     boss, _ = session
     path = str(tmp_path / "elsewhere")
     db.add_workspace(Workspace("ws2", path, "elsewhere", "main", "main", None, path, None, "brindle-ws2", time.time()))
     db.add_agent(Agent("elsewhere", "ws2", "supervisor", "claude", None, "interactive", "idle", "%5", None,
                        time.time(), headless=1))
     ref = DOC if shared else written_plan(db, boss)
+    if shared and here:
+        po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
     refused(po.NOT_CLONED, lambda: po.link_session(db, ref, "elsewhere"))
     assert not [c for c in board.calls if c[0] == "POST"]       # nothing claimed
 

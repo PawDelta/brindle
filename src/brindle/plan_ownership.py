@@ -2516,10 +2516,12 @@ def _running(db, plan_id: str) -> list[str]:
 
 
 def _refuse_other_plan(db, root_id: str, plan_id: str | None) -> None:
-    """Refuse when session ``root_id`` holds a plan, not yet shipped, other than ``plan_id``."""
-    from brindle import sessions
+    """Refuse when session ``root_id`` holds a plan other than ``plan_id``: one not yet shipped,
+    or one marked shipped before its Build, which the session's queued work still waits behind."""
+    from brindle import plans, sessions
 
-    other = next((i for i in sessions.live_plans(db, root_id) if i != plan_id and not is_shipped(db, i)), None)
+    other = next((i for i in sessions.live_plans(db, root_id)
+                  if i != plan_id and (plans._row(db, i)["state"] in plans.HOLDING or not is_shipped(db, i))), None)
     if other is not None:
         raise ServiceError(SESSION_HAS_PLAN, f"Session {root_id} already holds plan {other}.", 409)
 
