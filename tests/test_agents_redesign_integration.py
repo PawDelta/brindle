@@ -56,7 +56,10 @@ def renamed(value, names):
         return [renamed(v, names) for v in value]
     if isinstance(value, str):
         for old, new in names.items():
-            value = value.replace(old, new)
+            if old in value:
+                value = value.replace(old, new)
+                if value.startswith(new):   # a path under that root reads the same on Windows
+                    value = value.replace("\\", "/")
     return value
 
 
@@ -68,6 +71,8 @@ class Journey:
         token = "t" * 43
         self.client = TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
         monkeypatch.setattr(subscription_usage, "identity", lambda: "preview")
+        # The journeys' sessions have no tmux server to inherit an environment from.
+        monkeypatch.setattr(agents, "_inherited_environment", lambda session: {})
 
     def load(self, scenario, **changed_accounts):
         accounts, self.usage = load_scenario(scenario, config.brindle_home(), self.monkeypatch, **changed_accounts)

@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -10,7 +11,7 @@ from pydantic import TypeAdapter
 from starlette.testclient import TestClient
 from typing_extensions import TypedDict
 
-from brindle import agents, doctor, learning, local_setup, model_access, providers, quota
+from brindle import agents, doctor, learning, limit_report, local_setup, model_access, providers, quota
 from brindle.config import load_repo_config
 from brindle.daemon.app import build_app
 from brindle.model_availability import Availability
@@ -73,6 +74,9 @@ def load_scenario(name, settings, monkeypatch, **changed_accounts):
     agy_models = {"off": frozenset(), "hydrogen": frozenset({"gemini-4-hydrogen"}),
                   "full": frozenset({"gemini-4-hydrogen", "gemini-4-argon"})}[accounts["antigravity"]]
     monkeypatch.setattr(quota.time, "time", lambda: now)
+    # Reset times in skip reasons read in UTC, so the recorded replies match on any machine's timezone.
+    monkeypatch.setattr(limit_report, "when", lambda ts: "unknown" if ts is None
+                        else time.strftime("%Y-%m-%d %H:%M", time.gmtime(ts)))
     monkeypatch.setattr(license, "current", lambda **kw: entitlement)
     monkeypatch.setattr(learning, "plugin", lambda *args: None)
     monkeypatch.setattr(doctor, "signin_providers", lambda: installed)

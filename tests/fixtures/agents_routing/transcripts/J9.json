@@ -12606,15 +12606,15 @@
             "skipped": [
               {
                 "model": "dev.claude-haiku",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-haiku"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-haiku"
               },
               {
                 "model": "dev.claude-sonnet",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-sonnet"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-sonnet"
               },
               {
                 "model": "developer",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped developer"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped developer"
               },
               {
                 "model": "dev.qwen3-coder",
@@ -12622,7 +12622,7 @@
               },
               {
                 "model": "dev.claude-opus",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-opus"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-opus"
               },
               {
                 "model": "dev.gemini",
@@ -12655,15 +12655,15 @@
             "skipped": [
               {
                 "model": "dev.claude-sonnet",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-sonnet"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-sonnet"
               },
               {
                 "model": "developer",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped developer"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped developer"
               },
               {
                 "model": "dev.claude-opus",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-opus"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-opus"
               },
               {
                 "model": "dev.gemini",
@@ -12675,7 +12675,7 @@
               },
               {
                 "model": "dev.claude-haiku",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-haiku"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-haiku"
               },
               {
                 "model": "dev.qwen3-coder",
@@ -12704,7 +12704,7 @@
             "skipped": [
               {
                 "model": "dev.claude-opus",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-opus"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-opus"
               },
               {
                 "model": "dev.gemini",
@@ -12712,7 +12712,7 @@
               },
               {
                 "model": "developer",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped developer"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped developer"
               },
               {
                 "model": "dev.claude-fable",
@@ -12720,11 +12720,11 @@
               },
               {
                 "model": "dev.claude-sonnet",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-sonnet"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-sonnet"
               },
               {
                 "model": "dev.claude-haiku",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-haiku"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-haiku"
               },
               {
                 "model": "dev.qwen3-coder",
@@ -12757,7 +12757,7 @@
               },
               {
                 "model": "dev.claude-opus",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-opus"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-opus"
               },
               {
                 "model": "dev.gemini",
@@ -12765,15 +12765,15 @@
               },
               {
                 "model": "developer",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped developer"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped developer"
               },
               {
                 "model": "dev.claude-sonnet",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-sonnet"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-sonnet"
               },
               {
                 "model": "dev.claude-haiku",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-haiku"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-haiku"
               },
               {
                 "model": "dev.qwen3-coder",
@@ -12802,11 +12802,11 @@
             "skipped": [
               {
                 "model": "review.claude-sonnet.high",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped review.claude-sonnet.high"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped review.claude-sonnet.high"
               },
               {
                 "model": "reviewer",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped reviewer"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped reviewer"
               },
               {
                 "model": "review.gemini",
@@ -12822,7 +12822,7 @@
               },
               {
                 "model": "dev.claude-opus",
-                "reason": "Claude limit reached, resets at 2027-01-17 03:43, skipped dev.claude-opus"
+                "reason": "Claude limit reached, resets at 2027-01-17 08:43, skipped dev.claude-opus"
               }
             ],
             "pin_reason": null

@@ -1020,7 +1020,7 @@
       "skipped": [
         {
           "model": "dev.gpt",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt"
         },
         {
           "model": "dev.qwen3-coder",
@@ -1028,15 +1028,15 @@
         },
         {
           "model": "dev.gpt-luna",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-luna"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-luna"
         },
         {
           "model": "dev.gpt-terra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-terra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-terra"
         },
         {
           "model": "dev.gpt-sol",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-sol"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-sol"
         },
         {
           "model": "dev.gemini",
@@ -1044,7 +1044,7 @@
         },
         {
           "model": "dev.gpt-astra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-astra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-astra"
         },
         {
           "model": "dev.claude-fable",
@@ -1073,15 +1073,15 @@
       "skipped": [
         {
           "model": "dev.gpt",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt"
         },
         {
           "model": "dev.gpt-terra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-terra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-terra"
         },
         {
           "model": "dev.gpt-sol",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-sol"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-sol"
         },
         {
           "model": "dev.gemini",
@@ -1089,7 +1089,7 @@
         },
         {
           "model": "dev.gpt-astra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-astra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-astra"
         },
         {
           "model": "dev.claude-fable",
@@ -1101,7 +1101,7 @@
         },
         {
           "model": "dev.gpt-luna",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-luna"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-luna"
         },
         {
           "model": "dev.opencode",
@@ -1130,15 +1130,15 @@
         },
         {
           "model": "dev.gpt",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt"
         },
         {
           "model": "dev.gpt-sol",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-sol"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-sol"
         },
         {
           "model": "dev.gpt-astra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-astra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-astra"
         },
         {
           "model": "dev.claude-fable",
@@ -1146,7 +1146,7 @@
         },
         {
           "model": "dev.gpt-terra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-terra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-terra"
         },
         {
           "model": "dev.qwen3-coder",
@@ -1154,7 +1154,7 @@
         },
         {
           "model": "dev.gpt-luna",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-luna"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-luna"
         },
         {
           "model": "dev.opencode",
@@ -1187,19 +1187,19 @@
         },
         {
           "model": "dev.gpt",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt"
         },
         {
           "model": "dev.gpt-sol",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-sol"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-sol"
         },
         {
           "model": "dev.gpt-astra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-astra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-astra"
         },
         {
           "model": "dev.gpt-terra",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-terra"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-terra"
         },
         {
           "model": "dev.qwen3-coder",
@@ -1207,7 +1207,7 @@
         },
         {
           "model": "dev.gpt-luna",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped dev.gpt-luna"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped dev.gpt-luna"
         },
         {
           "model": "dev.opencode",
@@ -1232,11 +1232,11 @@
       "skipped": [
         {
           "model": "review.gpt-luna",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped review.gpt-luna"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped review.gpt-luna"
         },
         {
           "model": "review.gpt",
-          "reason": "Codex limit reached, resets at 2027-01-17 22:12, skipped review.gpt"
+          "reason": "Codex limit reached, resets at 2027-01-18 03:12, skipped review.gpt"
         },
         {
           "model": "review.gemini",

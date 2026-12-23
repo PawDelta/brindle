@@ -30,6 +30,7 @@ def boss(db, repo, monkeypatch):
     monkeypatch.setattr("brindle.local_setup.memory_problem", lambda profile: None)
     monkeypatch.setattr("shutil.which", lambda cli: f"/usr/bin/{cli}")
     monkeypatch.setattr(agents, "model_problem", lambda name, ws, **kw: None)   # provisioning: not under test
+    monkeypatch.setattr(agents, "_inherited_environment", lambda session: {})   # no tmux server to read
     # No local model server answering: native candidates are out.
     monkeypatch.setattr(quota, "headroom",
                         lambda provider, cfg=None, repo_root=None: 0.0 if provider == "native" else 100.0)
