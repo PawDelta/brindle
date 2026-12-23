@@ -1,9 +1,8 @@
 # Provider switch: design
 
-When a session's supervisor runs out of quota on its provider, brindle carries the
-session on with another provider in the same workspace and branch, and switches
-back once the original limit resets. A person who chose "Ask me" in Settings is
-offered each switch instead.
+When a session's supervisor runs out of quota on its provider, brindle offers to
+carry the session on with another provider in the same workspace and branch, and
+offers to switch back once the original limit resets.
 
 **Code:** `src/brindle/provider_switch.py` (stubs), table `provider_switches` (db.py),
 route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
@@ -27,11 +26,9 @@ them with `--runxfail`.
    headroom wins; a tie goes in the order claude, codex, antigravity, opencode. If no
    provider qualifies, brindle makes no offer and writes no row. Routing config and
    org policy aren't consulted yet (see open item a).
-3. **A confirmed limit switches on its own**, unless `quota_switch` is `"ask"`: then an
-   Inbox card (kind `provider_switch`) offers Switch or Not now. An automatic switch
-   or switch back never picks a target billed per token: when nothing else is eligible,
-   the card asks and names it. An unanswered card never holds up a switch that can go
-   ahead by itself. A forecast before the limit always asks.
+3. **The person always decides.** brindle never switches on its own: an Inbox card
+   (kind `provider_switch`) offers Switch or Not now. A switch changes vendor and
+   cost, and brindle stays vendor-neutral by default (decision 4e5e8332).
 4. **Same workspace and branch.** `switch` calls `sessions.handover_to` with `dest`
    set to the old root's own workspace, so the goal, milestones, workers, queued
    tasks and attached repos move across as they do in a handover. This needs two

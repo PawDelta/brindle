@@ -19,14 +19,12 @@ import pytest
 from starlette.testclient import TestClient
 
 from brindle import agents, autopilot, config, plugins, preflight, quota, subscription_usage, tmux, workspaces
-from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
 from brindle.daemon.events import Feed
 from brindle.db import Agent
 from brindle.pro import audit_chain
 from brindle.quota import Window
 from test_agents_fixture_contract import FIXTURES, load_scenario
-from test_provider_switch import spawned  # noqa: F401 - a fixture
 
 SIZES = ("light", "medium", "heavy", "advanced")
 ROUTING = "/v1/routing?repo=demo&scope=user"
@@ -349,51 +347,6 @@ def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo
         j.read_usage(later=4 * 86400, claude=5, codex=5)
         assert states(j.page_load()[0]) == {"claude": "on_track", "codex": "on_track"}
         assert j.call("GET", path) == {"enabled": True, "low": False}
-
-
-@pytest.fixture
-def handoffs(brindle_home, monkeypatch, spawned):  # noqa: F811 - the imported fixture
-    """The accounts ready to run a supervisor, and each replacement a handoff started."""
-    ready = {"claude", "codex"}
-    panes = tmux.PaneSnapshot(tmux.current_server())
-    panes["@n1"] = True   # the replacement's terminal
-    monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw:
-                        [] if provider in ready else [f"{provider} not installed"])
-    monkeypatch.setattr(tmux, "list_panes", lambda *args, **kw: panes)
-    monkeypatch.setattr(agents, "pause", lambda db, root_id, **kw: db.update_agent(root_id, status="paused"))
-    monkeypatch.setattr(quota.time, "localtime", quota.time.gmtime)   # the card's times, on any machine
-    return ready, spawned
-
-
-def test_j8_supervisor_is_asked_then_handed_off(record, db, handoffs):
-    ready, spawned = handoffs  # noqa: F811
-    with record("J8") as j:
-        j.load("usage-75")
-        j.read_usage(codex=26)
-        j.session(db, "session")
-        assert j.call("GET", INBOX) == []
-        lifecycle._provider_switch_sweep()
-        [card] = j.call("GET", INBOX)
-        assert {choice["id"] for choice in card["choices"]} == {"switch", "stay"}
-        j.call("POST", card["action"]["path"], {"offer": card["request_id"], "accept": False})
-        assert j.call("GET", INBOX) == []
-        j.read_usage(later=60, claude=88)
-        lifecycle._provider_switch_sweep()
-        assert j.call("GET", INBOX) == [] and spawned == []
-        j.read_usage(later=60, claude=100)
-        lifecycle._provider_switch_sweep()
-        [notice] = j.call("GET", INBOX)
-        assert [call["provider_name"] for call in spawned] == ["codex"]
-        assert (notice["kind"], notice["root_id"]) == ("provider_switch_back", "new1")
-        ready.discard("codex")
-        j.session(db, "waiting")
-        lifecycle._provider_switch_sweep()
-        events = j.pushed()
-        found = [event for event in events if event["kind"] == "provider_switch.waiting"]
-        assert len(found) == 1, [(event["kind"], event.get("root_id")) for event in events]
-        [waiting] = found
-        assert waiting["root_id"] == "waiting" and waiting["payload"]["reset"] and waiting["payload"]["reason"]
-        assert len(spawned) == 1 and len(j.call("GET", INBOX)) == 1
 
 
 @pytest.mark.variant("each new reading must change the next read's status: a cached forecast would keep the old one")

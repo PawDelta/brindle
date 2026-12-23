@@ -141,7 +141,7 @@ def _paid_workers(db: DB, root_id: str, provider: str) -> set[str] | None:
 def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
              selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling]]:
     from brindle import (
-        agents, autopilot, cloud_login, pane_auth, preflight, provider_homes, provider_switch,
+        agents, autopilot, cloud_login, pane_auth, preflight, provider_health, provider_homes, provider_switch,
         providers, quota,
     )
 
@@ -180,7 +180,7 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
             per_token = _per_token(provider, profile, ws, billing_env, org_key)
             q = None if per_token else quota.get(provider, now=now, **route)
             window = quota.fullest(q, now=now) if q else None
-            health = provider_switch._switch_health(provider, model, now=now, **route)
+            health = provider_health.limit(provider, model, now=now, **route)
         installed = not any(not isinstance(item, preflight.Item) or item.kind == "off"
                             or item.id == f"{provider}.install" for item in blockers)
         signed_in = installed and not key_problem and not any(item.kind in ("signin", "key") for item in blockers)

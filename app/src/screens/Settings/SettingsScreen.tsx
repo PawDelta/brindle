@@ -491,7 +491,7 @@ function QuotaSwitchSetting({ client }: { client: DaemonClient }) {
     setSaving(false);
     setError(null);
     client.userSettings().then(
-      (s: QuotaSettings) => { if (mine === seq.current) setMode(s.quota_switch ?? "auto"); },
+      (s: QuotaSettings) => { if (mine === seq.current) setMode(s.quota_switch ?? "ask"); },
       (e: unknown) => { if (mine === seq.current) setError(message(e)); },
     );
     return () => { ++seq.current; };
@@ -504,7 +504,7 @@ function QuotaSwitchSetting({ client }: { client: DaemonClient }) {
     try {
       const body: Partial<QuotaSettings> = { quota_switch: next };
       const settings: QuotaSettings = await client.patchUserSettings(body);
-      if (mine === seq.current) setMode(settings.quota_switch ?? "auto");
+      if (mine === seq.current) setMode(settings.quota_switch ?? "ask");
     } catch (e) {
       if (mine === seq.current) setError(message(e));
     } finally {
@@ -512,7 +512,7 @@ function QuotaSwitchSetting({ client }: { client: DaemonClient }) {
     }
   };
   return <Row label="When quota runs out" htmlFor={id} help="Choose whether brindle asks before switching providers.">
-    <select id={id} className={`${field} max-w-72`} value={mode ?? "auto"} disabled={mode === null || saving}
+    <select id={id} className={`${field} max-w-72`} value={mode ?? "ask"} disabled={mode === null || saving}
       onChange={(e) => void pick(e.target.value as "ask" | "auto")}>
       <option value="ask">Ask me</option>
       <option value="auto">Switch automatically</option>

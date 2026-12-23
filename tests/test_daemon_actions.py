@@ -3794,7 +3794,7 @@ def test_user_settings_round_trip_validates_and_keeps_other_keys(db, world, monk
     path.write_text(json.dumps({"delegation": "fast"}))
 
     expected = {"claude_permission_mode": "default", "opencode_permission_mode": "ask",
-                "visuals": "off", "quota_switch": "auto", "visuals_enabled": "on", "login_shell_env": "on"}
+                "visuals": "off", "quota_switch": "ask", "visuals_enabled": "on", "login_shell_env": "on"}
     status, settings = _send("GET", "/v1/user-settings")
     assert status == 200
     assert {key: settings[key] for key in expected} == expected

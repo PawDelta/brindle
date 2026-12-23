@@ -286,8 +286,6 @@ CREATE TABLE IF NOT EXISTS provider_switches (
     limited_until REAL,          -- when from_provider's limit lifts (switch); when it lifted (back)
     new_root_id TEXT,            -- the supervisor started on to_provider (state done)
     back_of TEXT,                -- a back offer: the switch it undoes
-    forecast_note TEXT,          -- early consent, scoped to the source window's reset
-    target_warning_until REAL,   -- destination warning present at handoff
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -3259,10 +3257,6 @@ class DB:
                 # Older votes and sign-offs did not record a pre-send checkpoint.
                 c.execute("UPDATE plan_outbox SET attempted=1 WHERE state='waiting' AND "
                           "(prior_match IS NOT NULL OR tail NOT IN ('/comments','/suggestions'))")
-        switch_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(provider_switches)")}
-        for col, kind in (("forecast_note", "TEXT"), ("target_warning_until", "REAL")):
-            if col not in switch_cols:
-                self.conn.execute(f"ALTER TABLE provider_switches ADD COLUMN {col} {kind}")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_threads)")}
         if "delivered_at" not in share_cols:
             self.conn.execute("ALTER TABLE plan_share_threads ADD COLUMN delivered_at REAL")
