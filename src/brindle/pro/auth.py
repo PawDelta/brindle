@@ -106,8 +106,8 @@ class TransportError(AuthError):
     """The backend couldn't be reached (network, TLS, timeout, bad response).
     ``network``: :data:`NETWORK_SLOW` (a timeout, a handshake included) or
     :data:`NETWORK_OFFLINE` (no route, refused, reset, DNS), else None.
-    ``unsent``: no connection was made, so the backend can't have acted on the
-    request; otherwise it may have, and only the reply was lost."""
+    ``unsent``: no connection was made (in time), so the backend can't have acted
+    on the request; otherwise it may have, and only the reply was lost."""
 
     def __init__(self, message: str, code: str = "transport", network: str | None = None,
                  unsent: bool = False) -> None:
@@ -267,8 +267,13 @@ class _ConnectionPool:
 _POOL = _ConnectionPool()
 
 
-class _NotConnected(urllib.error.URLError):
-    """No connection was made (the TLS handshake included), so no part of the request was sent."""
+class _NotSent(urllib.error.URLError):
+    """No connection was made (the TLS handshake included), or not in time (_send_by): no
+    part of the request was sent."""
+
+
+# When (time.monotonic) a request is no longer to be sent, however long its connection took.
+_send_by: ContextVar[float | None] = ContextVar("pro_send_by", default=None)
 
 
 class _KeepAlive:
@@ -300,11 +305,15 @@ class _KeepAlive:
                 except BaseException as e:
                     conn.close()
                     if isinstance(e, OSError):
-                        raise _NotConnected(e) from None
+                        raise _NotSent(e) from None
                     raise
             elif isinstance(req.timeout, (int, float)):
                 conn.timeout = req.timeout
                 conn.sock.settimeout(req.timeout)
+            by = _send_by.get()
+            if by is not None and time.monotonic() > by:
+                conn.close()
+                raise _NotSent(TimeoutError("connected too late to send the request"))
             try:
                 try:
                     conn.request(method, req.selector, req.data, headers,
@@ -470,7 +479,7 @@ class UrllibTransport:
             raise
         except (urllib.error.URLError, OSError, ValueError) as e:
             reason = getattr(e, "reason", e)
-            unsent = isinstance(e, _NotConnected)
+            unsent = isinstance(e, _NotSent)
             if network := _network(reason):
                 raise TransportError(NETWORK_MESSAGES[network], network=network, unsent=unsent) from None
             raise TransportError(f"cannot reach brindle Pro backend: {_sanitize(reason)}", unsent=unsent) from None
@@ -1266,6 +1275,7 @@ def _spend(client: Client, old: str, recovers: bool) -> tuple[int, dict]:
                                  unsent=True)
     began = _unanswered.get(key, time.monotonic())
     for left in reversed(range(SPEND_SENDS)):
+        before = _send_by.set(began + SPEND_WITHIN)     # a slow connection counts too
         try:
             status, body = client.post("/token/refresh", {
                 "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
@@ -1278,6 +1288,8 @@ def _spend(client: Client, old: str, recovers: bool) -> tuple[int, dict]:
             if not again:
                 raise
             continue
+        finally:
+            _send_by.reset(before)
         if status not in (502, 504):
             _unanswered.pop(key, None)
             return status, body

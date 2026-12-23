@@ -3,6 +3,7 @@ So whatever goes wrong around a rotation (a full disk, a store that refuses the 
 reply that never arrives, a request or a process that ends meanwhile), brindle must never
 be left holding only the spent one."""
 import errno
+import http.client
 import os
 import signal
 import socket
@@ -228,6 +229,42 @@ def test_a_recovery_held_up_past_the_servers_grace_sends_nothing(store, backend,
     with pytest.raises(AuthError) as e:
         auth.refresh(client, store)
     assert not e.value.revoked and spent(backend) == ["cpr_1"] * 3
+
+
+def test_a_recovery_whose_connection_takes_too_long_sends_nothing(store, backend, monkeypatch):
+    """It began in time, but the server's grace is over once it is connected."""
+    seed(store, backend)
+    late, takes, sent, real = [0.0], [0.0], [], time.monotonic
+
+    class Connection:
+        """A server that takes the request and never answers."""
+        sock = None
+
+        def __init__(self, host, **kwargs):
+            pass
+
+        def connect(self):
+            late[0] += takes[0]
+
+        def request(self, *args, **kwargs):
+            sent.append(args[1])
+
+        def getresponse(self):
+            raise ConnectionResetError("connection reset")
+
+        def close(self):
+            pass
+
+    client = auth.Client(BASE, auth.UrllibTransport())
+    monkeypatch.setattr(time, "monotonic", lambda: real() + late[0])
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    with pytest.raises(TransportError):
+        auth.refresh(client, store)
+    assert len(sent) == 3
+    takes[0] = 25.0
+    with pytest.raises(TransportError):
+        auth.refresh(client, store)
+    assert len(sent) == 3 and store.load()["refresh_token"] == "cpr_1"
 
 
 @pytest.fixture
