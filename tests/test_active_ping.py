@@ -217,6 +217,11 @@ def ping(tmp_path, monkeypatch):
     # Each check reads the repos afresh (a test changes a config between two
     # steps), and none is left from another test.
     monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 0.0, raising=False)
+    # So each check reads on a thread of its own, and on a loaded Windows runner one read can pass
+    # the shipped 2 s limits and fail closed as air-gapped. Limits only cost time when reached;
+    # tests of a slow mount or lock set their own.
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 4 * WAIT)
+    monkeypatch.setattr(active_ping, "LOCK_WAIT", 4 * WAIT)
     monkeypatch.setattr(active_ping, "_verdicts", {}, raising=False)
     monkeypatch.setattr(active_ping._held, "pass_", None, raising=False)
     # Work a request leaves to a thread of its own (a session's first_session step) runs in drain.
@@ -4044,6 +4049,19 @@ def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
     finally:
         hung.set()
     assert time.monotonic() - started < WAIT / 2
+
+
+@pytest.mark.variant("other tests reach 127.0.0.1 too, but only this one fails when it starts a lookup thread")
+def test_an_ip_address_needs_no_lookup_thread(monkeypatch):
+    """A literal address (the local server at 127.0.0.1) is used as given: no
+    lookup thread to start, which on a loaded Windows runner used up the whole
+    request deadline before the connect."""
+    def no_thread(*args, **kwargs):
+        raise AssertionError("an IP address started a name lookup")
+
+    monkeypatch.setattr(active_ping.threading, "Thread", no_thread)
+    infos = active_ping._resolve("127.0.0.1", 443, time.monotonic() + WAIT)
+    assert infos and infos[0][4][:2] == ("127.0.0.1", 443)
 
 
 def _own_login_shell_read(monkeypatch, windows):
