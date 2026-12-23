@@ -73,10 +73,7 @@ def test_history_survives_session_pruning(db, repo, tmp_path):
                     transcript_path=str(transcript))
     history.record(db, ws.repo_root, "worker_result", agent_id="w1", branch="feature",
                    profile="developer", task="task", result="done")
-    for i in range(3):
-        add(db, root_ws, f"new{i}", status="paused", since=100 + i)  # push "boss" past KEEP
-
-    dropped = sessions.enforce(db, root_ws.repo_root, now=200)
+    dropped = sessions.enforce(db, root_ws.repo_root, now=8 * 86_400)
 
     assert dropped == 1
     assert db.get_agent("boss") is None and db.get_agent("w1") is None
