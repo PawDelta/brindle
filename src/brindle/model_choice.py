@@ -41,7 +41,7 @@ _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|
                      r"suggested|quoted|heard)\b", re.I)
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
                        r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
-_DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|routing|let\s+brindle)\b", re.I)
+_DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|let\s+brindle)\b", re.I)
 _QUOTE_ENDS = dict(zip("`'\"“«「『„‘", "`'\"”»」』“’"))
 
 
@@ -73,7 +73,7 @@ def _model_labels() -> dict[str, set[str]]:
 
 def input_terms() -> list[str]:
     """Terms the terminal can recognize before sending potential consent for verification."""
-    return sorted(_model_labels().keys() | {"default", "defaults", "routing", "let brindle"})
+    return sorted(_model_labels().keys() | {"default", "defaults", "let brindle"})
 
 
 @lru_cache(maxsize=1)

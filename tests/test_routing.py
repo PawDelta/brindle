@@ -395,6 +395,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Use Opus to review it", {"opus"}, set()),
     ("Use `opus.", set(), set()),
     ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
+    ("Use Opus. The routing screen is broken.", {"opus"}, set()),
     ("Use Sonnet, not Opus", set(), {"sonnet", "opus"}),
     ("Use Opus and Sonnet.", set(), set()),
     ("Use Opus?", set(), set()),
