@@ -2,7 +2,7 @@
 
 import pytest
 
-from brindle import active_ping
+from brindle import active_ping, config
 from test_active_ping import ping, seen  # noqa: F401 - ping is a fixture
 from test_cli_consent_existing_people import _saw_the_notice
 from test_cli_consent_question import _command, _state, person  # noqa: F401 - person is a fixture
@@ -16,9 +16,17 @@ def _asked_in_the_app(ping, monkeypatch):  # noqa: F811
     assert (status["notice_seen"], status["notice_due"], status["enabled"]) == (True, True, False)
 
 
-@pytest.mark.variant("a yes in the app by someone who saw the notice before sent with no random delay, or was asked for again")
-def test_a_first_yes_in_the_app_waits_before_the_first_send(ping, person, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("elsewhere", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "a yes in the app by someone who saw the notice before sent with no random delay, or was asked for again")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "a yes on another install, given while this one's notice was up, took this one's delay away")),
+])
+def test_a_first_yes_in_the_app_waits_before_the_first_send(ping, person, monkeypatch, elsewhere):  # noqa: F811
     _asked_in_the_app(ping, monkeypatch)
+    if elsewhere:
+        config._replace_json(active_ping._person_path(), {**active_ping._person(), active_ping.PERSON_ANSWERED: True})
+        assert ping.app.get(ROUTE).json()["notice_due"] is False
     assert ping.app.post(ROUTE + "/send", json={"surface": "app"}).is_success
     assert ping.app.post(ROUTE + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
     ping.drain()
@@ -33,11 +41,11 @@ def test_a_first_yes_in_the_app_waits_before_the_first_send(ping, person, monkey
     active_ping.send_if_due(app=True)       # waits on the fake clock
     assert sent_at and sent_at[0] >= said_at + active_ping.APP_DELAY[0]
 
-    # Turned off and on again: no new wait of the notice's.
+    # Turned off, which withdraws the yes, and on again: the next send goes no earlier for it.
     first = _state()["first_send_after"]
     for update in ({"enabled": False}, yes):
         assert ping.app.post(ROUTE, json=update).is_success
-    assert active_ping.consented() and _state()["first_send_after"] == first
+    assert active_ping.consented() and _state()["first_send_after"]["app"] >= first["app"]
 
 
 @pytest.mark.variant("the app or a command asked again after No thanks in the app's notice")
