@@ -36,10 +36,9 @@ MEMORY_LEAST = GIB // 2           # a measured one, however little a short run s
 # Memory that checks leave to everything else: this share of the RAM, at least this much.
 MEMORY_MARGIN_SHARE = 0.1
 MEMORY_MARGIN_LEAST = GIB
-# A lower peak lowers the record this far at most: resident memory leaves out
-# what macOS compressed, so a run on a full machine reads low.
-MEMORY_PEAK_KEEP = 0.9
-MEMORY_SAMPLE_SECONDS = 1.0       # between two looks at a running check's memory
+MEMORY_SAMPLE_SECONDS = 3.0       # between two looks at the running checks' memory
+MEMORY_HALF_LIFE_SECONDS = 60.0   # of a look's weight in a run's moving average
+MEMORY_SAMPLE_WEIGHT = 1 - 0.5 ** (MEMORY_SAMPLE_SECONDS / MEMORY_HALF_LIFE_SECONDS)
 MEMORY_READ_SECONDS = 5.0         # what one look may take
 
 
@@ -51,8 +50,9 @@ class RunningTicket:
     session_id: str | None
     kind: CheckKind
     sized_at: float = 0.0    # when ``width`` was set; 0 for a width-0 holder awaiting budget
-    # Bytes reserved; a width-0 holder's once it has waited its longest. None:
-    # written by an older brindle, which can't read a ticket that has this field.
+    # Bytes: a running check's moving average (what it was admitted at until the
+    # first look); a width-0 holder's reservation once it has waited its longest.
+    # None: written by an older brindle, which can't read a ticket with this field.
     memory: int | None = None
     used: int = 0            # bytes its processes held at the last look
 
@@ -150,12 +150,24 @@ def _holder_alive(path: Path) -> bool:
 
 def memory_size(width: int, recorded: tuple[int, int] | None) -> int:
     """The bytes a run with ``width`` workers is taken to need. ``recorded``:
-    its command's (peak bytes, workers then), None when never measured. Fewer
-    workers than then don't lower it: not every command's memory follows them."""
+    its command's (moving average bytes, workers) at the end of its last run,
+    None when never measured. Each worker more or fewer than then moves it by
+    one worker's share, never below what any run is taken to need."""
     if recorded is None:
         return MEMORY_UNKNOWN_BASE + width * MEMORY_PER_WORKER
-    peak, workers = recorded
-    return max(MEMORY_LEAST, peak + max(0, width - workers) * MEMORY_PER_WORKER)
+    average, workers = recorded
+    return max(MEMORY_LEAST, average + (width - workers) * MEMORY_PER_WORKER)
+
+
+def choose_width(width: int, recorded: tuple[int, int] | None, available: int | None, total: int,
+                 tickets: list[RunningTicket], mine: RunningTicket) -> tuple[int, int] | None:
+    """The most workers, from ``width`` down to 1, whose run fits in memory
+    (``memory_fits``), and its size; None when not even one worker's does."""
+    for workers in range(width, 0, -1):
+        size = memory_size(workers, recorded)
+        if memory_fits(size, available, total, tickets, mine):
+            return workers, size
+    return None
 
 
 def memory_fits(size: int, available: int | None, total: int, tickets: list[RunningTicket],
@@ -177,18 +189,6 @@ def memory_fits(size: int, available: int | None, total: int, tickets: list[Runn
     margin = max(MEMORY_MARGIN_LEAST, int(total * MEMORY_MARGIN_SHARE))
     held = sum(max(0, (memory_size(t.width, None) if t.memory is None else t.memory) - t.used) for t in others)
     return size <= (available or 0) - margin - held
-
-
-def memory_record(peak: int, width: int, reserved: int, recorded: tuple[int, int] | None,
-                  passed: bool) -> int | None:
-    """The peak to record for a run that used ``peak`` bytes at most, or None
-    to keep what is recorded: a run that didn't finish its work says nothing
-    unless it already used more than the ``reserved`` it was sized at."""
-    if not peak or not (passed or peak > reserved):
-        return None
-    if recorded is not None and recorded[1] == width:
-        return max(peak, int(recorded[0] * MEMORY_PEAK_KEEP))
-    return peak
 
 
 def process_memory() -> dict[int, tuple[int, int, int]]:
@@ -222,18 +222,25 @@ def tree_memory(root: int, processes: dict[int, tuple[int, int, int]]) -> int:
 
 
 _watching = threading.local()
-
+_watches: set[MemoryWatch] = set()     # this process's running checks
+_watches_lock = threading.Lock()
+_sampler: threading.Thread | None = None
+_no_watches = threading.Event()        # ends the sampler's pause when the last check does
 
 class MemoryWatch:
-    """While entered, looks at the memory of the check process this thread
-    starts (``started``) every ``MEMORY_SAMPLE_SECONDS``: ``peak`` is the most
-    it held, and ``publish`` gets each look. Nothing it does fails the check."""
+    """While entered, follows the memory of the check process this thread
+    starts (``started``). ``average`` is the moving average of what it held,
+    from ``expected`` on (what the run was admitted at), ``sampled`` whether
+    any look saw it, and ``publish`` gets (average, held now) at each look.
+    Nothing it does fails the check."""
 
-    def __init__(self, publish: Callable[[int], object]) -> None:
-        self.peak = 0
+    def __init__(self, expected: int, publish: Callable[[int, int], object]) -> None:
+        self.average = float(expected)
+        self.sampled = False
         self._publish = publish
+        self._pid = 0
         self._lock = threading.Lock()
-        self._over = threading.Event()
+        self._over = False
 
     def __enter__(self) -> MemoryWatch:
         _watching.watch = self
@@ -241,23 +248,49 @@ class MemoryWatch:
 
     def __exit__(self, *exc) -> None:
         _watching.watch = None
+        with _watches_lock:
+            _watches.discard(self)
+            if not _watches:
+                _no_watches.set()
         with self._lock:     # a look still under way then publishes nothing: the ticket may be gone
-            self._over.set()
+            self._over = True
 
     def start(self, pid: int) -> None:
-        threading.Thread(target=self._look, args=(pid,), daemon=True).start()
+        global _sampler
+        self._pid = pid
+        with _watches_lock:
+            _watches.add(self)
+            _no_watches.clear()
+            if _sampler is None or not _sampler.is_alive():
+                thread = threading.Thread(target=_sample, daemon=True)
+                thread.start()
+                _sampler = thread
 
-    def _look(self, pid: int) -> None:
-        while not self._over.is_set():
-            used = tree_memory(pid, process_memory())
-            with self._lock:
-                if self._over.is_set():
-                    return
-                if used:
-                    self.peak = max(self.peak, used)
-                    with contextlib.suppress(OSError):
-                        self._publish(used)
-            self._over.wait(MEMORY_SAMPLE_SECONDS)
+    def look(self, processes: dict[int, tuple[int, int, int]]) -> None:
+        used = tree_memory(self._pid, processes)
+        with self._lock:
+            if self._over or not used:
+                return
+            self.sampled = True
+            self.average += MEMORY_SAMPLE_WEIGHT * (used - self.average)
+            with contextlib.suppress(OSError):
+                self._publish(int(self.average), used)
+
+
+def _sample() -> None:
+    """This process's one sampler: one process listing every
+    ``MEMORY_SAMPLE_SECONDS`` for all its running checks, until none runs."""
+    global _sampler
+    while True:
+        with _watches_lock:
+            watches = list(_watches)
+            if not watches:
+                _sampler = None
+                return
+        processes = process_memory()
+        for watch in watches:
+            watch.look(processes)
+        _no_watches.wait(MEMORY_SAMPLE_SECONDS)
 
 
 def started(check: subprocess.Popen) -> None:

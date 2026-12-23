@@ -672,17 +672,19 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                     waited_out = now >= give_up
                     cpu_fits = width >= 1 or waited_out
                     width = max(1, width)
-                    memory = check_share.memory_size(width, recorded)
-                    if cpu_fits and check_share.memory_fits(memory, spawn.available_memory(), total_memory,
-                                                            tickets, mine):
+                    # Fewer workers than the CPU allows rather than a wait for memory.
+                    fit = (check_share.choose_width(width, recorded, spawn.available_memory(), total_memory,
+                                                    tickets, mine) if cpu_fits else None)
+                    if fit is not None:
+                        width, memory = fit
                         publish(width, memory)
                         budget_wait.close()
                         break
                     if waited_out:
                         # Too little CPU only makes a run slow, so that wait ends here. Too
                         # little memory takes the machine down: go on waiting, but reserve
-                        # the memory so that no later run is let past this one.
-                        mine = publish(0, memory)
+                        # what one worker needs so that no later run is let past this one.
+                        mine = publish(0, check_share.memory_size(1, recorded))
                     idle_since = now if free > 0 else None
                 if not marked_wait:
                     budget_wait.enter_context(marker("checks-room", ws.id))
@@ -700,7 +702,7 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             queue_wait = acquired - waiting_since
             try:
                 extra = {} if cancel is None else {"cancel": cancel}
-                with check_share.MemoryWatch(lambda used: publish(width, memory, used)) as held_memory:
+                with check_share.MemoryWatch(memory, lambda average, used: publish(width, average, used)) as held_memory:
                     ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
             finally:
                 if watch:
@@ -708,9 +710,8 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             passed = ok and not did_no_work(out)
             if passed:
                 db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
-            peak = check_share.memory_record(held_memory.peak, width, memory, recorded, passed)
-            if peak is not None:
-                db.set_check_memory(ws.repo_root, cmd, peak, width)
+            if held_memory.sampled:
+                db.set_check_memory(ws.repo_root, cmd, int(held_memory.average), width)
             return ok, out
     finally:
         if queue_wait is not None:
