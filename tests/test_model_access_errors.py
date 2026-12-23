@@ -5,6 +5,8 @@ says so, and Claude Code's own alias fallback is surfaced."""
 import json
 import subprocess
 import time
+from dataclasses import replace
+from datetime import datetime, timezone
 
 import pytest
 
@@ -102,7 +104,7 @@ def test_no_next_profile_when_the_tier_is_used_up():
 
 
 
-def test_a_worker_left_processing_on_an_api_error_screen_is_reported(db, repo, monkeypatch):
+def test_a_worker_left_processing_on_an_api_error_screen_is_reported(db, repo, tmp_path, monkeypatch):
     """No StopFailure hook ran: the pane shows the turn ended on a 529 and
     nothing since, while the status still says 'processing'."""
     (repo / ".brindle").mkdir(exist_ok=True)
@@ -140,6 +142,51 @@ def test_a_worker_left_processing_on_an_api_error_screen_is_reported(db, repo, m
     assert all(to == "boss" and "overloaded (529)" in body for to, body in sent[1:])
     assert cull.note_api_errors(db, now, {}) == []   # once per stop
     assert cull.note_idle_unreported(db, now + cull.IDLE_UNREPORTED_AFTER, {}) == []   # stands in for it
+
+    # Codex can record a failed first turn before a hook has named its session.
+    monkeypatch.setattr(tmux, "window_activity", lambda target, **kw: now - 1)
+    codex_home = tmp_path / "codex"
+    provider_error = "This content was flagged for possible cybersecurity risk."
+    failure = {"type": "task_complete", "last_agent_message": None, "error": {"message": provider_error}}
+    started_at = int(now) - 20
+    ended_at = now - 10
+    rollouts = codex_home / "sessions" / datetime.fromtimestamp(started_at).strftime("%Y/%m/%d")
+    rollouts.mkdir(parents=True)
+    for w, later in (("w5", None), ("w6", {"type": "task_started"}),
+                     ("w7", {"type": "task_complete", "last_agent_message": "Done"})):
+        path = tmp_path / w
+        path.mkdir()
+        worker_ws = replace(ws, id=w, name=w, path=str(path), kind="worktree", branch=w)
+        db.add_workspace(worker_ws)
+        db.add_agent(Agent(w, worker_ws.id, "developer", "codex", "boss", "assign", "processing",
+                           "@" + w[1], None, started_at, session_ref=w if later else None,
+                           config_home=str(codex_home)))
+        rollout = rollouts / f"rollout-test-{w}.jsonl"
+        stamp = datetime.fromtimestamp(started_at, timezone.utc).isoformat()
+        entries = [{"type": "session_meta", "payload": {"cwd": str(path), "timestamp": stamp}}]
+        events = [(ended_at, failure)]
+        if later:
+            events.append((now - 5, later))
+        entries.extend({"type": "event_msg", "timestamp": datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                        "payload": payload} for at, payload in events)
+        rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    sent.clear()
+    cull.note_api_errors(db, now, {})
+    assert [db.get_agent(w).status for w in ("w5", "w6", "w7")] == ["idle", "processing", "processing"]
+    assert len(sent) == 1 and sent[0][0] == "boss" and provider_error in sent[0][1]
+    assert cull.note_api_errors(db, now, {}) == []
+    assert len(sent) == 1
+
+    # A second failure can arrive while the row still says idle from the first.
+    db.update_agent("w5", session_ref="w5")
+    second_error = "Provider stream closed unexpectedly."
+    second = {"type": "event_msg", "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+              "payload": {**failure, "error": {"message": second_error}}}
+    with (rollouts / "rollout-test-w5.jsonl").open("a") as f:
+        f.write(json.dumps(second) + "\n")
+    cull.note_api_errors(db, now, {})
+    assert len(sent) == 2 and second_error in sent[-1][1]
+    assert cull.note_api_errors(db, now, {}) == []
 
 
 def test_a_supervisor_is_told_about_a_refused_worker_and_about_an_alias_fallback(db, repo, monkeypatch):

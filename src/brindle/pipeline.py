@@ -58,7 +58,7 @@ import os
 import re
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import PurePosixPath
 
 from brindle import (
@@ -67,7 +67,7 @@ from brindle import (
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
-from brindle.db import DB, Agent, Review, Workspace
+from brindle.db import DB, Agent, Milestone, Review, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -2357,6 +2357,60 @@ def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
     analysis_docs.publish_drafts(db, ws)
 
 
+def land_workspace(db: DB, ws: Workspace, squash: bool, gate: milestone_gate.Gate | None, *,
+                   track_base: bool, sha: str | None = None
+                   ) -> tuple[str, str | None, milestone_gate.Gate | None, list[tuple[Milestone, str]]]:
+    """Land under the caller's base lock, recording any followed ranges before Git merges."""
+    followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws) if gate else []
+    old_target = None
+    if followers or track_base:
+        try:
+            old_target = git.out(["rev-parse", f"refs/heads/{workspaces.require_base(ws)}"], ws.path)
+        except git.GitError:
+            if followers:
+                raise
+            log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
+    if followers:
+        sha = sha or gates.head(ws)
+        parent = git.out(["merge-base", sha, old_target], ws.path)
+        if parent == sha and not squash:
+            followers = []  # Git already contains this worker.
+    baselines = {}
+    for m, target in followers:
+        if (m.repo, target) not in baselines:
+            baselines[m.repo, target] = milestone_gate.push_baseline(db, m, target)
+    orders = set()
+    with milestone_gate.landing_owner_lock(gate.root_id) if followers else nullcontext():
+        if followers:
+            with db.tx() as c:
+                current = milestone_gate.for_branch(db, ws)
+                if current != gate and not (current and gate.after_push and current.after_push == gate.after_push
+                                            and current.root_id == gate.root_id
+                                            and current.milestone.title == gate.milestone.title):
+                    raise workspaces.WorkspaceError("the goal changed while reading the push baseline. Call merge_workspace again.")
+                gate = current
+                followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws)
+                if any((m.repo, target) not in baselines for m, target in followers):
+                    raise workspaces.WorkspaceError("a push target changed. Call merge_workspace again to read its baseline.")
+                for m, target in followers:
+                    order = autopilot.wait_for_push(db, m, target, sha, baselines[m.repo, target],
+                                                    parent=parent, source=gate.milestone.title, branch=ws.base_branch)
+                    if order is not None:
+                        orders.add(order)
+                c.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
+                          (gate.root_id,))
+        try:
+            if sha is not None and gates.head(ws) != sha:
+                raise workspaces.WorkspaceError(f"{ws.branch} got new commits while the gates ran. "
+                                                "Call merge_workspace again to check the new commits.")
+            target = workspaces.merge_back(db, ws, squash=squash, commit=sha)
+        except Exception:
+            if followers:
+                autopilot.remove_push_parts(db, gate.root_id, parent, sha, gate.milestone.title, orders, followers)
+            raise
+    return target, old_target, gate, followers
+
+
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
            conflicts_out: list[str] | None = None, waiting_on_checks=None,
            early: milestone_gate.Early | None = None,
@@ -2437,18 +2491,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             if review and (problem := gates.review_problem(db, ws, report.sha)):
                 return _settled(db, ws) or f"Not merged. {problem}"
             report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
-        if gates.head(ws) != report.sha:
-            return (f"Not merged: {ws.branch} got new commits while the gates ran. "
-                    "Call merge_workspace again to check the new commits.")
         deliverables = _deliverables(db, ws)
-        old_target = None
-        if home is not None:
-            try:
-                old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
-            except git.GitError:
-                log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-        # git.merge_into serializes merges into one checkout (checkout_lock).
-        target = workspaces.merge_back(db, ws, squash=squash)
+        target, old_target, gate, followers = land_workspace(db, ws, squash, gate, sha=report.sha,
+                                                            track_base=home is not None)
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
     db.set_merged(ws.id, report.sha)
@@ -2457,7 +2502,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     recorded = False
     if gate is not None and not gate.waiting:
         try:
-            note, recorded, audit_home = milestone_gate.after_merge(db, gate, outcome, target, cfg)
+            note, recorded, audit_home = milestone_gate.after_merge(db, gate, outcome, target)
             text += note
             if audit_home is not None and audits is not None:
                 audits.append((gate.root_id, audit_home))
@@ -2476,6 +2521,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     tasks.on_merged(db, ws)
     if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
         text += milestone_gate.reconcile(db, gate)
+    for m, push_target in followers:
+        text += milestone_gate.observe_push(db, m, push_target)
     codemap.refresh_later(target, repo_root=ws.repo_root)
     doc_note = codemap_docs.docs_refresh_note(ws, target=target)
     if doc_note:

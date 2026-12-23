@@ -185,8 +185,10 @@ def _stopped_listening(info: dict) -> bool:
     sessions). Pausing is read after the refusal: a daemon says so before it
     closes its listener, so one that began its pause meanwhile is seen. A
     plain ``brindle daemon`` (no --idle-exit) says nothing on its way out: one
-    found in the second it drains is ended, with nothing of it lost."""
-    return info.get("listening") is True and _refuses(info) and not _says_pausing(info["pid"])
+    found in the second it drains is ended, with nothing of it lost, unless it
+    is saving the sign-in (say_saving)."""
+    return info.get("listening") is True and _refuses(info) and not _says_pausing(info["pid"]) \
+        and not _says_saving(info["pid"])
 
 
 def _end_stopped(info: dict) -> bool:
@@ -358,6 +360,8 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         if (other := running()) and not _end_stopped(other):
             raise DaemonError(f"a brindle daemon is already running (pid {other['pid']})")
         _pausing_path().unlink(missing_ok=True)     # a daemon killed while it paused said so last
+        if _says_saving(os.getpid()):       # a killed one that had this pid; another's may still be saving
+            _saving_path().unlink(missing_ok=True)
         socks: list[socket.socket] = []
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid()}
@@ -515,6 +519,28 @@ def done_pausing() -> None:
             _pausing_path().unlink()
     except OSError:
         pass
+
+
+SAVING_FILE = "daemon-saving-sign-in"   # the pid of the daemon renewing the sign-in (daemon.rs SAVING_FILE)
+
+
+def _saving_path() -> Path:
+    return brindle_home() / SAVING_FILE
+
+
+def say_saving(under_way: bool) -> None:
+    """Tell whoever stops this daemon that a sign-in refresh is ``under_way`` (auth.on_rotation),
+    or over: killed between the server's answer and its save, it would sign the person
+    out, so they give it longer (_save_grace). Said while it lasts, the daemon stopping or not. OSError when it can't
+    be said: no token is spent then."""
+    if under_way:
+        _write_private(_saving_path(), f"{os.getpid()}\n")
+        return
+    try:
+        if _says_saving(os.getpid()):       # not a daemon's that took over while this one ends
+            _saving_path().unlink(missing_ok=True)
+    except OSError:     # at worst, a stop gives this daemon longer than it needs
+        log.warning("brindle: couldn't say that the sign-in is saved", exc_info=True)
 
 
 @contextmanager
@@ -2050,8 +2076,9 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     # uvicorn shuts down gracefully on SIGTERM, then raises it again with the
     # handler it found: make that an exit that still runs the cleanup below.
     signal.signal(signal.SIGTERM, _exit)
-    from brindle.pro import warm_token
+    from brindle.pro import auth, warm_token
 
+    auth.on_rotation = say_saving
     # Its requests take the Pro access token from memory: none waits on a sign-in refresh.
     warm = warm_token.start()
     tune_gc()       # everything the start has built stays: out of later collections
@@ -2117,12 +2144,24 @@ def _run(main) -> None:
 EXIT_GRACE = 1.0    # seconds the at-exit hooks get once the daemon has stopped (leave)
 
 
+def _finish_sign_in_refresh() -> None:
+    """Wait for a sign-in refresh under way to be saved: ended between the server's
+    answer and its save, the daemon would sign the person out. It may take
+    auth.ROTATION_LIMIT; whoever stops the daemon waits for it too (say_saving)."""
+    from brindle.pro import auth
+
+    if not auth.finish_rotation(auth.ROTATION_LIMIT):
+        log.warning("brindle: leaving with a sign-in refresh still not saved")
+
+
 def leave(code: int = 0) -> None:
     """End the process of a daemon that has stopped (serve has returned: its
     pause and cleanup are done) at once. Threads still at work for requests
     or sweeps aren't waited for; the reads brindle started are stopped; the
     at-exit hooks (Pro's queued events onto their spools, which the next
-    daemon sends) get EXIT_GRACE seconds between them."""
+    daemon sends) get EXIT_GRACE seconds between them. Only a sign-in refresh
+    is waited for (_finish_sign_in_refresh)."""
+    _finish_sign_in_refresh()
     spawn._stop_reads_at_exit()
     finished = threading.Event()
 
@@ -2143,6 +2182,23 @@ def leave(code: int = 0) -> None:
 
 
 PAUSE_GRACE = 20.0     # seconds in all `daemon stop` waits while the daemon says it is pausing (daemon.rs PAUSE_GRACE)
+
+
+def _save_grace() -> float:
+    """Seconds in all `daemon stop` waits once the daemon said it is saving the sign-in: a
+    refresh that starts as the pause ends still gets all it may take (daemon.rs SAVE_GRACE)."""
+    from brindle.pro import auth
+
+    return PAUSE_GRACE + auth.ROTATION_LIMIT
+
+
+def _says_saving(pid: int) -> bool:
+    """Whether the daemon ``pid`` says it is renewing the sign-in (say_saving)."""
+    try:
+        with private_file.open_shared(_saving_path()) as f:
+            return f.read().strip() == str(pid)
+    except OSError:
+        return False
 
 
 def _says_pausing(pid: int) -> bool:
@@ -2194,7 +2250,9 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait,
     Windows: ``ask``, the stop request), then SIGKILL once STOP_GRACE has
     passed; while the daemon says it is pausing its sessions (say_pausing),
     the wait goes on, up to PAUSE_GRACE in all, and ends STOP_GRACE after it
-    stops saying so, as the app's own stop does (daemon.rs stop_daemon). The
+    stops saying so, as the app's own stop does (daemon.rs stop_daemon). Once
+    it says it is saving the sign-in (say_saving), the same holds with
+    _save_grace in all, its pause included. The
     app's daemon outlives the app, so this is how it is stopped with no app
     about, and it pauses what it runs on its way out.
 
@@ -2214,12 +2272,14 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait,
     else:
         _signal(pid, pidctl.terminate)
     stopped = clock()
-    deadline, said = stopped + STOP_GRACE, False
+    deadline, said, most = stopped + STOP_GRACE, False, PAUSE_GRACE
     while procs.alive(pid):
-        if _says_pausing(pid):
-            deadline, said = stopped + PAUSE_GRACE, True
-        elif said:      # its pause is over: what it still does on its way out gets the short wait
-            deadline, said = min(clock() + STOP_GRACE, stopped + PAUSE_GRACE), False
+        if saving := _says_saving(pid):
+            most = _save_grace()
+        if saving or _says_pausing(pid):
+            deadline, said = stopped + most, True
+        elif said:      # that is over: what it still does on its way out gets the short wait
+            deadline, said = min(clock() + STOP_GRACE, stopped + most), False
         if clock() >= deadline:
             _signal(pid, pidctl.kill)
             break

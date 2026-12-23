@@ -214,8 +214,8 @@ pub fn running_in(home: &Path, began_of: BeganOf) -> Option<DaemonInfo> {
 
 /// Whether `info`'s daemon, still the one that runs in `home`, has stopped
 /// serving: it said its port listened, its port refuses connections now
-/// (`refuses`), and it isn't pausing on its way out (it closes its listener
-/// to pause its sessions). Pausing is read after the refusal: a daemon says
+/// (`refuses`), it isn't renewing the sign-in (`saving`), and it isn't pausing
+/// on its way out (it closes its listener to pause its sessions). Pausing is read after the refusal: a daemon says
 /// so before it closes its listener, so one that began its pause meanwhile is seen. On Windows asyncio closed a daemon's listener
 /// for good when an accept failed, and the daemon ran on: its port refused
 /// every app ("the brindle daemon is unreachable") until the person ended it.
@@ -225,6 +225,7 @@ fn stopped_listening(home: &Path, info: &DaemonInfo, began_of: BeganOf, refuses:
         recorded.listening && now.port == info.port && now.token == info.token
     }) && refuses(info)
         && !pausing(home, info.pid)
+        && !crate::daemon::saving(home, info.pid)
 }
 
 /// Whether `info`'s port refuses a connection now: nothing listens there. Not

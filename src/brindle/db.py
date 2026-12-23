@@ -19,13 +19,14 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
 
 from brindle import bus, filelock, paths
 from brindle.config import db_path
+from brindle.milestone_carry import after_push_marks, restore_after_push_marks
 from brindle.redact import mask
 
 # Claude Code's own subagents (native_subagents table, see below). A crash
@@ -3766,7 +3767,7 @@ class DB:
 
     def delete_workspace(self, ws_id: str) -> None:
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
-        with self.tx() as c:
+        with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
             # Capture the roots under the same write lock as the cascade. Their
             # written plans survive, but no longer have a session to act on them.
@@ -4674,6 +4675,24 @@ class DB:
         if changed:
             bus.publish_agent(self, "agent.status", agent_id, status=status)
 
+    def record_errored_turn(self, agent: Agent, ended_at: float) -> bool:
+        """Record the transcript's turn end if the worker is still on the observed turn.
+
+        Codex can finish another turn without leaving idle, so its stop time
+        advances even then. Reusing the recorded time makes the notice once per stop.
+        """
+        with self.tx() as c:
+            changed = c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status=? AND status_since IS ?"
+                " AND reopened_at IS ? AND session_ref IS ? AND result IS NULL AND dismissed_at IS NULL"
+                " AND tmux_window IS ? AND tmux_server IS ?",
+                (ended_at, agent.id, agent.status, agent.status_since, agent.reopened_at, agent.session_ref,
+                 agent.tmux_window, agent.tmux_server),
+            ).rowcount
+        if changed and agent.status != "idle":
+            bus.publish_agent(self, "agent.status", agent.id, status="idle")
+        return bool(changed)
+
     def claim_exited(self, agent_id: str, from_status: str, failed_why: str) -> str | None:
         """Atomically mark an agent whose process is gone stopped, if it is
         still in ``from_status`` and not dismissed: 'done' when it has a
@@ -4704,7 +4723,7 @@ class DB:
         """``opened`` False: its launch never opened a pane, so the task it was
         registered for has no worker and may start again."""
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
-        with self.tx() as c:
+        with self._goal_archive_tx(kept) as c:
             if not opened:
                 c.execute("DELETE FROM task_launches WHERE agent_id=?", (agent_id,))
                 c.execute("DELETE FROM session_switches WHERE new_root_id=? AND state IN ('switching', 'failed')",
@@ -6719,8 +6738,18 @@ class DB:
         else:
             kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (workspace_id,))
         if kept:
-            with self.tx():
+            with self._goal_archive_tx(kept):
                 self._archive_goals(kept)
+
+    @contextmanager
+    def _goal_archive_tx(self, kept: dict[str, dict]) -> Iterator[sqlite3.Connection]:
+        from brindle.milestone_gate import landing_owner_lock
+
+        with ExitStack() as locks:
+            for root_id in sorted(kept):
+                locks.enter_context(landing_owner_lock(root_id))
+            with self.tx() as c:
+                yield c
 
     def _goal_archive_extras(self, sql: str, args: tuple) -> dict[str, dict]:
         """For each session root ``sql`` selects, what only git and the files
@@ -6757,7 +6786,8 @@ class DB:
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
                 "offer_goal_at": ap.offer_goal_at,
-                "milestones": [{k: getattr(m, k) for k in _ARCHIVED_MILESTONE} for m in self.milestones(root_id)],
+                "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
+                                "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
             # Archived again (an earlier one before teardown): what can no longer
             # be read (a removed worktree's goal file, a deleted branch) keeps
@@ -6810,7 +6840,9 @@ class DB:
             ms = g.get("milestones") or []
             self.set_milestones(root_id, [(m["title"], m["check_cmd"], m["detail"], m["profile"], m["repo"],
                                            m["phase_name"]) for m in ms])
-            for position, m in enumerate(ms, start=1):
+            for restored, m in zip(self.milestones(root_id), ms, strict=True):
+                restore_after_push_marks(self, restored, m.get("push_marks", {}))
+                position = restored.position
                 c.execute(
                     "UPDATE milestones SET status=?, checked_at=?, output=?, checked_sha=?, passed_sha=?, "
                     "state=?, state_why=?, ever_passed=? WHERE root_id=? AND position=?",

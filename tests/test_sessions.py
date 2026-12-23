@@ -44,6 +44,83 @@ def no_timing_backend(monkeypatch):
     monkeypatch.setattr(debuglog, "_publish_timings", debuglog._write_timings)
 
 
+@pytest.mark.variant("The carried row, its target, snapshot and failure mark must appear in one commit, replacing a done goal")
+def test_after_push_survives_handover(db, root, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from brindle import autopilot
+
+    add(db, root, "old")
+    db.add_autopilot("old")
+    autopilot.set_goal(db, "old", "Ship", [("CI", "true", None, None, None, None, "733")])
+    old, = db.milestones("old")
+    assert autopilot.wait_for_push(db, old, "733", "abc", "before")
+    old, = db.milestones("old")
+    snapshot = db.mark("old", f"push_snapshot:{old.id}")
+    db.set_mark("old", f"push_failure:{old.id}", "previous run")
+    destination = add(db, root, "new", status="idle")
+    monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: destination)
+    monkeypatch.setattr(agents, "send_message", lambda *args: None)
+    db.add_autopilot("new")
+    autopilot.set_goal(db, "new", "Prior goal", [("CI", "true", None)])
+    prior, = db.milestones("new")
+    db.record_check(prior.id, True, "Passed locally", "prior-sha")
+    db.update_autopilot("new", state="done")
+
+    reader = DB(db.path)
+    transaction = db.tx
+    observed = []
+
+    @contextmanager
+    def observe_commit():
+        with transaction() as conn:
+            yield conn
+        current, = reader.milestones("new")
+        if current.id != prior.id and not observed:
+            observed.append((current, autopilot.push_target(reader, current),
+                             reader.mark("new", f"push_snapshot:{current.id}"),
+                             reader.mark("new", f"push_failure:{current.id}")))
+
+    monkeypatch.setattr(db, "tx", observe_commit)
+    try:
+        new = sessions.handover(db, "old", root, pause_old=False)
+    finally:
+        reader.conn.close()
+    carried, = db.milestones(new.id)
+    expected = replace(old, id=carried.id, root_id=new.id)
+    assert observed == [(expected, "733", snapshot, "previous run")]
+    assert carried == expected
+    assert autopilot.push_target(db, carried) == "733"
+    assert db.mark(new.id, f"push_snapshot:{carried.id}") == snapshot
+    assert db.mark(new.id, f"push_failure:{carried.id}") == "previous run"
+
+
+@pytest.mark.variant("A same-title source edit must not replace the captured command's verdict or target")
+def test_after_push_handover_snapshot(db, root, monkeypatch):
+    from brindle import autopilot
+
+    add(db, root, "old")
+    db.add_autopilot("old")
+    set_goal = autopilot.set_goal
+    set_goal(db, "old", "Ship", [("CI", "gh pr checks 733", None, None, None, None, "733")])
+    old, = db.milestones("old")
+    db.record_check(old.id, True, "first verdict", "first-sha")
+    destination = add(db, root, "new", status="idle")
+    monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: destination)
+    monkeypatch.setattr(agents, "send_message", lambda *args: None)
+
+    def edit_before_copy(*args, **kwargs):
+        set_goal(db, "old", "Ship", [("CI", "gh pr checks 734", None, None, None, None, "734")])
+        return set_goal(*args, **kwargs)
+
+    monkeypatch.setattr(autopilot, "set_goal", edit_before_copy)
+    new = sessions.handover(db, "old", root, pause_old=False)
+    carried, = db.milestones(new.id)
+    assert (carried.check_cmd, autopilot.push_target(db, carried), carried.passed_sha) == (
+        old.check_cmd, "733", "first-sha")
+
+
 @pytest.mark.variant("live legacy --no-autopilot sessions have no driver row")
 def test_continue_backfills_a_live_legacy_root_without_enabling_workers(db, root, monkeypatch):
     from brindle import autopilot

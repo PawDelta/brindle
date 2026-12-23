@@ -68,9 +68,11 @@ def _spawn(target: Callable[[], None]) -> None:
     threading.Thread(target=target, daemon=True).start()
 
 
-def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None, **fields) -> Job:
+def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
+              then: Callable[[], None] | None = None, **fields) -> Job:
     """Run ``work`` on its own thread (with its own DB connection) and
-    publish how it ended. ``fields``: the event's ids (workspace_id, root_id ...)."""
+    publish how it ended. ``then``: follow-up work once ``job.done`` is out, which
+    nobody waits for. ``fields``: the event's ids (workspace_id, root_id ...)."""
     job = job or Job(secrets.token_hex(8), kind)
 
     def run() -> None:
@@ -85,6 +87,11 @@ def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
                         **fields)
         else:
             bus.publish(db, "job.done", job=job.id, job_kind=kind, result=result, **fields)
+            if then is not None:
+                try:
+                    then()
+                except Exception:  # noqa: BLE001 - the job itself is done
+                    log.exception("after daemon job %s (%s)", job.id, kind)
         finally:
             db.conn.close()
 
@@ -2619,6 +2626,7 @@ class _SignIn:
         self.server = None          # its loopback.CallbackServer, once listening
         self.ended = False          # its job finished
         self.replaced = False       # a newer sign-in took its place
+        self.committed = False      # it has its tokens: nothing replaces it any more
 
     def live(self) -> bool:
         return not (self.ended or self.replaced)
@@ -2646,6 +2654,14 @@ class _SignIn:
         with _SIGN_IN_LOCK:
             return self.replaced
 
+    def commit(self) -> bool:
+        with _SIGN_IN_LOCK:
+            if self.replaced:
+                return False
+            self.committed = True
+            self.told = []          # nothing left for the person to do: a joiner opens no browser
+            return True
+
     def end(self) -> None:
         """Replaced by a new sign-in: its listener stops waiting, and it stops at its
         next step (auth.login checks ``cancelled``), its job failing as restarted."""
@@ -2670,12 +2686,14 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
     """Start a sign-in, or answer the one already waiting on the browser: a
     second click, a remounted sign-in screen or another screen's button gets
     its job (and what it said to do, again), not a second flow. ``restart``
-    (Try again) ends the one waiting and starts a fresh one."""
+    (Try again) ends the one waiting and starts a fresh one, unless the person
+    already did their part: then the daemon is only finishing, and a second
+    sign-in would throw away one that works."""
     device = _get(body, "device", bool, False)
     restart = _get(body, "restart", bool, False)
     with _SIGN_IN_LOCK:
         cur = _SIGN_IN[0] if _SIGN_IN and _SIGN_IN[0].live() else None
-        if cur is not None and not restart and cur.by_device == device:
+        if cur is not None and (cur.committed or (not restart and cur.by_device == device)):
             for payload in cur.told:   # the caller follows events from its request on: say it again
                 bus.publish(db, "job.progress", job=cur.job.id, **payload)
             return cur.job
@@ -2704,12 +2722,14 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
                 flow.ended = True
                 if _SIGN_IN and _SIGN_IN[0] is flow:
                     _SIGN_IN.clear()
+        return {"signed_in": True}
+
+    def then() -> None:
         from brindle.daemon import lifecycle
 
         lifecycle._poll_review_queue()
-        return {"signed_in": True}
 
-    return start_job("account.login", work, job=flow.job)
+    return start_job("account.login", work, job=flow.job, then=then)
 
 
 def account_logout(db: DB, params: dict, body: Body) -> Any:

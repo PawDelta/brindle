@@ -997,24 +997,19 @@ def send(db: DB, agent_id: str, message: str) -> str:
 
 def merge(db: DB, ws: Workspace, squash: bool = False) -> str:
     """Merge the workspace branch into its base branch locally."""
-    from brindle import autopilot, pipeline
+    from brindle import autopilot, milestone_gate, pipeline
 
     home = session_sync.session_checkout(db, ws)
-    if home is None:
-        return workspaces.merge_back(db, ws, squash)
     with pipeline.base_lock(ws.repo_root, ws.base_branch):
-        try:
-            old = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
-        except git.GitError:
-            log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-            old = None
-        target = workspaces.merge_back(db, ws, squash)
-        try:
-            if old is not None:
-                autopilot.recheck_after_merge(db, home, old, git.head(target))
-        except Exception:
-            log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
-        session_sync.start_checks(db, home)
+        gate = milestone_gate.for_branch(db, ws)
+        target, old, _, _ = pipeline.land_workspace(db, ws, squash, gate, track_base=home is not None)
+        if home is not None:
+            try:
+                if old is not None:
+                    autopilot.recheck_after_merge(db, home, old, git.head(target))
+            except Exception:
+                log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
+            session_sync.start_checks(db, home)
         return target
 
 
