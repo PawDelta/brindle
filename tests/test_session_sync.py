@@ -952,6 +952,7 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
         assert not check_jobs
 
 
+@pytest.mark.slow("creates a real upstream conflict, merges its resolution, then merges the previously blocked worker")
 def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeypatch):
     monkeypatch.setattr(autopilot, "choose_profile", lambda *a, **kw: ("developer", False))
     commit(Path(sess.path), "app.py", "session\n")
@@ -982,7 +983,7 @@ def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeyp
     assert any(i.agent_id == approved.id and i.kind == "merge_failed"
                for i in inbox.items(db, str(repo), panes={}))
     db.update_agent(approved.id, pipeline=waiting, merge_failed=None)
-    fix = workspaces.create(db, str(repo), "fix", base="sess", fetch=False).workspace   # sess isn't on origin
+    fix = worktree(db, repo, "fix", base="sess")
     sh("git merge -q origin/main || true", Path(fix.path))
     commit(Path(fix.path), "app.py", "both\n")
     db.add_agent(Agent("resolver", fix.id, "developer", "claude", "lead", "assign", "done", "%10",
