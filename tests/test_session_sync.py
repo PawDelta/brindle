@@ -588,7 +588,7 @@ def test_idle_sync_keeps_check_range_when_the_daemon_exits_after_merge(db, sess,
 
 
 @pytest.mark.parametrize("interrupted", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("a merge git refuses must not release the later idle merge's checks")),
     pytest.param(True, marks=pytest.mark.variant("the daemon can exit after storing intent but before changing HEAD")),
 ])
 def test_idle_sync_keeps_checks_deferred_after_an_unapplied_active_merge(db, sess, other, told, monkeypatch,

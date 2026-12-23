@@ -307,6 +307,7 @@ def test_a_pinned_profile_or_model_runs_as_itself(db, repo, boss, requested):
     assert decision["agent"] is None
 
 
+@pytest.mark.variant("one request covers several launches, and withdrawing one model leaves the others")
 def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkeypatch):
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     config(repo, pipeline=False)
@@ -461,6 +462,7 @@ def test_model_choice_needs_person_verified_request(db, repo, boss, message, ask
     assert out.startswith("Not started:") and "Only the person may choose" in out
 
 
+@pytest.mark.variant("weight routing and custom pinned profiles keep working without a request")
 def test_model_choice_needs_person_allows_agent_and_pinned_profile(db, repo, boss, monkeypatch):
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     config(repo, pipeline=False, routing={"light": ["dev.claude-haiku"]})
