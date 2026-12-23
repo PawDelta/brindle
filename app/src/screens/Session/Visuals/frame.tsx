@@ -466,13 +466,13 @@ const sheetText = (light: string[], dark: string[]) => light.join("") + (dark.le
 type Width = "narrow" | "wide" | "viewed";
 type SnapshotPresentation = {
   paint?(doc: Document): void;
-  finish?(doc: Document): void;
+  replace?(doc: Document): ReadonlyMap<Element, Element>;
 };
 
 /* Write each element's computed presentation and layout as literal classes (light, then the dark
    differences), remove the page's own declarations of those properties, and return the document's
-   HTML. The caller can update app-owned colours after each scheme is forced and adjust the
-   markup after capture.
+   HTML. The caller can update app-owned colours after each scheme is forced and replace elements
+   between capture and rehearsal, when their new tags can be measured against the originals.
 
    Sized values (margins, padding, offsets, grid columns) keep the page's own declarations, which
    still work at any width. To know where those don't survive the sanitiser (a selector or a var()
@@ -495,14 +495,17 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
   }
   const probes: [ColorScheme, Width][] = [["light", "viewed"], ["dark", "viewed"]];
   if (resize) probes.push(["light", "narrow"], ["light", "wide"]);
-  const measure = () => probes.map(([scheme, width]) => {
+  const sizing = presentation?.replace ? [...SIZED, "width", "height"] : SIZED;
+  const measure = (nodes: Element[]) => probes.map(([scheme, width]) => {
     const undo = forceScheme(doc, scheme);
     try {
       if (width !== "viewed") resize!(width);
-      try { return elements.map((element) => laidOut(element) ? values(read(element), SIZED) : null); } finally { if (width !== "viewed") resize!("viewed"); }
+      try {
+        return nodes.map((element) => element.isConnected && laidOut(element) ? values(read(element), sizing) : null);
+      } finally { if (width !== "viewed") resize!("viewed"); }
     } finally { undo(); }
   });
-  const page = measure();
+  const page = measure(elements);
 
   const classes = new Map<string, string>();
   const light: string[] = [];
@@ -534,23 +537,28 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
   generated.textContent = sheetText(light, dark);
   (doc.head ?? doc.documentElement).append(generated);
 
-  // The rehearsal: only what the sanitiser keeps of the page's CSS and inline styles.
+  // Rehearse with the exported markup and only what the sanitiser keeps of the CSS.
+  const replacements = presentation?.replace?.(doc);
+  const rendered = elements.map((element) => replacements?.get(element) ?? element);
   const kept = styles.map((sheet) => sheet.textContent);
-  const inline = elements.map((element) => element.getAttribute("style"));
+  const inline = rendered.map((element) => element.getAttribute("style"));
   for (const sheet of styles) sheet.textContent = sheet.isConnected && sheet.sheet ? keptCss(sheet.sheet.cssRules) : "";
-  for (const element of elements) {
+  for (const element of rendered) {
     const declared = (element as HTMLElement).style ? keptDeclarations((element as HTMLElement).style) : "";
     if (declared) element.setAttribute("style", declared);
     else element.removeAttribute("style");
   }
   let exported: (Captured | null)[][];
-  try { exported = measure(); } finally {
+  try { exported = measure(rendered); } finally {
     styles.forEach((sheet, i) => { sheet.textContent = kept[i]; });
-    elements.forEach((element, i) => { const style = inline[i]; if (style === null) element.removeAttribute("style"); else element.setAttribute("style", style); });
+    rendered.forEach((element, i) => { const style = inline[i]; if (style === null) element.removeAttribute("style"); else element.setAttribute("style", style); });
   }
   const literals = new Map<string, string>();
-  elements.forEach((element, index) => {
-    const differs = SIZED.filter((name) => probes.some((_, p) => page[p][index]?.[name] !== exported[p][index]?.[name]));
+  rendered.forEach((element, index) => {
+    if (!element.isConnected) return;
+    // A different tag can also lose the width or height set by its original selector.
+    const properties = element === elements[index] ? SIZED : sizing;
+    const differs = properties.filter((name) => probes.some((_, p) => page[p][index]?.[name] !== exported[p][index]?.[name]));
     if (!differs.length) return;
     const [lit, dim] = [page[0][index]!, page[1][index]!];
     const declared = (from: Captured, names: string[]) => names.map((name) => `${name}:${from[name]} !important`).join(";");
@@ -560,7 +568,6 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
   });
   splitBySchemes(splits);
   generated.textContent = sheetText(light, dark);
-  presentation?.finish?.(doc);
   return doc.documentElement.outerHTML;
 }
 

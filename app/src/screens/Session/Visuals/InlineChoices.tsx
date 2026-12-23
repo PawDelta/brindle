@@ -26,6 +26,7 @@ function choicePalette() {
 // The export sanitiser keeps static elements and SVG paths. Transfer the captured classes
 // from the controls and use an SVG check in place of the live mark's rotated CSS border.
 function staticChoices(doc: Document) {
+  const replacements = new Map<Element, Element>();
   for (const tick of doc.querySelectorAll("fieldset[data-choice] [data-choice-mark] > [data-choice-tick]")) {
     const mark = tick.parentElement!;
     tick.remove();
@@ -51,7 +52,9 @@ function staticChoices(doc: Document) {
     if (control.localName === "fieldset") replacement.setAttribute("role", "group");
     replacement.append(...control.childNodes);
     control.replaceWith(replacement);
+    replacements.set(control, replacement);
   }
+  return replacements;
 }
 
 function resetOptionAppearance(button: HTMLButtonElement) {
@@ -300,7 +303,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     let disposed = false;
     void computedSnapshot(html, element.getBoundingClientRect(), {
       paint: copy => paintChoices(copy, state, palette),
-      finish: staticChoices,
+      replace: staticChoices,
     })
       .catch(() => raw)
       .then(snapshot => { if (!disposed) onSnapshot(snapshot); });

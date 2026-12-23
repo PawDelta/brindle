@@ -371,6 +371,7 @@ it("exports literal colours in both schemes with the current choice state", asyn
     ...visual,
     choices: [visual.choices![0]],
     inline_html: themedPageHtml.replace("Option A", "Option A <small>my pick</small>")
+      + '<style>fieldset { margin-top: 14px; } button { padding: 12px 16px; width: 240px; height: 48px; }</style>'
       + '<style media="(prefers-color-scheme: dark)">small { color: var(--line); }</style>'
       + '<script>document.body.remove()</script>',
   };
@@ -403,8 +404,8 @@ it("exports literal colours in both schemes with the current choice state", asyn
   expect(snapshots).toHaveLength(1);
   const result = new DOMParser().parseFromString(snapshots[0], "text/html");
   const [light, dark] = result.head.lastElementChild!.textContent!.split("@media (prefers-color-scheme: dark){");
-  const rule = (css: string | undefined, selector: string) => {
-    const name = Array.from(result.querySelector(selector)!.classList).find(value => value.startsWith("brindle-s"));
+  const rule = (css: string | undefined, selector: string, prefix = "brindle-s") => {
+    const name = Array.from(result.querySelector(selector)!.classList).find(value => value.startsWith(prefix));
     return new RegExp(`\\.${name}\\{([^}]*)\\}`).exec(css ?? "")?.[1] ?? "";
   };
   expect(rule(light, "body")).toContain("background-color:rgb(251, 251, 250)");
@@ -417,6 +418,12 @@ it("exports literal colours in both schemes with the current choice state", asyn
   expect(result.querySelector("fieldset, legend, button, [data-choice], [data-option]")).toBeNull();
   expect(rule(light, picked)).toContain("background-color:rgb(255, 255, 255)");
   expect(rule(dark, picked)).toContain("background-color:rgb(32, 32, 35)");
+  expect(rule(light, 'div[role="group"]', "brindle-z")).toContain("margin-top:14px !important");
+  const pickedSize = rule(light, picked, "brindle-z");
+  expect(pickedSize).toContain("padding-top:12px !important");
+  expect(pickedSize).toContain("padding-left:16px !important");
+  expect(pickedSize).toContain("width:240px !important");
+  expect(pickedSize).toContain("height:48px !important");
   expect(rule(dark, "small")).toContain("color:rgb(46, 46, 50)");
   expect(group?.querySelector('span[aria-label="Option A"] small')?.textContent).toBe("my pick");
   expect(result.querySelector("script")).toBeNull();
