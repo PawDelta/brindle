@@ -267,8 +267,7 @@ def _set_record(path: Path, field: str, key: str, value, *, remove_on_failure: b
     """Set or remove ``key``'s entry, returning whether it was saved or already set."""
     try:
         with _staff_records_locked():
-            saved = _records(path, field)
-            entries = dict(saved)
+            entries = dict(_records(path, field))
             if value is None:
                 if entries.pop(key, None) is None:
                     return True
@@ -282,10 +281,10 @@ def _set_record(path: Path, field: str, key: str, value, *, remove_on_failure: b
             try:
                 config._replace_json(path, {field: entries})
             except (OSError, ValueError):
-                if remove_on_failure and key in saved:
-                    # Keep the same lock so removal can't erase a newer answer.
-                    del saved[key]
-                    config._replace_json(path, {field: saved})
+                if remove_on_failure:
+                    # Invalidate the cache without another write or replace.
+                    # Other sign-ins' answers become unknown until refreshed.
+                    path.unlink(missing_ok=True)
                 return False
     except (OSError, ValueError):
         return False
