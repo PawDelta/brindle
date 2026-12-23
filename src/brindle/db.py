@@ -1050,7 +1050,7 @@ CREATE TABLE IF NOT EXISTS session_sync (
 -- The pending work from successful upstream syncs in a session checkout.
 -- A null old_sha leaves only the milestone handoff to finish.
 -- The milestone range advances independently when it is handed to autopilot.
--- A launch consumes the release and keeps a claim until its helper exits.
+-- Released is 0 until use and 1 after release. The claim tracks the live helper independently.
 CREATE TABLE IF NOT EXISTS session_sync_checks (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
@@ -1060,6 +1060,36 @@ CREATE TABLE IF NOT EXISTS session_sync_checks (
     released INTEGER NOT NULL DEFAULT 0,
     claim TEXT,
     PRIMARY KEY (workspace_id, branch)
+);
+-- Keep backoff separate so the released dispatcher can still read and claim jobs.
+CREATE TABLE IF NOT EXISTS session_sync_check_dispatch (
+    workspace_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    new_sha TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    due_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, branch),
+    FOREIGN KEY (workspace_id, branch) REFERENCES session_sync_checks(workspace_id, branch) ON DELETE CASCADE
+);
+-- The Git ref and SQLite cannot commit together. Save the range before a merge
+-- moves HEAD so an interrupted sync can still publish its check obligation.
+-- Released is 0 until session use, then the earliest second for a recovery probe.
+CREATE TABLE IF NOT EXISTS session_sync_check_intents (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    old_sha TEXT NOT NULL,
+    upstream_sha TEXT NOT NULL,
+    checks INTEGER NOT NULL,
+    released INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, branch)
+);
+-- Completed failures awaiting the checkout's current supervisor.
+CREATE TABLE IF NOT EXISTS session_sync_check_notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    body TEXT NOT NULL,
+    due_at INTEGER NOT NULL
 );
 -- One automatic resolution attempt per conflicting origin commit, retained
 -- after failure so repeated syncs do not start another worker.
