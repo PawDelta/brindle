@@ -977,6 +977,34 @@ def test_after_push_needs_a_push_since_the_landing(db, root, monkeypatch, later,
     assert db.milestones("boss")[0].status == expected
 
 
+def test_after_push_session_commit_while_ci_is_read(db, root, monkeypatch):
+    _, ws = root
+
+    def commit(text):
+        (Path(ws.path) / "a.py").write_text(text)
+        git.run(["add", "a.py"], ws.path)
+        git.run(["commit", "-qm", "change"], ws.path)
+        return git.head(ws.path)
+
+    base = commit("bug\n")
+    landed = commit("fix\n")
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, base, source="Fix")
+
+    def ci_state(*args):
+        commit("edited while CI was read\n")
+        return "success"
+
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: landed)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: landed)
+    monkeypatch.setattr(ci_client, "commit_ci_state", ci_state)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
+    assert db.milestones("boss")[0].status == "pending"
+
+
 def test_after_push_branch_edited_directly(db, root, monkeypatch):
     """The fix was pushed, then its line edited on the PR itself: it waits, naming the fix, until the session
     has that edit."""

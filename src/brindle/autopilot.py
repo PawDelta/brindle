@@ -2646,7 +2646,13 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     if completed and not pending and head_still_matches():
         commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
-    out = prefix + tail(report) if out.startswith(prefix) else tail(out)
+    if ok and confirmed:
+        # A commit made while CI was read is one this pass never looked at.
+        try:
+            confirmed = git.out(["rev-parse", "--verify", f"refs/heads/{checkout.branch}"], checkout.path) == session
+        except git.GitError:
+            confirmed = False
+    out =prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
         if db.mark(m.root_id, key) != snapshot:
             return False, False
