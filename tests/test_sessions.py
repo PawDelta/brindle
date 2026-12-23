@@ -985,13 +985,17 @@ def test_recovery_reconciles_from_tmux_after_a_launch_the_way_out_gave_up_on(db,
 
 def test_a_resume_that_hangs_ends_the_start_and_stays_on_the_record(db, root, monkeypatch):
     _recorded_sessions(db, root, monkeypatch, [("hung", "a")])
+    lifecycle.record_viewed("hung")
     monkeypatch.setattr(lifecycle, "RESUME_STALL", 0)
     recovery, release = lifecycle.Recovery(), threading.Event()
     monkeypatch.setattr(agents, "resume", lambda db_, root_id, **kw: release.wait(10))
-    assert lifecycle.resume_after_start(recovery) == [] and recovery.progress() is None
-    assert [e["id"] for e in lifecycle._read_resume()] == ["hung"]
-    release.set()
-    [t.join(5) for t in threading.enumerate() if t.name.startswith("brindle-resume-")]
+    try:
+        assert lifecycle.resume_after_start(recovery) == [] and recovery.progress() is None
+        assert [e["id"] for e in lifecycle._read_resume()] == ["hung"]
+        assert not recovery.head.is_set()
+    finally:
+        release.set()
+        [t.join(5) for t in threading.enumerate() if t.name.startswith("brindle-resume-")]
 
 
 @pytest.mark.parametrize("clean_stops", [

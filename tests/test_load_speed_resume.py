@@ -84,7 +84,8 @@ def test_recovery_time_does_not_grow_with_sessions_or_workers(db, tmp_path, monk
     monkeypatch.setattr(agents, "_launch", launches.launch)
 
     assert sorted(lifecycle.resume_after_start()) == roots
-    assert len(launches.launched) == sessions * (1 + workers)
+    expected = roots + [f"{root}-w{n}" for root in roots for n in range(workers)]
+    assert sorted(launches.launched) == sorted(expected)
     assert launches.peak == launches.width
 
 
@@ -164,11 +165,14 @@ def test_a_resumed_sessions_follow_up_ends_with_its_test(db, tmp_path, monkeypat
 
 
 @pytest.mark.variant("the session the person last had open must be recovered before any other")
-def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("a failed viewed chat must release the other recovery lanes")),
+], ids=["back", "viewed-launch-fails"])
+def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, tmp_path, monkeypatch, fail):
     """Five sessions came back side by side, the one on screen among them:
     its launch shared the machine with four others. It now launches alone
-    and is released before any other launch begins, however long it takes:
-    the others wait for it, not for a time."""
+    and the other lanes wait for its chat or its failure during normal recovery."""
     here = tmux.current_server()
     roots = [f"s{n}" for n in range(5)]
     for root in roots:
@@ -206,6 +210,8 @@ def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, 
                 parked.wait_for(lambda: Head.waiting >= 4, 5)
             held_with.append(len(events))
         events.append(("launch", agent.id))
+        if fail and agent.id == "s3":
+            raise agents.AgentError("viewed launch failed")
 
     monkeypatch.setattr(agents, "_launch", launch)
     release = getattr(recovery, "release", lambda root_id: True)
@@ -217,11 +223,84 @@ def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, 
 
     monkeypatch.setattr(recovery, "release", noted, raising=False)
 
-    assert sorted(lifecycle.resume_after_start(recovery)) == roots
+    peers = [r for r in roots if r != "s3"]
+    assert sorted(lifecycle.resume_after_start(recovery)) == (peers if fail else roots)
     assert held_with == [0] and Head.waiting == 4      # nothing else launched while it was held
-    assert events[:2] == [("launch", "s3"), ("back", "s3")]
-    assert sorted(events[2:]) == sorted([*(("launch", r) for r in roots if r != "s3"),
-                                         *(("back", r) for r in roots if r != "s3")])
+    first = [("launch", "s3")] if fail else [("launch", "s3"), ("back", "s3")]
+    assert events[:len(first)] == first
+    assert sorted(events[len(first):]) == sorted((step, root) for root in peers for step in ("launch", "back"))
+
+
+def test_a_stalled_warmup_releases_other_recovery_lanes(db, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    here = tmux.current_server()
+    viewed_repo = tmp_path / "viewed-repo"
+    viewed_repo.mkdir()
+    _add(db, viewed_repo, "viewed", None, here)
+    roots = ["viewed", "peer-a", "peer-b"]
+    for root in roots[1:]:
+        _add(db, tmp_path, root, None, here)
+    lifecycle._record_resume([{"id": root, "server": here} for root in roots])
+    lifecycle.record_viewed("viewed")
+    monkeypatch.setattr(procs, "stop", lambda *a, **kw: 0)
+    monkeypatch.setattr(spawn, "wait_for_room", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "settle_panes", lambda *a, **kw: set())
+    monkeypatch.setattr(agents, "panes_match", lambda *a, **kw: True)
+    monkeypatch.setattr(agents, "_fresh_start_prompt", lambda *a, **kw: None)
+    monkeypatch.setattr(pipeline, "on_resumed", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks, "on_resumed", lambda *a, **kw: None)
+    warming, lead_waiting, release = threading.Event(), threading.Event(), threading.Event()
+    peers = threading.Barrier(2, action=release.set)
+    launched, threads, warmers = [], [], []
+    warm, join = agents.warm_launch_profiles, lifecycle._join
+    main_thread = threading.current_thread()
+    elapsed = 0.0
+    join_ticks = None
+
+    def warm_profiles(*args):
+        warmers.extend(warm(*args))
+        return warmers
+
+    def managed(repo_root):
+        if repo_root == str(viewed_repo):
+            warming.set()
+            assert release.wait(5)
+
+    def launch(_db, agent, ws, **_kw):
+        if agent.id == "viewed":
+            assert warming.wait(5)
+            lead_waiting.set()
+        agents._shared_managed(ws.repo_root)
+        launched.append(agent.id)
+        if agent.id != "viewed":
+            peers.wait(5)
+
+    def monotonic():
+        nonlocal elapsed
+        if threading.current_thread() is main_thread and join_ticks is not None:
+            elapsed = next(join_ticks, elapsed)
+        return elapsed
+
+    def join_at_stall(workers, *args):
+        nonlocal join_ticks
+        threads.extend(workers)
+        assert lead_waiting.wait(5)
+        join_ticks = iter((0.0, lifecycle.RESUME_STALL))
+        return join(workers, *args)
+
+    monkeypatch.setattr(lifecycle, "time", SimpleNamespace(monotonic=monotonic, time=time.time))
+    monkeypatch.setattr(lifecycle, "_join", join_at_stall)
+    monkeypatch.setattr(agents, "warm_launch_profiles", warm_profiles)
+    monkeypatch.setattr(agents, "managed", managed)
+    monkeypatch.setattr(agents, "_launch", launch)
+    try:
+        assert sorted(lifecycle.resume_after_start()) == sorted(roots)
+        assert sorted(launched[:2]) == roots[1:] and launched[2:] == ["viewed"]
+    finally:
+        release.set()
+        for thread in [*threads, *warmers]:
+            thread.join(5)
 
 
 @pytest.mark.variant("chats recovering together share an in-flight supervisor account probe")

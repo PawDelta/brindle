@@ -1185,10 +1185,11 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     return thread
 
 
-def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
+def _join(threads: list[threading.Thread], recovery: Recovery, headed: Callable[[], bool]) -> None:
     """Wait for ``threads``, or until no session has finished for RESUME_STALL
     seconds: what hangs mustn't keep the app waiting or its progress up for
-    good. Hung sessions stay on the record for the next start."""
+    good. Give other lanes a turn if the viewed session stalls before opening
+    its chat. Hung sessions stay on the record for the next start."""
     finished, since = -1, 0.0
     while alive := [t for t in threads if t.is_alive()]:
         left = len(recovery.pending)    # only a count, as it stands: not worth holding the work up for
@@ -1196,6 +1197,10 @@ def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
             finished, since = left, time.monotonic()
         wait = since + RESUME_STALL - time.monotonic()
         if wait <= 0:
+            if len(alive) > 1 and headed():
+                log.warning("brindle: viewed session stalled for %gs; starting other recovery lanes", RESUME_STALL)
+                since = time.monotonic()
+                continue
             log.warning("brindle: no session came back for %gs; %d left to the next start", RESUME_STALL, left)
             return
         alive[0].join(min(wait, 1.0))
@@ -1264,7 +1269,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
     sessions sharing a tmux session go one after
     another (_lanes). A session that fails doesn't hold up the others.
     The session the app showed last (record_viewed) comes back first, alone:
-    the others start once its chat's pane runs (or its turn has ended), and
+    the others start once its chat's pane runs, its turn ends, or it stalls, and
     then come back beside each other. That adds its launch to theirs (a
     10.8 s recovery whose sessions took 2.6-5.3 s each), and is meant to:
     begun beside it, even only to work out their launches (keys, checks,
@@ -1334,15 +1339,19 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
         marks["ordered"] = recovery.at()
 
         # The session the person had open comes back before any other starts: the others wait until
-        # its chat's pane runs, or its turn has ended (failed, cancelled, the daemon stopping:
-        # Recovery.stop), never on time alone. A lead that hangs is _join's to give up on.
+        # its chat's pane runs, its turn ends, or _join detects a stall.
+        # The daemon stopping opens the gate too, so those threads can exit.
         lead_id = viewed if first is not None and viewed in recovery.resuming() else None
         if lead_id is None:
             recovery.head.set()
 
-        def headed() -> None:
-            marks.setdefault("head", recovery.at())
-            recovery.head.set()
+        def headed() -> bool:
+            with recovery.lock:
+                if recovery.head.is_set() or recovery.stopping.is_set():
+                    return False
+                marks["head"] = recovery.at()
+                recovery.head.set()
+                return True
 
         def back(db, root_id: str) -> None:
             """Session ``root_id``'s chat runs: shown back now, its prompt followed on the side,
@@ -1432,7 +1441,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
                        for n in range(min(RESUME_PARALLEL, len(lanes)))]
             for thread in threads:
                 thread.start()
-            _join(threads, recovery)
+            _join(threads, recovery, headed)
     finally:
         with recovery.lock:
             recovery.expected = None
