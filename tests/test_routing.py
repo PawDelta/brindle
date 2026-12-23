@@ -384,6 +384,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Switch the reviewer to Opus", {"opus"}, set()),
     ("I'd like you to use Opus", {"opus"}, set()),
     ("I want Opus for this", {"opus"}, set()),
+    ("I want to review Opus", set(), set()),
     ("Can you use Opus?", {"opus"}, set()),
     ("Use `dev.claude-opus` for this", {"opus"}, set()),
     ("Use “Opus” for this", {"opus"}, set()),
@@ -446,7 +447,7 @@ def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, wit
 def test_model_choice_needs_person_verified_request(db, repo, boss, message, asked, typed):
     visual_offers.person_spoke(db, db.get_agent("boss"), message, typed=typed)
     out = asyncio.run(mcp_server.assign("dev.claude-opus", "do A", asked=asked, dry_run=True))
-    assert not out.startswith("Dry run")
+    assert out.startswith("Not started:") and "Only the person may choose" in out
 
 
 def test_model_choice_needs_person_allows_agent_and_pinned_profile(db, repo, boss, monkeypatch):

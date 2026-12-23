@@ -29,10 +29,10 @@ _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
 _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:(?:" + _PREFERENCE + r"\s+(?:(?:you\s+)?to\s+)?)?"
-                        r"(?:use|try|run|have|let|put|give|assign|pick|choose|switch|go\s+with)|"
-                        + _PREFERENCE + r")"
+                        r"(?:use|try|run|have|let|put|give|assign|pick|choose|switch|go\s+with)"
                         r"(?:\s+(?:the|a|an|only|just|it|this|that|these|to|with|on|claude|gpt|"
-                        r"task|job|review|reviewer|worker|developer)){0,4}\s+", re.I)
+                        r"task|job|review|reviewer|worker|developer)){0,4}|"
+                        + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
 _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
                      r"suggested|quoted|heard)\b", re.I)
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
