@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from brindle import agents, autopilot as pilot, disk, git, pipeline, pool, sessions, workspaces
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, Agent, GoalArchiveError, Workspace
 from brindle.service import sessions as service
 
 BRANCH = "brindle/session-18"
@@ -72,6 +72,9 @@ def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo,
         lock = Path(repo) / ".git" / "config.lock"
         lock.write_text("")
         assert sessions.enforce(db, ws.repo_root, now=expired) == 0
+        with pytest.raises(workspaces.WorkspaceError) as refused:   # any other removal refuses too
+            workspaces.remove(db, ws, force=True, delete_branch=False, stop=())
+        assert isinstance(refused.value.__cause__, GoalArchiveError)
         assert Path(ws.path).is_dir() and db.get_autopilot("c497329d").goal
         lock.unlink()
     if case in ("kill", "main"):
