@@ -55,6 +55,8 @@ def refused(name, times=None):
     return fail, lambda: state.update(left=0)
 
 
+@pytest.mark.variant("the refresh works again once there is room: a refusal that left its claim or a wait behind would "
+                     "run the same lines and keep the sign-in stuck")
 def test_a_full_disk_never_spends_the_token(store, backend, client, monkeypatch):
     seed(store, backend)
     full = [True]
