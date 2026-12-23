@@ -10,9 +10,10 @@ import time
 from pathlib import Path
 
 import pytest
+import typer
 
 from conftest import sh
-from brindle import agents, cli, gates, launch_health, mcp_server, pipeline, tmux, workspaces
+from brindle import agents, cli, gates, launch_health, mcp_server, pipeline, tmux, visual_offers, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent, Workspace
 from brindle.profiles import Profile
@@ -160,27 +161,33 @@ def test_second_request_for_the_same_commit_reuses_the_running_reviewer(db, ws, 
     now = [time.time()]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
 
+    visual_offers.person_spoke(db, boss, "Use reviewer-codex", typed=True)
+
+    def ask(profile):
+        asyncio.run(mcp_server.request_review(ws.id, profile=profile, asked=profile and f"Use {profile}"))
+
     def request(profile=None, abandon=False):
         before = len(queued)
-        asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+        ask(profile)
         if checks and abandon:
             stale = queued[-1]
             now[0] += agents.LAUNCH_GRACE + 1
-            asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+            ask(profile)
             before += 1
             assert len(queued) == before + 1
-            run_helper(ws, stale)
+            with pytest.raises(typer.Exit):   # its claim is gone, so the agent's model needs asking for again
+                run_helper(ws, stale)
             assert agents._review_requested(ws.id, profile, queued[-1][-1])
         for argv in queued[before:]:
             cancellations = []
-            asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+            ask(profile)
             assert len(queued) == before + 1
 
             def check(*args, cancel, **kwargs):
                 was_cancelled = cancel()
                 if profile is None or abandon:   # a running helper outlives its startup grace
                     now[0] += agents.LAUNCH_GRACE + 1
-                asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+                ask(profile)
                 cancellations.append((was_cancelled, cancel(),
                                       agents._review_requested(ws.id, profile or "reviewer", argv[-1])))
                 return "PASS"

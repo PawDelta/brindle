@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DaemonClient, DaemonError } from "../../../api/client";
 import type { ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO } from "../../../api/schema";
 import { useState } from "react";
+import { nativeChat } from "../Native/chat";
 import { ChatBox, clearChatDrafts } from "./ChatBox";
 import { Composer } from "./Composer";
 
@@ -54,6 +55,26 @@ const editor = () => screen.getByRole("textbox") as HTMLTextAreaElement;
 const type = (text: string) => fireEvent.change(editor(), { target: { value: text } });
 const send = () => fireEvent.click(screen.getByRole("button", { name: /^send$/i }));
 const paste = (text: string) => fireEvent.paste(editor(), { clipboardData: { getData: () => text, files: [] } });
+
+it("attests keyboard input in native chat and leaves pasted drafts unattested", async () => {
+  const typed: string[] = [];
+  const client = new DaemonClient({
+    baseUrl: "http://daemon.test", token: "test",
+    fetch: async (_input, request) => {
+      const message = JSON.parse(String(request?.body));
+      if (message.typed) typed.push(message.text);
+      return Response.json({ status: "delivered" });
+    },
+  });
+  render(<ChatBox client={nativeChat(client)} native agentId="a" busy={false} queue={[]} />);
+  type("Use Opus");
+  send();
+  await waitFor(() => expect(editor().value).toBe(""));
+  paste("Use Sonnet");
+  send();
+  await waitFor(() => expect(editor().value).toBe(""));
+  expect(typed).toEqual(["Use Opus"]);
+});
 
 it.each([false, true])("counts app activity after a supervisor message is accepted (busy: %s)", async (busy) => {
   const requests: string[] = [];

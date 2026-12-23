@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 from conftest import sh
 
-from brindle import agents, bus, pidctl, tmux, workspaces
+from brindle import agents, bus, filelock, pidctl, tmux, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, Agent
 from brindle.providers import ClaudeCode, LaunchContext
@@ -92,8 +92,12 @@ def test_forced_recovery_preserves_legacy_launcher(db, ws, monkeypatch):
 
     boss = fake_agent(db, ws, agent_id="boss")
     first = _waiting_task(db, ws, boss, "legacy")
-    # Older launchers claim the slot without taking the OS lock.
+    # Older launchers can claim without the OS lock. A live registered worker
+    # is the evidence that this launch is still in progress.
     assert db.claim_forced_task(first)
+    db.add_agent(Agent("legacy-worker", ws.id, "developer", "claude", boss.id, "assign",
+                       "starting", "@1", None, time.time()), task_id=first)
+    monkeypatch.setattr(agents, "is_alive", lambda a: a.id == "legacy-worker")
     live = db.get_task(first)
     monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
     assert tasks.sweep(db) == 0
@@ -146,14 +150,15 @@ def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
     assert db.claim_forced_task(first, guarded=True)
     orphan = db.get_task(first)
     normal = _waiting_task(db, ws, owner, "ordinary")
-    assert db.claim_task(normal)
+    assert db.claim_task(normal, guard="ordinary")
     ordinary = db.get_task(normal)
 
     def launch(*args, **kwargs):
         return fake_agent(db, ws, mode="assign", parent=boss.id), ws
 
     monkeypatch.setattr(agents, "delegate", launch)
-    tasks.start_now(db, boss, second)
+    with filelock.locked(tasks._guard_path(db, "ordinary")):
+        tasks.start_now(db, boss, second)
     assert db.get_task(second).state == "started"
     assert db.get_task(normal) == ordinary
     recovered = db.get_task(first)
@@ -214,8 +219,10 @@ def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
     other = tasks.enqueue(db, boss, ws, "developer", "other", "assign", isolate=False,
                           branch=None, done_when=None, files=None, depends_on=None)
     delegate = agents.delegate
+    running = set()
 
     def after_registration(db, agent, ws, **kwargs):
+        running.add(agent.id)
         raise agents.LaunchPaneUnconfirmed("launch", agent.id, "%1", None)
 
     def interleave(*args, **kwargs):
@@ -231,6 +238,7 @@ def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
         raise agents.AgentError
 
     monkeypatch.setattr(agents, "_launch", after_registration)
+    monkeypatch.setattr(agents, "is_alive", lambda agent: agent.id in running)
     monkeypatch.setattr(agents, "delegate", interleave)
     with pytest.raises(ValueError):
         tasks.start_now(db, boss, first)

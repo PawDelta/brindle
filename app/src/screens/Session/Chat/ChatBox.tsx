@@ -16,7 +16,10 @@ import { Composer, lineCount, plural, removeClass, said, useDraftText, type Chat
 export { clearChatDrafts, lineCount, PASTE_BYTES, PASTE_LINES, type ChatBoxTyping } from "./Composer";
 
 export interface ChatBoxProps {
-  client: Pick<DaemonClient, "chatSend" | "chatEnqueue" | "chatRemove" | "chatSendNow">;
+  client: Pick<DaemonClient, "chatRemove" | "chatSendNow"> & {
+    chatSend(id: string, message: ChatMessageDTO, typed?: boolean): ReturnType<DaemonClient["chatSend"]>;
+    chatEnqueue(id: string, message: ChatMessageDTO, typed?: boolean): ReturnType<DaemonClient["chatEnqueue"]>;
+  };
   activityClient?: DaemonClient;
   agentId: string;
   busy: boolean;
@@ -86,10 +89,13 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
 
   // A busy agent's message waits in brindle's queue; the engine may still queue one sent to an idle agent.
   // The Composer clears what was sent once this resolves; the snapshot refresh then runs behind it.
-  const send = async ({ text: body, files }: ComposerSend) => {
+  const send = async (send: ComposerSend) => {
+    const { text: body, files } = send;
     const started = agentId;
     const message: ChatMessageDTO = files.length ? { text: body, attachments: files } : { text: body };
-    const result = await (busy ? client.chatEnqueue(started, message) : client.chatSend(started, message));
+    // Only the native view's keyboard input attests a model choice (the engine decides).
+    const typed = native && send.typed === true;
+    const result = await (busy ? client.chatEnqueue(started, message, typed) : client.chatSend(started, message, typed));
     if (activityClient) void sendActivePingOnUse(activityClient);
     if (!still(started)) return;
     const id = result.status === "queued" ? result.message_id : null;

@@ -3,6 +3,7 @@ profile's allowed_tools cover, so a worker isn't stuck on a prompt for
 `cd sub && git status`. Everything else is left to Claude Code."""
 
 import json
+import re
 import sys
 import time
 from dataclasses import replace
@@ -29,6 +30,86 @@ def worker(db, ws, profile="developer", provider="claude"):
 
 def bash(command):
     return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+@pytest.mark.variant("a default worker's launch hook must intercept Agent model overrides before any person grant")
+def test_model_choice_needs_person_helper_denied_with_model(db, ws):
+    a = worker(db, ws)
+    payload = {"tool_name": "Agent", "tool_input": {"model": "opus"}}
+    matcher = launch_matcher(cwd=ws.path, mode=a.mode)
+    result = agents.handle_hook(db, a.id, "pre-tool", payload) if re.fullmatch(matcher, payload["tool_name"]) else None
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "leave model out" in result["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_model_choice_needs_person_helper_allowed_without_model(monkeypatch, capsys):
+    import io
+
+    from typer.testing import CliRunner
+
+    from brindle import cli, db as storage, entry
+
+    def unavailable():
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(storage, "DB", unavailable)
+    monkeypatch.setattr(cli, "DB", unavailable)
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    # Claude Code resolves a configured agent type's own model.
+    payload = json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "repo-reviewer"},
+                          "permission_mode": "auto"})
+    monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent", "gone"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    with pytest.raises(SystemExit) as done:
+        entry.main()
+    assert done.value.code == 0
+    assert capsys.readouterr().out == ""
+    result = CliRunner().invoke(cli.app, ["_hook", "pre-tool"], input=payload)
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, distinct_clock):
+    from brindle import visual_offers
+
+    boss = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing", "%boss",
+                 None, time.time())
+    db.add_agent(boss)
+    a = worker(db, ws)
+    payload = {"tool_name": "Agent", "tool_input": {"model": "opus"}}
+    visual_offers.person_spoke(db, boss, "Use Opus", typed=True)
+    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    visual_offers.person_spoke(db, boss, "Don't use Opus", typed=True)
+    assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_model_choice_needs_person_helper_allowed_on_session_model(db, ws, tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL", raising=False)
+    a = worker(db, ws)
+    transcript = tmp_path / "session.jsonl"
+    payload = {"session_id": "session", "transcript_path": str(transcript), "tool_use_id": "tool-1",
+               "tool_name": "Agent", "tool_input": {"model": "sonnet"}}
+    entry = {"type": "assistant", "sessionId": "session", "message": {
+        "model": "claude-sonnet-5-6", "content": [{"type": "tool_use", "id": "tool-1"}],
+    }}
+    transcript.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    payload["tool_input"]["model"] = "claude-sonnet-5-5"
+    assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    payload["tool_input"]["model"] = "sonnet"
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-5-5")
+    assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-5-6[1m]")
+    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL")
+    payload["tool_input"]["model"] = "claude-sonnet-5-6[1m]"
+    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
+    payload["tool_input"]["model"] = "sonnet"
+    payload["tool_use_id"] = "tool-2"
+    entry["message"]["model"] = "claude-opus-5-6"
+    entry["message"]["content"][0]["id"] = "tool-2"
+    with transcript.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.variant("in-worktree absolute and relative cd chains must remain covered")
@@ -286,8 +367,7 @@ def test_read_only_commands_follow_the_policy_and_its_rules_alone(db, ws, monkey
 def launch_matcher(**ctx):
     argv = ClaudeCode().command(LaunchContext("abc", load_profile("developer"), "go", **ctx))
     settings = json.loads(argv[argv.index("--settings") + 1])
-    (entry,) = settings["hooks"]["PreToolUse"]
-    return entry["matcher"]
+    return "|".join(entry["matcher"] for entry in settings["hooks"]["PreToolUse"])
 
 
 @pytest.mark.variant("security boundary: asserts the deny entries themselves, which other tests only execute")
@@ -321,8 +401,6 @@ def test_with_the_policy_on_the_hook_sees_every_tool_it_rules_on(db, ws):
     """The policy's deny or ask on a file, fetch or MCP tool reaches Claude
     Code only through the PreToolUse hook, so a launch with the policy on
     registers it for all of them, dynamic MCP names included."""
-    import re
-
     from brindle import permissions
     from brindle.config import set_local
 
@@ -338,30 +416,38 @@ def test_with_the_policy_on_the_hook_sees_every_tool_it_rules_on(db, ws):
         assert (got["hookEventName"], got["permissionDecision"]) == ("PreToolUse", "deny")
 
 
-@pytest.mark.parametrize("route", ["console script"])
-def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
+@pytest.mark.parametrize("launch_token", [
+    None,
+    pytest.param("test-launch", marks=pytest.mark.variant("A launch-tagged permission hook still uses the fast path and denies a matching edit")),
+])
+def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, launch_token):
     """`brindle _hook pre-tool --agent <id>` skips typer from either entry
     point, loads the profile once per call, and reads every rule source on
     each call, so a rule added after the first call applies to the next."""
     import io
-    import runpy
     import sys
     import types
 
     from brindle import entry, permissions
     from brindle.config import set_local
+    from brindle.db import ARGV_PENDING, CLAUDE_LAUNCH
 
     set_local(ws.repo_root, "permission_policy", "on")
     loads = []
     monkeypatch.setattr(agents, "load_profile", lambda *args: loads.append(args) or load_profile(*args))
     monkeypatch.setitem(sys.modules, "brindle.cli", types.ModuleType("brindle.cli"))  # no `app`: unreachable
-    monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent", worker(db, ws).id])
+    agent = worker(db, ws)
+    argv = ["brindle", "_hook", "pre-tool", "--agent", agent.id]
+    if launch_token:
+        db.set_mark(agent.id, CLAUDE_LAUNCH, ARGV_PENDING + launch_token)
+        argv += ["--launch-token", launch_token]
+    monkeypatch.setattr(sys, "argv", argv)
 
     def hook():
         payload = {"session_id": "s", "tool_name": "Edit", "tool_input": {"file_path": f"{ws.path}/secret.py"}}
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
         with pytest.raises(SystemExit) as done:
-            entry.main() if route == "console script" else runpy.run_module("brindle", run_name="__main__")
+            entry.main()
         assert done.value.code == 0
         return capsys.readouterr().out
 

@@ -24,6 +24,8 @@ export interface ComposerSend {
   files: ChatAttachmentDTO[];
   mentions: ChatMention[];
   here: boolean;
+  /* Keyboard input alone: nothing pasted, dropped or brought back by undo, and no files. */
+  typed?: boolean;
 }
 
 export interface ComposerProps {
@@ -103,8 +105,8 @@ export const removeClass = "inline-flex size-5 shrink-0 items-center justify-cen
 /* The drafts, by key. The store is the one truth, and every mounted box subscribes to it, so a send that ends
    while another box for the same key is showing updates that one too. `token` is the request out for the
    key, if any: it outlives the component, so a remounted box can't send the same draft again. */
-interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null }
-const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null };
+interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean }
+const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false };
 const slots = new Map<string, Slot>();
 // A send can outlive its box. Keep its identity across remounts and busy transitions, until the draft changes.
 const identities = new Map<string, object>();
@@ -140,7 +142,10 @@ const resolve = <T,>(next: Next<T>, now: T): T => (typeof next === "function" ? 
 /* A draft's text and its setter, kept with its files under `key` (`chat:<conv>`, `chat:<conv>:<root>`, an agent id). */
 export function useDraftText(key: string): [string, (next: Next<string>) => void] {
   const { text } = useSyncExternalStore(watch, () => slots.get(key) ?? EMPTY);
-  return [text, (next) => change(key, (s) => ({ ...s, text: resolve(next, s.text) }))];
+  return [text, (next) => change(key, (s) => {
+    const now = resolve(next, s.text);
+    return { ...s, text: now, hasPaste: !!now && s.hasPaste };
+  })];
 }
 
 export function useDraftLink(key: string): [AnalysisDoc | null, (doc: AnalysisDoc | null) => void] {
@@ -174,6 +179,8 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const setError = onError ?? setOwnError;
   const [scrolled, setScrolled] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
+  // Text the person didn't key in is in the draft until it empties.
+  const markPasted = () => change(draftKey, (s) => ({ ...s, hasPaste: !!s.text }));
 
   const editor = useRef<HTMLTextAreaElement>(null);
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
@@ -233,6 +240,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     if ((slots.get(draftKey) ?? EMPTY).token !== null || !canSend) return;
     const token = ++nextRequest;
     const started = { key: draftKey, text, files, pastes, linked };
+    const typed = !!text.trim() && !slots.get(draftKey)?.hasPaste && !pastes.length && !files.length;
     const release = () => change(started.key, (s) => (s.token === token ? { ...s, token: null } : s));
     change(draftKey, (s) => ({ ...s, token }));
     // What was typed, then every paste in full, in the order pasted.
@@ -240,10 +248,11 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     setError(null);
     try {
       await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(body, people),
-        here: /(^|[^\w@])@here(?![\w-])/.test(body) });
+        here: /(^|[^\w@])@here(?![\w-])/.test(body), typed });
       // What was sent leaves the draft, whichever box (if any) is showing it; later edits stay.
       change(started.key, (s) => ({
         text: s.text === started.text ? "" : s.text,
+        hasPaste: s.text === started.text ? false : s.hasPaste,
         files: s.files.filter((f) => !started.files.includes(f)),
         pastes: s.pastes.filter((p) => !started.pastes.includes(p)),
         linked: s.linked === started.linked ? null : s.linked,
@@ -323,7 +332,10 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     const lines = lineCount(pasted);
     const bytes = byteCount(pasted);
     if (lines > PASTE_LINES || bytes > PASTE_BYTES) setPastes((now) => [...now, { id: ++nextChipId, text: pasted, lines, bytes }]);
-    else insert(pasted);
+    else {
+      insert(pasted);
+      markPasted();
+    }
   };
 
   const opened = pastes.find((p) => p.id === preview) ?? null;
@@ -411,7 +423,11 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
           placeholder={dropping ? "Drop to attach…" : placeholder}
           aria-label={label ?? placeholder}
           spellCheck
-          onChange={(e) => { onText(e.target.value); mentions.onCaret(e.target); }}
+          onChange={(e) => {
+            onText(e.target.value);
+            if (/^(?:insertFromPaste|insertFromDrop|historyUndo|historyRedo)$/.test((e.nativeEvent as InputEvent).inputType)) markPasted();
+            mentions.onCaret(e.target);
+          }}
           onKeyUp={(e) => mentions.onCaret(e.currentTarget)}
           onClick={(e) => mentions.onCaret(e.currentTarget)}
           onBlur={mentions.close}

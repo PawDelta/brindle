@@ -299,7 +299,8 @@ def list_sessions(db: DB, request: Request) -> Any:
     for root_id in recovery.resuming() if recovery else ():
         root = db.get_agent(root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
-        if not root or not ws or ws.repo_root != repo or root.dismissed_at is not None or root.status == "done":
+        if (not root or not ws or ws.repo_root != repo or root.dismissed_at is not None or root.status == "done"
+                or db.mark(root.id, sessions.TRANSFERRED_TO)):
             continue
         # A launch's starting root may not have a live pane yet, so neither list includes it.
         row = listed.setdefault(root_id, SessionDTO.from_agent(root, sessions.goal_line(db, root)).to_json())
@@ -1308,10 +1309,17 @@ def get_cost(db: DB, request: Request) -> Any:
 
 
 def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *, plan_repos: bool = False) -> list[dict]:
+    return _read_with_kept(request, query, lambda: [("user", {"docs": ask()})], plan_repos=plan_repos)(set())
+
+
+def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[tuple[str, dict]]], *,
+                    plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
     one), newest first. With the library on this Mac, a server out of reach
-    leaves just the kept docs."""
+    leaves just the kept docs. ``ask`` answers ``(scope, answer)`` pairs, merged
+    only once the scopes left meanwhile are known, so a removed team's copy
+    cannot displace a retained one."""
     from brindle.pro import local_library
 
     repo = _repo(request)
@@ -1332,10 +1340,17 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
         if e.code == "account_changed" or not library_on_this_mac(repo):
             raise
         got = []
-    for d in got:
-        if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
-            seen.setdefault(d["doc_id"], d)
-    return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
+
+    def merge(left: set[str]) -> list[dict]:
+        for scope, answer in got:
+            if scope in left:
+                continue
+            for d in answer.get("docs") or []:
+                if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
+                    seen.setdefault(d["doc_id"], d)
+        return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
+
+    return merge
 
 
 class _RefusedForNow(Exception):
@@ -1348,12 +1363,12 @@ class _RefusedForNow(Exception):
         self.error = error
 
 
-def _for_now(request: Request, ask: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
+def _for_now(request: Request, ask: Callable[[], list]) -> Callable[[], list]:
     """``ask``, a refusal for now carried past _with_kept; but with the library on this Mac, the docs kept
     here are the listing, so the refusal is left to _with_kept, which answers with them."""
     from brindle.daemon.routes_actions import refused_for_now
 
-    def asked() -> list[dict]:
+    def asked() -> list:
         try:
             return ask()
         except ServiceError as e:
@@ -1370,11 +1385,11 @@ def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
                       plan_repos=plan_repos)
 
 
-def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
+def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs of every scope of docs_scopes and those kept on this Mac, each doc once, newest first."""
-    return _with_kept(request, query, _for_now(request, lambda: [
-        d for got in docs_everywhere("/analysis-docs", _repo(request), query) for d in got.get("docs") or []]),
-        plan_repos=plan_repos)
+    return _read_with_kept(request, query,
+                           _for_now(request, lambda: docs_everywhere("/analysis-docs", _repo(request), query)),
+                           plan_repos=plan_repos)
 
 
 def _listed_plan_shared(doc: dict) -> bool:
@@ -1654,9 +1669,13 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
     of :func:`_all_docs` without one."""
     scope = request.query_params.get("scope")
     if scope:
-        return _kept_listing(request, ("topics", scope), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
+        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
                              else docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope))
-    return _kept_listing(request, ("topics", ""), lambda: _topic_counts(_all_docs(request, {})))
+    def read() -> Callable[[set[str]], dict]:
+        docs = _all_docs(request, {})
+        return lambda left: _topic_counts(docs(left))
+
+    return _kept_listing(request, ("", "topics"), read)
 
 
 @_json

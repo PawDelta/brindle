@@ -410,7 +410,8 @@ _DEMO_LOCK = threading.Lock()
 
 
 def continue_session(db: DB, params: dict, body: Body) -> Any:
-    _, ws = _root(db, params["root"])
+    root, ws = _root(db, params["root"])
+    session_switch.check_ready_to_resume(db, root.id)
     blocked = _blocked([(a, db.get_workspace(a.workspace_id) or ws)
                         for a in agents.tree(db, params["root"]) if a.status != "done"])
     if blocked:
@@ -777,7 +778,17 @@ def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | 
 
 
 def message_agent(db: DB, params: dict, body: Body) -> Any:
-    return {"status": svc.send(db, _agent(db, params["id"]).id, _get(body, "text", required=True))}
+    from brindle import model_choice
+    from brindle.native.supervisor import is_native_supervisor
+
+    agent = _agent(db, params["id"])
+    text = _get(body, "text", required=True)
+    if _get(body, "typed", bool) and is_native_supervisor(agent) and agent.parent_id is None:
+        # The native loop can claim the message as soon as it is visible.
+        with db.tx() as c:
+            model_choice.note_person_words(c, agent.id, text, time.time())
+            return {"status": svc.send(db, agent.id, text)}
+    return {"status": svc.send(db, agent.id, text)}
 
 
 # -- chat-send owner: live CLI input; contract in brindle.chat ------------------
@@ -1580,7 +1591,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             "SELECT 1 FROM phase_prs WHERE root_id = ? AND phase = ? AND sha = ? AND state = 'pending'",
             (root.id, phase, sha)).fetchone():
         return {"landed": False}     # the session moved on (another branch, or a new goal) meanwhile
-    with contextlib.ExitStack() as held:
+    with contextlib.ExitStack() as release, contextlib.ExitStack() as held:
         try:
             held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
             held.enter_context(git.checkout_lock(ws.path, timeout=gates.LOCK_WAIT_S))
@@ -1608,6 +1619,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
                 reason = f"{sha[:12]} has no commits ahead of {base}"
                 _settle_phase_pr(db, root.id, phase, "refused", reason)
                 return {"landed": False, "refused": [reason]}
+            release.callback(session_sync.start_checks, db, ws)
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
@@ -2981,9 +2993,9 @@ def scope_spec(scope: dict) -> str:
     return "user" if scope["kind"] == "user" else f"{'team' if scope['kind'] == 'group' else 'org'}:{scope['id']}"
 
 
-def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[dict]:
+def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[tuple[str, dict]]:
     """GET ``path`` (a list the server answers per scope) in each scope of
-    :func:`docs_scopes`: the answers that came back. A scope that refuses
+    :func:`docs_scopes`: ``(scope, answer)`` for each that came back. A scope that refuses
     (a team without the feature) is skipped if any scope succeeded and
     none failed transiently. A transient failure fails the whole list,
     but a simultaneous denial takes precedence to prevent cached access.
@@ -3007,7 +3019,7 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
         pending = [pool.submit(copy_context().run, ask, spec) for spec in specs]
         answers = [future.result() for future in pending]
-    got = [a for a, e, _ in answers if e is None]
+    got = [(spec, a) for spec, (a, e, _) in zip(specs, answers) if e is None]
     errors = [e for _, e, known in answers if e is not None and not known]
     if not got and not errors:
         errors = [e for _, e, _ in answers if e is not None]   # every scope refuses, as known: still refused

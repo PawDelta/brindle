@@ -7,7 +7,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
-from weakref import WeakValueDictionary
+from weakref import WeakSet, WeakValueDictionary
 
 from brindle.service.errors import ServiceError
 
@@ -200,7 +200,7 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
             if previous:
                 lost = {scope_spec(s) for s in previous[1]} - {scope_spec(s) for s in kept[1]}
                 if lost:
-                    _invalidate(identity, lost, ServiceError("forbidden", "Library access changed.", 403))
+                    _left(identity.key[1:], lost)
             with _scopes_lock:
                 # Kept only under the sign-in it was read for: one that changed during the read keeps nothing.
                 if signin is not None and signin == auth.signin_generation_or_none():
@@ -242,7 +242,10 @@ class _ListingRead:
     def __init__(self, key: tuple):
         self.key = key
         self.scope_denials: list[ServiceError] = []
+        # Scopes the person left while this combined read was in flight.
+        self.left: set[str] = set()
         self.start()
+        _active.add(self)
 
     def start(self) -> None:
         self.reads = _pending.setdefault(self.key, _ListingReads())
@@ -250,12 +253,13 @@ class _ListingRead:
         self.sequence = self.reads.started
 
 
+_active: WeakSet[_ListingRead] = WeakSet()
 _current: ContextVar[_ListingRead | None] = ContextVar("library_read", default=None)
 
 
 def _listing_scope(key: tuple) -> str:
-    # After (base, sub, org), topics key by ("topics", scope), docs by (scope, filters, ...).
-    return key[4] if key[3] == "topics" and isinstance(key[4], str) else key[3]
+    # After (base, sub, org), every listing keys by (scope, ...); "" combines them all.
+    return key[3]
 
 
 def _server_scope(spec: str) -> tuple[str, str]:
@@ -265,23 +269,36 @@ def _server_scope(spec: str) -> tuple[str, str]:
     return DOC_SCOPES.get(kind, kind), "" if kind == "user" else identifier
 
 
-def _invalidate(identity: _ListingIdentity, scopes: set[str], error: ServiceError) -> None:
-    """Drop matching docs and topics, including every aggregate and query variant."""
+def _invalidate(account: tuple[str, str], scopes: set[str], error: ServiceError, *, left: bool = False) -> None:
+    """Drop matching docs and topics of ``account`` (sub, org), including every aggregate and query variant.
+    ``left``: the person left these scopes, so a combined read in flight leaves their answers out instead
+    of being refused."""
     denied = {_server_scope(spec) for spec in scopes}
     with _listings_lock:
         current = _current.get()
         for key in set(_listings).union(_pending):
-            if key[:3] != identity.key:
+            if key[1:3] != account:
                 continue
             scope = _listing_scope(key)
             if scope and "" not in scopes and _server_scope(scope) not in denied:
                 continue
             _listings.pop(key, None)
+            if left and not scope:
+                for read in _active:
+                    # The aggregate discovering the loss reads only the remaining scopes.
+                    if read.key == key and read is not current:
+                        read.left |= scopes
+                continue
             if pending := _pending.pop(key, None):
                 pending.denied = error
                 # The aggregate discovering the loss reads only the remaining scopes.
                 if not scope and "" not in scopes and current and current.reads is pending:
                     current.start()
+
+
+def _left(account: tuple[str, str], scopes: set[str]) -> None:
+    """The person no longer reads ``scopes`` (as :func:`routes_actions.scope_spec` names them)."""
+    _invalidate(account, scopes, ServiceError("forbidden", "Library access changed.", 403), left=True)
 
 
 def _refusal_scope(spec: str, sub: str) -> tuple[str, str]:
@@ -315,7 +332,7 @@ def denied_scope(scope: str, error: ServiceError) -> bool:
         current.scope_denials.append(error)
     if not _first_refusal(identity, {scope}):
         return False
-    _invalidate(identity, {scope}, error)
+    _invalidate(identity.key[1:], {scope}, error)
     return True
 
 
@@ -349,7 +366,17 @@ def _scope_refused(sub: str, org: str, scope: tuple[str, str]) -> None:
                 pending.denied = error
 
 
-def _read_status(sub: str, signin: str | None, path: str | None, status: int, org: str | None = None) -> None:
+def _teams_omitted(account: tuple[str, str], scopes: list) -> set[str]:
+    """The teams with a list kept or being read for ``account`` that the server's ``scopes`` leave out."""
+    listed = {("group", s.get("id")) for s in scopes if isinstance(s, dict) and s.get("kind") == "group"}
+    with _listings_lock:
+        specs = {_listing_scope(k) for k in set(_listings).union(_pending) if k[1:3] == account}
+    return {f"team:{i}" for kind, i in (_server_scope(spec) for spec in specs if spec)
+            if kind == "group" and (kind, i) not in listed}
+
+
+def _read_status(sub: str, signin: str | None, path: str | None, status: int, org: str | None = None,
+                 response: dict | None = None) -> None:
     """analysis_docs reports each Library read's answer here: a 200, or a refusal of access (401/403/404).
 
     A scope's own refusal met by a listing is handled there (``denied_scope``, ``_kept_listing``), which
@@ -368,6 +395,10 @@ def _read_status(sub: str, signin: str | None, path: str | None, status: int, or
     if url.path == "/analysis-docs/scopes":
         scope = ("scopes", "")
     if status == 200:
+        # Whoever asked for the scopes: a team they omit has been left, though no listing read them before.
+        if (scope[0] == "scopes" and org is not None and isinstance(scopes := (response or {}).get("scopes"), list)
+                and (omitted := _teams_omitted((sub, org), scopes))):
+            _left((sub, org), omitted)
         if scope[0]:
             with _listings_lock:
                 _read_refusals.difference_update({k for k in _read_refusals if (k[0], *k[2:]) == (sub, *scope)})
@@ -420,6 +451,7 @@ def expected_account(params: Any) -> tuple[str, str] | None:
 def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
                   expected: tuple[str, str] | None = None) -> Any:
     """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept.
+    A combined read returns a callable that assembles its answer from the scopes left out.
     ``expected`` is the (org, sub) it may answer for: any other account, or none that can be verified,
     is refused before ``read`` and before the last answer."""
     import copy
@@ -459,7 +491,7 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
             # last refusal was read without it.
             scope = _listing_scope(key)
             if error not in active.scope_denials and _first_refusal(identity, {scope}):
-                _invalidate(identity, {scope}, error)
+                _invalidate(identity.key[1:], {scope}, error)
             identity.check()
             raise error  # noqa: B904
         identity.check()
@@ -485,6 +517,8 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
     if identity:
         identity.check()
         with _listings_lock:
+            if active.left and not callable(got):
+                raise ServiceError("forbidden", "Library access changed.", 403)
             if scope := _listing_scope(key):
                 # The scope answered: its next refusal is new again.
                 _read_refusals.discard((identity.sub, identity.org, *_refusal_scope(scope, identity.sub)))
@@ -494,6 +528,10 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
                 raise ServiceError(error.code, error.message, error.http_status, **error.extra)
             if signin != auth.signin_generation_or_none():
                 raise _account_changed()    # replaced since the last check: not this sign-in's answer now
+            if callable(got):
+                got = got(active.left)
+            if active.left:
+                return got  # Read partly before the person left a scope: not kept.
             if _pending.get(key) is not reads:
                 return got  # Explicitly forgotten while in flight. Leave the cache empty.
             if sequence < reads.latest_success:
@@ -505,4 +543,5 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any], *,
             reads.latest_success = sequence
             while len(_listings) > LISTINGS_KEPT:
                 _listings.pop(next(iter(_listings)))
-    return got
+        return got
+    return got(set()) if callable(got) else got

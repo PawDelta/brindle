@@ -59,7 +59,7 @@ def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
     shared_docs.share(db, pid, TEAM, **net)
     api.send(CONV, {"library": message["library"]})
     link._apply(db, CONV, link._epoch_of(CONV), api.events(CONV, 0))
-    assert routes_actions.docs_everywhere("/analysis-docs", None, {})[0]["docs"]
+    assert routes_actions.docs_everywhere("/analysis-docs", None, {})[0][1]["docs"]
     assert routes_actions.docs_api("GET", BASE)["design"]
     card, = routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"]
     for _ in range(2):

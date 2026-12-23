@@ -97,6 +97,8 @@ def test_route_model_is_used_by_launch_and_policy(repo, monkeypatch, model, ids,
 
 @pytest.mark.parametrize("model, pin, grant, without_route", [
     ("opus", IDS[0], IDS[0], False),
+    pytest.param("sonnet[1m]", "us.anthropic.claude-sonnet-5-5-v1:0", "claude-sonnet-5-5", True,
+                 marks=pytest.mark.variant("a Sonnet context alias must use its own Bedrock pin and version grant")),
     pytest.param("opus", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", True, marks=pytest.mark.variant(
         "a canonical Opus grant covers the company's corresponding Bedrock pin")),
     pytest.param("opus", "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5-v1:0",
@@ -116,10 +118,11 @@ def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pi
     from brindle.pro.team_policy import OrgPolicy, ProPolicy
     from brindle.profiles import Profile
 
-    setup = AgentSetup(claude=ClaudeSetup(route="bedrock", aws=OWN_AWS, models=ModelsSetup(opus=pin),
+    family = model.removesuffix("[1m]")
+    setup = AgentSetup(claude=ClaudeSetup(route="bedrock", aws=OWN_AWS, models=ModelsSetup(**{family: pin}),
                                           model_ids=(pin, IDS[-1]), default_model=IDS[-1]), enforce=True)
     monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
-    p = Profile("developer-opus", "", "claude", "", model=model)
+    p = Profile(f"developer-{family}", "", "claude", "", model=model)
     monkeypatch.setattr("brindle.profiles.load_profile", lambda *a: p)
     plugin = ProPolicy(str(repo))
     org = {"setup": setup, "grant": grant}
@@ -132,13 +135,13 @@ def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pi
     decision = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
     argv = providers.ClaudeCode().command(providers.LaunchContext("a1", p, None, cwd=str(repo)))
     assert argv[argv.index("--model") + 1] == model
-    assert company_login.claude_model("sonnet") == IDS[-1]
+    assert company_login.claude_model("sonnet" if family == "opus" else "opus") == IDS[-1]
     assert managed_models.apply_profile(m, p).model == model
     assert decision.allowed
     org["setup"] = dataclasses.replace(setup, enforce=False)     # the pane doesn't get this route
     unused = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
     assert unused.allowed == without_route
-    org.update(setup=setup, grant="claude-opus-5-6")
+    org.update(setup=setup, grant=f"claude-{family}-5-6")
     denied = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
     assert not denied.allowed and pin in denied.reason
 

@@ -8,6 +8,9 @@ never inherits another version's price or an assumed capability tier.
 show the newer versions of its lines that getbrindle.io lists (model_feed).
 
 Rates are USD/MTok, standard short-context text rates. Sources checked:
+2026-12-22 (GPT-6.3 Astra and Gemini Helium): developers.openai.com/api/docs/pricing,
+ai.google.dev/gemini-api/docs/pricing.
+2026-12-22 (Sonnet 5.6): platform.claude.com/docs/en/models/sonnet-5-6/overview.
 2026-12-21 (Opus 5.6 and 5.5): platform.claude.com/docs/en/about-claude/pricing.
 2026-11-23: platform.claude.com/docs/en/about-claude/pricing (other Claude models),
 developers.openai.com/api/docs/pricing, ai.google.dev/gemini-api/docs/pricing.
@@ -171,7 +174,8 @@ BUILTIN: dict[str, Model] = dict([
     _model("claude-opus-4-5", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-1", _anthropic(15, 75), HEAVY),
     _model("claude-opus-4", _anthropic(15, 75), HEAVY, aliases=("claude-opus-4-0",)),
-    _model("claude-sonnet-5-5", _anthropic(2, 10, 0.10), MEDIUM, aliases=("sonnet",), efforts=AGY_EFFORTS),
+    _model("claude-sonnet-5-6", _anthropic(2, 10, 0.10), MEDIUM, aliases=("sonnet",), efforts=AGY_EFFORTS),
+    _model("claude-sonnet-5-5", _anthropic(2, 10, 0.10), MEDIUM, efforts=AGY_EFFORTS),
     _model("claude-sonnet-5", _anthropic(2, 10), MEDIUM),
     _model("claude-sonnet-4-6", _anthropic(3, 15), MEDIUM),
     _model("claude-sonnet-4-5", _anthropic(3, 15), MEDIUM),
@@ -179,6 +183,9 @@ BUILTIN: dict[str, Model] = dict([
     _model("claude-haiku-5-5", _anthropic(0.10, 0.50), LIGHT, aliases=("haiku",)),  # <=100K input
     _model("claude-haiku-4-5", _anthropic(1, 5), LIGHT),
     _model("claude-3-5-haiku", _anthropic(0.80, 4), LIGHT),
+    # ID: Codex app-server model/list. Standard short-context rates include the 30m write.
+    # https://developers.openai.com/api/docs/pricing
+    _model("gpt-6.3-astra", _openai(8, 0.40, 40, 10), ("heavy",)),
     # IDs: https://developers.openai.com/api/docs/models/gpt-6.2-astra and /gpt-6.2-sol
     # Standard short-context rates: https://developers.openai.com/api/docs/pricing
     _model("gpt-6.2-astra", _openai(8, 0.40, 40, 10), ("heavy",)),
@@ -208,7 +215,12 @@ BUILTIN: dict[str, Model] = dict([
     _model("gemini-4-carbon", Price(4, 20, 4, 0.2), ADVANCED, efforts=AGY_EFFORTS,
            promo=(dt.date(2026, 12, 1), Price(2, 10, 2, 0.1))),
     _model("gemini-4-neon", Price(3, 15, 3, 0.15), HEAVY, efforts=(*AGY_EFFORTS, "xhigh")),
-    _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.5, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh")),
+    # agy lists gemini-helium-low/medium/high/xhigh. Rates (Standard, global endpoint):
+    # https://cloud.google.com/model-garden/pricing; the $1.875 cache write starts 2027-01-12.
+    _model("gemini-helium", Price(1.5, 7.5, 1.875, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh"),
+           promo=(dt.date(2027, 1, 12), Price(1.5, 7.5, 1.5, 0.075))),
+    _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.875, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh"),
+           promo=(dt.date(2027, 1, 12), Price(1.5, 7.5, 1.5, 0.075))),
     _model("gemini-3.8-flash", Price(1.5, 7.5, 1.5, 0.15), MEDIUM, efforts=AGY_EFFORTS,
            promo=(dt.date(2027, 1, 1), Price(0.75, 3.75, 0.75, 0.075))),
     _model("qwen3-coder:30b", FREE, MEDIUM, name=ModelName("Qwen", "Qwen3 Coder 30B", "Local")),
@@ -319,6 +331,7 @@ def view(fact: Callable[[Model], V]) -> View[V]:
 
 CATALOG: View[Model] = View(BUILTIN, lambda listed: listed.models)
 ALIASES: View[str] = View(BUILTIN_ALIASES, lambda listed: listed.aliases)
+CLAUDE_FLOATING_ALIASES = ("opus", "opus[1m]", "sonnet", "sonnet[1m]")
 _PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle"}
 # For unpinned Claude and Codex profiles. Explicit config and managed Claude routes take priority.
 PREFER_CLI_DEFAULTS = False
@@ -338,7 +351,11 @@ def lookup(model: str | None) -> Model | None:
 
 _VERSION = re.compile(r"(?<=-)v?(\d{1,4}(?:[.-]\d{1,4})*)(?=-|$)")
 # A successor whose change of model name cannot be inferred from the version number.
-_SUCCESSORS = {"gemini-4-argon": "gemini-4-neon"}
+_SUCCESSORS = {
+    "gemini-4-argon": "gemini-4-neon",
+    # Helium continues Hydrogen's medium line with the same efforts but drops the version.
+    "gemini-4-hydrogen": "gemini-helium",
+}
 
 
 def split_version(model: str) -> tuple[str, tuple[int, ...]] | None:
@@ -370,18 +387,20 @@ def newer_versions(model: str) -> list[str]:
     successor = _SUCCESSORS.get(canonical)
     models = CATALOG.now()
     current = _versioned_line(successor or canonical, models)
-    if current is None or not _VERSION.search(key):
+    if not _VERSION.search(key):
         return []
-    line, version = current
     newer = []
-    for name in models:
-        candidate = _versioned_line(name, models)
-        if candidate is not None and candidate[0] == line and candidate[1] > version:
-            newer.append((candidate[1], name))
+    if current is not None:
+        line, version = current
+        for name in models:
+            candidate = _versioned_line(name, models)
+            if candidate is not None and candidate[0] == line and candidate[1] > version:
+                newer.append((candidate[1], name))
+    names = [name for _, name in sorted(newer, reverse=True)]
     if successor:
-        newer.append((version, successor))
+        names.append(successor)
     prefix = _PREFIXES.match(model.strip().lower())
     return [
         (prefix[0] if prefix else "") + name + (f"-{effort}" if effort else "")
-        for _, name in sorted(newer, reverse=True)
+        for name in names
     ]
