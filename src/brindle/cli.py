@@ -737,10 +737,9 @@ def continue_cmd(
             raise typer.Exit(0)
         got = _run(svc.continue_, db, ws, chosen.root.id)
     if got.state == "running":
-        if not attach:
-            _fail(svc.NO_PAUSED)
-        typer.echo(f"Session {got.root.id} is already running; reopening it.")
-        _attach(ws, got.root.tmux_window)
+        typer.echo(f"Session {got.root.id} is already running.")
+        if attach:
+            _attach(ws, got.root.tmux_window)
         return
     if got.state == "recovered":
         typer.secho(f"↺ recovered live session {got.root.id} ({got.restarted} failed agent(s) restarted)", fg="green")
@@ -3746,7 +3745,8 @@ def ci_init(
 
 @app.command("_hook", hidden=True)
 def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
-         payload: Optional[str] = typer.Argument(None)) -> None:
+         payload: Optional[str] = typer.Argument(None), *,
+         launch_token: Annotated[str | None, typer.Option(hidden=True)] = None) -> None:
     if event in ("agy-pre-tool", "agy-pre-tool-strict"):
         # agy reads no answer as deny, so this always prints one (ask on any
         # failure; deny under agy_approvals "brindle", where ask would run it).
@@ -3795,18 +3795,20 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
 
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
-        raise typer.Exit(wake.main(_helper_db(), agent_id))
+        raise typer.Exit(wake.main(_helper_db(), agent_id, launch_token=launch_token))
     if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
         # A permission request's failure means no output: the person is asked as
         # usual. Before a call, no output (or a failed hook) runs it: a deny.
         try:
-            out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+            out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None,
+                                   **({"launch_token": launch_token} if launch_token else {}))
         except Exception as e:  # noqa: BLE001
             if event in agents.PRE_TOOL_EVENTS:
                 typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
-        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None,
+                               **({"launch_token": launch_token} if launch_token else {}))
     if out:
         typer.echo(out)
 
@@ -4235,13 +4237,13 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
 
 
 @app.command("_session-sync-checks", hidden=True)
-def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
+def session_sync_checks_cmd(workspace_id: str, new_sha: str, claim: str) -> None:
     """Run a session checkout's checks on the files a sync with origin's
     default branch brought in, and tell its supervisor. Started detached by
     brindle.session_sync."""
     from brindle import session_sync
 
-    session_sync.run_checks(_helper_db(), workspace_id, old_sha)
+    session_sync.run_checks(_helper_db(), workspace_id, new_sha, claim)
 
 
 @app.command("_check-milestones", hidden=True)
