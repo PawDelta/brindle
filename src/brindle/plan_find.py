@@ -10,7 +10,7 @@ from brindle.service.errors import ServiceError
 
 
 def _local_rows(db: DB, *, root_id: str | None = None, repo_root: str | None = None,
-                plan_id: str | None = None) -> list[dict]:
+                plan_id: str | None = None, ask_library: bool = True) -> list[dict]:
     """This machine's plans that the current account and Claude identity may see."""
     sql = ("SELECT p.id, p.root_id, p.rev, v.title, p.owner, s.owner AS shared_owner, "
            "COALESCE(NULLIF(p.library_doc_id, ''), s.doc_id) AS library_doc_id, s.doc_id AS shared_id "
@@ -25,21 +25,45 @@ def _local_rows(db: DB, *, root_id: str | None = None, repo_root: str | None = N
     if repo_root is not None:
         sql += f" AND {paths.sql_same('v.repo_root')}"
         args.append(paths.sql_arg(repo_root))
-    return _visible(db, [dict(row) for row in db.conn.execute(sql + " ORDER BY p.created_at DESC, p.id", args)])
+    rows = [dict(row) for row in db.conn.execute(sql + " ORDER BY p.created_at DESC, p.id", args)]
+    return _visible(db, rows, ask_library=ask_library)
 
 
-def _visible(db: DB, rows: list[dict]) -> list[dict]:
-    """The same boundary as the Library listing and archive."""
+def _visible(db: DB, rows: list[dict], *, ask_library: bool) -> list[dict]:
+    """The same boundary as the Library listing and archive. ``ask_library``: also leave out a
+    team plan whose document the Library doesn't confirm this account can still read."""
     from brindle.pro import shared_docs
 
     if not rows:
         return rows
     account = shared_docs.account()
     hidden = plans.hidden_kept_plans(db, [row["id"] for row in rows], account=account)
-    return [row for row in rows
+    rows = [row for row in rows
             if row["id"] not in hidden
             and (row["owner"] or row["shared_owner"]) in (None, "", account)
             and not identity_lock.locked_by(row["root_id"])]
+    if not ask_library:
+        return rows
+    readable = _readable({row["shared_id"] for row in rows} - {None})
+    return [row for row in rows if row["shared_id"] is None or row["shared_id"] in readable]
+
+
+def _readable(doc_ids: set[str]) -> set[str]:
+    """Those of ``doc_ids`` the Library lets this account read now. One it can't be asked about
+    isn't among them: access may have been removed since it was shared."""
+    from brindle import keystore
+    from brindle.pro import analysis_docs, auth
+
+    readable = set()
+    for doc_id in doc_ids:
+        try:
+            analysis_docs.api("GET", analysis_docs._doc_path(doc_id))
+        except analysis_docs.Refused:
+            continue
+        except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked):
+            break       # unreachable or signed out: the rest can't be asked either
+        readable.add(doc_id)
+    return readable
 
 
 def _summary(db: DB, row: dict) -> dict:
@@ -97,8 +121,9 @@ def _adopt(db: DB, row: dict, root_id: str, repo_root: str) -> dict:
             plan = c.execute("SELECT root_id FROM plans WHERE id=?", (row["id"],)).fetchone()
             if plan is None:
                 raise ServiceError("not_found", "That plan was removed while finding it.", 404)
-            # The account or sign-in may have changed since the plan was matched.
-            if not _local_rows(db, plan_id=row["id"]):
+            # The account or sign-in may have changed since the plan was matched. The Library was
+            # asked then; no network call is made inside this write.
+            if not _local_rows(db, plan_id=row["id"], ask_library=False):
                 raise ServiceError("not_found", "no such plan", 404)
             old_id = plan["root_id"]
             if old_id != root_id:
@@ -152,7 +177,7 @@ def _library_matches(query: str, owner: str, root_id: str) -> tuple[int, list[di
     candidates = [{**d, "id": d["doc_id"], "source_id": (d.get("source") or {}).get("ref")}
                   for d in rows.values() if d.get("kind") == "design" or (d.get("source") or {}).get("kind") == "goal"]
     rank, hits = _matches(candidates, query, root_id)
-    if rank > 1 and failure is not None:     # the unread list may hold a better match than a partial one
+    if rank and failure is not None:     # only an id names one document: the unread list may hold another title match
         raise failure
     return rank, hits
 
@@ -204,7 +229,8 @@ def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str, o
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         raise upstream_error(e) from e
     # recover_draft returns an existing link whoever owns it.
-    row = next((row for row in _local_rows(db) if row["id"] == plan_id), None)
+    # A document just read from the Library needn't be asked about again; a record kept here does.
+    row = next(iter(_local_rows(db, plan_id=plan_id, ask_library=local)), None)
     if row is None:
         raise ServiceError("not_found", "no such plan", 404)
     return _adopt(db, row, root_id, repo_root)
@@ -229,10 +255,14 @@ def find(db: DB, caller: Agent | None, query: str) -> dict:
         ent = _docs_entitlement(ws.repo_root)
         library_rank, library = _library_matches(query, ent.sub, root.id)
     except (ServiceError, RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
-        # A failed call says nothing of what the Library holds, so only an exact local match stands.
-        # With no Library at all (signed out, no plan, air gap), the local plans are all there is.
+        # A failed call says nothing of what the Library holds, and an exact id was adopted above: a
+        # title match stands only with no Library at all (signed out, no plan, air gap), where the
+        # local plans are all there is.
         no_library = isinstance(e, ServiceError) and e.code == "not_entitled"
-        if not local or (local_rank > 1 and not no_library):
+        if local and not no_library:
+            raise ServiceError("unconfirmed", "A plan on this machine matches that title, but it can't be confirmed "
+                               "until the Library is reachable. Use its plan id, or try again then.", 503) from e
+        if not local:
             if isinstance(e, ServiceError):
                 raise
             raise upstream_error(e) from e

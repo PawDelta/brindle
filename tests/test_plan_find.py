@@ -50,8 +50,9 @@ def seed(db, holder, *, plan_id=PLAN_ID, title="Release roadmap", state="open", 
     return plan_id
 
 
-def test_lists_session_and_repo_plans(db, setup):
+def test_lists_session_and_repo_plans(db, setup, monkeypatch):
     boss, session, _, other_repo = setup
+    monkeypatch.setattr(analysis_docs, "_call", lambda *a, **kw: (200, {}))     # the team plan's doc is readable
     seed(db, boss)
     same_repo = seed(db, session("past"), plan_id="v_aaaaaaaaaaaa")
     outside = seed(db, session("outside", other_repo), plan_id="v_bbbbbbbbbbbb")
@@ -111,6 +112,8 @@ def test_adopts_library_only_plan_and_revises_it(db, setup, monkeypatch):
                                    "source": {"kind": "goal", "ref": PLAN_ID}}]}
         if path == f"/analysis-docs/{DOC_ID}/design":
             return 200, {"rev": 4, "markdown": MARKDOWN}
+        if path == f"/analysis-docs/{DOC_ID}":
+            return 200, {}
         raise AssertionError((method, path))
 
     monkeypatch.setattr(analysis_docs, "_call", library)
@@ -204,6 +207,20 @@ def test_another_owners_plan_is_neither_found_nor_listed(db, setup, monkeypatch,
     assert runner.invoke(cli.app, ["plans", "show", PLAN_ID]).exit_code != 0
 
 
+@pytest.mark.parametrize("answer", [403, 500], ids=["refused", "unreachable"])
+def test_team_plan_the_library_does_not_confirm_is_left_out(db, setup, monkeypatch, answer):
+    boss, _, _, _ = setup
+    seed(db, boss)
+    personal = seed(db, boss, plan_id="v_aaaaaaaaaaaa", state="closed", library_id=None)
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?,?,?)", (PLAN_ID, DOC_ID, "me"))
+    monkeypatch.setattr(analysis_docs, "_call", lambda *a, **kw: (answer, {}))
+
+    listed = [plan["id"] for plan in plan_find.listed(db, root_id=boss.id)]
+
+    assert listed == [personal]
+
+
 def test_adoption_rechecks_the_account(db, setup, monkeypatch):
     _, session, _, _ = setup
     old = session("old", status="done")
@@ -255,10 +272,14 @@ def test_local_library_alias_cannot_duplicate_a_live_supervisors_plan(db, setup,
                  marks=pytest.mark.variant("The reported case: a partial plan match was adopted over an unread Library.")),
     pytest.param("kept-record", "release ROAD", False,
                  marks=pytest.mark.variant("A partial match among the Library's records on this Mac is no better.")),
-    pytest.param("plan", "Release Roadmap", True,
-                 marks=pytest.mark.variant("An exact local title needs no answer from the Library.")),
+    pytest.param("plan", "Release Roadmap", False,
+                 marks=pytest.mark.variant("Another document in the unread Library may carry the same title.")),
+    pytest.param("kept-record", "Release Roadmap", False,
+                 marks=pytest.mark.variant("An exact title among this Mac's records is just as unconfirmed.")),
+    pytest.param("kept-record", "local-doc", True,
+                 marks=pytest.mark.variant("An exact id needs no answer from the Library.")),
 ])
-def test_failed_library_call_leaves_only_an_exact_local_match(db, setup, monkeypatch, source, query, found):
+def test_failed_library_call_leaves_only_an_exact_id_match(db, setup, monkeypatch, source, query, found):
     boss, session, _, _ = setup
     old = session("old", status="done")
     records = []
