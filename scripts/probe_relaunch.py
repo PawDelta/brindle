@@ -70,7 +70,8 @@ def probe(binary: Path, output: Path) -> dict:
                                           if line.strip().startswith("pid = "))
                         began = time.monotonic()
                         app = subprocess.Popen([str(executable), "--after-exit-of", str(predecessor.pid)],
-                                               env={**os.environ, "BRINDLE_HOME": str(home)},
+                                               env={**os.environ, "BRINDLE_HOME": str(home),
+                                                    "BRINDLE_NO_ACTIVE_PING": "1"},
                                                stdout=log, stderr=log)
                         if not events.control(None, 1, 40):
                             raise RuntimeError("app did not reach its startup claim")

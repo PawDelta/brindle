@@ -37,6 +37,7 @@ class Run:
         self.server = f"files{os.getpid()}"
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("BRINDLE_", "TMUX", "PSMUX"))},
                     "BRINDLE_HOME": str(self.home), "BRINDLE_TMUX_SOCKET": self.server, "DO_NOT_TRACK": "1",
+                    "BRINDLE_NO_ACTIVE_PING": "1",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         self.daemon: subprocess.Popen | None = None
         self.info: dict = {}
@@ -67,6 +68,7 @@ class Run:
             self.junction(checkout / "linked")
         # The session and its worker as brindle would record them; no agent runs.
         os.environ["BRINDLE_HOME"] = str(self.home)
+        os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
         from brindle import workspaces
         from brindle.db import DB, Agent, Workspace
 

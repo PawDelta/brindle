@@ -50,6 +50,7 @@ def main() -> int:
     repo = base / "repo"
     (repo / ".brindle").mkdir(parents=True)
     os.environ["BRINDLE_HOME"] = str(base / "home")
+    os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
     os.environ.pop("BRINDLE_AGENT_ID", None)
     try:
         (repo / "README.md").write_text("the readme\n", encoding="utf-8")

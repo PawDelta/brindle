@@ -207,6 +207,7 @@ class Demo:
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("BRINDLE_", "TMUX", "PSMUX"))},
                     "BRINDLE_HOME": str(self.home), "BRINDLE_TMUX_SOCKET": self.server,
                     "DO_NOT_TRACK": "1",        # a demo isn't someone using brindle
+                    "BRINDLE_NO_ACTIVE_PING": "1",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         self.daemon: subprocess.Popen | None = None
         self.info: dict = {}
@@ -441,6 +442,7 @@ class Demo:
             if len(exes) != 1:
                 raise Failed(f"the installer left {[exe.name for exe in exes]} in {folder}")
             script.write_text(f'@set "BRINDLE_HOME={self.home}"\n@set "BRINDLE_ENGINE=native"\n'
+                              '@set "BRINDLE_NO_ACTIVE_PING=1"\n'
                               f'@set "DO_NOT_TRACK=1"\n@set "BRINDLE_TMUX_SOCKET={self.server}"\n@set "BRINDLE_BIN={self.bin / "brindle.exe"}"\n'
                               f'@start "" "{exes[0]}"\n', encoding="utf-8")
             powershell(f"Register-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{script}') "

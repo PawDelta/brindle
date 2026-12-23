@@ -869,6 +869,7 @@ class Installation:
         env = clean_env()
         env.update({
             "BRINDLE_HOME": str(self.home),
+            "BRINDLE_NO_ACTIVE_PING": "1",
             "BRINDLE_TMUX_SOCKET": self.tmux_socket,
             "BRINDLE_CACHE_DIR": str(self.root / "cache"),
             "BRINDLE_PRO_BASE_URL": self.base_url,
@@ -1179,7 +1180,8 @@ class Run:
         python = brindle_python()
         # brindle's lock file lives in BRINDLE_HOME: a run-local one, never the person's ~/.brindle.
         # (_update_config re-reads the file and never drops a write Claude Code made meanwhile.)
-        env = {**clean_env(), "BRINDLE_HOME": str(self.dir / "cleanup-home"), "PYTHONPATH": str(BRINDLE_ROOT / "src")}
+        env = {**clean_env(), "BRINDLE_HOME": str(self.dir / "cleanup-home"),
+               "BRINDLE_NO_ACTIVE_PING": "1", "PYTHONPATH": str(BRINDLE_ROOT / "src")}
         for run_path in {str(self.dir), os.path.realpath(self.dir)}:
             got = subprocess.run([python, "-c", script, run_path, str(config)], env=env,
                                  capture_output=True, text=True)
