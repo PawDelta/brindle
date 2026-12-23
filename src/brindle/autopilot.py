@@ -2222,10 +2222,38 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
 
 
 def ready_to_publish(db: DB, m: Milestone) -> bool:
-    """A confirmed pass, or a remote check waiting for its enabling push."""
-    return m.status == "passed" or (
-        m.status == "pending" and bool(push_target(db, m))
-        and (not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of ")))
+    """A confirmed pass, a remote check waiting for its enabling push, or one the session's next push adds
+    commits to: red or running CI must not hold the push that would correct it."""
+    if m.status == "passed":
+        return True
+    target = push_target(db, m)
+    if not target:
+        return False
+    waiting = m.status == "pending" and (
+        not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of "))
+    return waiting or _unpushed_to(db, m, target)
+
+
+def _unpushed_to(db: DB, m: Milestone, target: str) -> bool:
+    """Whether pushing the session's branch would add commits to ``target``: that branch on origin, or the
+    open PR brindle has for it."""
+    from brindle import git
+
+    root = db.get_agent(m.root_id)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    if ws is None or m.repo:
+        return False   # an attached repo's target isn't the session's branch
+    if target != f"origin/{ws.branch}":
+        pr = db.conn.execute("SELECT url FROM session_prs LEFT JOIN session_pr_heads USING (root_id, branch) "
+                             "WHERE root_id=? AND branch=? AND merged_at IS NULL "
+                             "AND (head_ref IS NULL OR head_ref=branch)", (m.root_id, ws.branch)).fetchone()
+        if not pr or not (pr[0] or "").endswith(f"/pull/{target}"):
+            return False
+    try:
+        return git.out(["rev-list", "--count", f"refs/remotes/origin/{ws.branch}..refs/heads/{ws.branch}"],
+                       ws.path) != "0"
+    except git.GitError:
+        return False
 
 
 def _push_snapshot(value: str | None) -> tuple[list, str | None, str | None]:

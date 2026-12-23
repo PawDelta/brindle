@@ -922,6 +922,26 @@ def test_after_push_undone_fix_with_decorated_grep(repo, monkeypatch):
     assert autopilot._push_contains_merges(str(repo), "678", undone, [[base, landed, "Fix"]], session) is True
 
 
+@pytest.mark.parametrize("target", [
+    pytest.param("origin/main", id="branch", marks=pytest.mark.variant(
+        "A direct commit leaves red CI's verdict in place, and the gate refused the push that would fix it")),
+    pytest.param("678", id="pr", marks=pytest.mark.variant(
+        "A PR-number target is the session branch's own only through the PR recorded for it")),
+])
+def test_after_push_direct_correction_can_publish(db, root, target):
+    _, ws = root
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES (?, ?, ?, 0)",
+                    ("boss", ws.branch, "https://github.com/o/r/pull/678"))
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks", None, None, None, None, target)])
+    db.record_check(db.milestones("boss")[0].id, False, "red", git.head(ws.path))
+    assert not autopilot.ready_to_publish(db, db.milestones("boss")[0])   # nothing to push that could change it
+    (Path(ws.path) / "a.py").write_text("corrected\n")
+    git.run(["add", "a.py"], ws.path)
+    git.run(["commit", "-qm", "correct it directly"], ws.path)
+    with gates.pr_checked(db, ws) as sha:
+        assert sha == git.head(ws.path)
+
+
 @pytest.mark.parametrize("later, on_target, expected", [
     pytest.param({"a.py": "bug\n" + REST}, "base", "pending", id="undone",
                  marks=pytest.mark.variant("An undone fix reads like the unpushed target, whose old CI is green")),
