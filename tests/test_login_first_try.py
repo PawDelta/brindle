@@ -135,7 +135,11 @@ def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(
     assert store.load()["entitlement"] and store.load()["refresh_token"] == "cpr_1"
 
 
-@pytest.mark.parametrize("unreadable", [False, True])
+@pytest.mark.parametrize("unreadable", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "the default store answers, with another account: only comparing the two sign-ins keeps this one out")),
+    True,
+])
 def test_an_entitlement_of_another_store_is_never_served(store, backend, monkeypatch, unreadable):
     """A login and a refresh with a store of their own, which has no room for the entitlement:
     brindle, which reads the default store, must go on with the account in that one."""

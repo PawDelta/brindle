@@ -53,6 +53,7 @@ import selectors
 import signal
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -1223,7 +1224,7 @@ def _forget_replaced(token: str) -> None:
 
 def _lock_now(path: Path, flags: int) -> int:
     """A descriptor that holds ``path``'s lock; BlockingIOError when another one does."""
-    fd = private_file.open_no_link(path, flags, 0o600)
+    fd = private_file.open_no_link(path, flags, 0o600)  # mode-ok: always empty, named by a digest, no secret
     try:
         filelock.acquire(fd, blocking=False)
     except BaseException:
@@ -1249,7 +1250,7 @@ def _uninterrupted():
     """Ctrl-C and a request to end (SIGTERM, SIGHUP) wait until this block is done; for
     `security` too, which inherits it. The mask is this thread's: a process with others
     can still be ended through them. Windows has no such mask."""
-    if not hasattr(signal, "pthread_sigmask"):
+    if sys.platform == "win32":
         yield
         return
     before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})

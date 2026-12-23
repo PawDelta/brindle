@@ -245,7 +245,9 @@ def test_a_recovery_held_up_past_the_servers_grace_sends_nothing(store, backend,
 
 
 @pytest.mark.parametrize("again_takes, recovered", [
-    (3.0, True),
+    pytest.param(3.0, True, marks=pytest.mark.variant(
+        "asked again 31 s after the refresh began, 17 s after the token was sent: counted from before the "
+        "connection, the time would be up and the pair lost")),
     pytest.param(7.0, False, marks=pytest.mark.variant(
         "connected 21 s after the first send: the window starts later now, and must still end")),
 ])
@@ -455,7 +457,8 @@ def entitlement_files():
 
 
 @pytest.mark.parametrize("change, org", [
-    (None, "org_1"),
+    pytest.param(None, "org_1", marks=pytest.mark.variant(
+        "the login's own save must last: the other rows save again after it")),
     pytest.param(lambda client, store: auth.refresh(client, store, force=True), "org_1", marks=pytest.mark.variant(
         "two saves in one refresh, the first with the entitlement of before: the last one's file must be the one left")),
     pytest.param(lambda client, store: auth.switch_org(client, store, "org_2"), "org_2", marks=pytest.mark.variant(
@@ -483,6 +486,8 @@ def test_a_failed_keychain_write_leaves_the_old_long_sign_in_whole(long_policy, 
     assert signed_in_org(monkeypatch) == "org_1" and credentials.default_store().load() == before
 
 
+@pytest.mark.variant("the file is gone because a newer record names another: the record must be read again, where a "
+                     "file that is simply lost gives the same record twice")
 def test_another_process_saving_a_long_sign_in_does_not_sign_this_one_out(long_policy, client, monkeypatch):
     """The record this process has cached names a file the other one's save removed."""
     ours = credentials.default_store()
@@ -494,7 +499,8 @@ def test_another_process_saving_a_long_sign_in_does_not_sign_this_one_out(long_p
 
 
 @pytest.mark.parametrize("damage", [
-    lambda path: path.unlink(),
+    pytest.param(lambda path: path.unlink(), marks=pytest.mark.variant(
+        "no file at all, and no newer record either: that must cost a refresh, not raise")),
     pytest.param(lambda path: path.write_bytes(path.read_bytes()[:-1] + b"!"), marks=pytest.mark.variant(
         "the file opens and reads: only its hash tells")),
 ], ids=["missing", "altered"])
