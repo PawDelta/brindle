@@ -132,6 +132,34 @@ def test_an_answer_in_another_terminal_as_this_one_checks_is_not_asked_for_again
     assert active_ping.enabled() is (answer == "y\n")
 
 
+@pytest.mark.parametrize("ends", [
+    pytest.param("y", marks=pytest.mark.variant("two terminals had the question up at once: the person answered twice")),
+    pytest.param("eof", marks=pytest.mark.variant("the end of the input kept the question from every later command")),
+    pytest.param("ctrl-c", marks=pytest.mark.variant("Ctrl-C kept the question from every later command")),
+])
+def test_while_one_terminal_asks_no_other_does(person, monkeypatch, tmp_path, ends):  # noqa: F811
+    _saw_the_notice(monkeypatch)
+    said = []
+
+    def commands_elsewhere_meanwhile():
+        said.append(_command())
+        with monkeypatch.context() as elsewhere:
+            _another_install(elsewhere, tmp_path)
+            said.append(_command())
+        if ends == "ctrl-c":
+            raise KeyboardInterrupt
+        return "y\n" if ends == "y" else ""
+
+    person.answers = [commands_elsewhere_meanwhile, "y\n"]
+    CliRunner().invoke(cli.app, ["--version"])
+    assert (person.asked, len(said)) == (1, 2)
+    assert not any(active_ping.POLICY_URL in shown for shown in said)
+    assert active_ping.enabled() is (ends == "y")
+
+    _command()
+    assert (person.asked, active_ping.enabled()) == (1 if ends == "y" else 2, True)
+
+
 @pytest.mark.variant("another install asked a person who had turned the count on at the app's notice")
 def test_a_yes_to_the_apps_notice_is_an_answer(person, monkeypatch, tmp_path):  # noqa: F811
     _saw_the_notice(monkeypatch, "os-user")
