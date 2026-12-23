@@ -1081,12 +1081,14 @@ def _claim_path(key: tuple[str, str]) -> Path:
     return lock_path().parent / f"spent-{hashlib.sha256(chr(10).join(key).encode()).hexdigest()[:32]}.lock"
 
 
-def _claim(key: tuple[str, str]) -> None:
+def _claim(key: tuple[str, str]) -> bool:
     """Take the refresh token in ``key`` for this process, before it is spent. The claim
     outlives the refresh lock when the pair it buys can't be saved: every other brindle
     still reads the spent token then, and sending it would end the session, this process's
     pair included. It is a file lock, so it ends with the process that held the pair.
-    AuthError ``not_saved`` when another process has it, or none can be made."""
+    AuthError ``not_saved`` when another process has it, or the disk takes no file. False,
+    without one, in a folder this user may not write to: that lasts, and says nothing of a
+    store kept elsewhere (the keychain), so refusing would end every refresh for good."""
     path = _claim_path(key)
     fd = None
     try:
@@ -1098,9 +1100,12 @@ def _claim(key: tuple[str, str]) -> None:
         if isinstance(e, BlockingIOError):
             raise AuthError("another brindle process has renewed the brindle Pro sign-in but couldn't save it yet",
                             code=NOT_SAVED) from None
+        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return False
         raise AuthError(f"the brindle Pro sign-in wasn't refreshed, as it couldn't be saved: {_sanitize(e.strerror)}",
                         code=NOT_SAVED) from e
     _claims[key] = fd
+    return True
 
 
 def _unclaim(key: tuple[str, str]) -> None:
@@ -1146,12 +1151,16 @@ def _save(store, record: dict) -> None:
                 raise AuthError(f"couldn't save the brindle Pro sign-in: {_sanitize(e)}", code=NOT_SAVED) from e
 
 
-def _check_room(store) -> None:
+def _check_room(store, claimed: bool) -> None:
     """AuthError ``not_saved`` when a new pair plainly couldn't be saved now (a full disk).
     The keychain and the Secret Service have no harmless write to try: they are on the
-    user's own disk, as the refresh lock is, so its folder answers for them."""
+    user's own disk, as the refresh lock is, so its folder answers for them, if files can
+    be made there (``claimed``)."""
+    folder = getattr(store, "dir", None) or (lock_path().parent if claimed else None)
+    if folder is None:
+        return
     try:
-        keystore.check_room(getattr(store, "dir", None) or lock_path().parent)
+        keystore.check_room(folder)
     except keystore.CredentialError as e:
         raise AuthError(f"the brindle Pro sign-in wasn't refreshed, as it couldn't be saved: {_sanitize(e)}",
                         code=NOT_SAVED) from e
@@ -1237,9 +1246,9 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         held = _backoff_wait(client.base, now, (ROTATION,))
         if held is not None:
             raise held
-    _claim(key)
+    claimed = _claim(key)
     try:
-        _check_room(store)
+        _check_room(store, claimed)
         return _buy(client, store, cur, now, adopt)
     finally:
         if key not in _unsaved:
