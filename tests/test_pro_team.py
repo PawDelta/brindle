@@ -122,25 +122,29 @@ def test_undeclared_model_is_denied_when_a_list_is_set(team):
     assert not d.allowed and "no declared model" in d.reason
 
 
+@pytest.mark.parametrize("family, other", [("opus", "sonnet"), pytest.param("sonnet", "opus", marks=pytest.mark.variant(
+    "Sonnet grants must select versions independently of Opus"))])
 @pytest.mark.parametrize("allowed, listed, launched_model", [
-    pytest.param(("claude-opus-5-5",), {"claude-opus-5-5", "claude-opus-5-6"}, "claude-opus-5-5",
+    pytest.param(("5-5",), {"5-5", "5-6"}, "5-5",
                  marks=pytest.mark.variant(
         "an org that allows only the older version must not be moved to a newer one its account lists")),
-    pytest.param(("opus",), set(), "opus", marks=pytest.mark.variant(
-        "an alias grant leaves Claude Code free to select an Opus available to the account")),
-    pytest.param(("claude-opus-5-6",), set(), "claude-opus-5-6", marks=pytest.mark.variant(
+    pytest.param(("alias",), set(), "alias", marks=pytest.mark.variant(
+        "an alias grant leaves Claude Code free to select a model available to the account")),
+    pytest.param(("5-6",), set(), "5-6", marks=pytest.mark.variant(
         "an exact current-version grant must not launch an alias that can select the older version")),
-    pytest.param(("claude-opus-5-5", "claude-opus-5-6"), {"claude-opus-5-5"}, "claude-opus-5-5",
+    pytest.param(("5-5", "5-6"), {"5-5"}, "5-5",
                  marks=pytest.mark.variant(
         "a version-restricted org with both grants must still work on a CLI that lacks 5.6")),
-    pytest.param(("claude-opus-5-5", "claude-opus-5-6"), {"claude-opus-5-5", "claude-opus-5-6"}, "claude-opus-5-6",
+    pytest.param(("5-5", "5-6"), {"5-5", "5-6"}, "5-6",
                  marks=pytest.mark.variant("a CLI that lists the permitted newer version should launch it")),
-    pytest.param(("sonnet",), {"claude-opus-5-6"}, None, marks=pytest.mark.variant(
-        "Opus compatibility must not admit a worker when neither Opus version is allowed")),
+    pytest.param(("other",), {"5-6"}, None, marks=pytest.mark.variant(
+        "An alias must not admit a worker when neither version is allowed")),
 ])
-def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, launches, detached,
-                                                 allowed, listed, launched_model):
-    org_launch(db, repo, team, monkeypatch, launches, "dev.claude-opus", allowed, listed, launched_model)
+def test_claude_worker_respects_org_version_grants(db, repo, team, monkeypatch, launches, detached,
+                                                   family, other, allowed, listed, launched_model):
+    ids = {"alias": family, "other": other, "5-5": f"claude-{family}-5-5", "5-6": f"claude-{family}-5-6"}
+    org_launch(db, repo, team, monkeypatch, launches, f"dev.claude-{family}", tuple(ids[m] for m in allowed),
+               {ids[v] for v in listed}, ids.get(launched_model))
 
 
 @pytest.mark.parametrize("profile, allowed, launched_model", [
@@ -148,26 +152,28 @@ def test_opus_worker_respects_org_version_grants(db, repo, team, monkeypatch, la
         "an org that allows only the shipped version must keep it when the list moves the alias on")),
     pytest.param("dev.claude-opus", ("claude-opus-5-7",), None, marks=pytest.mark.variant(
         "an org that allows only an Opus brindle doesn't ship is refused, though the account has it")),
-    pytest.param("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+    pytest.param("developer", ("claude-sonnet-5-6",), "claude-sonnet-5-6", marks=pytest.mark.variant(
         "an unpinned worker must keep the shipped default when the org doesn't allow the listed one")),
-    pytest.param("developer", ("sonnet",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+    pytest.param("developer", ("claude-sonnet-5-5",), "claude-sonnet-5-5", marks=pytest.mark.variant(
+        "an org that allows only the previous Sonnet must keep its unpinned workers running")),
+    pytest.param("developer", ("sonnet",), "claude-sonnet-5-6", marks=pytest.mark.variant(
         "a grant of the alias must not come to cover a version only the list knows")),
-    pytest.param("developer", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
+    pytest.param("developer", ("claude-sonnet-5-7",), None, marks=pytest.mark.variant(
         "the default starts at the shipped version, so a grant of the listed one alone must not move it on")),
-    pytest.param("dev.claude-sonnet", ("claude-sonnet-5-6",), None, marks=pytest.mark.variant(
+    pytest.param("dev.claude-sonnet", ("claude-sonnet-5-7",), None, marks=pytest.mark.variant(
         "the alias can start the shipped version, so a grant of the listed one alone must not admit it")),
 ])
 def test_published_model_list_never_widens_an_org_grant(brindle_home, db, repo, team, monkeypatch, launches, detached,
                                                         profile, allowed, launched_model):
     from test_model_feed import keep, row
 
-    keep(brindle_home, row(), row("claude-sonnet-5-6", display="Claude Sonnet 5.6", aliases=["sonnet"]))
+    keep(brindle_home, row(), row("claude-sonnet-5-7", display="Claude Sonnet 5.7", aliases=["sonnet"]))
     org_launch(db, repo, team, monkeypatch, launches, profile, allowed,
-               {"claude-opus-5-6", "claude-opus-5-7", "claude-sonnet-5-5", "claude-sonnet-5-6"}, launched_model)
+               {"claude-opus-5-6", "claude-opus-5-7", "claude-sonnet-5-6", "claude-sonnet-5-7"}, launched_model)
 
 
 @pytest.mark.parametrize("configured, listed, launched_model", [
-    pytest.param(None, {"claude-sonnet-5-5"}, "claude-sonnet-5-5", marks=pytest.mark.variant(
+    pytest.param(None, {"claude-sonnet-5-6"}, "claude-sonnet-5-6", marks=pytest.mark.variant(
         "the default must stay on the shipped version until the account has the listed one")),
     pytest.param("haiku", {"claude-haiku-5-5"}, "claude-haiku-5-5", marks=pytest.mark.variant(
         "so must an alias in the person's Claude settings")),
@@ -178,13 +184,13 @@ def test_an_unpinned_worker_runs_a_listed_version_only_when_the_account_has_it(
         brindle_home, db, repo, team, monkeypatch, launches, detached, configured, listed, launched_model):
     from test_model_feed import keep, row
 
-    keep(brindle_home, row("claude-sonnet-5-6", aliases=["sonnet"]), row("claude-haiku-5-6", aliases=["haiku"]))
+    keep(brindle_home, row("claude-sonnet-5-7", aliases=["sonnet"]), row("claude-haiku-5-6", aliases=["haiku"]))
     if configured:
         settings = repo / ".claude" / "settings.json"
         settings.parent.mkdir()
         settings.write_text(json.dumps({"model": configured}))
     org_launch(db, repo, team, monkeypatch, launches, "developer",
-               ("claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-haiku-5-6"), listed,
+               ("claude-sonnet-5-6", "claude-sonnet-5-7", "claude-haiku-5-5", "claude-haiku-5-6"), listed,
                launched_model)
 
 
@@ -214,7 +220,8 @@ def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, 
     team.policy_body["policy"]["allowed_models"] = list(allowed)
     monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: team)
     monkeypatch.setattr(policy, "plugin", lambda cfg, root: plugin(team))
-    models = [{"value": "opus" if model == "claude-opus-5-6" else model, "resolvedModel": model} for model in listed]
+    shipped = {"claude-opus-5-6": "opus", "claude-sonnet-5-6": "sonnet"}   # what each built-in alias names
+    models = [{"value": shipped.get(model, model), "resolvedModel": model} for model in listed]
     account = {"email": "member@example.test", "organization": "Example",
                "subscriptionType": "Claude Ultra", "apiProvider": "firstParty"}
     response = {"type": "control_response", "response": {"request_id": "models", "subtype": "success",
@@ -239,10 +246,10 @@ def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, 
 
 
 @pytest.mark.parametrize("provider, allowed, expected", [
-    ("claude", ("claude-sonnet-5-5",), "developer"),
+    ("claude", ("claude-sonnet-5-6",), "developer"),
     pytest.param("claude", ("claude-sonnet-4",), None, marks=pytest.mark.variant(
         "a known default outside the allowlist must be refused by its actual model")),
-    pytest.param("antigravity", ("claude-sonnet-5-5",), "developer", marks=pytest.mark.variant(
+    pytest.param("antigravity", ("claude-sonnet-5-6",), "developer", marks=pytest.mark.variant(
         "an unknown default must be refused while the next allowed profile can run")),
 ])
 @pytest.mark.variant("each row is an allowlist case: allowed, refused, or unknown default")
@@ -290,14 +297,14 @@ def test_unpinned_model_policy_and_launch(db, repo, team, monkeypatch, launches,
         why = []
         chosen, _ = autopilot.choose_profile(db, "", root, weight="medium", why=why)
         assert chosen == expected
-        assert "claude-sonnet-5-5" in " ".join(why)
+        assert "claude-sonnet-5-6" in " ".join(why)
         agents.spawn(db, ws, chosen, prompt="task", mode="assign", background_setup=True)
         [argv] = launches
-        assert flag(argv, "--model") == "claude-sonnet-5-5"
+        assert flag(argv, "--model") == "claude-sonnet-5-6"
     else:
         with pytest.raises(autopilot.AutopilotError):
             autopilot.choose_profile(db, "", root, weight="medium")
-    assert models["developer"] == ("claude-sonnet-5-5", expected == "developer")
+    assert models["developer"] == ("claude-sonnet-5-6", expected == "developer")
     row = next(row for row in reply["profiles"] if row["name"] == "developer")
     assert (row["model"], row["allowed"]) == models["developer"]
 

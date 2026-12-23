@@ -9,10 +9,11 @@ import type { ChatMessageDTO, ChatResultDTO } from "../../../api/schema";
 import type { ChatBoxProps } from "../Chat/ChatBox";
 
 export function nativeChat(client: Pick<DaemonClient, "attach" | "message">): ChatBoxProps["client"] {
-  const send = async (id: string, m: ChatMessageDTO): Promise<ChatResultDTO> => {
+  const send = async (id: string, m: ChatMessageDTO, typed?: boolean): Promise<ChatResultDTO> => {
     const notes: string[] = [];
     for (const file of m.attachments ?? []) notes.push((await client.attach(id, file)).text);
-    await client.message(id, [m.text, ...notes].filter((t) => t.trim()).join("\n\n"));
+    const text = [m.text, ...notes].filter((t) => t.trim()).join("\n\n");
+    await client.message(id, text, typed && !notes.length ? true : undefined);
     return { status: "delivered" };
   };
   return {

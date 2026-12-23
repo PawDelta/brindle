@@ -281,7 +281,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         sh('git commit -qam "merge origin/main"', repo)
         after = git.head(root.path)
         session_sync._record_checks(db, root, session_sync.Outcome("synced", old_sha=before, new_sha=after),
-                                    checks=True)
+                                    checks=True, release=False)
         detached = []
         monkeypatch.setattr(session_sync, "_detach", detached.append)
         session_sync.start_checks(db, root)
