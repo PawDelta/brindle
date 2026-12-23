@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from brindle import config, doctor, git, local_setup, pidctl
+from brindle import config, doctor, local_setup, pidctl
 from brindle.daemon import winproc
 
 
@@ -77,14 +77,23 @@ def test_windows_clipboard_is_clip_exe(monkeypatch):
     assert c.detail.startswith("clip.exe")
 
 
-@pytest.mark.variant("doctor's code-map level follows whether graphify is installed, and its by-hand advice comes with graphify-out/ already excluded")
+@pytest.mark.variant("doctor's code-map level follows whether graphify is installed, and looking changes nothing in git")
 def test_code_map_missing_graph_depends_on_graphify(repo, monkeypatch):
+    exclude = repo / ".git" / "info" / "exclude"
+    before = exclude.read_bytes() if exclude.exists() else None
     for installed, expected in ((True, doctor.OK), (False, doctor.WARN)):
         monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
         check = next(c for c in doctor._repo_checks(str(repo)) if c.name == "code map")
         assert check.level == expected
-    # Its advice builds graphify-out/ by hand: already kept out of the next `git add -A`.
-    (repo / "graphify-out").mkdir()
-    (repo / "graphify-out" / "graph.json").write_text("{}")
-    assert not [f for f in git.dirty_files(str(repo)) if f.startswith("graphify-out")]
+    assert (exclude.read_bytes() if exclude.exists() else None) == before
+
+
+@pytest.mark.variant("a repo that turned the code map off is neither told it builds nor warned to install graphify")
+def test_code_map_turned_off_is_not_reported_as_building(repo, monkeypatch):
+    (repo / ".brindle").mkdir(exist_ok=True)
+    (repo / ".brindle" / "config.json").write_text('{"graphify": false}')
+    for installed in (True, False):
+        monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
+        check = next(c for c in doctor._repo_checks(str(repo)) if c.name == "code map")
+        assert check.level == doctor.OK and "automatically" not in check.detail
 

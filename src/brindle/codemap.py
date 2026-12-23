@@ -56,11 +56,17 @@ _refresh_lock = threading.RLock()
 
 
 def store_path(repo_root: str | Path) -> Path:
-    """The store path for the repo's graph: brindle_home()/graphs/<repo name>/graph.json."""
+    """The store path for the repo's graph: brindle_home()/graphs/<repo name>-<hash>/graph.json,
+    keyed by the main checkout's path, so a repo's sessions and worktrees share one
+    map and two repos with the same folder name don't."""
+    from brindle import build_caches, git
     from brindle.config import brindle_home
 
-    repo_name = Path(repo_root).name
-    return brindle_home() / "graphs" / repo_name / "graph.json"
+    try:
+        root = git.main_repo_root(repo_root)
+    except (git.GitError, OSError):
+        root = repo_root
+    return brindle_home() / "graphs" / build_caches.repo_cache_dir(root).name / "graph.json"
 
 
 def prune_stores(now: float | None = None) -> int:
@@ -268,21 +274,18 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
         if not os.path.lexists(out) and os.path.realpath(checkout_str) != os.path.realpath(repo_root):
             out = shared_out(repo_root)
         out.mkdir(parents=True, exist_ok=True)
+        if out == path.parent:
+            keep_out_of_git(checkout_str)   # a folder in the checkout itself
         cache = Path(repo_root) / GRAPH.parent / "cache"
         if cache.is_dir() and cache.resolve() != (out / "cache").resolve() and not (out / "cache").exists():
             shutil.copytree(cache, out / "cache", dirs_exist_ok=True)
         if not (out / GRAPH.name).is_file():
             shutil.copy2(stored, out / GRAPH.name)
         if out != path.parent:
-            from brindle import git
-
             os.symlink(out, path.parent, target_is_directory=True)
             # graphify-out/ in a .gitignore matches folders only, not a link.
             if (Path(checkout_str) / ".git").exists():
-                try:
-                    git.exclude_name(checkout_str, GRAPH.parent.as_posix())
-                except git.GitError:
-                    pass
+                keep_out_of_git(checkout_str)
         refresh_later(checkout_str, repo_root)
     return True
 
@@ -300,7 +303,7 @@ def keep_out_of_git(checkout: str) -> bool:
 
     try:
         git.exclude_name(checkout, GRAPH.parent.as_posix())
-    except git.GitError:
+    except (git.GitError, OSError):
         return False
     return True
 

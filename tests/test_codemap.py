@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import sh
 from brindle import agents, codemap, git, workspaces
 from brindle.codemap import _broad_search
 from brindle.db import Agent
@@ -122,6 +123,8 @@ def test_graphify_single_flight(mapped, monkeypatch):
                 assert len(started) == 1
 
     def launch(argv, **kw):
+        if argv[0] == "git":      # finding the repo's main checkout
+            return real_popen(argv, **kw)
         if "graphify" not in argv:
             # Exercise the child bootstrap (brindle.entry, with the real
             # interpreter flags), replacing only its graph update work.
@@ -251,6 +254,33 @@ def test_first_graph_is_built_at_repo_root(db, repo, monkeypatch, first_code_gra
     assert not runners
 
 
+def test_only_a_repos_own_checkouts_are_seeded_from_its_code_map(tmp_path, monkeypatch):
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")
+    monkeypatch.setattr(codemap, "refresh_later", lambda *args: None)
+    one, two = tmp_path / "one" / "app", tmp_path / "two" / "app"
+    for root in (one, two):
+        root.mkdir(parents=True)
+        sh("git init -q && git commit -qm base --allow-empty", root)
+    (one / codemap.GRAPH.parent).mkdir()
+    (one / codemap.GRAPH).write_text('{"nodes": []}')
+    codemap.copy_to_store(one / codemap.GRAPH, str(one))
+    assert not codemap.seed_session(two) and not (two / codemap.GRAPH).exists()
+    worktree = tmp_path / "feat"
+    sh(f'git worktree add -q -b feat "{worktree}"', one)
+    assert codemap.seed_session(worktree) and (worktree / codemap.GRAPH).is_file()
+    # A stored graph copied into a folder of the checkout's own stays out of `git add -A`.
+    codemap.copy_to_store(one / codemap.GRAPH, str(two))
+    assert codemap.seed_session(two) and (two / codemap.GRAPH).is_file()
+    assert not [f for f in git.dirty_files(str(two)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+
+
+def test_an_unwritable_git_exclude_does_not_stop_a_seeding(mapped):
+    exclude = mapped / ".git" / "info" / "exclude"
+    exclude.unlink(missing_ok=True)
+    exclude.mkdir(parents=True)      # opening it fails with an OSError on every platform
+    assert codemap.seed_session(mapped, str(mapped)) is False
+
+
 @pytest.mark.parametrize("tracked", [
     pytest.param(True, marks=pytest.mark.variant("issue 235: automatic graphify must preserve tracked semantic artifacts")),
     pytest.param(False, marks=pytest.mark.variant("disabling graphify refresh must preserve untracked artifacts too")),
@@ -289,9 +319,7 @@ def test_automatic_rebuild_preserves_tracked_graph_or_can_be_disabled(mapped, mo
 
 
 def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
-    from brindle.config import brindle_home
-
-    store = brindle_home() / "graphs" / mapped.name / "graph.json"
+    store = codemap.store_path(mapped)
     store.parent.mkdir(parents=True, exist_ok=True)
     store.write_text('{"nodes": [{"id": "seed-node"}]}')
     cache = mapped / "graphify-out" / "cache" / "ast" / "v1"
