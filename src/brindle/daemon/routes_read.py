@@ -244,8 +244,8 @@ def repos(db: DB, request: Request) -> Any:
             listed.append((used, root))
     listed.sort(key=lambda u: (is_demo_repo(u[1]), opened.get(u[1], float("inf")), u[1]))
     return [RepoDTO(repo_root=r, name=paths.slashed(r).rstrip("/").rsplit("/", 1)[-1],
-                    demo=is_demo_repo(r)).to_json()
-            for _, r in listed]
+                    demo=is_demo_repo(r), last_used=used).to_json()
+            for used, r in listed]
 
 
 # The app reads every repo's sessions at once (GET /sessions per repo, after

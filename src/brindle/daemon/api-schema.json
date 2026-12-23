@@ -22961,12 +22961,24 @@
       "type": "object"
     },
     "RepoDTO": {
-      "description": "A repo brindle has worked in. ``demo``: brindle's practice repo (under the\ndemo folder), which the app does not offer as a project to start in.",
+      "description": "A repo brindle has worked in. ``demo``: brindle's practice repo (under the\ndemo folder), which the app does not offer as a project to start in.\n``last_used``: when brindle last worked there (epoch seconds), for the\npickers' recent-first order; the list itself keeps first-opened order.",
       "properties": {
         "demo": {
           "default": false,
           "title": "Demo",
           "type": "boolean"
+        },
+        "last_used": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Used"
         },
         "name": {
           "title": "Name",

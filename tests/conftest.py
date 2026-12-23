@@ -613,6 +613,32 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 @pytest.fixture(autouse=True)
+def no_first_code_graph(monkeypatch):
+    """Where graphify is installed, a test's repo with no graph would start a real
+    first build (and agents' prompts would differ by whether it finished). Tests of
+    the first build ask for the first_code_graph fixture."""
+    from brindle import codemap
+
+    monkeypatch.setattr(codemap, "_first_build_ready", lambda repo_root: False)
+
+
+@pytest.fixture
+def first_code_graph(monkeypatch):
+    from brindle import codemap
+
+    monkeypatch.setattr(codemap, "_first_build_ready", _REAL_FIRST_BUILD_READY)
+
+
+def _real_first_build_ready():
+    from brindle import codemap
+
+    return codemap._first_build_ready
+
+
+_REAL_FIRST_BUILD_READY = _real_first_build_ready()
+
+
+@pytest.fixture(autouse=True)
 def no_real_agent_cli(tmp_path, monkeypatch, _claude_stub_dir):
     """A test must never start the real claude/codex, in a tmux pane (it would
     outlive the run as an orphan) or as a subprocess: any process launch whose
@@ -740,7 +766,7 @@ def machine_has_room(monkeypatch):
     spawn._load itself. No detached helper waits for room either, nor for
     disk (a test that wants it full sets disk.free_bytes): a task
     assign/handoff queued starts in-process when it replies, if there's room."""
-    from brindle import disk, spawn, tasks
+    from brindle import check_share, disk, spawn, tasks
 
     def start_once(task_id: str) -> None:
         def start() -> None:
@@ -760,6 +786,8 @@ def machine_has_room(monkeypatch):
     monkeypatch.setattr(spawn, "_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "pressure", lambda: 1)
+    monkeypatch.setattr(spawn, "available_memory", lambda: 1 << 50)
+    monkeypatch.setattr(check_share, "process_memory", dict)     # no `ps` beside every check a test runs
     monkeypatch.setattr(tasks, "_wait_in_background", lambda task_id: None)
     monkeypatch.setattr(tasks, "start_in_background", start_once)
 

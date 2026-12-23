@@ -473,13 +473,14 @@ def _memory_gb() -> float:
     """Physical RAM in GiB, or 0.0 when it can't be told."""
     try:
         if pidctl.WINDOWS:     # which has no os.sysconf
-            return _windows_memory_bytes() / 2**30
+            return windows_memory()[0] / 2**30
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
     except (ValueError, OSError):
         return 0.0
 
 
-def _windows_memory_bytes() -> int:
+def windows_memory() -> tuple[int, int]:
+    """Windows' physical RAM and how much of it is available, in bytes."""
     import ctypes
     from ctypes import wintypes
 
@@ -491,7 +492,7 @@ def _windows_memory_bytes() -> int:
     status = Status(dwLength=ctypes.sizeof(Status))
     if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
         raise OSError("cannot read physical memory")
-    return status.total
+    return status.total, status.free
 
 
 def check_xdist_workers(slots: int) -> int:

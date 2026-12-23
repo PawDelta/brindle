@@ -990,17 +990,20 @@ def _race_check_lock_waiter_relocks(brindle_home, monkeypatch):
     real = gates.filelock.acquire
     calls = []
 
+    def check_locks():   # the tree locks only, not the check-wanted markers beside them
+        return list((brindle_home / "locks").glob("check-" + "?" * 16 + ".lock"))
+
     def acquire(file, **kwargs):
-        if not calls:   # cleanup unlinks the check lock the waiter just opened
+        if not calls and check_locks():   # cleanup unlinks the check lock the waiter just opened
             calls.append(1)
-            for p in (brindle_home / "locks").glob("check-*.lock"):
+            for p in check_locks():
                 p.unlink()
         return real(file, **kwargs)
 
     monkeypatch.setattr(gates.filelock, "acquire", acquire)
     with gates._check_lock("/r", "t", "cmd") as result:
-        (lock,) = (brindle_home / "locks").glob("check-*.lock")
-        assert result.name == lock.name.replace(".lock", ".result")
+        (lock,) = check_locks()
+        assert calls and result.name == lock.name.replace(".lock", ".result")
 
 
 # The cleanup these scenarios race (cull unlinking a lock a waiter has just opened) can't happen
