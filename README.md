@@ -184,6 +184,12 @@ The app and the CLI run on the same engine, so you can use both on the same sess
 With no `WS` argument, commands act on the workspace you're in. The
 [guide](https://github.com/PawDelta/brindle/blob/main/docs/guide.md#commands) lists the rest.
 
+Paused sessions expire after 7 days by default. In Settings → General, use
+**Keep paused sessions** to choose 30 days or keep them until you remove them.
+Their branches stay. For CLI installations, set `paused_session_retention`
+to `"7"`, `"30"`, or `"forever"` in `~/.brindle/config.json`.
+`BRINDLE_SESSION_DAYS` overrides the saved choice.
+
 ## Agents and models
 
 | Provider | Supervisor | Worker / reviewer | Signs in with |

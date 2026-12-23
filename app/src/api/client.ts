@@ -1454,6 +1454,7 @@ export interface VisualOffer {
 }
 
 export interface UserSettings {
+  paused_session_retention?: "7" | "30" | "forever";
   provider_cli_updates?: ProviderUpdateMode;
   provider_cli_updates_locked?: boolean;
   visuals?: "on" | "off";

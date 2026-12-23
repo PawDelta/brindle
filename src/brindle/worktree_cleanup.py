@@ -46,9 +46,9 @@ def _alive(db, agents_list) -> bool:
 
 
 def _all_finished(agents_list) -> bool:
-    from brindle import view
+    from brindle import sessions, view
 
-    return all(view._finished(a) for a in agents_list)
+    return all(view._finished(a) and not sessions.subject_to_retention(a) for a in agents_list)
 
 
 def _tip(root: str, ref: str) -> str:

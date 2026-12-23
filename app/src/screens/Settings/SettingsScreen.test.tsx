@@ -89,6 +89,14 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const doctorCalls = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.path === "/doctor");
 
 describe("settings screen", () => {
+  it("saves a change to paused-session retention", async () => {
+    const { daemon } = setup({ userSettings: { claude_permission_mode: "default", paused_session_retention: "7" } });
+    const retention = await screen.findByRole("combobox", { name: "Keep paused sessions" });
+    fireEvent.change(retention, { target: { value: "30" } });
+    await waitFor(() => expect(retention).toHaveProperty("value", "30"));
+    expect(daemon.data.userSettings.paused_session_retention).toBe("30");
+  });
+
   it("is one place in tabs: each tab shows its own sections and only those", async () => {
     setup();
     // Each tab and what it alone shows: the account's plan and usage live here too, as does the repo's own Project.
