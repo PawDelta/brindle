@@ -463,6 +463,30 @@ def _windows_open(kernel32, path: str, access: int) -> int:
     return handle
 
 
+@contextlib.contextmanager
+def windows_pin_directory(path: str):
+    """Keep a plain directory in place while its children are accessed by path."""
+    import ctypes
+    import errno
+    from ctypes import wintypes
+
+    kernel32, _ = _windows_libraries()
+    # Open the entry itself and omit share-delete so it cannot be renamed away.
+    handle = kernel32.CreateFileW(path, _GENERIC_READ, _SHARE_READ_WRITE, None, _OPEN_EXISTING, _OPEN_ITSELF, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise _error()
+    try:
+        info = (wintypes.DWORD * 2)()
+        if not kernel32.GetFileInformationByHandleEx(handle, _ATTRIBUTE_TAG_INFO, ctypes.byref(info),
+                                                     ctypes.sizeof(info)):
+            raise _error()
+        if not info[0] & stat.FILE_ATTRIBUTE_DIRECTORY or info[0] & _REPARSE_POINT:
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
+        yield
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _windows_open_shared(path: str) -> int:
     """A descriptor to read ``path``, opened sharing read, write and delete."""
     import ctypes

@@ -1101,6 +1101,39 @@ def _pytest_pid(path: str) -> tuple[int, os.stat_result] | None:
     return (pid, st) if 0 < pid <= limit else None
 
 
+@contextmanager
+def _pytest_open_dir(path: str, *, dir_fd: int | None = None):
+    if paths.windows():
+        with private_file.windows_pin_directory(path):
+            yield path
+    else:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+
+def _pytest_dir_stat(directory: int | str) -> os.stat_result:
+    return os.fstat(directory) if isinstance(directory, int) else os.lstat(directory)
+
+
+def _pytest_quiet(directory: int | str, before: os.stat_result, cutoff: float) -> bool:
+    if _pytest_stamp(_pytest_dir_stat(directory)) != _pytest_stamp(before):
+        return False
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            child = os.lstat(entry.path) if isinstance(directory, str) else entry.stat(follow_symlinks=False)
+            if max(child.st_mtime, child.st_ctime) > cutoff or child.st_dev != before.st_dev:
+                return False
+            if stat.S_ISDIR(child.st_mode) and not _is_reparse(child):
+                fd = directory if isinstance(directory, int) else None
+                with _pytest_open_dir(entry.path, dir_fd=fd) as opened:
+                    if not _pytest_quiet(opened, child, cutoff):
+                        return False
+    return _pytest_stamp(_pytest_dir_stat(directory)) == _pytest_stamp(before)
+
+
 @dataclass(frozen=True)
 class _PytestRun:
     parent: tuple[int, int]
@@ -1115,25 +1148,94 @@ def _pytest_run(root: str, folder: str, cutoff: float) -> _PytestRun | None:
         parent = _pytest_dir(root)
         if parent is None:
             return None
-        directory = _pytest_dir(folder)
-        if directory is None or max(directory.st_mtime, directory.st_ctime) > cutoff:
-            return None
-        lock_path = os.path.join(folder, ".lock")
-        lock = _pytest_pid(lock_path)
-        if lock is None or procs.alive(lock[0]):
-            return None
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                child = os.lstat(entry.path)
-                if max(child.st_mtime, child.st_ctime) > cutoff:
+        with _pytest_open_dir(root) as opened_root:
+            if not os.path.samestat(_pytest_dir_stat(opened_root), parent):
+                return None
+            directory = _pytest_dir(folder)
+            if directory is None or max(directory.st_mtime, directory.st_ctime) > cutoff:
+                return None
+            fd = opened_root if isinstance(opened_root, int) else None
+            name = os.path.basename(folder) if fd is not None else folder
+            with _pytest_open_dir(name, dir_fd=fd) as opened:
+                if _pytest_stamp(_pytest_dir_stat(opened)) != _pytest_stamp(directory):
                     return None
-        if (not os.path.samestat(os.lstat(root), parent)
-                or _pytest_stamp(os.lstat(folder)) != _pytest_stamp(directory)
-                or _pytest_stamp(os.lstat(lock_path)) != _pytest_stamp(lock[1])):
-            return None
+                lock_path = os.path.join(folder, ".lock")
+                lock = _pytest_pid(lock_path)
+                if lock is None or procs.alive(lock[0]) or not _pytest_quiet(opened, directory, cutoff):
+                    return None
+            if (not os.path.samestat(os.lstat(root), parent)
+                    or _pytest_stamp(os.lstat(folder)) != _pytest_stamp(directory)
+                    or _pytest_stamp(os.lstat(lock_path)) != _pytest_stamp(lock[1])):
+                return None
         return _PytestRun((parent.st_dev, parent.st_ino), _pytest_stamp(directory), _pytest_stamp(lock[1]), lock[0])
-    except OSError:
+    except (OSError, RecursionError):
         return None
+
+
+def _pytest_remove_contents(directory: int | str, *, keep_lock: bool = False) -> None:
+    from brindle import trash
+
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if keep_lock and entry.name == ".lock":
+                continue
+            if isinstance(directory, int):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.name, dir_fd=directory)
+                else:
+                    os.unlink(entry.name, dir_fd=directory)
+            elif entry.is_dir(follow_symlinks=False):
+                if not _reparse_point(entry):
+                    with _pytest_open_dir(entry.path) as child:
+                        _pytest_remove_contents(child)
+                os.rmdir(entry.path)
+            else:
+                trash.unlink(entry.path)
+
+
+def _pytest_remove_run(parent: int | str, name: str, found: _PytestRun) -> bool:
+    from brindle import trash
+
+    fd = parent if isinstance(parent, int) else None
+    folder = name if fd is not None else os.path.join(parent, name)
+    with _pytest_open_dir(folder, dir_fd=fd) as opened:
+        if _pytest_stamp(_pytest_dir_stat(opened)) != found.directory:
+            return False
+        _pytest_remove_contents(opened, keep_lock=True)
+        with os.scandir(opened) as entries:
+            if any(entry.name != ".lock" for entry in entries):
+                return False
+        # Keep the PID marker until every payload entry is gone. A failed
+        # removal can then be picked up after the directory is quiet again.
+        if isinstance(opened, int):
+            if _pytest_stamp(os.lstat(".lock", dir_fd=opened)) != found.lock:
+                return False
+            os.unlink(".lock", dir_fd=opened)
+        else:
+            lock_path = os.path.join(opened, ".lock")
+            if _pytest_stamp(os.lstat(lock_path)) != found.lock:
+                return False
+            trash.unlink(lock_path)
+        empty = _pytest_dir_stat(opened)
+    if not os.path.samestat(os.lstat(folder, dir_fd=fd), empty):
+        return False
+    try:
+        os.rmdir(folder, dir_fd=fd)
+    except OSError:
+        # The final rmdir can fail too. Restore the marker only in the same
+        # unchanged, empty directory, and never replace another writer's lock.
+        with _pytest_open_dir(folder, dir_fd=fd) as opened:
+            with os.scandir(opened) as entries:
+                if next(entries, None) is not None or _pytest_stamp(_pytest_dir_stat(opened)) != _pytest_stamp(empty):
+                    raise
+            if isinstance(opened, int):
+                lock_fd = os.open(".lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=opened)
+            else:
+                lock_fd = private_file.create(os.path.join(opened, ".lock"))
+            with os.fdopen(lock_fd, "w") as marker:
+                marker.write(str(found.pid))
+        raise
+    return True
 
 
 def clean_pytest_leftovers(dry_run: bool = False, now: float | None = None) -> list[Path]:
@@ -1152,8 +1254,6 @@ def clean_pytest_leftovers(dry_run: bool = False, now: float | None = None) -> l
     except (KeyError, OSError):
         return []
 
-    from brindle import trash
-
     cutoff = (time.time() if now is None else now) - _PYTEST_QUIET
     parent_id = parent.st_dev, parent.st_ino
     removed = []
@@ -1166,21 +1266,12 @@ def clean_pytest_leftovers(dry_run: bool = False, now: float | None = None) -> l
             removed.append(root / name)
             continue
         try:
-            if paths.windows():
-                if _pytest_run(root_path, folder, cutoff) != found:
+            with _pytest_open_dir(root_path) as opened:
+                if (not os.path.samestat(_pytest_dir_stat(opened), parent)
+                        or _pytest_run(root_path, folder, cutoff) != found):
                     continue
-                trash.rmtree(folder, protect_links=True)
-            else:
-                fd = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    opened = os.fstat(fd)
-                    if ((opened.st_dev, opened.st_ino) != parent_id
-                            or _pytest_run(root_path, folder, cutoff) != found):
-                        continue
-                    shutil.rmtree(name, dir_fd=fd)
-                finally:
-                    os.close(fd)
-            removed.append(root / name)
+                if _pytest_remove_run(opened, name, found):
+                    removed.append(root / name)
         except (OSError, RecursionError) as e:
             log.warning("brindle: couldn't remove pytest leftovers at %s: %s", folder, e)
     return removed
