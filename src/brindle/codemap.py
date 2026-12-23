@@ -51,7 +51,7 @@ ALLOWED_TOOLS = ["Bash(graphify query:*)", "Bash(graphify explain:*)", "Bash(gra
 MAP_TOP = 10
 STORE_RETENTION_DAYS = 30
 _QUERY_RE = re.compile(r"^\s*graphify\s+(?:query|explain|path|affected)\b")
-_map_cache: dict[str, tuple[float, str]] = {}   # graph path -> (mtime, rendered map)
+_map_cache: dict[Path, tuple[tuple[int, ...], str]] = {}   # graph path -> (revision, rendered map)
 _refresh_lock = threading.RLock()
 
 
@@ -133,7 +133,10 @@ def graph_path(target: Workspace | str | Path) -> Path | None:
 
 def guidance(target: Workspace | str | Path) -> str | None:
     """What to tell an agent about the code map, or None if there isn't one."""
-    path = graph_path(target)
+    return guidance_at(graph_path(target))
+
+
+def guidance_at(path: Path | None) -> str | None:
     if path is None:
         return None
     checkout = path.parent.parent
@@ -173,18 +176,33 @@ def _render_map(graph: dict) -> str:
 
 def supervisor_map(target: Workspace | str | Path) -> str | None:
     """A compact repo map for a supervisor's prompt, built from the graph (cached
-    per graph mtime), with how to use the graph to plan tasks. None without a graph."""
-    path = graph_path(target)
+    per file revision), with how to use the graph to plan tasks. None without a graph."""
+    return supervisor_map_at(graph_path(target))
+
+
+def graph_revision(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+def supervisor_map_at(path: Path | None) -> str | None:
     if path is None:
         return None
-    key, mtime = str(path), path.stat().st_mtime
-    cached = _map_cache.get(key)
-    if cached is None or cached[0] != mtime:
+    revision = graph_revision(path)
+    if revision is None:
+        return None
+    cached = _map_cache.get(path)
+    if cached is None or cached[0] != revision:
         try:
             body = _render_map(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError, AttributeError):
             return None
-        _map_cache[key] = cached = (mtime, body)
+        cached = (revision, body)
+        if graph_revision(path) == revision:    # replaced while it was read: use this map, but don't keep it
+            _map_cache[path] = cached
     return (
         f"Repo map:\n{cached[1]}\n"
         "Before assigning, fill each task's `files` with `graphify affected \"<symbol>\" "

@@ -660,16 +660,20 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
         return []
 
 
-def _read_resume() -> list[dict] | None:
-    """The resume record's entries, or None when there is none to read."""
+def _read_resume(*, strict: bool = False) -> list[dict] | None:
+    """Read the resume entries. Cleanup uses strict reads: a missing record
+    is empty, while an unreadable or malformed record returns None."""
     try:
         with private_file.open_shared(_resume_path()) as f:     # _record_resume may replace it meanwhile
             entries = json.loads(f.read())
+    except FileNotFoundError:
+        return [] if strict else None
     except (OSError, ValueError):
         return None
     if not isinstance(entries, list):
-        return []
-    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+        return None if strict else []
+    valid = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    return None if strict and len(valid) != len(entries) else valid
 
 
 WINDOW_SIZE_FILE = "agent-window-size"      # the size recovered windows start at (_record_window_size)
@@ -1404,13 +1408,13 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             return True
 
         with agents.shared_launch_checks():
-            # What every launch reads per repo first (managed models, the supervisor choice), worked
-            # out once each beside the sessions' key loads, not inside the first launch.
+            # Warm the viewed session's inputs alongside its key load. Warming peers here
+            # makes their graph reads and account probes compete with the viewed chat.
             db = DB()
             try:
                 with recovery.lock:
                     returning = sorted(recovery.returning)
-                warmers = agents.warm_launch_profiles(db, returning)
+                warmers = agents.warm_launch_profiles(db, [lead_id] if lead_id else returning)
 
                 def warmed() -> None:
                     for warmer in warmers:
