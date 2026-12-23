@@ -215,9 +215,12 @@ BUILTIN: dict[str, Model] = dict([
     _model("gemini-4-carbon", Price(4, 20, 4, 0.2), ADVANCED, efforts=AGY_EFFORTS,
            promo=(dt.date(2026, 12, 1), Price(2, 10, 2, 0.1))),
     _model("gemini-4-neon", Price(3, 15, 3, 0.15), HEAVY, efforts=(*AGY_EFFORTS, "xhigh")),
-    # agy lists gemini-helium-low/medium/high/xhigh. Rates: https://ai.google.dev/gemini-api/docs/pricing
-    _model("gemini-helium", Price(1.5, 7.5, 1.5, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh")),
-    _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.5, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh")),
+    # agy lists gemini-helium-low/medium/high/xhigh. Rates (Standard, global endpoint):
+    # https://cloud.google.com/model-garden/pricing; the $1.875 cache write starts 2027-01-12.
+    _model("gemini-helium", Price(1.5, 7.5, 1.875, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh"),
+           promo=(dt.date(2027, 1, 12), Price(1.5, 7.5, 1.5, 0.075))),
+    _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.875, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh"),
+           promo=(dt.date(2027, 1, 12), Price(1.5, 7.5, 1.5, 0.075))),
     _model("gemini-3.8-flash", Price(1.5, 7.5, 1.5, 0.15), MEDIUM, efforts=AGY_EFFORTS,
            promo=(dt.date(2027, 1, 1), Price(0.75, 3.75, 0.75, 0.075))),
     _model("qwen3-coder:30b", FREE, MEDIUM, name=ModelName("Qwen", "Qwen3 Coder 30B", "Local")),
