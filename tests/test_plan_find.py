@@ -152,6 +152,22 @@ def test_kept_plan_record_is_offered_and_server_goal_write_up_is_not(db, setup, 
     assert json.loads(mcp_server.find_plan("Release roadmap"))["library_doc_id"] == "local-doc"
 
 
+def test_refused_kept_copy_leaves_no_draft_behind(db, setup, monkeypatch):
+    boss, _, _, _ = setup
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: SimpleNamespace(sub="me"))
+    monkeypatch.setattr(local_library, "records", lambda: [{
+        "doc_id": "local-doc", "server_id": "server-doc", "title": "Release roadmap",
+        "source": {"kind": "goal", "ref": PLAN_ID}, "files": [{"name": "plan.md", "md": MARKDOWN}],
+    }])
+    monkeypatch.setattr(analysis_docs, "_call", lambda method, path, *a, **kw:
+                        (200, {"docs": []}) if path.startswith("/analysis-docs?") else (403, {}))
+
+    with pytest.raises(ToolError):
+        mcp_server.find_plan("local-doc")
+
+    assert plans.open_plan(db, boss.id) is None
+
+
 def test_recovered_team_plan_keeps_its_required_reviewer(db, setup, monkeypatch, tmp_path, backend):
     boss, _, _, _ = setup
     store = credentials.FileStore(tmp_path / "pro")

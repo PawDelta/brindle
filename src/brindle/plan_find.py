@@ -227,15 +227,20 @@ def _library_plan(db: DB, hit: dict, owner: str, root_id: str, repo_root: str, o
                                409)
         if type(view.get("rev")) is not int:
             raise ServiceError("upstream", "The Library did not return a plan revision.", 502)
+        # A record kept here says nothing of access to its server copy: asked before there is a draft,
+        # which a refusal would leave open and hidden.
+        if local and server_id and not _readable({server_id}):
+            raise ServiceError("not_found", "no such plan", 404)
         plan_id = plan_ownership.recover_draft(db, doc_id, {**view, "title": hit.get("title")}, root_id=root_id,
                                                owner=owner, source_id=hit.get("source_id"), server_id=server_id,
                                                local=local, org_id=org_id, file_view=file_view)
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         raise upstream_error(e) from e
     # recover_draft returns an existing link whoever owns it.
-    # A document just read from the Library needn't be asked about again; a record kept here does.
-    row = next(iter(_local_rows(db, plan_id=plan_id, ask_library=local)), None)
-    if row is None:
+    # A document the Library just answered for needn't be asked about again; a record kept here that
+    # links another one does.
+    row = next(iter(_local_rows(db, plan_id=plan_id, ask_library=False)), None)
+    if row is None or local and row["shared_id"] not in (None, server_id) and not _readable({row["shared_id"]}):
         raise ServiceError("not_found", "no such plan", 404)
     return _adopt(db, row, root_id, repo_root)
 
