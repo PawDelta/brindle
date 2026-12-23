@@ -79,35 +79,14 @@ def test_snapshot_preserves_safe_class_styling(db, session, client, layout):
     v = visuals.publish(db, boss, "Options", "<p>initial</p>")
     selector = "body.options" if layout == "roots" else ".options"
     grid = f"{selector}{{display:grid;grid-template-columns:repeat(2, 1fr);gap:12px}}"
-    unsupported = ('@import "https://evil.test";'
-                   '@media (max-width: url(https://evil.test)) {.ignored {display:block}}'
-                   '@media (max-width: 640px @import "https://evil.test") {.ignored {display:block}}'
-                   '@media (max-width: 640px;@media (min-width: 1px) {.ignored {display:block}}'
-                   '@media (max-width: 640/**/px) {.ignored {display:block}}'
-                   r'@media (max-width: 640\70 x) {.ignored {display:block}}'
-                   '@mediascreen and (max-width: 640px) {.ignored {display:block}}'
-                   '@media (max-width: 640px), screen {.ignored {display:block}}'
-                   '@media (width <= 640px) {.ignored {display:block}}'
-                   '@media (max-width: 640px) and (orientation: portrait) {.ignored {display:block}}'
+    unsupported = ('@import "https://evil.test"; @media (max-width:600px) {'
+                   '.options {display:block}}'
                    '@supports (display:grid) {.ignored {font-family:"}/*";}}'
                    '/* ignored { } */') if layout == "mixed" else ""
     rules = grid + unsupported + '#picked.selected {background:green;color:white}'
-    width_rules = (
-        ('/* breakpoint */ @media(max-width:640px)', '(max-width:640px)', 'grid-template-columns:1fr'),
-        ('@MEDIA ScReEn AND ( MIN-WIDTH : .5REM )', 'screen and (min-width:.5rem)', 'gap:8px'),
-        ('@media (max-width: 60em) and (min-width: 40.5em)', '(max-width:60em) and (min-width:40.5em)', 'gap:16px'),
-        ('@media screen and (min-width: 640px) and (max-width: 1200px)',
-         'screen and (min-width:640px) and (max-width:1200px)', 'gap:20px'),
-    ) if layout == "mixed" else ()
-    for authored, _, declaration in width_rules:
-        rules += (f'{authored} {{{selector} {{{declaration};background:url(https://evil.test)}}'
-                  '[data-ignored] {display:block} @media (min-width:1px) {.ignored {display:block}}}')
     children = '<p>A</p><p id="picked" class="selected">B ✓</p>'
     if layout == "roots":
         rules += 'html.page {font-size:16px} body.options > p {background:green}'
-        rules += ':where(.brindle-w0) {padding-top:14px;background:url(https://evil.test)}'
-        rules += '*:not(:where(.brindle-o0)) {padding-top:0}'
-        rules += '*:not(:where(.brindle-o0,[data-ignored])) {display:block}'
         rendered = (f'<html class="page"><head><style>{rules}</style></head>'
                     f'<body class="options" style="color:white">{children}</body></html>')
     else:
@@ -120,14 +99,10 @@ def test_snapshot_preserves_safe_class_styling(db, session, client, layout):
         assert f'<body class="options" style="color:white">{children}</body>' in html
         assert 'html.page{font-size:16px}' in html
         assert 'body.options > p{background:green}' in html
-        assert ':where(.brindle-w0){padding-top:14px}' in html
-        assert '*:not(:where(.brindle-o0)){padding-top:0}' in html
     else:
         assert '<div class="options">' in html
     assert '<p id="picked" class="selected">B ✓</p>' in html
     assert grid in html
-    for _, canonical, declaration in width_rules:
-        assert f"@media {canonical}{{{selector}{{{declaration}}}}}" in html
     assert "#picked.selected{background:green;color:white}" in html
     assert "evil.test" not in html and "display:block" not in html
     tags = []

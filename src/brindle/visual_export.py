@@ -59,18 +59,6 @@ FUNCTIONS = ("repeat|minmax|rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|colo
 # hold an at-rule. A value with "url(" anywhere, even inside a string, is refused outright.
 STRING = r""""[^"'\\<>@;{}\r\n]*"|'[^"'\\<>@;{}\r\n]*'"""
 SCHEME = re.compile(r"@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*", re.I)
-# Keep this grammar in sync with widthMedia in frame.tsx. CSS whitespace and digits are ASCII.
-MEDIA_SPACE = r"[ \t\r\n\f]"
-WIDTH_FEATURE = (rf"\({MEDIA_SPACE}*((?:min|max)-width){MEDIA_SPACE}*:{MEDIA_SPACE}*"
-                 rf"((?:[0-9]*\.)?[0-9]+)(px|em|rem){MEDIA_SPACE}*\)")
-WIDTH_MEDIA = re.compile(
-    rf"@media(?:{MEDIA_SPACE}+(screen){MEDIA_SPACE}+and{MEDIA_SPACE}+|{MEDIA_SPACE}*){WIDTH_FEATURE}"
-    rf"(?:{MEDIA_SPACE}+and{MEDIA_SPACE}+{WIDTH_FEATURE})?{MEDIA_SPACE}*",
-    re.I | re.ASCII,
-)
-# Snapshot fallbacks have zero specificity, including against type and universal rules.
-FALLBACK_SELECTOR = re.compile(r":where\(\.brindle-w[0-9]+\)")
-FALLBACK_EXCLUSION = re.compile(r":not\(:where\(\.brindle-o[0-9]+\)\)$")
 CSP = ("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; "
        "base-uri 'none'; form-action 'none'")
 
@@ -104,26 +92,11 @@ def _declarations(css: str, pseudo: bool = False) -> str:
     return ";".join(safe)
 
 
-def _media_condition(header: str) -> str:
-    # Ignore comments between rules, never join tokens within a width condition.
-    width = WIDTH_MEDIA.fullmatch(header)
-    if width:
-        screen, first, length, unit, second, end, end_unit = width.groups()
-        condition = "screen and " if screen else ""
-        condition += f"({first.lower()}:{length}{unit.lower()})"
-        if second:
-            if first.lower() == second.lower():
-                return ""
-            condition += f" and ({second.lower()}:{end}{end_unit.lower()})"
-        return condition
-    scheme = SCHEME.fullmatch(re.sub(r"/\*.*?(?:\*/|\Z)", "", header, flags=re.S).strip())
-    return f"(prefers-color-scheme:{scheme.group(1).lower()})" if scheme else ""
-
-
 def _stylesheet(css: str, media: bool = True) -> str:
-    """Flat rules, including inside one supported @media block."""
+    """Flat type/class/id rules (and ::before/::after), and those behind a colour-scheme
+    @media; discard other at-rules and complex selectors."""
     rules = []
-    start = opening = depth = parens = 0
+    start = opening = depth = 0
     quote = ""
     escaped = nested = comment = skip = False
     # Scan complete top-level blocks, never promoting a nested rule out of
@@ -164,29 +137,21 @@ def _stylesheet(css: str, media: bool = True) -> str:
                     rules.append((css[start:opening], css[opening + 1:index], nested))
             if depth == 0:
                 start = index + 1
-                parens = 0
-        elif depth == 0:
-            if char == "(":
-                parens += 1
-            elif char == ")" and parens:
-                parens -= 1
-            elif char == ";" and not parens:
-                start = index + 1
+        elif char == ";" and depth == 0:
+            start = index + 1
     safe = []
     for selector, body, nested in rules:
-        if nested:
-            header = re.sub(rf"\A(?:{MEDIA_SPACE}|/\*.*?\*/)*", "", selector, flags=re.S)
-            condition = _media_condition(header) if media else ""
-            inner = _stylesheet(body, media=False) if condition else ""
-            if inner:
-                safe.append(f"@media {condition}{{{inner}}}")
-            continue
         selector = re.sub(r"/\*.*?(?:\*/|\Z)", "", selector, flags=re.S).strip()
+        if nested:
+            # One level of light/dark rules, which hold flat rules only.
+            scheme = SCHEME.fullmatch(selector)
+            inner = _stylesheet(body, media=False) if media and scheme else ""
+            if inner:
+                safe.append(f"@media (prefers-color-scheme:{scheme.group(1).lower()}){{{inner}}}")
+            continue
         plain = re.sub(r"::?(?:before|after)(?=$|[\s,>+~])", "", selector)
         declarations = _declarations(body, pseudo=plain != selector)
-        base = FALLBACK_EXCLUSION.sub("", plain) if media else plain
-        flat = re.fullmatch(r"[A-Za-z0-9_#., >+~*\-]+", base)
-        if declarations and (flat or (media and FALLBACK_SELECTOR.fullmatch(plain))):
+        if declarations and re.fullmatch(r"[A-Za-z0-9_#., >+~*\-]+", plain):
             safe.append(f"{selector}{{{declarations}}}")
     return "".join(safe)
 
