@@ -1292,7 +1292,10 @@ def _notice_kind(state: dict | None = None) -> str:
 def notice_text(state: dict) -> str:
     """The policy line a command shows: NOTICE_CHANGED to a person who saw
     an older policy version, on this install or as _notice_current looks
-    for the current one elsewhere, else NOTICE."""
+    for the current one elsewhere, else NOTICE (also beside the question to
+    one who saw this version: _notice_due)."""
+    if _notice_current(state):
+        return NOTICE
     account = _current_account(state)
     earlier = (_policy(state.get("notice_seen")) or _person_seen()
                or (_account_seen(account) if account is not None else None))
@@ -1316,6 +1319,15 @@ def _notice_current(state: dict) -> bool:
     return account is not None and (_account_seen(account) or "") >= POLICY_VERSION
 
 
+def _notice_due(state: dict) -> bool:
+    """Whether a command is to show the notice: unseen, or seen without the
+    question this region's opt-in needs (the 2026-12-02 notice came before
+    it), which the person is then asked once. Only a yes given to the
+    question or the app's notice is an answer (PERSON_ANSWERED), never a
+    notice seen; a no is this install's switch, off (_switched_on)."""
+    return not _notice_current(state) or (_notice_kind(state) == OPT_IN and not _person_answered())
+
+
 # The person's own record of the policy whose notice they saw, apart from any
 # one install: ~/.brindle/privacy-notice.json of the OS account (from the
 # password database, as auth's refresh lock: not $HOME or $BRINDLE_HOME), so
@@ -1325,8 +1337,11 @@ def _notice_current(state: dict) -> bool:
 # signed-in account said its person saw elsewhere (sync_account)}, each only
 # ever raised. An account's entry counts only while that account is the one
 # signed in here (_current_account): another account's never does.
+# "opt_in_answered": true once the person said yes on one of these installs
+# where the region requires it, so their others don't ask (_notice_due).
 PERSON_NOTICE = "privacy-notice.json"
 PERSON_ACCOUNTS = "accounts"
+PERSON_ANSWERED = "opt_in_answered"
 _POLICY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -1352,17 +1367,23 @@ def _person_seen() -> str | None:
     return _policy(_person().get("policy_version"))
 
 
+def _person_answered() -> bool:
+    """Whether the person gave the opt-in on one of this OS user's installs."""
+    return _person().get(PERSON_ANSWERED) is True
+
+
 def _account_seen(account: str) -> str | None:
     """The latest policy ``account`` (an _account_id) said its person saw."""
     accounts = _person().get(PERSON_ACCOUNTS)
     return _policy(accounts.get(account)) if isinstance(accounts, dict) else None
 
 
-def _note_person_seen(version: str | None = None, *, account: str | None = None) -> None:
+def _note_person_seen(version: str | None = None, *, account: str | None = None, answered: bool = False) -> None:
     """Keep ``version`` (the current policy's: None) as seen on this OS user's
     installs, or, with ``account``, as that account said, unless a later one
-    is kept already. Read and replaced under a lock of its own beside it, so
-    two brindles writing at once never lower it. Best effort."""
+    is kept already. ``answered``: the person gave the opt-in with it. Read
+    and replaced under a lock of its own beside it, so two brindles writing
+    at once never lower it. Best effort."""
     version = version or POLICY_VERSION
     path = _person_path()
     try:
@@ -1372,8 +1393,11 @@ def _note_person_seen(version: str | None = None, *, account: str | None = None)
             filelock.acquire(fd)
             kept = _person()
             if account is None:
-                if (_policy(kept.get("policy_version")) or "") < version:
-                    config._replace_json(path, {**kept, "policy_version": version})
+                changed = {**kept, "policy_version": max(_policy(kept.get("policy_version")) or "", version)}
+                if answered:
+                    changed[PERSON_ANSWERED] = True
+                if changed != kept:
+                    config._replace_json(path, changed)
             else:
                 accounts = kept.get(PERSON_ACCOUNTS) if isinstance(kept.get(PERSON_ACCOUNTS), dict) else {}
                 if (_policy(accounts.get(account)) or "") < version:
@@ -1907,8 +1931,9 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(CONSENT_AT, None)
     if changed != state:
         config._replace_json(path, changed)
-    if acknowledged:
-        _note_person_seen()     # no other install of theirs shows it again (_notice_current)
+    answered = notice_seen and enabled is True and consent_required()     # the app's notice, accepted
+    if acknowledged or answered:
+        _note_person_seen(answered=answered)    # no other install of theirs shows it again (_notice_due)
     for key, marks in seen.items():     # the turn-on and its consent are written
         config.clear_opt_out(key, marks)
     if enabled is False or usage_stats is False:
@@ -2158,16 +2183,17 @@ def _record_locked(path: Path, state: dict, *, opted_in: bool = False) -> None:
         config.update_user("active_ping", lambda _: True)
         state = _with_consent(state)
     config._replace_json(path, state)
-    _note_person_seen()     # no other install of theirs shows it again (_notice_current)
+    _note_person_seen(answered=opted_in)    # no other install of theirs shows it again (_notice_due)
     # A send waiting elsewhere (the daemon's, another command's helper) goes
     # by the notice's while now.
     _wake_waiting_sends()
 
 
-def _record_shown(kind: str, shown: str, signin: str | None, *, opted_in: bool = False) -> dict:
+def _record_shown(kind: str, shown: str, signin: str | None, *, seen: bool, opted_in: bool = False) -> dict:
     """Record a notice the person took their time over (_record_locked), only
-    while it still holds: not seen elsewhere meanwhile, not switched off, the
-    same kind and text, and the same sign-in. Waits LOCK_WAIT at most for the
+    while it still holds: not seen or answered elsewhere meanwhile (``seen``:
+    whether it was seen already when shown), not switched off, the same kind
+    and text, and the same sign-in. Waits LOCK_WAIT at most for the
     state's lock, else TimeoutError. Returns the state as it then is."""
     # The repo's config read again now, holding no lock: the check under the
     # lock goes by this read, not the one made before the person started
@@ -2176,13 +2202,13 @@ def _record_shown(kind: str, shown: str, signin: str | None, *, opted_in: bool =
     path = _state_path()
     with _locked(path, until=time.monotonic() + LOCK_WAIT):
         state = config._read_json(path)
-        if (_switched_on() and not _notice_current(state) and _notice_kind(state) == kind
+        if (_switched_on() and _notice_due(state) and _notice_current(state) == seen and _notice_kind(state) == kind
                 and _signin_mark() == signin and notice_text(state) == shown):
             _record_locked(path, state, opted_in=opted_in)
         return config._read_json(path)
 
 
-def _keep_answer(yes: bool, shown: str, signin: str | None) -> bool:
+def _keep_answer(yes: bool, shown: str, signin: str | None, seen: bool) -> bool:
     """Keep the person's answer to the opt-in a command asked for; False when
     it couldn't be. A yes gives the opt-in while what was ``shown`` still
     holds (_record_shown). A no is `brindle privacy off`, whatever changed
@@ -2193,7 +2219,8 @@ def _keep_answer(yes: bool, shown: str, signin: str | None) -> bool:
     isn't a notice seen: the person's other installs ask for themselves."""
     try:
         if yes:
-            return _granted(_record_shown(OPT_IN, shown, signin, opted_in=True)) and config.active_ping_setting()
+            state = _record_shown(OPT_IN, shown, signin, seen=seen, opted_in=True)
+            return _granted(state) and config.active_ping_setting()
         try:
             forget(turn_off=True, send=False)
         except (OSError, ValueError):   # the switch is written before all else (mark_opt_outs)
@@ -2203,6 +2230,41 @@ def _keep_answer(yes: bool, shown: str, signin: str | None) -> bool:
         return False
 
 
+@contextmanager
+def _reserved_question():
+    """Reserve the opt-in question while it is up, for all this OS user's
+    installs: False while another terminal has it up, or where it can't be
+    reserved (~/.brindle can't be written): then it is left to a later command.
+    Closing the file lets it go, however the question (or its command) ended."""
+    path = _person_path().with_name("privacy-question.lock")
+    fd = None
+    try:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            filelock.acquire(fd, blocking=False)
+        except OSError:
+            ours = False
+        else:
+            ours = True
+        yield ours
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _ask_opt_in(ask) -> None:
+    """Ask for the region's opt-in (cli_trigger), if it is still to be asked
+    for, in one terminal at a time: another leaves it to a later command."""
+    with _reserved_question() as ours:
+        # Read once it's reserved: another terminal may have answered until now.
+        state = config._read_json(_state_path())
+        seen = _notice_current(state)
+        if ours and _notice_due(state) and _notice_kind(state) == OPT_IN and config.active_ping_setting():
+            shown, signin = notice_text(state), _signin_mark()
+            ask(shown, lambda yes: _keep_answer(yes, shown, signin, seen))
+
+
 def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool = False) -> None:
     """Handle the privacy notice and pending forgets for a CLI command.
 
@@ -2210,11 +2272,12 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
     ``show_notice`` shows the policy line and says whether it was seen;
     ``waits``: only once the person pressed Enter. Where the region's opt-in
     is still to give, ``ask`` shows the line and asks for it instead, whatever
-    the command, and hands a yes (True) or no to the function it is given,
-    which says whether it was kept (_keep_answer); with nobody to ask, or no
-    answer, it hands over nothing, and a later command asks. What waits for
-    the person runs without the state's lock: the daemon, hooks and other
-    commands go on meanwhile.
+    the command and though the notice was seen before (_notice_due), and
+    hands a yes (True) or no to the function it is given, which says whether
+    it was kept (_keep_answer); with nobody to ask, or no answer, it hands
+    over nothing, and a later command asks. What waits for the person runs
+    without the state's lock: the daemon, hooks and other commands go on
+    meanwhile.
     """
     from brindle import usage_events
 
@@ -2231,7 +2294,7 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
             return count_activity and consented(state) and (_due(state, today) or usage_events.due(state))
 
         # With nothing to show or send, skip reading the repo config, which runs git.
-        if _notice_current(state) and not activity_due(state) and not forget and not _account_due(state):
+        if not _notice_due(state) and not activity_due(state) and not forget and not _account_due(state):
             return
         # The notice is shown where the opt-in is still to give too, with the
         # question: only a yes gives it, never seeing the notice.
@@ -2242,17 +2305,19 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
             # and once per policy, ACCOUNT_TIMEOUT at most). While the sign-in
             # kept changing as it was asked, the notice waits for a later one.
             held = not sync_account()
-            state = config._read_json(path)
         else:
             held = False
-        if send and not held and not _notice_current(state):
+        # Read again: seen, or switched off, in another terminal while this one checked.
+        state = config._read_json(path)
+        if send and not held and _notice_due(state) and config.active_ping_setting():
             kind = _notice_kind(state)
             if kind == OPT_IN or waits:
-                shown, signin = notice_text(state), _signin_mark()
                 if kind == OPT_IN:
-                    ask(shown, lambda yes: _keep_answer(yes, shown, signin))
-                elif show_notice(shown):
-                    _record_shown(kind, shown, signin)
+                    _ask_opt_in(ask)
+                else:
+                    shown, signin = notice_text(state), _signin_mark()
+                    if show_notice(shown):
+                        _record_shown(kind, shown, signin, seen=False)
                 state = config._read_json(path)
                 send = switched = _switched_on()
                 forget = _forget_due(state, today) or _queued_forget()     # a no queues this install's
