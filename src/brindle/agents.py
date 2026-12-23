@@ -5846,7 +5846,7 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
     if not caller or (caller.mode != "review" and not is_auditor) or ws is None:
         return "Only a reviewer started with request_review can submit a review."
     if is_auditor:   # the completion audit, not a branch review
-        text = autopilot.record_audit(db, root_id, approved, summary)
+        text = autopilot.record_audit(db, root_id, approved, summary, auditor_id=caller.id)
         report_result(db, caller.id, text, forward=False, docs_checked=True)   # the audit is recorded
         try:
             send_message(db, root_id, text, sender_id=caller.id)

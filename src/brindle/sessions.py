@@ -436,6 +436,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     recorded successor before the launch and transfer can release work."""
     from brindle import autopilot as pilot
     from brindle import identity_lock, provider_switch, session_switch
+    from brindle.milestone_gate import landing_owner_lock
 
     revision = db.mark(old_root_id, OWNERSHIP_REVISION)
     claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
@@ -502,7 +503,8 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         pilot._adopt_legacy(db, new.id)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
+        with landing_owner_lock(old_root_id):
+            moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
@@ -556,6 +558,8 @@ def _finish_goal_transfer(db: DB, old_id: str, new_id: str, *, replay: bool = Fa
 
 def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
     """Copy the goal and its results in the transaction that moves its workers."""
+    from brindle.milestone_carry import AFTER_PUSH_KINDS, after_push_marks, carry_after_push
+
     ap = db.get_autopilot(old_id)
     if ap is None:
         return
@@ -566,16 +570,22 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
                             auditor_id=None, audit_history=ap.audit_history,
                             audit_sha=ap.audit_sha if done else None, audit_ok=ap.audit_ok if done else None)
         milestones = db.milestones(old_id)
+        carried = [(m, after_push_marks(db, m)) for m in milestones]
+        for m in db.milestones(new_id):   # the rows set_milestones replaces lose their marks
+            db.conn.execute(f"DELETE FROM agent_marks WHERE agent_id=? AND kind IN ({','.join('?' * len(AFTER_PUSH_KINDS))})",
+                            (new_id, *(f"{kind}:{m.id}" for kind in AFTER_PUSH_KINDS)))
         db.set_milestones(new_id, [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
                                    for m in milestones])
-        for prev, m in zip(milestones, db.milestones(new_id)):
+        # After-push marks and their complete result are bound to the new rows here.
+        carry_after_push(db, carried, new_id)
+        for (prev, marks), m in zip(carried, db.milestones(new_id)):
             if prev.kind != m.kind:
                 if prev.kind is None:
                     db.conn.execute("DELETE FROM milestone_kinds WHERE milestone_id=?", (m.id,))
                 else:
                     db.conn.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) VALUES (?, ?)",
                                     (m.id, prev.kind))
-            if prev.status != "pending":
+            if prev.status != "pending" and not marks:
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
                                 ever_passed=prev.ever_passed)
