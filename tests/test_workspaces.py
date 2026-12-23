@@ -664,8 +664,7 @@ def test_pr_body_ends_with_the_footer_exactly_once(feature, monkeypatch, body):
     Path(feature.path, "feature.txt").write_text("work\n")
     sh("git add feature.txt && git commit -qm feature", feature.path)
     sent = _sent_body(feature, monkeypatch, body)
-    assert workspaces._has_full_footer(sent)
-    assert sent.count(workspaces.PR_LOGO) == 1   # a bare text footer is upgraded to the full one
+    assert sent.count(f"{workspaces.PR_LOGO} {workspaces.PR_FOOTER}") == sent.count(workspaces.PR_LOGO) == 1   # a bare text footer is upgraded to the full one
     if "·" not in body:
         assert sent.endswith(workspaces.PR_FOOTER)
 
@@ -746,6 +745,7 @@ def test_pr_footer_counts_deleted_worker_branch_from_merge_subject(db, repo, fea
 @pytest.mark.parametrize("closing", [
     "{bare}\n\n{claude}\n",
     pytest.param("{claude}\n\n{bare}\n", marks=pytest.mark.variant("Claude's line above brindle's survived")),
+    pytest.param("{bare}\n\n{full}\n", marks=pytest.mark.variant("two brindle footers were left as two")),
     pytest.param("{full}\n\n{claude}\n", marks=pytest.mark.variant("a body with the full footer was skipped")),
 ])
 def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch, closing):
@@ -766,8 +766,8 @@ def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch, cl
     monkeypatch.setattr(workspaces.spawn, "action", edit)
     pr = {"url": "https://gh.test/pr/9"}
     workspaces.ensure_pr_footer(pr, "sha", feature.path)
-    assert state["edits"] == 1 and workspaces._has_full_footer(state["body"])
-    assert state["body"].rsplit("\n\n", 1)[0] == description
+    assert state["edits"] == 1
+    assert state["body"] == f"{description}\n\n{workspaces.PR_LOGO} {workspaces.PR_FOOTER}"
     state["body"] = "A person rewrote it."
     workspaces.ensure_pr_footer(pr, "sha", feature.path)
     assert state["edits"] == 1 and state["body"] == "A person rewrote it."

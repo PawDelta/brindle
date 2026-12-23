@@ -1135,51 +1135,39 @@ def footer_summary(db: DB, ws: Workspace, sha: str) -> list[str]:
     return parts
 
 
-def _has_full_footer(body: str) -> bool:
-    """Whether a line of ``body`` is brindle's own footer: the logo and the text."""
-    return any(PR_LOGO in line and _PR_FOOTER_LINK.search(line) for line in body.split("\n"))
-
-
-def _drop_claude_footer(body: str) -> str:
-    """``body`` without a Claude Code attribution among its closing footer lines, in either order with
-    brindle's; the same words anywhere above them are the person's. Unchanged when there is none."""
+def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str | None = None) -> str:
+    """``body`` ending with one brindle footer: logo, "Built with brindle" and,
+    given ``ws``, what its DB records say. It takes the place of every closing
+    attribution line, Claude Code's included, in any order; the same words above
+    those are the person's. When the footer is off for the repo, the body is left alone."""
+    if not load_repo_config(repo_root).pr_footer:
+        return body
     lines = body.split("\n")
     end = len(lines)
     # Only the end is stripped: an indented line is a Markdown code block, so the person's own example.
     while end and (not (line := lines[end - 1].rstrip()) or line == _CLAUDE_PR_FOOTER or _PR_FOOTER_LINE.fullmatch(line)):
         end -= 1
-    kept = [line for line in lines[end:] if line.rstrip() != _CLAUDE_PR_FOOTER]
-    return body if len(kept) == len(lines) - end else "\n".join(lines[:end] + kept).rstrip()
-
-
-def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str | None = None) -> str:
-    """``body`` ending with brindle's footer (logo, "Built with brindle" and,
-    given ``ws``, what its DB records say), added once and in place of a
-    closing Claude Code attribution. When the footer is off for the repo, the body is left alone."""
-    if not load_repo_config(repo_root).pr_footer:
+    text = "\n".join(lines[:end]).rstrip()
+    closing = [line.rstrip() for line in lines[end:] if line.strip()]
+    ours = [line for line in closing if line != _CLAUDE_PR_FOOTER]
+    if not ours and any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines[:end]):
+        # The person wrote below brindle's footer: leave it there, at today's logo size.
+        text = "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines[:end])
+        return text.rstrip() if closing else "\n".join([text, *lines[end:]])
+    counted = next((line for line in reversed(ours) if " · " in line), None)
+    if counted:
+        footer = f"{PR_LOGO} {counted[counted.index('Built with'):]}"
+    else:
+        parts = []
+        if ws is not None:
+            try:
+                parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
+            except Exception:
+                parts = []  # unknown: say nothing rather than guess
+        footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
+    if closing == [footer]:
         return body
-    body = _drop_claude_footer(body)
-    lines = body.rstrip().split("\n")
-    # The footer Claude is given at launch has no counts: with ``ws`` they can still be added.
-    launched = ws is not None and lines[-1] == f"{PR_LOGO} {PR_FOOTER}"
-    if _has_full_footer(body) and not launched:
-        return body
-    if not launched and any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
-        # brindle's footer with an older logo size: resize it, don't add a second.
-        return "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines)
-    unsigned = body
-    if launched or _PR_FOOTER_LINK.fullmatch(lines[-1].strip()):
-        unsigned = "\n".join(lines[:-1])   # a footer without the logo or counts at the end: the full one replaces it
-    parts = []
-    if ws is not None:
-        try:
-            parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
-        except Exception:
-            parts = []  # unknown: say nothing rather than guess
-    if launched and not parts:
-        return body
-    footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
-    return f"{unsigned.rstrip()}\n\n{footer}" if unsigned.strip() else footer
+    return f"{text}\n\n{footer}" if text else footer
 
 
 def pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
