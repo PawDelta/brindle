@@ -1031,7 +1031,7 @@ def test_routing_user_view_runs_no_learner_and_no_sign_in_probe(seeded, monkeypa
     (repo / ".brindle" / "agents" / "repo-only.md").write_text("---\nname: repo-only\nextends: developer\n---\n")
     config.set_user("routing", {"medium": ["developer-codex"]})
     config.set_user("routing_light", "claude-haiku")
-    config.set_user("routing_heavy", "or-glm-4.6")      # a hosted pick: its key is in the keychain
+    config.set_user("routing_heavy", "or-glm-5.3")      # a hosted pick: its key is in the keychain
     config.set_local(str(repo), "routing", {"medium": ["developer"]})
     routed, probed, pro_reads = [], [], []
     monkeypatch.setattr(license, "current", seeded["current_license"])
@@ -1412,7 +1412,7 @@ def test_config_shows_secrets_only_as_names_and_last_four(seeded, monkeypatch):
     # and read no key (a `security` call on macOS), or the quick read waits on them.
     from brindle import config, doctor, providers, worker_models
 
-    config.set_user("routing_heavy", "or-glm-4.6")      # a hosted pick: its key is in the keychain
+    config.set_user("routing_heavy", "or-glm-5.3")      # a hosted pick: its key is in the keychain
     probed: list = []
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setattr(doctor, "signin_providers", lambda: list(doctor.CLI_INSTALL))

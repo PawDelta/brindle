@@ -12,7 +12,7 @@ from urllib.request import urlopen
 
 from packaging.version import InvalidVersion, Version
 
-from brindle import agents, airgap, bus, config, providers_install as installs
+from brindle import agents, airgap, bus, config, model_feed, providers_install as installs
 from brindle.db import DB
 from brindle.pro import analysis_policy, auth, license
 from brindle.service.dto import InboxActionDTO, InboxChoiceDTO, InboxItemDTO
@@ -214,6 +214,9 @@ def _install_ready(db: DB, provider: str, mode: str) -> bool:
 
 
 def sweep(db: DB, *, clock=time.time, refresh_policy: bool = False) -> None:
+    # The model list's own daily check, for someone who only uses the app. On a
+    # thread of its own: it neither delays this sweep nor follows its settings.
+    model_feed.refresh_async()
     if airgap.enabled():
         return
     mode = setting(refresh=refresh_policy)["mode"]

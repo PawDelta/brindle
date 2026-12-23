@@ -158,3 +158,5 @@ def test_queued_task_of_a_removed_supervisor(db, sessions, removed):
     db.delete_agent("b" if removed == "root" else "bn")
     assert start() == (removed == "root")
     assert db.get_task("new").state == ("started" if removed == "root" else "pending")
+    if removed == "nested":     # b takes the work over, so it can still start and report
+        assert (db.get_task("bq").state, db.get_task("bq").caller_id) == ("pending", "b")

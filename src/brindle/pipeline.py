@@ -1882,7 +1882,10 @@ def _finish(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None,
         current = db.get_agent(worker.id)
         if current is None or current.pipeline not in ("ready", "sync_wait"):
             return f"Skipped {ws.branch}: no longer ready."
-        text = _finish_locked(db, current, ws, reviewer, pending)
+        # The automatic merge continues the reported branch's check run,
+        # including any milestone that holds up the rest of this base's drain.
+        with gates.queue_place(current.reviewing_since or time.time()):
+            text = _finish_locked(db, current, ws, reviewer, pending)
     if audits is None:
         for root_id, home in pending:
             if note := _start_merge_audit(db, root_id, home):

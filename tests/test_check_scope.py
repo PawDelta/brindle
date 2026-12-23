@@ -72,6 +72,18 @@ def test_a_filtered_check_passes_only_on_no_tests_and_keeps_other_exits(tmp_path
     assert (out.rsplit("\n", 1)[-1] == "(exit 1)") is reads_as_one
 
 
+@pytest.mark.parametrize("cmd, said", [
+    pytest.param("pytest -n auto", "auto", id="auto"),
+    pytest.param("uv run pytest -q -n4 tests", 4, id="joined"),
+    pytest.param("pytest --numprocesses=3", 3, id="long"),
+    pytest.param("echo \"the branch's tests\"; pytest -n logical tests", "auto", id="after-a-note"),
+    pytest.param("pytest -q | head -n 5", None, id="another-program's"),
+])
+@pytest.mark.variant("each way of writing (or not writing) the workers is read by the same pattern")
+def test_named_workers_reads_the_commands_own_n(cmd, said):
+    assert check_scope.named_workers(cmd) == said
+
+
 @pytest.mark.parametrize("changed,max_files,ran", [
     ("src/brindle/agents.py", 2, noted(CAPPED) + run(["tests/test_agents.py"])),
 ], ids=["capped"])
@@ -154,7 +166,7 @@ def fake_coverage_run(commands):
     coverage, the data pytest-cov would leave at COVERAGE_FILE."""
     from coverage import CoverageData
 
-    def run(cmd, cwd, env, timeout):
+    def run(cmd, cwd, env, timeout, *, cancel=None):
         commands.append(cmd)
         if "--cov-context=test" in cmd:
             data = CoverageData(env["COVERAGE_FILE"])
@@ -279,8 +291,14 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
     else:   # main brought in a change to b(); the session checkout's check covers just that
         (repo / "src/pkg/hub.py").write_text(HUB.replace(old, new))
         sh('git commit -qam "merge origin/main"', repo)
-        monkeypatch.setattr(session_sync, "_tell", lambda *a: None)
-        session_sync.run_checks(db, root.id, before)
+        after = git.head(root.path)
+        session_sync._record_checks(db, root, session_sync.Outcome("synced", old_sha=before, new_sha=after),
+                                    checks=True, release=False)
+        detached = []
+        monkeypatch.setattr(session_sync, "_detach", detached.append)
+        session_sync.start_checks(db, root)
+        [argv] = detached
+        session_sync.run_checks(db, *argv[-3:])
 
     if without_map:
         expected = check if ran is None else f"{base_check} {quoted(ran.split())}"
@@ -553,6 +571,7 @@ def test_a_hub_change_runs_at_most_max_tests_most_specific_to_it(repo, monkeypat
                               (base, ["pkg/hub.py", "tests/test_own.py"]), max_files=40, max_tests=40)
     ran = shlex.split(run.rsplit(NOTE_END + PYTEST, 1)[-1])
     assert run.startswith(PRINTS) and len(ran) == 40 - 5 + 1
+    assert run.tests == 40     # the own file's five cases among them
     assert {"tests/test_hub.py", "tests/test_own.py", *specific} <= set(ran)
     assert all("::" in t for t in set(ran) - {"tests/test_hub.py", "tests/test_own.py"})
 
@@ -722,6 +741,7 @@ def test_coverage_reach_tokenises_each_file_once_and_caches_scope(repo, brindle_
     second = check_scope.command(ws, PYTEST, scope, diff, sha=sha)
     assert first == second and first == run(["tests/test_use.py"])
     assert target_calls[0] == 1
+    assert first.tests == second.tests == 1
 
     # A new commit invalidates the scope cache.
     (repo / "pkg/m0.py").write_text("VAL = 3\n\n\nclass Box:\n    tag = VAL\n")

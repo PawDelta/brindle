@@ -1533,7 +1533,8 @@ def test_check_milestone_rechecks_passed_only_before_pr(db, repo, monkeypatch):
     monkeypatch.setattr(autopilot, "_detach", detached.append)
     monkeypatch.setattr(cli, "_helper_db", lambda: db)
     monkeypatch.setattr(autopilot, "start_audit", lambda *a: None)
-    monkeypatch.setattr(session_sync, "_detach", lambda *a: None)
+    sync_helpers = []
+    monkeypatch.setattr(session_sync, "_detach", sync_helpers.append)
 
     def finish_background_checks():
         while detached:
@@ -1570,6 +1571,10 @@ def test_check_milestone_rechecks_passed_only_before_pr(db, repo, monkeypatch):
     assert ran == checks[:5]
     assert json.loads(db.mark("boss", autopilot.RECHECK_DEFERRED)) == [m.id for m in db.milestones("boss")[5:7]]
     assert "deferred" in autopilot.progress(db, "boss")
+    [argv] = sync_helpers
+    session_sync.run_checks(db, *argv[-3:])
+    finish_background_checks()
+    assert ran == checks[:5]
 
     ran.clear()
     with gates.pr_checked(db, ws):

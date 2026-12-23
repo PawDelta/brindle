@@ -23,6 +23,7 @@ from typing_extensions import Required, TypedDict
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle import supervisor_recovery
+from brindle import model_choice
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -162,6 +163,10 @@ def _caller(db: DB) -> tuple[Agent | None, Workspace]:
 
 def _root_id(db: DB, caller: Agent | None) -> str | None:
     return autopilot.root_of(db, caller.id) if caller else None
+
+
+def _choice_caller(caller: Agent | None) -> str | None:
+    return caller.id if caller else os.environ.get("BRINDLE_AGENT_ID")
 
 
 @mcp.tool()
@@ -1235,7 +1240,7 @@ async def handoff(
     files: list[str] | None = None, depends_on: list[str] | None = None,
     plan_first: bool | None = None, weight: str | None = None, repo: str | None = None,
     dry_run: bool = False, milestone: int | str | None = None, plan_worker: str | None = None,
-    goal: str | dict | None = None, outside_plan: str | None = None,
+    goal: str | dict | None = None, outside_plan: str | None = None, asked: str | None = None,
 ) -> str:
     """Give a task to a new worker agent and wait for its result.
 
@@ -1261,9 +1266,10 @@ async def handoff(
 
     agent_profile is optional: an agent (who does the task, e.g. developer or
     qa; see list_agent_profiles), which with `weight` runs on the model
-    routing picks for that size, or a model id (dev.* or review.*; old ids
-    remain aliases) or custom profile with its own model, which runs as
-    itself. When empty, the current unverified milestone's worker is used,
+    routing picks for that size, or a custom pinned profile. Leave it out
+    and pass weight to let brindle pick. Only name a built-in model if the
+    person requested it in this session's Brindle app chat, with their exact words in asked.
+    When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
     weight is brindle's job size: "light", "medium", "heavy" or "advanced".
@@ -1325,6 +1331,11 @@ async def handoff(
             return f"Not started: {e}"
         why: list[str] = []
         decision: dict = {}
+        try:
+            if model_choice.check(db, _choice_caller(caller), ws.repo_root, agent_profile, asked):
+                why.append(model_choice.REQUESTED)
+        except model_choice.ModelChoiceError as e:
+            return f"Not started: {e}"
         launch_ws = agents.delegation_workspace(db, ws, isolate, branch)
         try:
             profile, _ = autopilot.choose_profile(
@@ -1411,7 +1422,7 @@ async def assign(
     weight: str | None = None, repo: str | None = None, dry_run: bool = False,
     milestone: int | str | None = None, plan_worker: str | None = None,
     design_heavy: bool = False, fast_path: bool = False, goal: str | dict | None = None,
-    outside_plan: str | None = None,
+    outside_plan: str | None = None, asked: str | None = None,
 ) -> str:
     """Start a worker agent on a task and return immediately.
 
@@ -1448,9 +1459,10 @@ async def assign(
 
     agent_profile is optional: an agent (who does the task, e.g. developer or
     qa; see list_agent_profiles), which with `weight` runs on the model
-    routing picks for that size, or a model id (dev.* or review.*; old ids
-    remain aliases) or custom profile with its own model, which runs as
-    itself. When empty, the current unverified milestone's worker is used,
+    routing picks for that size, or a custom pinned profile. Leave it out
+    and pass weight to let brindle pick. Only name a built-in model if the
+    person requested it in this session's Brindle app chat, with their exact words in asked.
+    When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
     weight is brindle's job size: "light", "medium", "heavy" or "advanced".
@@ -1505,6 +1517,10 @@ async def assign(
             ws = _target(db, caller, ws, repo)
         except repos.RepoError as e:
             return f"Not started: {e}"
+        try:
+            requested = model_choice.check(db, _choice_caller(caller), ws.repo_root, agent_profile, asked)
+        except model_choice.ModelChoiceError as e:
+            return f"Not started: {e}"
         fast, route_weight = False, weight
         if fast_path and load_repo_config(ws.repo_root).fast_path:
             if weight and normalize_weight(weight) not in FAST_PATH_WEIGHTS:
@@ -1524,7 +1540,7 @@ async def assign(
                         f"{agent_profile.strip()} is {tier}. Pass weight light or medium, or assign "
                         "it without fast_path.")
             fast, route_weight = True, weight or (None if pinned else "medium")
-        why: list[str] = []
+        why: list[str] = [model_choice.REQUESTED] if requested else []
         decision: dict = {}
         launch_ws = agents.delegation_workspace(db, ws, isolate, branch)
         try:
@@ -1639,14 +1655,31 @@ def send_message(to_agent_id: str, message: str) -> str:
 
 
 @mcp.tool()
-def read_messages(message_id: int = 0) -> str:
+def read_messages(message_id: int = 0, history_through: int = 0, history_after: int = 0, history_offset: int = 0,
+                  handoff_offset: int | None = None) -> str:
     """Read your unread messages from agents and brindle (marks them read), one
     line each. Call it when a "brindle (HH:MM:SS): N new messages" notice arrives, or
-    when you're about to stop. message_id: return that message's full text instead."""
+    when you're about to stop. message_id: return that message's full text instead.
+    history_through and history_after: list earlier delivered instructions using the
+    values your provider-switch prompt and history pages give. For a long instruction,
+    use its message_id and history_through, then follow each history_offset to read it in full.
+    handoff_offset: read your full provider handoffs, newest first. Start at 0 and follow
+    the handoff_offset in each continuation."""
     db = DB()
     caller, _ = _caller(db)
     if not caller:
         return "Not running as a brindle agent; no messages."
+    if handoff_offset is not None:
+        from brindle import provider_switch
+
+        if caller.parent_id is not None or caller.mode != "interactive":
+            return "Handoff notes are available to the supervisor taking over the session."
+        return provider_switch.read_handoff(db, caller.id, handoff_offset)
+    if history_through:
+        from brindle import session_switch
+
+        return session_switch.worker_instruction_history(db, caller, history_through, history_after,
+                                                         message_id=message_id, offset=history_offset)
     if message_id:
         return agents.full_message(db, caller.id, message_id)
     found = db.read_held(caller.id)
@@ -2072,16 +2105,14 @@ def propose_decision(topic: str, decision: str, rationale: str,
 
 @mcp.tool()
 def list_agent_profiles() -> str:
-    """Workers available to handoff/assign: agents (who does a task, routed
-    to a model by its weight) apart from models (dev.* or review.* ids and
-    custom profiles with their own model, which run as themselves). Old
-    built-in profile ids remain aliases."""
+    """Agents routed by weight and custom pinned profiles. Built-in model
+    IDs are listed for when the person explicitly requests one."""
     db = DB()
     _, here = _caller(db)
     from brindle.providers import unusable
 
     usable = {}
-    agent_lines, model_lines = [], []
+    agent_lines, pinned_lines, model_lines = [], [], []
     for p in list_profiles(here.repo_root):
         if autopilot.routed_agent(p.name, here.repo_root):
             agent_lines.append(f"{p.name}: {p.description}")
@@ -2091,11 +2122,12 @@ def list_agent_profiles() -> str:
         if key not in usable:
             usable[key] = unusable(p.provider, p.env) is None
         if usable[key]:
-            model_lines.append(f"{p.name} ({p.provider}): {p.description}")
+            lines = model_lines if model_choice.named_model(p.name, here.repo_root) else pinned_lines
+            lines.append(f"{p.name} ({p.provider}): {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",
-        *agent_lines, "",
-        "Models (pass as agent_profile to run that exact one):", *model_lines])
+        *agent_lines, "", "Other profiles:", *pinned_lines, "",
+        "Built-in models (only with the person's request in asked):", *model_lines])
 
 
 @mcp.tool()
@@ -2160,7 +2192,7 @@ async def merge_workspace(workspace: str, squash: bool = False, repo: str | None
 
 @mcp.tool()
 async def request_review(workspace: str, focus: str | None = None, profile: str | None = None,
-                         repo: str | None = None) -> str:
+                         repo: str | None = None, asked: str | None = None) -> str:
     """Start a reviewer agent on a worker's branch. It doesn't edit code; its
     verdict arrives as a message and is recorded for merge_workspace, which
     only accepts an approval of the branch's current commit. The repo's
@@ -2169,10 +2201,9 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
     instead of blocking on the full suite, and the review survives even if
     this MCP server exits first). focus: anything the reviewer should look
     at especially.
-    profile: the reviewer worker id to use; defaults to the repo's
-    `review_profile` config, else the built-in `review.gpt` worker (a
-    different model from a Claude worker) when Codex is installed, else
-    `reviewer`. repo: look the workspace up in that attached repo (alias or
+    Omit profile to use the repo's reviewer routing. A built-in model in
+    profile requires the person's exact request in asked.
+    repo: look the workspace up in that attached repo (alias or
     path); the reviewer and checks are that repo's own.
     """
     def start() -> str:
@@ -2186,18 +2217,21 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
             return "Only a worker's workspace (its own branch and worktree) can be reviewed this way."
         cfg = workspaces.config_for(db, ws)
         try:
+            requested = model_choice.check(db, _choice_caller(caller), ws.repo_root, profile, asked,
+                                           guidance="omit profile to use the repo's reviewer routing")
             # With checks, a detached process runs them and then starts the reviewer.
             reviewer = agents.start_review(db, caller, ws, profile, focus, cfg)
-        except agents.AgentError as e:
+        except (agents.AgentError, model_choice.ModelChoiceError) as e:
             return str(e)
+        choice = f"\n{model_choice.REQUESTED}." if requested else ""
         if reviewer is None:
             took = agents.expected_check_wait(db, ws, cfg)
             wait = f" (usually about {max(1, round(took / 60))} min)" if took else ""
             return (f"The repo's checks are running on {ws.branch}{wait}; the reviewer starts "
                     "when they finish, with their results in its prompt. Its verdict will "
-                    "arrive as a message.")
+                    "arrive as a message." + choice)
         return (f"Reviewer {reviewer.id} ({reviewer.profile}/{reviewer.provider}) is reviewing "
-                f"{ws.branch}. Its verdict will arrive as a message.")
+                f"{ws.branch}. Its verdict will arrive as a message." + choice)
 
     return await asyncio.to_thread(start)
 
@@ -2331,14 +2365,16 @@ def agent_turns(agent_id: str) -> str:
 
 
 @mcp.tool()
-async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: str = "") -> str:
+async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: str = "",
+                       asked: str | None = None) -> str:
     """Rewind a worker to an earlier turn: its worktree (branch, commits,
     uncommitted edits, untracked files) goes back to exactly how it was after
     turn `to` (see agent_turns), the worker is stopped, and a FRESH worker
     starts in its workspace with a brief: the original task, a summary of
     turns 1..`to`, and your `note` (what to do differently). Works for every
     provider, Codex included. agent_profile: run the fresh worker with a
-    different profile (default: the same one). The new worker reports to you
+    different profile (default: the same one). A built-in model requires
+    the person's exact request in asked. The new worker reports to you
     like an assign: its result arrives as a message. Use it when a worker
     went down a wrong path: cheaper than starting over, and the good turns
     are kept."""
@@ -2359,6 +2395,9 @@ async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: st
                 return (f"Not rewound: {agent_id} isn't yours to rewind: only the supervisor that "
                         "started it (or its session root) can.")
         try:
+            target_ws = db.get_workspace(target.workspace_id)
+            requested = model_choice.check(db, _choice_caller(caller), target_ws.repo_root if target_ws else None,
+                                           agent_profile, asked, guidance="omit agent_profile to keep the same profile")
             fresh = rewind.rewind(db, agent_id, to, profile=agent_profile or None, note=note or None)
         except (rewind.RewindError, agents.AgentError, git.GitError, FileNotFoundError, ValueError) as e:
             return f"Not rewound: {e}"
@@ -2370,7 +2409,7 @@ async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: st
             missing = agents.add_dirs_warning(fresh, ws)
             if missing:
                 text += f"\n\nWarning: {missing}"
-        return text
+        return text + (f"\n{model_choice.REQUESTED}." if requested else "")
 
     return await asyncio.to_thread(run)
 
@@ -2402,14 +2441,15 @@ class _GoalMilestone(TypedDict, total=False):
 @mcp.tool()
 def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = None,
              summary: str | None = None, new_goal: bool = False,
-             drop: list[str] | None = None) -> str:
+             drop: list[str] | None = None, asked: str | None = None) -> str:
     """Autopilot: record what we're building. Rewording the goal or adding
     milestones never asks the person about planning again once they have
     answered; pass new_goal=true only when replacing it with an unrelated goal. milestones is an ordered list of
     {"title": ..., "check": ..., "detail": ..., "profile": ..., "repo": ...}. Include
     summary: a few words (at most 30 characters) naming the goal for the sidebar's single-line session label. The optional
     profile names the default worker profile for `assign` while that milestone
-    is the current one (e.g. a cheaper profile for a small milestone). Each check is a shell command
+    is the current one. A built-in model requires the person's exact request
+    in asked. Use weight when assigning to route by job size. Each check is a shell command
     brindle runs from the root of your checkout; it must exit 0 only when that
     milestone is done (e.g. "uv run pytest tests/test_settings.py -q"). A check
     for a repo attached to the session runs in that repo's checkout: give its
@@ -2436,7 +2476,7 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
         root_id, _ = found
         items = autopilot.milestone_items(db, root_id, milestones)
         dropped = autopilot.set_goal(db, root_id, goal, items, detail, summary=summary,
-                                     replace=new_goal, drop=drop)
+                                     replace=new_goal, drop=drop, from_agent=True, asked=asked)
         text = autopilot.progress(db, root_id)
         if dropped:
             text += "\n\nDropped: " + ", ".join(dropped)
@@ -2447,11 +2487,11 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
                      "Workers you assign queue until they answer; you'll get a message either way.")
         repo_root = found[1].repo_root
         default = load_repo_config(repo_root).default_agent
-        # milestone_items includes an optional sixth field for the phase.
+        stored = {m.title: m.profile for m in db.milestones(root_id)}
         note = cost_estimate.reply_note(
-            db, repo_root, [cost_estimate.TaskSpec(item[3] or default) for item in items])
+            db, repo_root, [cost_estimate.TaskSpec(stored.get(item[0]) or default) for item in items])
         return f"{text}\n\n{note}" if note else text
-    except autopilot.AutopilotError as e:
+    except (autopilot.AutopilotError, model_choice.ModelChoiceError) as e:
         return str(e)
     except Exception as e:
         # The SDK hides unexpected exceptions; keep set_goal failures actionable.
