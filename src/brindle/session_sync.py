@@ -1265,7 +1265,7 @@ def _dispatch_check_notices(db: DB, *, notice_id: int | None = None) -> None:
         recipient, pull = notice
         with db.tx() as c:
             roots = supervisors(db, ws)
-            if db.get_workspace(ws.id) != ws or not roots or roots[-1] != recipient:
+            if db.get_workspace(ws.id) != ws or not roots or roots[-1].id != recipient.id:
                 continue
             if not c.execute("DELETE FROM session_sync_check_notices WHERE id=?", (row["id"],)).rowcount:
                 continue
@@ -1345,7 +1345,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
                 with db.tx() as c:
                     if superseded():
                         return None
-                    saved = f"Saved check result for sync commit {new_sha}.\n\n{text}"
+                    saved = f"{text}\n\nSync commit {new_sha}."
                     failure_id = c.execute("INSERT INTO session_sync_check_notices"
                                            " (workspace_id, branch, body, due_at) VALUES (?, ?, ?, ?)",
                                            (ws_id, ws.branch, mask(saved), int(_check_clock()))).lastrowid
@@ -1363,7 +1363,7 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
                     if notice is not None:
                         recipient, pull = notice
                         roots = supervisors(db, ws)
-                        if roots and roots[-1] == recipient:
+                        if roots and roots[-1].id == recipient.id:
                             queued = agents.queue_system_message(db, recipient, text, pull=pull)
                         else:
                             notice = None
