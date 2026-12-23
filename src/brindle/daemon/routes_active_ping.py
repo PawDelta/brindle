@@ -46,7 +46,9 @@ async def _status(request: Request) -> dict:
 
     status = await run_in_threadpool(active_ping.status, app=True)
     in_terminal = await run_in_threadpool(_unnamed_wsl_caller, request)
-    return ActivePingStatusDTO.model_validate({**status, "notice_in_terminal": in_terminal}).to_json()
+    return ActivePingStatusDTO.model_validate({
+        **status, "notice_in_terminal": in_terminal, "supports_legacy_decline": True,
+    }).to_json()
 
 
 def _apply(data: dict) -> None:

@@ -1705,3 +1705,4 @@ class ActivePingStatusDTO(_DTO):
     forget_blocked: str | None = None
     policy_url: str
     policy_version: str
+    supports_legacy_decline: bool = False

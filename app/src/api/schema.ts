@@ -225,6 +225,7 @@ export interface ActivePingStatusDTO {
   off_reason?: string | null;
   policy_url: string;
   policy_version: string;
+  supports_legacy_decline?: boolean;
   usage_stats: boolean;
   usage_stats_setting: boolean;
 }

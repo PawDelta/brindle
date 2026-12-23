@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  ActivePingDeclineReadError, declineActivePingNotice, hasSavedActivePingDecline, migrateActivePingDecline, needsCountConsent,
+  ActivePingDeclineReadError, ActivePingDeclineUpgradeRequired, declineActivePingNotice, hasSavedActivePingDecline, migrateActivePingDecline, needsCountConsent,
   recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus,
 } from "../api/activePing";
 import { DaemonError, type DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
+import { UPGRADE_COMMAND } from "./EngineBanner";
 import { button, quiet } from "./ui";
 
 const NOTICE_EXPOSURE_MS = 3000;
@@ -41,7 +42,9 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<NoticeError | null>(null);
-  const [migrationError, setMigrationError] = useState<{ client: DaemonClient; state: "load-failed" | "save-failed" } | null>(null);
+  const [migrationError, setMigrationError] = useState<{
+    client: DaemonClient; state: "load-failed" | "save-failed" | "engine-upgrade-required";
+  } | null>(null);
   const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
   const banner = useRef<HTMLDivElement>(null);
@@ -89,7 +92,9 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       }, (cause: unknown) => {
         if (isCurrent() && migration) {
           refreshOnForeground = true;
-          setMigrationError({ client, state: cause instanceof ActivePingDeclineReadError ? "load-failed" : "save-failed" });
+          const state = cause instanceof ActivePingDeclineUpgradeRequired ? "engine-upgrade-required"
+            : cause instanceof ActivePingDeclineReadError ? "load-failed" : "save-failed";
+          setMigrationError({ client, state });
         }
       });
     };
@@ -162,7 +167,10 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     if (migrationError?.client !== client) return null;
     return (
       <div role="alert" data-state={migrationError.state} className="px-s3 py-s1 text-xs text-sap">
-        {migrationError.state === "load-failed" ? "Couldn’t load privacy settings." : declineError}
+        {migrationError.state === "engine-upgrade-required" ? (
+          <>Update the brindle engine to save your privacy choice. If you installed it with uv, run <code>{UPGRADE_COMMAND}</code>.
+            Then quit the app, run <code>brindle daemon stop</code> in the terminal where brindle runs, and reopen the app.</>
+        ) : migrationError.state === "load-failed" ? "Couldn’t load privacy settings." : declineError}
       </div>
     );
   }

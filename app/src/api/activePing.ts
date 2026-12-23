@@ -32,6 +32,7 @@ const pendingDeclines = new WeakMap<DaemonClient, Promise<ActivePingStatus>>();
 const pendingCountSaves = new WeakMap<DaemonClient, Promise<ActivePingStatus>>();
 
 export class ActivePingDeclineReadError extends Error {}
+export class ActivePingDeclineUpgradeRequired extends Error {}
 
 export function hasSavedActivePingDecline(policyVersion: string): boolean {
   return localStorage.getItem(SAVED_DECLINE) === policyVersion;
@@ -85,9 +86,12 @@ export function migrateActivePingDecline(client: DaemonClient): Promise<ActivePi
   if (!legacy) return undefined;
   return trackDecline(client, client.activePing().read().then((status) => {
     // An explicit turn-on grants consent even in a region that defaults to on.
-    if (status.consent !== "granted") return persistDecline(client, legacy, true);
-    rememberDecline(legacy);
-    return status;
+    if (status.consent === "granted") {
+      rememberDecline(legacy);
+      return status;
+    }
+    if (status.supports_legacy_decline !== true) throw new ActivePingDeclineUpgradeRequired();
+    return persistDecline(client, legacy, true);
   }, (cause: unknown) => {
     throw new ActivePingDeclineReadError("Could not load the active-install count setting", { cause });
   }));
