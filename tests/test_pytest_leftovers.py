@@ -4,22 +4,22 @@ import os
 import stat
 import threading
 import time
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
-from brindle import disk, git, pidctl, private_file, procs, worktree_cleanup
+from brindle import disk, git, pidctl, procs, worktree_cleanup
 from brindle.cli import app
 
 
 @pytest.fixture
 def pytest_root(tmp_path, monkeypatch):
+    if pidctl.WINDOWS:
+        pytest.skip("the cleanup does nothing on Windows")
     root = tmp_path / f"pytest-of-{getpass.getuser()}"
-    # Elevated Windows mkdir can assign ownership to the Administrators group.
-    private_file.make_dir(root)
+    root.mkdir()
 
     def probe(pid):
         if pid == 1001:
@@ -33,7 +33,7 @@ def pytest_root(tmp_path, monkeypatch):
 
 def _run(root, name="pytest-1", pid="1001"):
     folder = root / name
-    private_file.make_dir(folder)
+    folder.mkdir()
     if pid is not None:
         (folder / ".lock").write_text(pid)
     return folder
@@ -52,8 +52,9 @@ def test_clean_lists_and_removes_only_stale_dead_pytest_runs(db, pytest_root, mo
         _run(pytest_root, "pytest-current"),
         _run(pytest_root, "pytest-9"),
         _run(pytest_root, "pytest-10"),
-        _run(pytest_root, "pytest-11"),
+        _run(pytest_root, "pytest-11", None),
     ]
+    (kept[-1] / ".lock").mkdir()
     other = pytest_root.with_name("pytest-of-someone-else")
     other.mkdir()
     kept.append(_run(other, "pytest-8"))
@@ -63,14 +64,6 @@ def test_clean_lists_and_removes_only_stale_dead_pytest_runs(db, pytest_root, mo
     child.touch()
     os.utime(child, (now, now))
     os.utime(pytest_root / "pytest-10", (now, now))
-    open_no_link = private_file.open_no_link
-
-    def refuse_lock(path, *args):
-        if Path(path).parent.name == "pytest-11":
-            raise PermissionError(errno.EACCES, "unreadable")
-        return open_no_link(path, *args)
-
-    monkeypatch.setattr(private_file, "open_no_link", refuse_lock)
     monkeypatch.setattr(disk.time, "time", lambda: now)
     runner = CliRunner()
 
@@ -136,7 +129,7 @@ def test_cleanup_does_nothing_when_the_user_name_cannot_be_read(pytest_root, mon
     folder = _run(pytest_root)
 
     def getuser():
-        raise ImportError("No module named 'pwd'")   # Windows, Python 3.11 and 3.12
+        raise KeyError("getpwuid(): uid not found")
 
     monkeypatch.setattr(getpass, "getuser", getuser)
     assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
@@ -172,7 +165,6 @@ def test_cleanup_keeps_a_run_a_process_may_be_in_or_enters_during_its_last_scan(
     assert second.is_dir()
 
 
-@pytest.mark.skipif(pidctl.WINDOWS, reason="Linux mount table")
 def test_cleanup_keeps_a_run_with_a_mount_in_it_or_an_unreadable_mount_table(pytest_root, tmp_path, monkeypatch):
     mounted, itself, free = (_run(pytest_root, f"pytest-{n}") for n in (1, 2, 3))
     (mounted / "a dir").mkdir()
@@ -213,15 +205,16 @@ def test_cleanup_keeps_a_run_mounted_from_another_device(pytest_root, monkeypatc
     assert folder.is_dir()
 
 
-@pytest.mark.skipif(pidctl.WINDOWS, reason="POSIX permission bits")
 def test_cleanup_removes_locked_folders_and_goes_on_past_what_it_cannot_remove(pytest_root, monkeypatch, caplog):
     folder = _run(pytest_root)
-    for name, mode in (("a-unreadable", 0), ("b-readonly", 0o500)):
+    modes = {"a-unreadable": 0, "b-readonly": 0o500, "c-writable": 0o750}
+    for name, mode in modes.items():
         (folder / name / "nested").mkdir(parents=True)
         (folder / name / "nested" / "output").touch()
+        (folder / name / "x-held").touch()
         (folder / name / "nested").chmod(mode)
         (folder / name).chmod(mode)
-    for name in ("0-held", "1-held", "z-output"):
+    for name in ("0-held", "z-output"):
         (folder / name).touch()
     real_unlink = os.unlink
 
@@ -234,12 +227,13 @@ def test_cleanup_removes_locked_folders_and_goes_on_past_what_it_cannot_remove(p
         patch.setattr(os, "unlink", unlink)
         assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
 
-    assert sorted(os.listdir(folder)) == [".lock", "0-held", "1-held"]
+    assert sorted(os.listdir(folder)) == [".lock", "0-held", *modes]
+    assert {name: stat.S_IMODE((folder / name).stat().st_mode) for name in modes} == modes
+    assert os.listdir(folder / "b-readonly") == ["x-held"]
     assert len([r for r in caplog.records if str(folder) in r.getMessage()]) == 1
     assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == [folder]
 
 
-@pytest.mark.skipif(pidctl.WINDOWS, reason="POSIX permission bits")
 @pytest.mark.variant("recent output shows only once the folder is opened; its mode and siblings must survive")
 def test_cleanup_keeps_a_run_whole_for_recent_output_in_an_unreadable_folder(pytest_root):
     folder = _run(pytest_root)
@@ -267,14 +261,9 @@ def test_cleanup_leaves_links_outside_the_run_untouched(pytest_root):
     payload.write_text("keep")
     nested = _run(pytest_root)
     linked_lock = _run(pytest_root, "pytest-2", None)
-    try:
-        (nested / "linked").symlink_to(outside, target_is_directory=True)
-        (linked_lock / ".lock").symlink_to(outside / ".lock")
-        (pytest_root / "pytest-3").symlink_to(outside, target_is_directory=True)
-    except OSError as e:
-        if pidctl.WINDOWS and getattr(e, "winerror", None) == 1314:
-            pytest.skip("Windows runner lacks permission to create symlinks")
-        raise
+    (nested / "linked").symlink_to(outside)
+    (linked_lock / ".lock").symlink_to(outside / ".lock")
+    (pytest_root / "pytest-3").symlink_to(outside)
 
     now = time.time() + 25 * 3600
     os.utime(payload, (now, now))
@@ -284,7 +273,7 @@ def test_cleanup_leaves_links_outside_the_run_untouched(pytest_root):
 
     original = pytest_root.with_name("original-root")
     pytest_root.rename(original)
-    pytest_root.symlink_to(original, target_is_directory=True)
+    pytest_root.symlink_to(original)
     kept = _run(original, "pytest-4")
 
     assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
@@ -329,56 +318,55 @@ def test_cleanup_finishes_on_a_later_sweep_when_the_run_folder_itself_could_not_
     assert not folder.exists()
 
 
-def test_windows_cleanup_keeps_readonly_files_and_continues_past_open_files(pytest_root, monkeypatch):
-    held = _run(pytest_root)
-    disposable = _run(pytest_root, "pytest-2")
-    foreign = _run(pytest_root, "pytest-3")
-    junction = _run(pytest_root, "pytest-4")
-    (disposable / "output").touch()
-    readonly = _run(pytest_root, "pytest-5") / "output"
-    readonly.touch()
-    readonly.chmod(stat.S_IREAD)
-    real_unlink = os.unlink
-    real_lstat = os.lstat
-    real_fstat = os.fstat
-    locks = [(folder / ".lock").lstat() for folder in (held, disposable)]
-    lock_stamps = {st.st_ino: st for st in locks}
+def test_cleanup_stops_at_a_file_written_after_the_scan(pytest_root, monkeypatch, process_scan):
+    folder = _run(pytest_root)
+    (folder / "child").mkdir()
+    output = folder / "child" / "output"
+    output.touch()
+    now = time.time() + 25 * 3600
 
-    def lstat(path, *args, **kwargs):
-        if path == str(junction):
-            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        return real_lstat(path, *args, **kwargs)
+    def listing(ignore=()):   # taken after the scan; the writer's folder is elsewhere
+        output.write_text("new")
+        os.utime(output, (now, now))
+        return dict(process_scan)
 
-    def fstat(fd):
-        st = real_fstat(fd)
-        if st.st_ino not in lock_stamps:
-            return st
-        named = lock_stamps[st.st_ino]
-        # Windows Python 3.12+ reports creation time via lstat's ctime, but
-        # reports metadata change time via fstat's ctime.
-        return SimpleNamespace(st_dev=st.st_dev, st_ino=st.st_ino, st_mtime_ns=st.st_mtime_ns,
-                               st_ctime_ns=named.st_ctime_ns + 1,
-                               st_birthtime_ns=getattr(named, "st_birthtime_ns", named.st_ctime_ns))
+    monkeypatch.setattr(procs, "cwds", listing)
 
-    def windows_unlink(path, *args, **kwargs):
-        if Path(path) == held / ".lock" or (Path(path) == readonly and not real_lstat(path).st_mode & stat.S_IWRITE):
-            blocked = PermissionError(errno.EACCES, "cannot unlink")
-            blocked.winerror = 32 if Path(path) == held / ".lock" else 5
-            raise blocked
+    assert disk.clean_pytest_leftovers(now=now) == []
+    assert output.read_text() == "new" and (folder / ".lock").exists()
+
+
+def test_cleanup_removes_files_with_two_names_in_the_run(pytest_root, monkeypatch):
+    folder = _run(pytest_root)
+    (folder / "one").touch()
+    os.link(folder / "one", folder / "two")
+    now = time.time() + 25 * 3600
+    real_unlink, real_stat, gone = os.unlink, os.stat, []
+
+    def unlink(path, *args, **kwargs):
         real_unlink(path, *args, **kwargs)
+        gone.append(path)
 
+    def after_unlink(path, *args, **kwargs):   # losing a name sets a file's ctime to the present
+        st = real_stat(path, *args, **kwargs)
+        if path not in ("one", "two") or not gone:
+            return st
+        fields = {name: getattr(st, name) for name in dir(st) if name.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_ctime": now})
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(os, "stat", after_unlink)
+
+    assert disk.clean_pytest_leftovers(now=now) == [folder]
+
+
+def test_cleanup_does_nothing_on_windows(tmp_path, monkeypatch):
+    root = tmp_path / f"pytest-of-{getpass.getuser()}"
+    root.mkdir()
+    folder = _run(root)
     monkeypatch.setattr(disk.paths, "windows", lambda: True)
-    monkeypatch.setattr(disk.paths, "extended", os.fspath)
-    monkeypatch.setattr(os, "lstat", lstat)
-    monkeypatch.setattr(os, "fstat", fstat)
-    monkeypatch.setattr(private_file, "windows_owned", lambda path: Path(path) != foreign)
-    if not private_file.WINDOWS:
-        monkeypatch.setattr(private_file, "windows_pin_directory", nullcontext)
-    monkeypatch.setattr(os, "unlink", windows_unlink)
-    try:
-        assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == [disposable]
-        assert all(folder.is_dir() for folder in (held, foreign, junction))
-        assert not disposable.exists()
-        assert not real_lstat(readonly).st_mode & stat.S_IWRITE
-    finally:
-        readonly.chmod(stat.S_IREAD | stat.S_IWRITE)
+    monkeypatch.setattr(procs, "alive", lambda pid: False)
+
+    for dry_run in (True, False):
+        assert disk.clean_pytest_leftovers(dry_run, now=time.time() + 25 * 3600) == []
+    assert (folder / ".lock").exists()

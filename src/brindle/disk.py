@@ -23,7 +23,7 @@ takes back what is finished or has aged out, and nothing else:
   ``retention`` in ~/.brindle/config.json, see ``Retention``). The database
   itself is never touched;
 - ``clean_pytest_leftovers`` removes temp folders of dead pytest runs, idle for a
-  day, daily and on ``brindle clean``;
+  day, daily and on ``brindle clean`` (not on Windows);
 - ``low_disk`` holds a new worker, check run or setup while free space is
   under the repo's ``min_free_disk_gb`` (see ``spawn.no_room`` and
   ``workspaces.setup_admitted``);
@@ -400,11 +400,7 @@ def _reparse_point(entry: os.DirEntry) -> bool:
     """A junction or other reparse point. Python 3.11's DirEntry has no
     is_junction and its is_dir(follow_symlinks=False) is true for a
     junction, so this reads the attribute the listing already holds."""
-    return _is_reparse(entry.stat(follow_symlinks=False))
-
-
-def _is_reparse(st: os.stat_result) -> bool:
-    attrs = getattr(st, "st_file_attributes", 0)
+    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
     return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
@@ -1070,101 +1066,70 @@ def retain(dry_run: bool = False) -> list[Item]:
     return done
 
 
-def _pytest_dir(path: str) -> os.stat_result | None:
-    st = os.lstat(path)
-    if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
-        return None
-    if paths.windows():
-        return st if private_file.windows_owned(path) else None
-    return st if st.st_uid == os.getuid() else None  # posix-only: windows() returned above
-
-
-def _pytest_stamp(st: os.stat_result, *, birthtime: bool = False) -> tuple[int, int, int, int]:
-    timestamp = getattr(st, "st_birthtime_ns", st.st_ctime_ns) if birthtime else st.st_ctime_ns
-    return st.st_dev, st.st_ino, st.st_mtime_ns, timestamp
-
-
-def _pytest_pid(path: str) -> tuple[int, os.stat_result] | None:
-    st = os.lstat(path)
-    if not _own_regular(st) or _is_reparse(st):
-        return None
-    fd = private_file.open_no_link(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, "rb") as lock:
-        # On Windows 3.12+, lstat's ctime is creation time while fstat's
-        # ctime is change time. Both provide creation time as birthtime.
-        birthtime = paths.windows()
-        if _pytest_stamp(os.fstat(lock.fileno()), birthtime=birthtime) != _pytest_stamp(st, birthtime=birthtime):
-            return None
-        raw = lock.read(33)
+def _pytest_pid(run: int) -> int | None:  # posix-only: clean_pytest_leftovers does nothing on Windows
+    """The pid in an opened run's ``.lock``, if that is a plain file of this user's."""
+    fd = os.open(".lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=run)
+    try:
+        raw = os.read(fd, 33) if _own_regular(os.fstat(fd)) else b""
+    finally:
+        os.close(fd)
     if len(raw) > 32 or not re.fullmatch(rb"[0-9]+", raw.strip()):
         return None
-    pid = int(raw)
-    # Windows takes a DWORD; POSIX pid_t is signed. Never let the probe wrap.
-    limit = 0xffffffff if paths.windows() else 0x7fffffff
-    return (pid, st) if 0 < pid <= limit else None
+    return int(raw) if 0 < int(raw) <= 0x7fffffff else None   # pid_t: never let the probe wrap
 
 
 @contextmanager
-def _pytest_open_dir(path: str, *, dir_fd: int | None = None):
-    if paths.windows():
-        with private_file.windows_pin_directory(path):
-            yield path
-    else:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)  # posix-only: see the if
-        try:
-            yield fd
-        finally:
-            os.close(fd)
-
-
-def _pytest_dir_stat(directory: int | str) -> os.stat_result:
-    return os.fstat(directory) if isinstance(directory, int) else os.lstat(directory)
-
-
-def _pytest_sealed(st: os.stat_result) -> bool:
-    """A folder of this user's that a killed permission test left unreadable."""
-    return not paths.windows() and st.st_mode & 0o500 != 0o500 and st.st_uid == os.getuid()  # posix-only: see above
-
-
-def _pytest_unseal(parent: int, name: str, st: os.stat_result, unsealed: ExitStack) -> os.stat_result:
-    """Make a sealed folder readable, until ``unsealed`` puts its mode back."""
-    mode = stat.S_IMODE(st.st_mode)
-    os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)  # mode-ok: only while it is checked and emptied
+def _pytest_open_dir(path: str | Path, dir_fd: int | None = None):  # posix-only: as _pytest_pid
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)  # posix-only: sealed
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _pytest_unseal(parent: int, name: str, st, unsealed: ExitStack) -> os.stat_result:  # posix-only: as _pytest_pid
+    """Make a folder that a killed permission test left unreadable readable,
+    until ``unsealed`` puts its mode back."""
+    mode = stat.S_IMODE(st.st_mode)
+    os.chmod(name, mode | 0o700, dir_fd=parent, follow_symlinks=False)  # mode-ok: only while checked and emptied
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     except OSError:
         os.chmod(name, mode, dir_fd=parent, follow_symlinks=False)  # mode-ok: the one it had
         raise
     unsealed.callback(os.close, fd)
-    opened = os.fstat(fd)
-    if not os.path.samestat(opened, st):
+    if not os.path.samestat(os.fstat(fd), st):
         raise OSError(errno.ESTALE, "replaced during the check", name)
-    unsealed.callback(os.fchmod, fd, mode)  # posix-only: sealed  # mode-ok: the one it had
+    unsealed.callback(os.fchmod, fd, mode)  # mode-ok: the one it had
     return os.fstat(fd)
 
 
-def _pytest_quiet(directory: int | str, before: os.stat_result, cutoff: float, unsealed: ExitStack | None) -> bool:
+def _pytest_quiet(directory: int, before: os.stat_result, cutoff: float, unsealed: ExitStack | None) -> bool:
     """Whether nothing at or below ``directory`` changed since ``cutoff``.
-    Sealed folders are opened through ``unsealed``; without it (a dry run)
-    they are passed over."""
-    if _pytest_stamp(_pytest_dir_stat(directory)) != _pytest_stamp(before):
+    Unreadable folders are opened through ``unsealed``; without it (a dry
+    run) they are passed over."""
+    def unchanged() -> bool:
+        st = os.fstat(directory)
+        return os.path.samestat(st, before) and (st.st_mtime_ns, st.st_ctime_ns) == (before.st_mtime_ns,
+                                                                                     before.st_ctime_ns)
+
+    if not unchanged():
         return False
     with os.scandir(directory) as entries:
         for entry in entries:
-            child = os.lstat(entry.path) if isinstance(directory, str) else entry.stat(follow_symlinks=False)
+            child = entry.stat(follow_symlinks=False)
             if max(child.st_mtime, child.st_ctime) > cutoff or child.st_dev != before.st_dev:
                 return False
-            if not stat.S_ISDIR(child.st_mode) or _is_reparse(child):
+            if not stat.S_ISDIR(child.st_mode):
                 continue
-            fd = directory if isinstance(directory, int) else None
-            if fd is not None and _pytest_sealed(child):
+            if child.st_mode & 0o500 != 0o500:
                 if unsealed is None:
                     continue
-                child = _pytest_unseal(fd, entry.name, child, unsealed)
-            with _pytest_open_dir(entry.path, dir_fd=fd) as opened:
+                child = _pytest_unseal(directory, entry.name, child, unsealed)
+            with _pytest_open_dir(entry.name, directory) as opened:
                 if not _pytest_quiet(opened, child, cutoff, unsealed):
                     return False
-    return _pytest_stamp(_pytest_dir_stat(directory)) == _pytest_stamp(before)
+    return unchanged()
 
 
 def _has_mount(folder: str | Path) -> bool:
@@ -1185,116 +1150,83 @@ def _has_mount(folder: str | Path) -> bool:
     return False
 
 
-@dataclass(frozen=True)
-class _PytestRun:
-    directory: tuple[int, int, int, int]
-    lock: tuple[int, int, int, int]
-    pid: int
-
-
-def _pytest_run(root: str, opened_root: int | str, folder: str, cutoff: float,
-                unsealed: ExitStack | None) -> _PytestRun | None:
-    """Identity of a run that is dead and quiet all the way down, or None if anything is uncertain."""
-    try:
-        parent = _pytest_dir_stat(opened_root)
-        directory = _pytest_dir(folder)
-        if (directory is None or directory.st_dev != parent.st_dev   # a mount point
-                or max(directory.st_mtime, directory.st_ctime) > cutoff):
-            return None
-        lock_path = os.path.join(folder, ".lock")
-        lock = _pytest_pid(lock_path)
-        # Mounts are asked about here too: no folder in one may be unsealed.
-        if lock is None or procs.alive(lock[0]) or _has_mount(folder):
-            return None
-        fd = opened_root if isinstance(opened_root, int) else None
-        with _pytest_open_dir(os.path.basename(folder) if fd is not None else folder, dir_fd=fd) as opened:
-            if not _pytest_quiet(opened, directory, cutoff, unsealed):
-                return None
-        if (not os.path.samestat(os.lstat(root), parent)
-                or _pytest_stamp(os.lstat(folder)) != _pytest_stamp(directory)
-                or _pytest_stamp(os.lstat(lock_path)) != _pytest_stamp(lock[1])):
-            return None
-        return _PytestRun(_pytest_stamp(directory), _pytest_stamp(lock[1]), lock[0])
-    except (OSError, RuntimeError) as e:   # RuntimeError: too deep, or no chmod that leaves links alone
-        if not isinstance(e, FileNotFoundError):   # a run that ended normally has no .lock
-            log.warning("brindle: couldn't check pytest leftovers at %s, so they are kept: %s", folder, e)
-        return None
-
-
-def _pytest_in_use(folder: Path, pid: int) -> bool:
-    """Whether the run is alive again, something is mounted in ``folder`` or a
-    process has its folder there; unknown counts as in use."""
+def _pytest_in_use(root: int, run: int, folder: Path) -> bool:
+    """Whether a process has its folder in ``folder``, something is mounted
+    there or its run is alive; unknown counts as in use."""
     cwds = _cwds()
     real = os.path.realpath(folder)
-    return (cwds is None or any(_inside(c, real) for c in cwds.values())
-            or _held(real, [], below=bool(cwds.unread)) or _has_mount(folder) or procs.alive(pid))
+    if cwds is None or any(_inside(c, real) for c in cwds.values()) or _has_mount(folder):
+        return True
+    pid = _pytest_pid(run)
+    # The checks by path hold only while the path still leads to the opened root.
+    return pid is None or procs.alive(pid) or not os.path.samestat(os.lstat(folder.parent), os.fstat(root))
 
 
-def _pytest_remove_contents(directory: int | str, *, keep_lock: bool = False) -> None:
-    """Empty a folder, going on past what can't be removed, then raise the first failure."""
-    fd = directory if isinstance(directory, int) else None
-    if fd is not None and os.fstat(fd).st_uid == os.getuid():  # posix-only: Windows passes a path, not a descriptor
-        os.fchmod(fd, 0o700)  # posix-only: as above  # mode-ok: only so it can be emptied
-    with os.scandir(directory) as found:
-        entries = list(found)
+def _pytest_empty(directory: int, cutoff: float, unlinked: set[tuple[int, int]]) -> None:  # posix-only: as _pytest_pid
+    """Empty a folder, going on past what can't be removed, then raise the
+    first failure. A file that changed since the scan stops it all at once
+    (RuntimeError). ``.lock`` goes last, and only if all else did, so that a
+    later sweep can pick up what is left. ``unlinked``: files whose other
+    names went already, which changed their ctime."""
+    mode = stat.S_IMODE(os.fstat(directory).st_mode)
+    if mode & 0o300 != 0o300:
+        os.fchmod(directory, mode | 0o300)  # mode-ok: only while it is emptied
     failed = None
-    for entry in entries:
-        if keep_lock and entry.name == ".lock":
-            continue
-        try:
-            if entry.is_dir(follow_symlinks=False):
-                st = entry.stat(follow_symlinks=False)
-                if not _is_reparse(st):
-                    with _pytest_open_dir(entry.path, dir_fd=fd) as child:
-                        if fd is not None and (st.st_dev != os.fstat(fd).st_dev
-                                               or not os.path.samestat(os.fstat(child), st)):
-                            raise OSError(errno.ESTALE, "replaced during the removal", entry.name)
-                        _pytest_remove_contents(child)
-                os.rmdir(entry.path, dir_fd=fd)
-            else:
-                os.unlink(entry.path, dir_fd=fd)   # Windows refuses a read-only file: it stays
-        except (OSError, RecursionError) as e:
-            failed = failed or e
+    try:
+        with os.scandir(directory) as found:
+            entries = sorted(found, key=lambda e: e.name == ".lock")
+        for entry in entries:
+            if failed is not None and entry.name == ".lock":
+                break
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    with _pytest_open_dir(entry.name, directory) as child:
+                        if os.fstat(child).st_dev != os.fstat(directory).st_dev:
+                            raise OSError(errno.EXDEV, "on another device", entry.name)
+                        _pytest_empty(child, cutoff, unlinked)
+                    os.rmdir(entry.name, dir_fd=directory)
+                    continue
+                st = os.stat(entry.name, dir_fd=directory, follow_symlinks=False)
+                file = st.st_dev, st.st_ino
+                if st.st_mtime > cutoff or st.st_ctime > cutoff and file not in unlinked:
+                    raise RuntimeError(f"{entry.name} changed during the removal")
+                os.unlink(entry.name, dir_fd=directory)
+                if st.st_nlink > 1:
+                    unlinked.add(file)
+            except (OSError, RecursionError) as e:
+                failed = failed or e
+    finally:
+        if mode & 0o300 != 0o300:
+            os.fchmod(directory, mode)  # mode-ok: the one it had
     if failed is not None:
         raise failed
 
 
-def _pytest_remove_run(parent: int | str, name: str, found: _PytestRun) -> bool:
-    fd = parent if isinstance(parent, int) else None
-    folder = name if fd is not None else os.path.join(parent, name)
-    with _pytest_open_dir(folder, dir_fd=fd) as opened:
-        lock_dir = opened if isinstance(opened, int) else None
-        lock_path = ".lock" if lock_dir is not None else os.path.join(opened, ".lock")
-        if (_pytest_stamp(_pytest_dir_stat(opened)) != found.directory
-                or _pytest_stamp(os.lstat(lock_path, dir_fd=lock_dir)) != found.lock):
-            return False
-        _pytest_remove_contents(opened, keep_lock=True)
-        with os.scandir(opened) as entries:
-            if any(entry.name != ".lock" for entry in entries):
-                raise OSError(errno.ENOTEMPTY, "something was added during the removal")
-        # Keep the PID marker until every payload entry is gone. A failed
-        # removal can then be picked up after the directory is quiet again.
-        os.unlink(lock_path, dir_fd=lock_dir)
-        empty = _pytest_dir_stat(opened)
-    if not os.path.samestat(os.lstat(folder, dir_fd=fd), empty):
+def _pytest_clear(root: int, folder: Path, cutoff: float, dry_run: bool) -> bool:  # posix-only: as _pytest_pid
+    """Remove a run, or on a dry run say whether it would be. Nothing goes
+    before all of it was scanned, and what may be using it is asked last."""
+    before = os.stat(folder.name, dir_fd=root, follow_symlinks=False)
+    if (not stat.S_ISDIR(before.st_mode) or before.st_uid != os.getuid() or before.st_mode & 0o700 != 0o700
+            or before.st_dev != os.fstat(root).st_dev or max(before.st_mtime, before.st_ctime) > cutoff):
         return False
-    try:
-        os.rmdir(folder, dir_fd=fd)
-    except OSError:
-        # The final rmdir can fail too. Restore the marker only in the same
-        # unchanged, empty directory, and never replace another writer's lock.
-        with _pytest_open_dir(folder, dir_fd=fd) as opened:
-            with os.scandir(opened) as entries:
-                if next(entries, None) is not None or _pytest_stamp(_pytest_dir_stat(opened)) != _pytest_stamp(empty):
-                    raise
-            if isinstance(opened, int):
-                lock_fd = os.open(".lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,  # posix-only: see the if
-                                  0o600, dir_fd=opened)  # mode-ok: holds only a pid, and never on Windows
-            else:
-                lock_fd = private_file.create(os.path.join(opened, ".lock"))
-            with os.fdopen(lock_fd, "w") as marker:
-                marker.write(str(found.pid))
-        raise
+    with ExitStack() as unsealed, _pytest_open_dir(folder.name, root) as run:
+        pid = _pytest_pid(run)
+        # Mounts are asked about here too: no folder in one may be unsealed.
+        if (pid is None or procs.alive(pid) or _has_mount(folder)
+                or not _pytest_quiet(run, before, cutoff, None if dry_run else unsealed)
+                or _pytest_in_use(root, run, folder)):
+            return False
+        if dry_run:
+            return True
+        _pytest_empty(run, cutoff, set())
+        try:
+            os.rmdir(folder.name, dir_fd=root)
+        except OSError:   # put the marker back, for a later sweep
+            fd = os.open(".lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=run)  # mode-ok: holds only a pid
+            with os.fdopen(fd, "w") as marker:
+                marker.write(str(pid))
+            raise
     return True
 
 
@@ -1302,37 +1234,30 @@ def clean_pytest_leftovers(dry_run: bool = False, now: float | None = None) -> l
     """List or remove abandoned numbered pytest temp folders for this user:
     the run is dead, nothing in its folder changed for a day and no process
     has its current folder there. A process that only holds files open there
-    isn't detected. Nothing in a run is deleted before all of it was checked,
-    and what may be using it is asked last. A dry run changes nothing, so it
-    also lists a run whose unreadable folders the removal then finds in use."""
+    isn't detected. A dry run changes nothing, so it also lists a run whose
+    unreadable folders the removal then finds in use. On Windows this lists
+    and removes nothing."""
+    if paths.windows():
+        return []
     cutoff = (time.time() if now is None else now) - _PYTEST_QUIET
     removed: list[Path] = []
     try:
         user = getpass.getuser()
-        if not user or any(c in user for c in "/\\:"):
+        if not user or "/" in user:
             return []
-        root = Path(gettempdir()) / f"pytest-of-{user}"
-        root_path = paths.extended(root)
-        parent = _pytest_dir(root_path)
-        if parent is None:
-            return []
-        with _pytest_open_dir(root_path) as opened:
-            if not os.path.samestat(_pytest_dir_stat(opened), parent):
+        top = Path(gettempdir()) / f"pytest-of-{user}"
+        with _pytest_open_dir(top) as root:
+            if os.fstat(root).st_uid != os.getuid():  # posix-only: windows() returned above
                 return []
-            with os.scandir(opened) as entries:
-                names = [e.name for e in entries if re.fullmatch(r"pytest-[0-9]+", e.name)]
-            for name in sorted(names):
-                folder = os.path.join(root_path, name)
+            for name in sorted(n for n in os.listdir(root) if re.fullmatch(r"pytest-[0-9]+", n)):
                 try:
-                    with ExitStack() as unsealed:
-                        found = _pytest_run(root_path, opened, folder, cutoff, None if dry_run else unsealed)
-                        if found is None or _pytest_in_use(root / name, found.pid):
-                            continue
-                        if dry_run or _pytest_remove_run(opened, name, found):
-                            removed.append(root / name)
-                except (OSError, RuntimeError) as e:
-                    log.warning("brindle: couldn't remove pytest leftovers at %s: %s", folder, e)
-    except (ImportError, KeyError, OSError):   # ImportError: getuser on Windows before Python 3.13
+                    if _pytest_clear(root, top / name, cutoff, dry_run):
+                        removed.append(top / name)
+                except FileNotFoundError:   # a run that ended normally has no .lock
+                    pass
+                except (OSError, RuntimeError) as e:   # RuntimeError: too deep, or no chmod that leaves links alone
+                    log.warning("brindle: couldn't clear pytest leftovers at %s: %s", top / name, e)
+    except (KeyError, OSError):   # KeyError: no such user, before Python 3.13
         pass
     return removed
 

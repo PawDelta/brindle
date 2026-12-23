@@ -845,7 +845,7 @@ def clean(
     too), with their local branch, keeping each tip under
     refs/brindle-archive/<branch>; database backups beyond the newest few;
     archived transcripts past `retention`; and old temp folders from dead pytest
-    runs. It also rotates brindle's logs. Abandoned
+    runs (not on Windows). It also rotates brindle's logs. Abandoned
     worktrees (unmerged, untouched for `stale_branch_days`) are only listed,
     with their size: --abandoned or --worktree removes them after asking. A
     worktree with uncommitted changes or a live session is never removed, and
