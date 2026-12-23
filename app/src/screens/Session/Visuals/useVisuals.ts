@@ -22,7 +22,10 @@ const about = (e: BusEvent, root: string) => e.kind.startsWith("visual.") && (e.
 const holdsChange = (e: BusEvent) => e.kind.startsWith("task.");
 
 export function useVisuals(client: VisualsClient, root: string): Visuals {
-  const session = useMemo(() => ({ client, root }), [client, root]);
+  // The engine leaves out kept plans the signed-in account can't open, so another account reads its own list.
+  const account = useAppState((s) => JSON.stringify([s.account?.signed_in, s.account?.subject ?? s.account?.email,
+    s.account?.org_id ?? s.account?.orgs?.find((o) => o.current)?.id]));
+  const session = useMemo(() => ({ client, root, account }), [client, root, account]);
   const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] } | null>(null);
   const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number } | null>(null);
   useLayoutEffect(() => {

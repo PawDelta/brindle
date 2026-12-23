@@ -16,4 +16,9 @@ test("a plan's approval status and summary fit the left column", async ({ page }
       .map((el) => el.textContent);
   });
   expect(cut).toEqual([]);
+
+  // Many reviewers in a short window: the rows scroll, and the summary stays on screen.
+  await page.setViewportSize({ width: 1280, height: 550 });
+  await row.evaluate((el) => { for (let n = 0; n < 14; n++) el.after(el.cloneNode(true)); });
+  await expect(page.getByTestId("approvals-summary")).toBeInViewport({ ratio: 1 });
 });

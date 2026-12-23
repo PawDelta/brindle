@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import App from "../../../App";
-import { DaemonClient, DaemonError, type Plan, type PlanVerdict, type VisualDTO } from "../../../api/client";
+import { DaemonClient, DaemonError, type AccountInfo, type Plan, type PlanVerdict, type VisualDTO } from "../../../api/client";
 import { ONBOARDED_KEY } from "../../../api/providers";
 import type { InboxItemDTO, SessionDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
@@ -880,7 +880,7 @@ describe("visuals", () => {
     }
   });
 
-  it("starts reading a new session or client while the previous read is still pending", async () => {
+  it("starts reading a new session, client or account while the previous read is still pending", async () => {
     const client = new FakeDaemon().client();
     const otherClient = new FakeDaemon().client();
     const reads: ((rows: VisualDTO[]) => void)[] = [];
@@ -902,6 +902,10 @@ describe("visuals", () => {
     await act(async () => reads[1]([{ ...other, id: "v_old_client" }]));
     await act(async () => reads[0]([visual]));
     expect(result.current.visuals).toEqual([other]);
+
+    await act(async () => store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other" } as AccountInfo }));
+    expect(result.current.visuals).toBeNull();
+    expect(reads).toHaveLength(4);
   });
 
   it("pins a plan and lights its dot once tasks queue behind it, from the task event alone", async () => {

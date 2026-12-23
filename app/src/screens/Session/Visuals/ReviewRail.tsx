@@ -119,7 +119,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
         {approvedWork}
         <QueuedItems plan={plan} />
       </div>
-      <section className="grid shrink-0 gap-2 pb-1.5 pl-[22px] pr-4 pt-4" data-testid="plan-signoffs">
+      <section className="grid max-h-[60%] shrink-0 content-start gap-2 overflow-y-auto pb-1.5 pl-[22px] pr-4 pt-4" data-testid="plan-signoffs">
         <h3 className={heading}>{`Approvals on ${version}`}</h3>
         {rows.length === 0 && <span className={under}>Nobody has been asked to approve yet.</span>}
         {(["required", "optional"] as const).map(group => {
