@@ -215,27 +215,76 @@ def test_ctrl_c_between_the_reply_and_the_save_waits_for_the_save(store, backend
 
 
 def test_the_daemon_exits_only_once_a_rotation_is_saved(store, backend, client, monkeypatch):
-    """The app restarts its engine while the sign-in is being renewed on another thread."""
+    """The app restarts its engine while the renewed sign-in is being saved on another thread,
+    and the save takes as long as a store may take. The save ends only once the exit waits for
+    it (having asked its stopper for time) or has gone ahead without it: no clock decides."""
     seed(store, backend)
-    rotate, sent, exited, left_with = backend.routes["POST /token/refresh"], threading.Event(), threading.Event(), []
+    real, lock = store.save, threading.RLock()
+    saving, go_on, left_with, asked_for_time = threading.Event(), threading.Event(), [], []
 
-    def refresh(form, headers):
-        reply = rotate(form, headers)
-        sent.set()
-        exited.wait(0.5)        # an exit that doesn't wait for this comes first
-        return reply
+    class Rotating:
+        """auth's lock, where a wait shorter than the save may take has given up."""
+
+        def acquire(self, **limit):
+            if lock.acquire(blocking=False):
+                return True
+            if limit.get("timeout", keystore.STORE_WRITE_LIMIT) < keystore.STORE_WRITE_LIMIT:
+                return False
+            asked_for_time.append(lifecycle._says_pausing(os.getpid()))
+            go_on.set()
+            return lock.acquire()
+
+        def __enter__(self):
+            return lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    def save(record):
+        saving.set()
+        assert go_on.wait(30)       # only a deadlock takes that long
+        real(record)
 
     def ends(code):
         left_with.append(store.load()["refresh_token"])
-        exited.set()
+        go_on.set()
 
-    backend.routes["POST /token/refresh"] = refresh
+    monkeypatch.setattr(store, "save", save)
     monkeypatch.setattr(lifecycle.atexit, "_run_exitfuncs", lambda: None)
     monkeypatch.setattr(os, "_exit", ends)
-    monkeypatch.setattr(auth, "_rotating", threading.RLock(), raising=False)     # leave() never gives it back
+    monkeypatch.setattr(auth, "_rotating", Rotating(), raising=False)
     renewal = threading.Thread(target=auth.refresh, args=(client, store), daemon=True)
     renewal.start()
-    assert sent.wait(5)
+    assert saving.wait(30)
     lifecycle.leave()
-    renewal.join(5)
-    assert left_with == ["cpr_2"]
+    renewal.join(30)
+    assert left_with == ["cpr_2"] and asked_for_time == [True]
+    assert not lifecycle._says_pausing(os.getpid())
+
+
+def test_no_other_process_sends_the_token_whose_pair_is_not_saved_yet(store, backend, client, monkeypatch):
+    """The daemon spent the token, can't save the pair and keeps it. A CLI that shares the
+    store still reads the spent token: sending it would end the session for both."""
+    seed(store, backend)
+    daemon, cli = [{"_unsaved": {}, "_claims": {}, "_unanswered": {}} for _ in range(2)]
+
+    def running(process):
+        for name, state in process.items():
+            monkeypatch.setattr(auth, name, state, raising=False)
+
+    replace, ends = refused("replace")
+    monkeypatch.setattr(private_file, "replace", replace)
+    running(daemon)
+    with pytest.raises(AuthError):
+        auth.refresh(client, store)
+    ends()
+    running(cli)
+    with pytest.raises(AuthError) as e:
+        auth.refresh(client, store, explicit=True)
+    assert not e.value.revoked and spent(backend) == ["cpr_1"] and not backend.revoked
+    running(daemon)
+    assert auth.refresh(client, store).plan == "pro"
+    running(cli)
+    assert auth.refresh(client, store, force=True).plan == "pro"
+    assert spent(backend) == ["cpr_1", "cpr_2"] and not backend.revoked
+    assert not list(auth.lock_path().parent.glob("spent-*"))

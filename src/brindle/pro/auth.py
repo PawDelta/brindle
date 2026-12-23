@@ -42,6 +42,7 @@ logged, and server error text is sanitized before it is shown.
 from __future__ import annotations
 
 import errno
+import hashlib
 import http.client
 import io
 import json
@@ -87,6 +88,8 @@ NOT_SAVED = "not_saved"    # the credential store refused a write
 SPEND_SENDS = 3            # times one rotation may be sent while its outcome is unknown (_spend)
 SPEND_WITHIN = 20.0        # ... and only this soon after the first: the server's grace is 30 s
 SAVE_TRIES = 3             # times a sign-in just issued is offered to a store that refuses it
+# The longest a rotation takes: its last send and its last save each start within SPEND_WITHIN.
+ROTATION_LIMIT = SPEND_WITHIN + TIMEOUT + SPEND_WITHIN + keystore.STORE_WRITE_LIMIT
 
 
 class AuthError(Exception):
@@ -930,7 +933,9 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
     A sign-in ``watch`` says was replaced stops at its next step (code
     ``restarted``), and never saves: once it has tokens it commits, which a
     replacement rules out and which rules out a replacement; tokens a replaced
-    one already got are revoked. So are those of one that can't be stored whole."""
+    one already got are revoked. So are those the store refuses. Once they are
+    stored the person is signed in: an entitlement the store then refuses is
+    held for this process, and the next refresh fetches and stores it."""
     clock = clock or time.time
     creds = None
     if browser:
@@ -962,16 +967,22 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
                 got = _fetch_entitlement(client, creds["access_token"], clock(), explicit=True)
                 if got == 401:
                     raise AuthError("backend refused its own access token", code="invalid_token")
-                creds["entitlement"] = got[0]
-                _save(store, creds)
             except Exception:
                 store.delete()
                 raise
+            whole = True
+            try:
+                _save(store, {**creds, "entitlement": got[0]})
+            except AuthError as e:
+                whole = False
+                log.warning("signed in, but the entitlement isn't stored yet (%s)", e)
             _note_signin()
     except Exception:
         _revoke_quietly(client, creds.get("refresh_token"))
         raise
     license.clear_cache()
+    if not whole:
+        license.hold(got[1], clock())
     return got[1]
 
 
@@ -1053,14 +1064,55 @@ _rotating = threading.RLock()
 # (backend, spent refresh token) -> the pair it bought, which the store refused. In memory
 # only: nowhere else is as private as the store.
 _unsaved: dict[tuple[str, str], dict] = {}
+# (backend, refresh token) -> the descriptor holding this process's claim on it (_claim).
+_claims: dict[tuple[str, str], int] = {}
 # (backend, refresh token) -> when (time.monotonic) it was first sent without an answer.
 _unanswered: dict[tuple[str, str], float] = {}
 
 
-def finish_rotation(limit: float) -> None:
+def finish_rotation(limit: float) -> bool:
     """The process is about to end: wait, at most ``limit`` seconds, for a rotation under way
-    on another thread to be saved, and let none start after it."""
-    _rotating.acquire(timeout=limit)
+    on another thread to be saved, and let none start after it. False: it is still going on."""
+    return _rotating.acquire(timeout=limit)
+
+
+def _claim_path(key: tuple[str, str]) -> Path:
+    """Named by a digest, which says nothing of the token; the file stays empty."""
+    return lock_path().parent / f"spent-{hashlib.sha256(chr(10).join(key).encode()).hexdigest()[:32]}.lock"
+
+
+def _claim(key: tuple[str, str]) -> None:
+    """Take the refresh token in ``key`` for this process, before it is spent. The claim
+    outlives the refresh lock when the pair it buys can't be saved: every other brindle
+    still reads the spent token then, and sending it would end the session, this process's
+    pair included. It is a file lock, so it ends with the process that held the pair.
+    AuthError ``not_saved`` when another process has it, or none can be made."""
+    path = _claim_path(key)
+    fd = None
+    try:
+        fd = private_file.open_no_link(path, os.O_RDWR | os.O_CREAT, 0o600)
+        filelock.acquire(fd, blocking=False)
+    except OSError as e:
+        if fd is not None:
+            os.close(fd)
+        if isinstance(e, BlockingIOError):
+            raise AuthError("another brindle process has renewed the brindle Pro sign-in but couldn't save it yet",
+                            code=NOT_SAVED) from None
+        raise AuthError(f"the brindle Pro sign-in wasn't refreshed, as it couldn't be saved: {_sanitize(e.strerror)}",
+                        code=NOT_SAVED) from e
+    _claims[key] = fd
+
+
+def _unclaim(key: tuple[str, str]) -> None:
+    """The refresh token in ``key`` is settled. Call with the refresh lock held."""
+    fd = _claims.pop(key, None)
+    if fd is None:
+        return
+    os.close(fd)        # first: Windows removes no file that is open
+    try:
+        _claim_path(key).unlink()
+    except OSError:     # an empty file nobody holds: no claim
+        pass
 
 
 @contextmanager
@@ -1150,7 +1202,8 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     Nothing is spent while the store plainly can't be written (:func:`_check_room`). When
     the save fails all the same, the new pair is kept in this process's memory and
     ``not_saved`` raised: the next rotation of the token it replaces saves that pair
-    instead of sending the spent token. A pair kept so is lost if the process ends first.
+    instead of sending the spent token. Meanwhile no other process sends it either
+    (:func:`_claim`). A pair kept so is lost if the process ends first.
 
     A refusal (``invalid_grant``) signs out only if the store still holds the
     token that was refused. If another brindle saved a newer pair meanwhile
@@ -1176,6 +1229,7 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
     key = (client.base, old)
     if key in _unsaved:
         new = _keep(client.base, store, cur, _unsaved[key])
+        _unclaim(key)
         if new["access_expires_at"] > now + ACCESS_SLACK:
             return new
         return _rotate_now(client, store, new, now, adopt, explicit)      # kept past its access token's life
@@ -1183,7 +1237,18 @@ def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, expli
         held = _backoff_wait(client.base, now, (ROTATION,))
         if held is not None:
             raise held
-    _check_room(store)
+    _claim(key)
+    try:
+        _check_room(store)
+        return _buy(client, store, cur, now, adopt)
+    finally:
+        if key not in _unsaved:
+            _unclaim(key)
+
+
+def _buy(client: Client, store, cur: dict, now: float, adopt: bool) -> dict:
+    """Send ``cur``'s refresh token, claimed for this process, and keep the pair it buys."""
+    old = cur["refresh_token"]
     try:
         status, body = _spend(client, old)
     except AirGapped:
@@ -1621,7 +1686,9 @@ def logout(client: Client | None, store) -> None:
             creds = {}
         token = creds.get("refresh_token")
         if client is not None and token:       # the live one, if the store refused to take it
-            token = _unsaved.pop((client.base, token), creds)["refresh_token"]
+            key = (client.base, token)
+            token = _unsaved.pop(key, creds)["refresh_token"]
+            _unclaim(key)
         _revoke_quietly(client, token)
         store.delete()
         _note_signin()

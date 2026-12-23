@@ -2115,7 +2115,23 @@ def _run(main) -> None:
 
 
 EXIT_GRACE = 1.0    # seconds the at-exit hooks get once the daemon has stopped (leave)
-ROTATION_GRACE = 10.0    # seconds a sign-in refresh under way gets to be saved (leave)
+
+
+def _finish_sign_in_refresh() -> None:
+    """Wait for a sign-in refresh under way to be saved: ended between the server's
+    answer and its save, the daemon would sign the person out. It may take
+    auth.ROTATION_LIMIT, more than the short wait of whoever stops the daemon, so
+    it says it is pausing meanwhile: they then wait up to PAUSE_GRACE in all."""
+    from brindle.pro import auth
+
+    if auth.finish_rotation(0):
+        return
+    say_pausing()
+    try:
+        if not auth.finish_rotation(auth.ROTATION_LIMIT):
+            log.warning("brindle: leaving with a sign-in refresh still not saved")
+    finally:
+        done_pausing()
 
 
 def leave(code: int = 0) -> None:
@@ -2124,10 +2140,8 @@ def leave(code: int = 0) -> None:
     or sweeps aren't waited for; the reads brindle started are stopped; the
     at-exit hooks (Pro's queued events onto their spools, which the next
     daemon sends) get EXIT_GRACE seconds between them. Only a sign-in refresh
-    is waited for (ROTATION_GRACE): ended between the server's answer and its
-    save, it would sign the person out."""
-    from brindle.pro import auth
-
+    is waited for (_finish_sign_in_refresh)."""
+    _finish_sign_in_refresh()
     spawn._stop_reads_at_exit()
     finished = threading.Event()
 
@@ -2139,7 +2153,6 @@ def leave(code: int = 0) -> None:
 
     threading.Thread(target=at_exit, name="brindle-at-exit", daemon=True).start()
     finished.wait(EXIT_GRACE)
-    auth.finish_rotation(ROTATION_GRACE)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()

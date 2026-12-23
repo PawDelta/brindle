@@ -573,6 +573,13 @@ def clear_cache() -> None:
         hook()
 
 
+def hold(ent: Entitlement, now: float) -> None:
+    """Answer with ``ent``, just fetched for the stored sign-in, though the store refused it:
+    in this process, until the cache runs out or is cleared, as any entitlement read."""
+    global _cache
+    _cache = (min(now + CACHE_SECONDS, ent.grace_until or ent.exp), ent)
+
+
 @request_cached
 def current(*, refresh: bool = True, now: float | None = None, store=None, client=None,
             max_age: float | None = None, _first_read: bool = True) -> Entitlement:

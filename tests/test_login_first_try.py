@@ -12,7 +12,7 @@ import webbrowser
 import pytest
 
 from brindle import bus, company_login, keystore
-from brindle.pro import account, auth, credentials, loopback
+from brindle.pro import account, auth, credentials, license, loopback
 from pro_fixtures import BASE, backend, pro_env, signing_key  # noqa: F401 - fixtures
 from test_pro_auth import _signing_in, device_backend
 from test_pro_login_browser import GOOD_CODE, TTY, cli_token, fake_browser, local_terminal, run  # noqa: F401
@@ -93,23 +93,34 @@ def test_a_failure_after_the_tokens_are_stored_is_not_a_failed_login(
     assert "Logged in as" in out and store.load()["refresh_token"] == "cpr_1"
 
 
-@pytest.mark.parametrize("stored", [0, 1], ids=["tokens", "entitlement"])
-def test_a_login_that_cannot_be_stored_ends_cleanly(store, backend, monkeypatch, local_terminal, stored):
-    """The store refuses the tokens, or the entitlement after them: the sign-in the
-    server made is revoked, nothing half signed in stays, and the reason is said."""
+def test_a_login_whose_tokens_cannot_be_stored_ends_cleanly(store, backend, monkeypatch, local_terminal):
+    """The sign-in the server made is revoked, and the reason is said."""
     device_backend(backend, ["ISSUE"])
-    real, saves = store.save, []
+    monkeypatch.setattr(store, "save", _fails(keystore.CredentialError("the store refused it")))
+    code, out, err = run(["login"], store=store, transport=backend)
+    assert code == 1 and "the store refused it" in err
+    assert "POST /token/revoke" in backend.paths() and store.load() is None
+
+
+def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(store, backend, monkeypatch, local_terminal):
+    """The tokens are stored and the store then refuses the entitlement: the person is
+    signed in, the app is told so meanwhile, and the next refresh stores the entitlement."""
+    device_backend(backend, ["ISSUE"])
+    real = store.save
 
     def save(record):
-        saves.append(record)
-        if len(saves) > stored:
+        if record.get("entitlement"):
             raise keystore.CredentialError("the store refused it")
         real(record)
 
     monkeypatch.setattr(store, "save", save)
     code, out, err = run(["login"], store=store, transport=backend)
-    assert code == 1 and "the store refused it" in err
-    assert "POST /token/revoke" in backend.paths() and store.load() is None
+    assert code == 0, err
+    assert "POST /token/revoke" not in backend.paths() and store.load()["refresh_token"] == "cpr_1"
+    assert license.current(refresh=False).plan == "pro"
+    monkeypatch.setattr(store, "save", real)
+    assert license.current(store=store, client=auth.Client(BASE, backend)).plan == "pro"
+    assert store.load()["entitlement"] and store.load()["refresh_token"] == "cpr_1"
 
 
 def test_try_again_joins_a_sign_in_whose_tokens_already_arrived(db, store, backend, monkeypatch):
