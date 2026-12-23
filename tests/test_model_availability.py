@@ -93,6 +93,7 @@ def test_claude_catalog_lists_models_for_subscription_login(monkeypatch):
             "account": {"email": "member@example.test", "organization": "Example",
                         "subscriptionType": "Claude Ultra", "apiProvider": "firstParty"},
             "models": [{"value": "opus", "resolvedModel": "claude-opus-5-6"},
+                       {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6"},
                        {"value": "claude-opus-5-5", "resolvedModel": "claude-opus-5-5"}],
         },
     }}
@@ -100,7 +101,8 @@ def test_claude_catalog_lists_models_for_subscription_login(monkeypatch):
     monkeypatch.setattr(providers, "claude_binary", lambda: "/mock/claude")
     monkeypatch.setattr(spawn, "start", lambda *a, **kw: proc)
 
-    assert ma._claude_catalog(ma.Request("claude")).models == {"claude-opus-5-5", "claude-opus-5-6"}
+    assert ma._claude_catalog(ma.Request("claude")).models == {
+        "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"}
 
 
 def test_codex_handshake_hidden_models_notifications_and_pagination(monkeypatch):

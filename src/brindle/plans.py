@@ -451,9 +451,8 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
     queued for the supervisor's decision, as after a cancel
     (_hold_for_supervisor), whatever the visuals setting is now, so
     continuing the session starts none of them; the supervisor is told which
-    at its next turn. ``dismissed_at`` dismisses the supervisor in the same
-    transaction (agents.close): a dismissed supervisor's plan reads as
-    closed, so a sweep must never see the dismissal without the holds."""
+    at its next turn. ``dismissed_at`` closes the session itself and cancels
+    its other unstarted work in the same transaction (agents.close)."""
     from brindle import plan_docs
 
     at = time.time()
@@ -466,6 +465,7 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
         held = _hold_for_supervisor(c, root_id, plan["id"], at) if plan else []
         if dismissed_at is not None:
             c.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (dismissed_at, root_id))
+            db.cancel_unstarted_tasks(root_id, keep_plan_holds=True)
         changed = c.execute("UPDATE plans SET state=?, updated_at=? WHERE root_id=?"
                             " AND state IN ('open','redirected','writing') RETURNING id, rev",
                             (CLOSED, at, root_id)).fetchall()

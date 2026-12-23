@@ -29,7 +29,8 @@ type Recorder = (messages: Submission[], at: { submittedAt: number; expiresAt: n
    completion, etc.) are not treated as chat submissions or guessed consent.
    An Enter that submits something `matters` waits for `recorder` (at most RECORD_WINDOW). */
 function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => Recorder,
-                  matters: (message: Submission) => boolean): PtyViewOpener {
+                  matters: (message: Omit<Submission, "sequence">) => boolean,
+                  modelInput: (text: string) => boolean): PtyViewOpener {
   return (at, size, handlers) => {
     const view = open(at, size, handlers);
     const record = recorder();
@@ -101,14 +102,12 @@ function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => R
         const submittedAt = Date.now() / 1000;
         // Later input, including Ctrl-C, always releases an earlier held Enter.
         held?.release();
-        if (!enabled()) {
-          // Keep following the draft while off, so that turning on halfway through a message
-          // can't make the rest of it look like a whole typed message.
-          submitted(data);
-          view.write(data);
-          return;
-        }
-        const messages = submitted(data).map(message => ({ ...message, sequence: ++sequence })).filter(matters);
+        const visuals = enabled();
+        // Follow the whole draft even while Docs is off. In that mode report only
+        // known, typed model input, leaving questions and refusals to the engine.
+        const messages = submitted(data)
+          .filter(message => visuals ? matters(message) : message.known && message.typed && modelInput(message.text))
+          .map(message => ({ ...message, sequence: ++sequence }));
         if (!messages.length) { view.write(data); return; }
         const controller = new AbortController();
         const expiresAt = submittedAt + RECORD_WINDOW / 1000;
@@ -136,25 +135,33 @@ function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => R
    then it asks again (at most every RECHECK seconds) so turning visuals on takes effect. The engine
    refuses input it doesn't want either way. */
 const RECHECK = 5000;
-export function visualsGate(client: { meta(): Promise<{ visuals?: boolean }> } | null | undefined, now: () => number = Date.now) {
+export function visualsGate(client: { meta(): Promise<{ visuals?: boolean; model_choice_input_terms?: string[] }> } | null | undefined, now: () => number = Date.now) {
   let known: boolean | null = null, asked = -Infinity, closed = false, inFlight = false;
+  let modelTerms: RegExp | null = null;
   const ask = () => {
     // One request at a time, so a slow older answer can't overwrite a newer one.
     if (!client || closed || inFlight || now() - asked < RECHECK) return;
     asked = now();
     inFlight = true;
     // A failed re-check leaves it unknown again, not stuck on an older "off".
-    client.meta().then(meta => { if (!closed) known = meta.visuals === true; }, () => { known = null; }).finally(() => { inFlight = false; });
+    client.meta().then(meta => {
+      if (closed) return;
+      known = meta.visuals === true;
+      const terms = meta.model_choice_input_terms ?? [];
+      const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      modelTerms = escaped.length ? new RegExp(`\\b(?:${escaped.join("|")})\\b`, "i") : null;
+    }, () => { known = null; }).finally(() => { inFlight = false; });
   };
   ask();
   return {
     // While an answer is pending, a cached "off" may be out of date: keep recording (the engine decides).
     enabled: () => { if (known !== true) ask(); return known !== false || inFlight; },
+    modelInput: (text: string) => modelTerms?.test(text) ?? false,
     close: () => { closed = true; },
   };
 }
 
-export function withVisualInput(client: Pick<DaemonClient, "visualInput" | "beginVisualInput" | "refreshVisualInput">, agent: string, open: PtyViewOpener, enabled: () => boolean = () => true): PtyViewOpener {
+export function withVisualInput(client: Pick<DaemonClient, "visualInput" | "beginVisualInput" | "refreshVisualInput">, agent: string, open: PtyViewOpener, enabled: () => boolean = () => true, modelInput: (text: string) => boolean = () => false): PtyViewOpener {
   return observed(open, enabled, () => {
     let observer: Promise<number> | null = null;
     return async (messages, { submittedAt, expiresAt, signal }) => {
@@ -175,7 +182,7 @@ export function withVisualInput(client: Pick<DaemonClient, "visualInput" | "begi
         }
       } catch { if (observer === used) observer = null; }
     };
-  }, message => message.known);
+  }, message => message.known, modelInput);
 }
 
 /* Claude and OpenCode report a prompt through their hook, which can't say what was typed rather than
@@ -183,7 +190,7 @@ export function withVisualInput(client: Pick<DaemonClient, "visualInput" | "begi
    quotable: a report that fails or comes late leaves nothing, and the engine refuses a late one.
    Every Enter is reported: one whose words aren't known as typed but unseen (the hook fills them in),
    a pasted one as not typed, so an earlier unseen Enter can't stand for it. */
-export function withTypedWords(client: Pick<DaemonClient, "visualTypedWords">, agent: string, open: PtyViewOpener, enabled: () => boolean = () => true): PtyViewOpener {
+export function withTypedWords(client: Pick<DaemonClient, "visualTypedWords">, agent: string, open: PtyViewOpener, enabled: () => boolean = () => true, modelInput: (text: string) => boolean = () => false): PtyViewOpener {
   return observed(open, enabled, () => async (messages, { submittedAt, expiresAt, signal }) => {
     try {
       for (const message of messages) {
@@ -194,5 +201,5 @@ export function withTypedWords(client: Pick<DaemonClient, "visualTypedWords">, a
       // Not vouched for: the Enter still goes through. Why, never the words, to the debug log while it's on.
       logDebug("visuals", "warning", "typed words not vouched for", { agent, why: error instanceof Error ? error.message : String(error) });
     }
-  }, () => true);
+  }, () => true, modelInput);
 }

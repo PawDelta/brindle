@@ -458,6 +458,7 @@ export interface GoalEnabledAck {
 
 export interface Meta {
   visuals?: boolean;
+  model_choice_input_terms?: string[];
   /* The engine takes the session message box's messages (the /agents/{id}/chat routes): the app shows
      the box only when it says so. Absent on engines without them. */
   chat?: boolean;
@@ -2223,8 +2224,8 @@ export class DaemonClient {
   }
 
   /* The person's message, queued until the agent is idle. */
-  message(id: string, text: string) {
-    return this.post<MessageResult>(`/agents/${encodeURIComponent(id)}/message`, { text });
+  message(id: string, text: string, typed?: boolean) {
+    return this.post<MessageResult>(`/agents/${encodeURIComponent(id)}/message`, { text, typed });
   }
 
   /* POST /agents/{id}/permission (routes_actions.answer_native_permission): the

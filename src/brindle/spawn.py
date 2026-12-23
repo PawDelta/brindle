@@ -84,6 +84,10 @@ WINDOW = 0.2         # seconds a fresh CPU-busy sample measures over
 
 # host_statistics (macOS): the HOST_CPU_LOAD_INFO flavor, CPU_STATE_MAX ticks.
 HOST_CPU_LOAD_INFO, CPU_STATES = 3, 4
+# host_statistics64 (macOS): the HOST_VM_INFO64 flavor, vm_statistics64's length in
+# 32-bit words, and where its page counts read here are.
+HOST_VM_INFO64, VM_WORDS = 4, 38
+VM_FREE, VM_PURGEABLE, VM_SPECULATIVE, VM_FILE_BACKED = 0, 22, 23, 34
 
 # kern.memorystatus_vm_pressure_level (macOS): 1 normal, 2 warn, 4 critical.
 PRESSURE_WARN, PRESSURE_CRITICAL = 2, 4
@@ -334,21 +338,51 @@ _sample: tuple[float, tuple[int, int], float] | None = None   # (when, ticks, bu
 _sample_lock = threading.Lock()
 
 
+def _mach_host() -> tuple[Any, Any]:
+    """macOS's C library and this host's port, for host_statistics."""
+    global _libc, _host
+    if _libc is None:
+        _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    if _host is None:
+        _libc.mach_host_self.restype = ctypes.c_uint32
+        _host = _libc.mach_host_self()   # once: each call takes another port right
+    return _libc, ctypes.c_uint32(_host)
+
+
+def available_memory() -> int | None:
+    """Bytes of RAM a new process can take without swapping or compressing
+    another's, or None where that can't be read. On macOS free pages alone
+    are near zero on a healthy machine, so the file cache and purgeable pages
+    count too; other processes' inactive pages don't (taking them compresses)."""
+    try:
+        if sys.platform == "darwin":
+            libc, host = _mach_host()
+            info = (ctypes.c_uint32 * VM_WORDS)()
+            count = ctypes.c_uint32(VM_WORDS)
+            if libc.host_statistics64(host, HOST_VM_INFO64, info, ctypes.byref(count)) != 0:
+                return None
+            # Speculative pages are in both the free and the file-backed count.
+            pages = info[VM_FREE] + info[VM_FILE_BACKED] - info[VM_SPECULATIVE] + info[VM_PURGEABLE]
+            return pages * os.sysconf("SC_PAGE_SIZE")
+        if pidctl.WINDOWS:
+            from brindle.config import windows_memory
+
+            return windows_memory()[1]
+        with open("/proc/meminfo") as f:
+            return next((int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:")), None)
+    except (OSError, AttributeError, ValueError, IndexError):
+        return None
+
+
 def _cpu_ticks() -> tuple[int, int] | None:
     """The CPUs' (busy, total) ticks since boot, summed over every core, or
     None where they can't be read."""
-    global _libc, _host
     if sys.platform == "darwin":
         try:
-            if _libc is None:
-                _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-            if _host is None:
-                _libc.mach_host_self.restype = ctypes.c_uint32
-                _host = _libc.mach_host_self()   # once: each call takes another port right
+            libc, host = _mach_host()
             info = (ctypes.c_uint32 * CPU_STATES)()      # user, system, idle, nice
             count = ctypes.c_uint32(CPU_STATES)
-            if _libc.host_statistics(ctypes.c_uint32(_host), HOST_CPU_LOAD_INFO, info,
-                                     ctypes.byref(count)) != 0:
+            if libc.host_statistics(host, HOST_CPU_LOAD_INFO, info, ctypes.byref(count)) != 0:
                 return None
             return info[0] + info[1] + info[3], sum(info)
         except (OSError, AttributeError):

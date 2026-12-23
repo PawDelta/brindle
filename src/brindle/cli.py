@@ -737,10 +737,9 @@ def continue_cmd(
             raise typer.Exit(0)
         got = _run(svc.continue_, db, ws, chosen.root.id)
     if got.state == "running":
-        if not attach:
-            _fail(svc.NO_PAUSED)
-        typer.echo(f"Session {got.root.id} is already running; reopening it.")
-        _attach(ws, got.root.tmux_window)
+        typer.echo(f"Session {got.root.id} is already running.")
+        if attach:
+            _attach(ws, got.root.tmux_window)
         return
     if got.state == "recovered":
         typer.secho(f"↺ recovered live session {got.root.id} ({got.restarted} failed agent(s) restarted)", fg="green")
@@ -3670,6 +3669,7 @@ def agent_rewind(
     to: int = typer.Option(..., "--to", help="the turn to go back to (see `brindle agent turns`)"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="run the fresh session with this profile"),
     note: Optional[str] = typer.Option(None, "--note", help="what to tell the fresh session"),
+    asked: Optional[str] = typer.Option(None, "--asked", help="the person's exact words requesting a model"),
 ) -> None:
     """Rewind a worker to the state after turn N and start a fresh session there.
 
@@ -3677,10 +3677,17 @@ def agent_rewind(
     it was after that turn, the worker is stopped, and a fresh session starts in
     its workspace briefed on the original task, turns 1..N and your note.
     """
-    from brindle import rewind
+    from brindle import model_choice, rewind
 
     db = DB()
     try:
+        target = db.get_agent(agent_id)
+        target_ws = db.get_workspace(target.workspace_id) if target else None
+        repo_root = target_ws.repo_root if target_ws else None
+        agent_origin = bool(model_choice.named_model(profile, repo_root) and _run_by_an_agent())
+        requested = model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"), repo_root, profile, asked,
+                                       guidance="omit --profile to keep the same profile",
+                                       from_agent=agent_origin)
         fresh = rewind.rewind(db, agent_id, to, profile=profile, note=note)
     except (rewind.RewindError, agents.AgentError, git.GitError, FileNotFoundError, ValueError) as e:
         _fail(str(e))
@@ -3688,6 +3695,8 @@ def agent_rewind(
     ws = db.get_workspace(fresh.workspace_id)
     typer.echo(f"✓ rewound {agent_id} to turn {to}; {fresh.id} ({fresh.profile}/{fresh.provider}) "
                f"continues in {ws.id if ws else fresh.workspace_id}")
+    if requested:
+        typer.echo(f"{model_choice.REQUESTED}.")
 
 
 @app.command(cls=_WorkCommand)
@@ -3921,7 +3930,8 @@ def ci_init(
 
 @app.command("_hook", hidden=True)
 def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
-         payload: Optional[str] = typer.Argument(None)) -> None:
+         payload: Optional[str] = typer.Argument(None), *,
+         launch_token: Annotated[str | None, typer.Option(hidden=True)] = None) -> None:
     if event in ("agy-pre-tool", "agy-pre-tool-strict"):
         # agy reads no answer as deny, so this always prints one (ask on any
         # failure; deny under agy_approvals "brindle", where ask would run it).
@@ -3957,7 +3967,7 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
             agent_id = antigravity.agent_from_parent()
         except Exception:  # noqa: BLE001
             agent_id = None
-    if not agent_id:
+    if not agent_id and event != "pre-tool":
         if event in agents.PRE_TOOL_EVENTS:   # no output runs the call: brindle couldn't check it
             typer.echo(agents.pre_tool_failure(event))
         return
@@ -3970,18 +3980,20 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
 
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
-        raise typer.Exit(wake.main(_helper_db(), agent_id))
+        raise typer.Exit(wake.main(_helper_db(), agent_id, launch_token=launch_token))
     if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
         # A permission request's failure means no output: the person is asked as
         # usual. Before a call, no output (or a failed hook) runs it: a deny.
         try:
-            out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+            out = agents.hook_main(DB if event == "pre-tool" else DB(), agent_id, event, text, trusted=agent is not None,
+                                   **({"launch_token": launch_token} if launch_token else {}))
         except Exception as e:  # noqa: BLE001
             if event in agents.PRE_TOOL_EVENTS:
                 typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
-        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None,
+                               **({"launch_token": launch_token} if launch_token else {}))
     if out:
         typer.echo(out)
 
@@ -4384,12 +4396,21 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
     prompt (or, when a check fails, send the worker the failing output and
     start none). Started detached from start_review, so the review still starts
     even if the MCP server that asked for it has exited."""
-    from brindle import active_ping, gates, pipeline
+    from brindle import active_ping, gates, model_choice, pipeline
 
     db = _helper_db()
     ws = db.get_workspace(workspace_id)
     if ws is None:
         return
+    if model_choice.named_model(profile, ws.repo_root):
+        try:
+            if (not agents.review_request_matches_model(ws, profile, request_id, second, slot, auto_profile)
+                    and _run_by_an_agent()):
+                model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"), ws.repo_root, profile, None,
+                                   guidance="omit --profile to use the repo's reviewer routing",
+                                   from_agent=True)
+        except model_choice.ModelChoiceError as e:
+            _fail(str(e))
     # Older or explicit helpers may omit --report. Bind before doing any
     # checks, never to whichever report happens to own the branch on failure.
     if report is None:
@@ -4410,13 +4431,13 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
 
 
 @app.command("_session-sync-checks", hidden=True)
-def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
+def session_sync_checks_cmd(workspace_id: str, new_sha: str, claim: str) -> None:
     """Run a session checkout's checks on the files a sync with origin's
     default branch brought in, and tell its supervisor. Started detached by
     brindle.session_sync."""
     from brindle import session_sync
 
-    session_sync.run_checks(_helper_db(), workspace_id, old_sha)
+    session_sync.run_checks(_helper_db(), workspace_id, new_sha, claim)
 
 
 @app.command("_check-milestones", hidden=True)
