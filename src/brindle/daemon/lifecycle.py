@@ -660,16 +660,20 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
         return []
 
 
-def _read_resume() -> list[dict] | None:
-    """The resume record's entries, or None when there is none to read."""
+def _read_resume(*, strict: bool = False) -> list[dict] | None:
+    """Read the resume entries. Cleanup uses strict reads: a missing record
+    is empty, while an unreadable or malformed record returns None."""
     try:
         with private_file.open_shared(_resume_path()) as f:     # _record_resume may replace it meanwhile
             entries = json.loads(f.read())
+    except FileNotFoundError:
+        return [] if strict else None
     except (OSError, ValueError):
         return None
     if not isinstance(entries, list):
-        return []
-    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+        return None if strict else []
+    valid = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    return None if strict and len(valid) != len(entries) else valid
 
 
 WINDOW_SIZE_FILE = "agent-window-size"      # the size recovered windows start at (_record_window_size)
