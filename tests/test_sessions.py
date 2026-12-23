@@ -1766,6 +1766,7 @@ def test_retention_spares_restore_and_signin_holds_without_using_paused_slots(db
     pytest.param("running", marks=pytest.mark.variant("A candidate may resume after retention planned its drop")),
     pytest.param("locked", marks=pytest.mark.variant("An in-flight resume can still have a paused row")),
     pytest.param("unreadable", marks=pytest.mark.variant("An unreadable restore record stops the whole pass")),
+    pytest.param("unreadable-signin", marks=pytest.mark.variant("A malformed sign-in record stops further drops")),
 ])
 def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
     from contextlib import nullcontext
@@ -1793,6 +1794,8 @@ def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
                 db.set_status("next", "idle")
             elif change == "unreadable":
                 lifecycle._resume_path().write_text("[", encoding="utf-8")
+            elif change == "unreadable-signin":
+                signin_pause._path().write_text('{"paused": null}', encoding="utf-8")
         return result
 
     monkeypatch.setattr(sessions, "_forget", drop)
@@ -1835,11 +1838,13 @@ def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monk
     assert "worker" in signin_pause.paused_for_signin()
 
 
-@pytest.mark.parametrize("elsewhere", [
-    pytest.param(False, marks=pytest.mark.variant("Retention must not delete a live failed chat, its records, or its worktree")),
-    True,
+@pytest.mark.parametrize("pane_state", [
+    pytest.param("here", marks=pytest.mark.variant("Retention must not delete a live failed chat, its records, or its worktree")),
+    "elsewhere",
+    pytest.param("dead", marks=pytest.mark.variant("A dead failed chat stays eligible for retention")),
+    pytest.param("reappeared", marks=pytest.mark.variant("A failed chat's pane must be rechecked before dropping it")),
 ])
-def test_failed_but_running_session_survives_retention(db, tmp_path, monkeypatch, elsewhere):
+def test_retention_of_failed_sessions(db, tmp_path, monkeypatch, pane_state):
     """A chat marked "failed" (its brief's delivery unconfirmed, an auth
     error on a turn) keeps running. Retention once took it for a paused
     session past KEEP: it closed the live chat's window, removed its worktree
@@ -1854,16 +1859,18 @@ def test_failed_but_running_session_survives_retention(db, tmp_path, monkeypatch
                                    f"brindle-{name}", time.time()))
     root = db.get_workspace("proj/root")
     add(db, db.get_workspace("proj/session-2"), "live", status="failed", since=1000)
-    server = "elsewhere" if elsewhere else tmux.current_server()
+    here = tmux.current_server()
+    elsewhere = pane_state == "elsewhere"
+    server = "elsewhere" if elsewhere else here
     db.update_agent("live", tmux_window="%9", tmux_server=server)
     for i in range(3):
         add(db, root, f"s{i}", since=2000 + i)
     snaps = {}
-    for srv, owner in [(tmux.current_server(), "other" if elsewhere else "live"), (server, "live")]:
+    for srv, owner in [(here, "other" if elsewhere else "live"), (server, "live")]:
         snaps[srv] = tmux.PaneSnapshot(srv)
-        snaps[srv]["%9"] = True
-        snaps[srv].tags["%9"] = {agents.AGENT_TAG: owner}
-    here = tmux.current_server()
+        if pane_state in ("here", "elsewhere"):
+            snaps[srv]["%9"] = True
+            snaps[srv].tags["%9"] = {agents.AGENT_TAG: owner}
     monkeypatch.setattr(tmux, "list_panes", lambda server=here: snaps[server])
     monkeypatch.setattr(tmux, "window_alive", lambda target, server=here: snaps[server].get(target, False))
     killed, removed = [], []
@@ -1871,8 +1878,22 @@ def test_failed_but_running_session_survives_retention(db, tmp_path, monkeypatch
     monkeypatch.setattr(workspaces, "remove", lambda db_, ws, **kw: removed.append(ws.id))
     monkeypatch.setattr(pool, "fill_in_background", lambda repo_root: None)
 
-    assert sessions.enforce(db, repo, now=2100) == 0
-    assert db.get_agent("live") is not None and killed == [] and removed == []
+    if pane_state == "reappeared":
+        paused = sessions.paused
+
+        def plan(*args, **kwargs):
+            candidates = paused(*args, **kwargs)
+            snaps[server]["%9"] = True
+            snaps[server].tags["%9"] = {agents.AGENT_TAG: "live"}
+            return candidates
+
+        monkeypatch.setattr(sessions, "paused", plan)
+    if pane_state == "dead":
+        assert sessions.enforce(db, repo, now=2100) == 1
+        assert db.get_agent("live") is None and killed == []
+    else:
+        assert sessions.enforce(db, repo, now=2100) == 0
+        assert db.get_agent("live") is not None and killed == [] and removed == []
 
 
 def test_sessions_cmd_lists_a_session_with_workers(db, root, repo, monkeypatch):

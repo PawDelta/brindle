@@ -125,6 +125,12 @@ class Session:
         return self.root.status_since or self.root.created_at
 
 
+def _failed_chat_running(db: DB, root: Agent, panes: tmux.PaneSnapshot, owners: dict[str, str]) -> bool:
+    # On another server, its own panes say whose its pane is.
+    mine = owners if agents.same_server(root, panes) else None
+    return agents.is_alive(root, panes) and agents.owns_pane(db, root, mine)
+
+
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
            owners: dict[str, str] | None = None, *, include_moved: bool = False) -> list[Session]:
     """Paused sessions that still own their work in ``repo_root``, newest first. A
@@ -145,9 +151,7 @@ def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
                 if panes is None:
                     panes = tmux.list_panes()
                     owners = agents.pane_owners(db, panes)
-                # On another server, its own server's panes say whose its pane is.
-                mine = owners if agents.same_server(a, panes) else None
-                if agents.is_alive(a, panes) and agents.owns_pane(db, a, mine):
+                if _failed_chat_running(db, a, panes, owners):
                     continue
             members = agents.tree(db, a.id)
             branches = []
@@ -801,9 +805,14 @@ def _recovery_holds() -> set[str] | None:
     from brindle.daemon import lifecycle
 
     entries = lifecycle._read_resume(strict=True)
-    if entries is None:
+    signin = signin_pause.paused_for_signin(strict=True)
+    if entries is None or signin is None:
         return None
-    return {entry["id"] for entry in entries} | signin_pause.paused_for_signin().keys()
+    return {entry["id"] for entry in entries} | signin.keys()
+
+
+def _has_retention_slot(kept: list[set[str]], holds: set[str]) -> bool:
+    return sum(holds.isdisjoint(ids) for ids in kept) < KEEP
 
 
 def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
@@ -819,12 +828,12 @@ def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
     for s in candidates:
         root_id = s.root.id
         members = {a.id for a in s.members}
-        if s.root.status != "paused" or not holds.isdisjoint(members):
+        if not holds.isdisjoint(members):
             continue
         moved = db.mark(root_id, TRANSFERRED_TO) is not None
         age = now - s.paused_at
         too_old = age > MAX_AGE_DAYS * 86400
-        if not too_old and sum(holds.isdisjoint(ids) for ids in kept[moved]) < KEEP:
+        if not too_old and _has_retention_slot(kept[moved], holds):
             kept[moved].append(members)
             continue
         with ExitStack() as lock:
@@ -836,17 +845,21 @@ def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
             if not tree:
                 continue
             current = tree[0]
-            if (current.status != "paused" or current.status_since != s.root.status_since
+            if (current.status != s.root.status or current.status_since != s.root.status_since
                     or current.workspace_id != s.workspace.id
                     or (db.mark(root_id, TRANSFERRED_TO) is not None) != moved):
                 continue
+            if current.status == "failed":
+                panes = tmux.list_panes()
+                if _failed_chat_running(db, current, panes, agents.pane_owners(db, panes)):
+                    continue
             holds = _recovery_holds()
             if holds is None:
                 break
             members = {a.id for a in tree}
             if not holds.isdisjoint(members):
                 continue
-            if not too_old and sum(holds.isdisjoint(ids) for ids in kept[moved]) < KEEP:
+            if not too_old and _has_retention_slot(kept[moved], holds):
                 kept[moved].append(members)
                 continue
             if not _forget(db, Session(current, s.workspace, tree, s.branches)):

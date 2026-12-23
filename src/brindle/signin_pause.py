@@ -108,12 +108,18 @@ def _locked():
                 os.close(fd)     # closing drops the lock
 
 
-def _load() -> dict:
+def _read_state() -> dict | None:
     try:
         got = json.loads(_path().read_text())
+    except FileNotFoundError:
+        return {"paused": {}}
     except (OSError, ValueError):
-        got = {}
-    got = got if isinstance(got, dict) else {}
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _load() -> dict:
+    got = _read_state() or {}
     for key in _SECTIONS:
         if not isinstance(got.get(key), dict):
             got[key] = {}
@@ -176,9 +182,16 @@ def _commit(state: dict, base: dict) -> None:
         _save(now)
 
 
-def paused_for_signin() -> dict[str, dict]:
-    """agent id -> {provider, reason} of the agents this module paused."""
-    return dict(_load()["paused"])
+def paused_for_signin(*, strict: bool = False) -> dict[str, dict] | None:
+    """Return the agents this module paused. A strict read returns None
+    when the holds cannot be determined, and an empty dict for a missing file."""
+    if not strict:
+        return dict(_load()["paused"])
+    state = _read_state()
+    paused = state.get("paused") if state is not None else None
+    if not isinstance(paused, dict) or any(not isinstance(entry, dict) for entry in paused.values()):
+        return None
+    return paused
 
 
 # -- asking the CLIs ---------------------------------------------------------------------
@@ -479,6 +492,7 @@ def _pause(db, state, base, provider, running, reason: str, advice: str, *,
     for candidate in running:
         try:
             # Retention must see the hold as soon as it can see this pause.
+            # A busy session is left to the next sign-in sweep.
             with agents.resume_lock(autopilot.root_of(db, candidate.id), wait=False):
                 a = db.get_agent(candidate.id)
                 if a is None or a.status in ("paused", "done") or a.dismissed_at is not None:
