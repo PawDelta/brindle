@@ -22,6 +22,8 @@ takes back what is finished or has aged out, and nothing else:
   past ``log_mb``, never through a symlink or hard link (settings:
   ``retention`` in ~/.brindle/config.json, see ``Retention``). The database
   itself is never touched;
+- ``clean_pytest_leftovers`` removes temp folders of dead pytest runs, idle for a
+  day, daily and on ``brindle clean`` (not on Windows);
 - ``low_disk`` holds a new worker, check run or setup while free space is
   under the repo's ``min_free_disk_gb`` (see ``spawn.no_room`` and
   ``workspaces.setup_admitted``);
@@ -39,6 +41,8 @@ daemon serves it at ``GET /v1/storage`` and cleans at ``POST /v1/storage/clean``
 
 from __future__ import annotations
 
+import errno
+import getpass
 import glob
 import json
 import logging
@@ -55,8 +59,9 @@ import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from tempfile import gettempdir
 
-from brindle import build_caches, config, filelock, git, paths, private_file
+from brindle import build_caches, config, filelock, git, paths, private_file, procs
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +78,9 @@ RETAIN_EVERY = 3600.0                    # the automatic sweep runs at most this
 FRESH = 3600.0                           # a worktree touched this recently is never removed on its own
 _RETAINED = ".retained"                  # the sweep's marker in brindle's home
 _CACHES_RETAINED = ".caches-retained"    # the shared target sweep's daily marker
+# A dead pytest run must also be idle this long: someone may come back to its
+# files, and a container's process that shares the temp folder looks dead here.
+_PYTEST_QUIET = DAY
 UPGRADE_SWEPT = ".disk-swept"            # the one-time upgrade sweep has run
 
 MERGED, ABANDONED, ACTIVE = "merged", "abandoned", "active"
@@ -1058,10 +1066,218 @@ def retain(dry_run: bool = False) -> list[Item]:
     return done
 
 
+def _pytest_pid(run: int) -> int | None:  # posix-only: clean_pytest_leftovers does nothing on Windows
+    """The pid in an opened run's ``.lock``, if that is a plain file of this user's."""
+    fd = os.open(".lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=run)
+    try:
+        raw = os.read(fd, 33) if _own_regular(os.fstat(fd)) else b""
+    finally:
+        os.close(fd)
+    if len(raw) > 32 or not re.fullmatch(rb"[0-9]+", raw.strip()):
+        return None
+    return int(raw) if 0 < int(raw) <= 0x7fffffff else None   # pid_t: never let the probe wrap
+
+
+@contextmanager
+def _pytest_open_dir(path: str | Path, dir_fd: int | None = None):  # posix-only: as _pytest_pid
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _pytest_unseal(parent: int, name: str, st, unsealed: ExitStack) -> os.stat_result:  # posix-only: as _pytest_pid
+    """Make a folder that a killed permission test left unreadable readable,
+    until ``unsealed`` puts its mode back."""
+    mode = stat.S_IMODE(st.st_mode)
+    os.chmod(name, mode | 0o700, dir_fd=parent, follow_symlinks=False)  # mode-ok: only while checked and emptied
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except OSError:
+        os.chmod(name, mode, dir_fd=parent, follow_symlinks=False)  # mode-ok: the one it had
+        raise
+    unsealed.callback(os.close, fd)
+    if not os.path.samestat(os.fstat(fd), st):
+        raise OSError(errno.ESTALE, "replaced during the check", name)
+    unsealed.callback(os.fchmod, fd, mode)  # mode-ok: the one it had
+    return os.fstat(fd)
+
+
+def _pytest_quiet(directory: int, before: os.stat_result, cutoff: float, unsealed: ExitStack | None,
+                  scanned: dict[tuple[int, int], int]) -> bool:
+    """Whether nothing at or below ``directory`` changed since ``cutoff``.
+    ``scanned`` gets each folder's identity and mtime. Unreadable folders are opened through ``unsealed``; without it (a dry
+    run) they are passed over."""
+    def unchanged() -> bool:
+        st = os.fstat(directory)
+        return os.path.samestat(st, before) and (st.st_mtime_ns, st.st_ctime_ns) == (before.st_mtime_ns,
+                                                                                     before.st_ctime_ns)
+
+    if not unchanged():
+        return False
+    scanned[before.st_dev, before.st_ino] = before.st_mtime_ns
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            child = entry.stat(follow_symlinks=False)
+            if max(child.st_mtime, child.st_ctime) > cutoff or child.st_dev != before.st_dev:
+                return False
+            if not stat.S_ISDIR(child.st_mode):
+                continue
+            if child.st_mode & 0o500 != 0o500:
+                if unsealed is None:
+                    continue
+                child = _pytest_unseal(directory, entry.name, child, unsealed)
+            with _pytest_open_dir(entry.name, directory) as opened:
+                if not _pytest_quiet(opened, child, cutoff, unsealed, scanned):
+                    return False
+    return unchanged()
+
+
+def _has_mount(folder: str | Path) -> bool:
+    """Linux: whether anything is mounted at or below ``folder``; unknown
+    counts as yes. A bind mount from the same disk has the same st_dev, so
+    only the mount table tells."""
+    if sys.platform != "linux":
+        return False
+    real = os.path.realpath(folder)
+    try:
+        for line in (procs.PROC / "self" / "mountinfo").read_bytes().splitlines():
+            point = re.sub(rb"\\([0-3][0-7]{2})", lambda m: bytes([int(m[1], 8)]), line.split(b" ")[4])
+            if _inside(os.fsdecode(point), real):
+                return True
+    except (OSError, IndexError) as e:
+        log.warning("brindle: can't tell what is mounted in %s, so it is kept: %s", folder, e)
+        return True
+    return False
+
+
+def _pytest_named(root: int, run: int, folder: Path) -> bool:  # posix-only: as _pytest_pid
+    """Whether ``folder`` still leads to the opened run: the checks by path hold only then."""
+    return (os.path.samestat(os.lstat(folder.parent), os.fstat(root))
+            and os.path.samestat(os.stat(folder.name, dir_fd=root, follow_symlinks=False), os.fstat(run)))
+
+
+def _pytest_in_use(root: int, run: int, folder: Path) -> bool:
+    """Whether a process has its folder in ``folder``, something is mounted
+    there or its run is alive; unknown counts as in use."""
+    cwds = _cwds()
+    real = os.path.realpath(folder)
+    if cwds is None or any(_inside(c, real) for c in cwds.values()) or _has_mount(folder):
+        return True
+    pid = _pytest_pid(run)
+    return pid is None or procs.alive(pid) or not _pytest_named(root, run, folder)
+
+
+def _pytest_empty(directory: int, cutoff: float, scanned: dict[tuple[int, int], int],  # posix-only: as _pytest_pid
+                  unlinked: set[tuple[int, int]]) -> None:
+    """Empty a folder, going on past what can't be removed, then raise the
+    first failure. A file or folder that isn't as the scan found it stops it
+    all at once (RuntimeError). ``.lock`` goes last, and only if all else did, so that a
+    later sweep can pick up what is left. ``unlinked``: files whose other
+    names went already, which changed their ctime."""
+    st = os.fstat(directory)
+    if scanned.get((st.st_dev, st.st_ino)) != st.st_mtime_ns:
+        raise RuntimeError("a folder changed since it was checked")
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & 0o300 != 0o300:
+        os.fchmod(directory, mode | 0o300)  # mode-ok: only while it is emptied
+    failed = None
+    try:
+        with os.scandir(directory) as found:
+            entries = sorted(found, key=lambda e: e.name == ".lock")
+        for entry in entries:
+            if failed is not None and entry.name == ".lock":
+                break
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    with _pytest_open_dir(entry.name, directory) as child:
+                        _pytest_empty(child, cutoff, scanned, unlinked)
+                    os.rmdir(entry.name, dir_fd=directory)
+                    continue
+                st = os.stat(entry.name, dir_fd=directory, follow_symlinks=False)
+                file = st.st_dev, st.st_ino
+                if st.st_mtime > cutoff or st.st_ctime > cutoff and file not in unlinked:
+                    raise RuntimeError(f"{entry.name} changed during the removal")
+                os.unlink(entry.name, dir_fd=directory)
+                if st.st_nlink > 1:
+                    unlinked.add(file)
+            except (OSError, RecursionError) as e:
+                failed = failed or e
+    finally:
+        if mode & 0o300 != 0o300:
+            os.fchmod(directory, mode)  # mode-ok: the one it had
+    if failed is not None:
+        raise failed
+
+
+def _pytest_clear(root: int, folder: Path, cutoff: float, dry_run: bool) -> bool:  # posix-only: as _pytest_pid
+    """Remove a run, or on a dry run say whether it would be. Nothing goes
+    before all of it was scanned, and what may be using it is asked last."""
+    before = os.stat(folder.name, dir_fd=root, follow_symlinks=False)
+    if (not stat.S_ISDIR(before.st_mode) or before.st_uid != os.getuid() or before.st_mode & 0o700 != 0o700
+            or before.st_dev != os.fstat(root).st_dev or max(before.st_mtime, before.st_ctime) > cutoff):
+        return False
+    scanned: dict[tuple[int, int], int] = {}
+    with ExitStack() as unsealed, _pytest_open_dir(folder.name, root) as run:
+        pid = _pytest_pid(run)
+        # Mounts are asked about here too: no folder in one may be unsealed.
+        if (pid is None or procs.alive(pid) or _has_mount(folder)
+                or not _pytest_quiet(run, before, cutoff, None if dry_run else unsealed, scanned)
+                or _pytest_in_use(root, run, folder)):
+            return False
+        if dry_run:
+            return True
+        _pytest_empty(run, cutoff, scanned, set())
+        if not _pytest_named(root, run, folder):
+            raise RuntimeError("the folder was moved while it was emptied")
+        try:
+            os.rmdir(folder.name, dir_fd=root)
+        except OSError:   # put the marker back, for a later sweep
+            fd = os.open(".lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=run)  # mode-ok: holds only a pid
+            with os.fdopen(fd, "w") as marker:
+                marker.write(str(pid))
+            raise
+    return True
+
+
+def clean_pytest_leftovers(dry_run: bool = False, now: float | None = None) -> list[Path]:
+    """List or remove abandoned numbered pytest temp folders for this user:
+    the run is dead, nothing in its folder changed for a day and no process
+    has its current folder there. A process that only holds files open there
+    isn't detected. A dry run changes nothing, so it also lists a run whose
+    unreadable folders the removal then finds in use. On Windows this lists
+    and removes nothing."""
+    if paths.windows():
+        return []
+    cutoff = (time.time() if now is None else now) - _PYTEST_QUIET
+    removed: list[Path] = []
+    try:
+        user = getpass.getuser()
+        if not user or "/" in user:
+            return []
+        top = Path(gettempdir()) / f"pytest-of-{user}"
+        with _pytest_open_dir(top) as root:
+            if os.fstat(root).st_uid != os.getuid():  # posix-only: windows() returned above
+                return []
+            for name in sorted(n for n in os.listdir(root) if re.fullmatch(r"pytest-[0-9]+", n)):
+                try:
+                    if _pytest_clear(root, top / name, cutoff, dry_run):
+                        removed.append(top / name)
+                except FileNotFoundError:   # a run that ended normally has no .lock
+                    pass
+                except (OSError, RuntimeError) as e:   # RuntimeError: too deep, or no chmod that leaves links alone
+                    log.warning("brindle: couldn't clear pytest leftovers at %s: %s", top / name, e)
+    except (KeyError, OSError):   # KeyError: no such user, before Python 3.13
+        pass
+    return removed
+
+
 def now_and_then(db, now: float | None = None) -> None:
     """From the automatic sweep, at most every ``RETAIN_EVERY`` seconds:
     ``retain``, ``sweep_merged`` and the leftover-worktree sweep
-    (``worktree_cleanup``). Sweep the shared caches once a day. Never raises."""
+    (``worktree_cleanup``). Sweep shared caches and pytest leftovers daily. Never raises."""
     now = time.time() if now is None else now
     marker = config.brindle_home() / _RETAINED
     try:
@@ -1076,7 +1292,7 @@ def now_and_then(db, now: float | None = None) -> None:
         if not cache_marker.exists() or now - cache_marker.stat().st_mtime >= DAY:
             cache_marker.touch()
             os.utime(cache_marker, (now, now))
-            trim_caches_in_background(db)
+            trim_caches_in_background(db, now)
     except Exception:  # noqa: BLE001
         log.exception("brindle: the hourly disk cleanup failed")
     from brindle import worktree_cleanup
@@ -1797,10 +2013,11 @@ _trimming = threading.Lock()
 _cache_sweep: threading.Thread | None = None   # the latest background sweep
 
 
-def trim_caches_in_background(db) -> threading.Thread | None:
-    """Sweep on a thread and connection of its own: a mark builds for minutes,
-    and its caller (the daemon's watch loop) must not wait. One at a time: a
-    sweep already running makes this a no-op."""
+def trim_caches_in_background(db, now: float | None = None) -> threading.Thread | None:
+    """Sweep the caches, then clear pytest leftovers, on a thread and
+    connection of its own: either can take minutes, and its caller (the
+    daemon's watch loop) must not wait. One at a time: a sweep already
+    running makes this a no-op."""
     global _cache_sweep
     if not _trimming.acquire(blocking=False):
         return None
@@ -1816,6 +2033,10 @@ def trim_caches_in_background(db) -> threading.Thread | None:
                 own.conn.close()
         except Exception:  # noqa: BLE001
             log.exception("brindle: the shared cache sweep failed")
+        try:
+            clean_pytest_leftovers(now=now)
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: clearing pytest leftovers failed")
         finally:
             _trimming.release()
 
