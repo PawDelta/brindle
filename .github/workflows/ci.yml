@@ -425,7 +425,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # The label is read live (not from the event), so labelling the pull
           # request and re-running this job is enough; only the labeller counts.
@@ -434,4 +433,7 @@ jobs:
             approver=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/events" \
               -q '.[] | select(.event == "labeled" and .label.name == "tests-approved") | .actor.login' | tail -1)
           fi
-          uv run python scripts/check_new_tests.py --base "$BASE_SHA" --approved-by "$approver"
+          # A pull request is checked out merged into its base as it is now (HEAD^1), while
+          # BASE_SHA can be the older base the PR last saw: judging from it would count every test
+          # merged into main since as this PR's own.
+          uv run python scripts/check_new_tests.py --base "$(git rev-parse HEAD^1)" --approved-by "$approver"
