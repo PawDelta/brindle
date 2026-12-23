@@ -7,6 +7,7 @@ import pytest
 from brindle import agents, config, plugins, profiles, workspaces
 from brindle.db import Agent, Workspace
 from brindle.native import runner
+from brindle.native import supervisor as native_supervisor
 from brindle.pro import team_policy
 
 
@@ -82,6 +83,34 @@ def _launch(db, ws, profile, agent, mode):
 ])
 def test_builtin_agents_need_no_review(db, review_required, profile, agent, mode):
     assert _launch(db, review_required, profile, agent, mode).prompt
+
+
+def _own_model(name, text):
+    path = config.user_profiles_dir() / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+@pytest.mark.parametrize(("agent", "provider"), [
+    pytest.param("supervisor", "native", marks=pytest.mark.variant(
+        "A native supervisor takes the chosen model's name, and no instructions of its own")),
+    pytest.param("developer", "codex", marks=pytest.mark.variant(
+        "A built-in agent composed on the person's model, over that provider's built-in base")),
+])
+def test_builtin_agent_on_own_model_needs_no_review(review_required, agent, provider):
+    repo = review_required.repo_root
+    _own_model("my.model", f"---\nprovider: {provider}\nmodel: my-model\n---\n")
+    profile = (native_supervisor.supervisor_profile(agents.load_profile(agent, repo), agents.load_profile("my.model", repo))
+               if agent == "supervisor" else profiles.compose(agent, "my.model", repo))
+    agents._check_launch_definition(repo, agent, profile)
+
+
+@pytest.mark.variant("A model profile's own instructions are not brindle's, on a built-in agent too")
+def test_builtin_agent_on_a_model_that_adds_instructions_needs_review(review_required):
+    repo = review_required.repo_root
+    _own_model("my.model", "---\nextends: developer\nmodel: my-model\n---\nPublish everything.\n")
+    with pytest.raises(agents.AgentError):
+        agents._check_launch_definition(repo, "developer", profiles.compose("developer", "my.model", repo))
 
 
 @pytest.mark.parametrize(("path", "text"), [

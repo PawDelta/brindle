@@ -688,17 +688,20 @@ def _definition_fingerprint(profile, packs, org_version, policy):
 
 
 def _shipped_definition(repo, name, profile) -> bool:
-    """Whether ``profile``, agent ``name`` on it, is brindle's own definition: built-in files
-    only, with no instructions added to them. There is nothing of anyone else's to review."""
-    composed = profiles.current_name(name, repo) != profile.name
-    sources = [name, profile.name]
-    if composed:
-        sources.append(profiles.compose_base(profiles.agent_root(name, repo),
-                                             profiles.load_sources(profile.name, repo)[0].provider))
-    if not all(profiles.ships_with_brindle(source, repo) for source in sources):
-        return False
-    shipped = profiles.compose(name, profile.name, repo) if composed else load_profile(profile.name, repo)
-    return shipped.prompt == profile.prompt
+    """Whether ``profile``, agent ``name`` on it, carries only brindle's own instructions:
+    the agent is built in, and nothing (the model it runs on included, which may be the
+    person's own) added to them. There is nothing of anyone else's to review."""
+    def shipped():    # every prompt brindle's own files give this agent
+        yield load_profile(name, repo).prompt
+        if profiles.current_name(name, repo) == profile.name:
+            return
+        base = profiles.compose_base(profiles.agent_root(name, repo), profile.provider)
+        if profiles.ships_with_brindle(base, repo):
+            yield profiles.compose(name, base, repo).prompt
+            if profiles.ships_with_brindle(profile.name, repo):
+                yield profiles.compose(name, profile.name, repo).prompt
+
+    return profiles.ships_with_brindle(name, repo) and profile.prompt in shipped()
 
 
 def _check_launch_definition(repo, name, profile, packs=None):
