@@ -750,7 +750,7 @@ def test_pr_footer_counts_deleted_worker_branch_from_merge_subject(db, repo, fea
 ])
 def test_pr_poll_adds_footer_to_a_gh_opened_pr_once(db, feature, monkeypatch, closing):
     claude_footer = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
-    description = f"Made by hand.\n\n{claude_footer}\n\nThe new one reads {workspaces.PR_FOOTER}.\n\n    {claude_footer}"
+    description = f"Made by hand.\n\n{claude_footer}\n\nThe new one reads {workspaces.PR_FOOTER}.\n\n    {claude_footer}\n\n<img src=\"build.png\"> {workspaces.PR_FOOTER}"
     closing = closing.format(bare=workspaces.PR_FOOTER, claude=claude_footer,
                              full=f"{workspaces.PR_LOGO} {workspaces.PR_FOOTER}")
     state = {"body": f"{description}\n\n{closing}", "edits": 0}

@@ -1091,9 +1091,9 @@ def sync_with_base(ws: Workspace) -> SyncResult:
 
 
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
-_PR_FOOTER_LINE = re.compile(rf"(?:<img [^>]*> )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
-_CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 _LOGO_TAG = re.compile(r'<img src="[^"]*brindle-mark\.png"[^>]*>')   # any size brindle ever wrote
+_PR_FOOTER_LINE = re.compile(rf"(?:{_LOGO_TAG.pattern} )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
+_CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 
 
 def _plural(n: int, noun: str) -> str:
