@@ -95,6 +95,24 @@ describe("the Inbox queue", () => {
     expect(posts(daemon, "/plans/v_1/ship").map((r) => r.body)).toEqual([{ to: "shipped" }]);
   });
 
+  it("holds a ship still out while its row is closed and reopened: no second send, no dismissal", async () => {
+    const ready: InboxItemDTO = { kind: "plan_ship_ready", reason: "ready to ship?", plan_id: "v_1", title: "Webhook retries",
+      merged: 1, total: 1, not_done: [], agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+    const { daemon, client } = mount([ready]);
+    const ship = vi.spyOn(client, "shipPlan").mockImplementation(() => new Promise(() => {}));
+    fireEvent.click((await opened("plan_ship_ready")).querySelector('[data-action="ship"]')!);
+
+    fireEvent.click(within(row("plan_ship_ready")).getByTestId("row-summary"));
+    expect(row("plan_ship_ready").dataset.open).toBeUndefined();
+    const card = await opened("plan_ship_ready");
+    fireEvent.click(card.querySelector('[data-action="ship"]')!);
+    await act(async () => { fireEvent.keyDown(window, { key: "e" }); });
+
+    expect(ship).toHaveBeenCalledTimes(1);
+    expect(posts(daemon, "/inbox/sup1/dismiss")).toHaveLength(0);
+    expect(row("plan_ship_ready")).toBeTruthy();
+  });
+
   it("switches to the team from an empty Inbox", async () => {
     const personal = { id: "org_personal", name: "Personal", plan: "free", personal: true, current: true, role: "owner" };
     const team = { id: "org_acme", name: "Acme Robotics", plan: "team", personal: false, current: false, role: "member" };

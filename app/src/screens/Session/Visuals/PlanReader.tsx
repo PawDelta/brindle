@@ -72,6 +72,7 @@ import { planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
+import { libraryChanged } from "../../../store/libraryReader";
 import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
 import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
@@ -727,7 +728,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const threads = useMemo(() => plan.threads ?? [], [plan.threads]);
   const sharedFiles = useMemo(() => overlaps(plan), [plan]);
   const [picks, setPicks] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | Step | null>(null);
+  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | "move-back" | Step | null>(null);
   /* The plan whose discarded draft the Library (an older one) still holds open, until a new draft is started. */
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1786,6 +1787,25 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       discard={discardDraft && <LoadingButton className={button} busy={sending === "discard"} disabled={!!historical || busy} data-testid="plan-discard-draft"
         data-again="discard" onClick={() => void discardDraft()}>Discard draft</LoadingButton>} />
   );
+  // Marked shipped, never shared: moved back from here (a shared plan's is on its ownership strip).
+  const moveBack = async () => {
+    if (historical || readOnly || !client?.shipPlan) return;
+    failedControl.current = "move-back";
+    setSending("move-back");
+    const now = await send(async () => {
+      await client.shipPlan!(receivedPlan.id, "approved");
+      return client.plan(receivedPlan.id);
+    });
+    if (alive.current) setSending(null);
+    if (now) libraryChanged();    // the plan's card moves too
+  };
+  const shippedBanner = builds && !teammate && !receivedPlan.shared && phase === "shipped" && client?.shipPlan && (
+    <div className="flex flex-wrap items-center gap-2 font-sans text-[12.5px] text-ink-2">
+      <span>Marked shipped.</span>
+      <LoadingButton className={button} busy={sending === "move-back"} disabled={!!historical || busy} data-testid="plan-move-back"
+        data-again="move-back" onClick={() => void moveBack()}>Move back</LoadingButton>
+    </div>
+  );
   // An earlier version, read-only: what it is, and the way back to the current revision.
   const readOnlyStatus = readOnly && versions && (
     <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state="archived" data-version={versions.shown.version ?? undefined}>
@@ -2240,6 +2260,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         byline={byline} reference={plan.reference} state={plan.state} held={policyHeld ? "policy" : undefined}
         bare={stage !== "Changes requested"} />
       {pausedBanner}
+      {shippedBanner}
       {gateNotes}
     </div>;
     const teammateBar = teammate && (
@@ -2466,6 +2487,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 state={plan.state} held={policyHeld ? "policy" : undefined} />
               {plan.team_ended && <p className="m-0 text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
               {pausedBanner}
+              {shippedBanner}
               {gateNotes}
               {plan.ask && briefOpen && (
                 <p id="plan-ask" className="m-0 flex flex-wrap items-baseline gap-x-2 border-l-2 border-line-strong pl-3 text-[12.5px] text-ink-2" data-testid="plan-ask">

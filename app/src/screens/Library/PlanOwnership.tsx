@@ -536,10 +536,12 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
    same actions as the board's card. Reads the design's detail for the block; nothing on a daemon
    without the routes or a plan with no ownership block. `onActive` says whether it offers its Build, so the
    author's reader offers this Build and not its own. */
-export function ReaderOwnership({ client, docId, repo, onActive, localState, onLastRelease }: {
+export function ReaderOwnership({ client, docId, repo, readOnly = false, onActive, localState, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
   docId: string;
   repo?: string;
+  /* An archived version is on screen: who has the plan is shown, with no actions on the live plan. */
+  readOnly?: boolean;
   onActive?(active: boolean): void;
   /* The state of this machine's own copy of the plan, when it has one: the "taken" banner follows
      it (brindle closes a copy it no longer owns as `taken`). Without a copy, the server's block decides. */
@@ -561,7 +563,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   }, [client, docId, repo, !!means, changes]);
   const ownership = means?.effective(docId, recorded);
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
-  const active = !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
+  const active = !readOnly && !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
   const lastRelease = (means && ownership?.last_release) || null;
@@ -571,7 +573,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   const { viewer } = means;
   const approved = showsOwner(read.stage);
   const request = means.request(docId);
-  const footer = needsFooter(ownership, read.stage, request);
+  const footer = !readOnly && needsFooter(ownership, read.stage, request);
   if (!approved && !footer) return null;
   const author = ownership.author;
   const owner = ownership.owner;

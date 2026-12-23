@@ -73,7 +73,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   const localPlan = whose.kind === "author" ? whose.visual.id : null;
   const owned = (reader: ReactNode) => draft ? reader : (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ReaderOwnership client={client} docId={docId} repo={repo} onActive={setOwnedHere} onLastRelease={setLastRelease}
+      <ReaderOwnership client={client} docId={docId} repo={repo} readOnly={!!version && !latest} onActive={setOwnedHere} onLastRelease={setLastRelease}
         localState={local && local.plan === localPlan ? local.state : undefined} />
       <LastRelease.Provider value={lastRelease}>{reader}</LastRelease.Provider>
     </div>

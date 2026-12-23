@@ -2833,9 +2833,10 @@ export class DaemonClient {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}) });
   }
 
-  /* Mark this machine's plan shipped, by its plan id (shared or not): the Inbox's "Ready to ship?". */
-  shipPlan(planId: string) {
-    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to: "shipped" });
+  /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
+     "Ready to ship?", and Move back in the reader of a never-shared one. */
+  shipPlan(planId: string, to: "approved" | "shipped") {
+    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to });
   }
 
   setDesignReviewer(id: string, sub: string, required: boolean, repo?: string) {

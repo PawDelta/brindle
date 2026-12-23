@@ -420,7 +420,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
       if (next && next.key !== openKey) toggle(next);
-    } else if (key === "e" && row && canDone(row)) {
+    } else if (key === "e" && row && canDone(row) && !row.items.some((i) => actions.busy.has(itemKey(i)))) {
       done(row);
     } else if (key === "h" && row) {
       setMenu(row.key);
@@ -893,25 +893,16 @@ function RowBody(props: RowProps & { title: string }) {
    Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
 function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, settle, openSession, title }: RowProps & { openSession: ReactNode; title: string }) {
   const item = row.items[0];
-  const pending = useRef(false);
-  const [shipping, setShipping] = useState(false);
-  const ship = async () => {
-    if (pending.current || !item.plan_id) return;
-    pending.current = true;
-    setShipping(true);
-    try {
-      await client.shipPlan(item.plan_id);
-      actions.settle(item);
+  const ship = () => {
+    const plan = item.plan_id;
+    if (!plan) return;
+    actions.send(item, () => client.shipPlan(plan, "shipped"), () => {
       settle({ what: "Marked shipped", text: title, where: "", back: false });
       libraryChanged();    // the plan's card moves too
       void refresh();
-    } catch (e) {
-      actions.report(item, e instanceof Error ? e.message : String(e));
-      pending.current = false;
-      setShipping(false);
-    }
+    });
   };
-  const busy = shipping || !!doing || actions.busy.has(itemKey(item));
+  const busy = !!doing || actions.busy.has(itemKey(item));
   const notDone = item.not_done ?? [];
   return (
     <>
@@ -922,7 +913,7 @@ function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, sett
         </div>
       )}
       <div className="iq-acts">
-        <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={() => void ship()}>Mark shipped <Kbd k="⏎" /></button>
+        <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
         {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
         {openSession}
         <span className="grow" />
