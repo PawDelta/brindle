@@ -44,7 +44,7 @@ export function frameMessage(data: unknown): FrameMessage | null {
 }
 
 /* Export fidelity. A snapshot is the page's outerHTML, and the daemon's sanitiser (visual_export.py)
-   keeps only literal presentation values: no var(), and only colour-scheme @media. So before it
+   keeps only literal presentation values, with limited support for @media. So before it
    goes, the host renders the snapshot inert (no script, nothing fetched) in a hidden frame, reads
    each element's computed presentation values in the requested app theme, and writes them
    as literal classes. The page's own declarations of those
@@ -77,7 +77,8 @@ const LAYOUT = ["display", "position", "box-sizing", "overflow-x", "overflow-y",
 const SIZED = [...SIDES.flatMap((side) => [`margin-${side}`, `padding-${side}`]), ...SIDES, "grid-template-columns"];
 /* What visual_export.py keeps of the page's own layout CSS: a subset of its property allowlist and
    its value and selector rules, so what counts as kept here is kept there too. */
-const KEPT = new Set([...SIZED, "display", "position", "width", "height", "min-width", "max-width", "min-height", "max-height",
+const KEPT = new Set([...SIZED, "margin", "padding", "inset", "grid", "grid-template", "display", "position",
+  "width", "height", "min-width", "max-width", "min-height", "max-height",
   "box-sizing", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order", "row-gap", "column-gap",
   "grid-template-rows", "grid-auto-flow", "grid-auto-columns", "grid-auto-rows", "grid-column-start", "grid-column-end",
   "grid-row-start", "grid-row-end", "align-items", "align-content", "align-self", "justify-content", "justify-items", "justify-self",
@@ -338,18 +339,72 @@ function strip(style: CSSStyleDeclaration | undefined) {
 
 const unconditionallyOn = (media: string) => /(?:^|,)\s*(?:all|screen)\s*(?:,|$)/i.test(media);
 
-/* Keep flat rules and lift rules whose theme condition is satisfied. Other conditional rules
-   would be dropped by the sanitiser, so capture their effects in the rendered values. */
-function snapshotCss(rules: CSSRuleList, scheme: ColorScheme): string {
+// Keep in sync with WIDTH_MEDIA in visual_export.py. Use only CSS whitespace.
+const MEDIA_SPACE = "[ \\t\\r\\n\\f]";
+const WIDTH_FEATURE = `\\(${MEDIA_SPACE}*((?:min|max)-width)${MEDIA_SPACE}*:${MEDIA_SPACE}*((?:[0-9]*\\.)?[0-9]+)(px|em|rem)${MEDIA_SPACE}*\\)`;
+const WIDTH_MEDIA = new RegExp(`^@media(?:${MEDIA_SPACE}+(screen)${MEDIA_SPACE}+and${MEDIA_SPACE}+|${MEDIA_SPACE}*)`
+  + `${WIDTH_FEATURE}(?:${MEDIA_SPACE}+and${MEDIA_SPACE}+${WIDTH_FEATURE})?${MEDIA_SPACE}*(?![\\s\\S])`, "i");
+
+function widthMedia(header: string): string {
+  const match = WIDTH_MEDIA.exec(header.toLowerCase());
+  if (!match) return "";
+  const [, screen, first, length, unit, second, end, endUnit] = match;
+  if (first === second) return "";
+  return `${screen ? "screen and " : ""}(${first}:${length}${unit})${second ? ` and (${second}:${end}${endUnit})` : ""}`;
+}
+
+/* Check authored conditions before CSSOM can normalise escapes, comments or range syntax.
+   Scan rule boundaries without interpreting strings, comments or escaped delimiters. */
+function snapshotSource(css: string): string {
+  let start = 0, depth = 0, parens = 0, copied = 0, out = "";
+  let drop = false;
+  for (const token of css.matchAll(/\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|\\[\s\S]|[{}();]/g)) {
+    const end = token.index + 1;
+    switch (token[0]) {
+      case "{":
+        if (depth++ === 0) {
+          const header = css.slice(start, token.index).replace(/^(?:[ \t\r\n\f]|\/\*[\s\S]*?\*\/)+/, "");
+          const scheme = /^@media(?=[ \t\r\n\f(])/i.test(header) && SINGLE_SCHEME_QUERY.test(header.slice(6));
+          drop = header.startsWith("@") && !scheme && !widthMedia(header);
+        }
+        break;
+      case "}":
+        if (depth && --depth === 0) {
+          if (drop) {
+            out += css.slice(copied, start);
+            copied = end;
+          }
+          start = end;
+          parens = 0;
+        }
+        break;
+      case "(": if (!depth) parens++; break;
+      case ")": if (!depth && parens) parens--; break;
+      case ";": if (!depth && !parens) start = end; break;
+    }
+  }
+  return out + css.slice(copied);
+}
+
+/* Keep flat rules and width groups, and lift the selected scheme's flat rules. */
+function stripRules(rules: CSSRuleList, scheme: ColorScheme, media = true): string {
   return Array.from(rules).flatMap((rule) => {
     const { selectorText, style } = rule as CSSStyleRule;
     if (typeof selectorText === "string" && style) {
+      if ((rule as CSSStyleRule & { cssRules?: CSSRuleList }).cssRules?.length) return [];
       strip(style);
       return [rule.cssText];
     }
-    const media = (rule as CSSMediaRule).media?.mediaText ?? "";
-    return /prefers-color-scheme/i.test(media) && unconditionallyOn(rewriteSchemeMedia(media, scheme))
-      ? [snapshotCss((rule as CSSMediaRule).cssRules, scheme)] : [];
+    const group = rule as CSSMediaRule;
+    if (!media || !group.media || !group.cssRules) return [];
+    const query = group.media.mediaText;
+    const width = widthMedia(`@media ${query}`);
+    if (width) {
+      const body = stripRules(group.cssRules, scheme, false);
+      return body ? [`@media ${width}{${body}}`] : [];
+    }
+    return SINGLE_SCHEME_QUERY.test(query) && unconditionallyOn(rewriteSchemeMedia(query, scheme))
+      ? [stripRules(group.cssRules, scheme, false)] : [];
   }).join("\n");
 }
 
@@ -371,13 +426,22 @@ function keptDeclarations(style: CSSStyleDeclaration): string {
 }
 
 /* The layout part of the page's own CSS that the export keeps. */
-function keptCss(rules: CSSRuleList): string {
+function keptCss(rules: CSSRuleList, onWidthRule?: (selector: string, declarations: string) => void,
+  inWidth = false): string {
   let out = "";
   for (const rule of Array.from(rules)) {
     const { selectorText, style } = rule as CSSStyleRule;
     if (typeof selectorText === "string" && style) {
       const body = keptDeclarations(style);
-      if (body && FLAT.test(selectorText.replace(PSEUDO_ELEMENT, ""))) out += `${selectorText}{${body}}`;
+      if (body && FLAT.test(selectorText.replace(PSEUDO_ELEMENT, ""))) {
+        out += `${selectorText}{${body}}`;
+        if (inWidth) onWidthRule?.(selectorText, body);
+      }
+    } else if (!inWidth) {
+      const group = rule as CSSMediaRule;
+      const width = group.cssRules && widthMedia(`@media ${group.media?.mediaText ?? ""}`);
+      const body = width ? keptCss(group.cssRules, onWidthRule, true) : "";
+      if (body) out += `@media ${width}{${body}}`;
     }
   }
   return out;
@@ -491,9 +555,12 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
     try {
       const media = sheet.getAttribute("media") ?? "";
       const themed = /prefers-color-scheme/i.test(media);
+      const authorCss = sheet.textContent ?? "";
+      const source = snapshotSource(authorCss);
+      if (source !== authorCss) sheet.textContent = source;
       sheet.textContent = sheet.sheet && (!themed || unconditionallyOn(rewriteSchemeMedia(media, scheme)))
-        ? snapshotCss(sheet.sheet.cssRules, scheme) : "";
-      if (themed) sheet.removeAttribute("media");
+        ? stripRules(sheet.sheet.cssRules, scheme) : "";
+      sheet.removeAttribute("media");
     } catch { sheet.remove(); }
   }
   for (const element of elements) {
@@ -509,7 +576,20 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
   const rendered = elements.map((element) => replacements?.get(element) ?? element);
   const kept = styles.map((sheet) => sheet.textContent);
   const inline = rendered.map((element) => element.getAttribute("style"));
-  for (const sheet of styles) sheet.textContent = sheet.isConnected && sheet.sheet ? keptCss(sheet.sheet.cssRules) : "";
+  const widthProperties = new Map<Element, Set<string>>();
+  const keepWidthProperties = (selector: string, body: string) => {
+    const names = body.split(";").map((declaration) => declaration.split(":", 1)[0]);
+    let matching: NodeListOf<Element>;
+    try { matching = doc.querySelectorAll(selector); } catch { return; }
+    for (const element of matching) {
+      const properties = widthProperties.get(element) ?? new Set<string>();
+      for (const name of names) properties.add(name);
+      widthProperties.set(element, properties);
+    }
+  };
+  for (const sheet of styles) {
+    sheet.textContent = sheet.isConnected && sheet.sheet ? keptCss(sheet.sheet.cssRules, keepWidthProperties) : "";
+  }
   for (const element of rendered) {
     const declared = (element as HTMLElement).style ? keptDeclarations((element as HTMLElement).style) : "";
     if (declared) element.setAttribute("style", declared);
@@ -519,7 +599,13 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
   const writeLiterals = (element: Element, index: number, names: string[]) => {
     if (!names.length) return;
     const viewed = page[0][index]!;
+    const width = widthProperties.get(element);
     const declared = names.flatMap((name) => {
+      // A viewed literal cannot stand in for a property that has its own breakpoint.
+      const box = /^(margin|padding)-/.exec(name)?.[1];
+      if (width?.has(name) || (box && width?.has(box)) || (SIDES.includes(name) && width?.has("inset"))
+        || (name === "grid-template-columns" && (width?.has("grid") || width?.has("grid-template")))
+        || (name === "height" && width?.has("min-height"))) return [];
       const value = name === "grid-template-columns"
         ? responsiveColumns(page.map((probe) => probe[index]?.[name] ?? ""))
         : viewed[name];
