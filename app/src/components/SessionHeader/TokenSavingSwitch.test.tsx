@@ -5,6 +5,7 @@ import type { SessionDTO } from "../../api/schema";
 import { SessionScreen } from "../../screens/Session/SessionScreen";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, root, worker } from "../../test/fixtures";
+import { UsageProvider } from "../../store/usage";
 
 afterEach(cleanup);
 
@@ -16,8 +17,11 @@ function mount(low: boolean) {
   daemon.tokenSaving.set("sup1", { enabled: true, low });
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
+  // As in the app, a usage provider wraps the screen: each new reading makes the switch read again.
   const open = (agent: string) => render(inTestContext(
-    <SessionScreen client={client} root="sup1" repo={REPO} refresh={sync.refresh} store={store} agent={agent} sheet={null} onSelect={() => {}} />,
+    <UsageProvider client={client}>
+      <SessionScreen client={client} root="sup1" repo={REPO} refresh={sync.refresh} store={store} agent={agent} sheet={null} onSelect={() => {}} />
+    </UsageProvider>,
     { client, store }, { daemon: true, sessions: true, views: null },
   )).unmount;
   return { daemon, sync, open };
@@ -47,6 +51,19 @@ describe("session token saving switch", () => {
     open("w1");
     const back = await screen.findByRole("switch", { name: "Token saving for this session" });
     expect(back.getAttribute("aria-checked")).toBe("false");
+    sync.stop();
+  });
+
+  it("comes back on with the next usage reading once the reset has passed", async () => {
+    const { daemon, sync, open } = mount(true);
+    open("sup1");
+    fireEvent.click(await screen.findByRole("switch", { name: "Token saving for this session" }));
+    await waitFor(() => expect(screen.getByRole("switch").dataset.state).toBe("off"));
+    daemon.tokenSaving.set("sup1", { enabled: true, low: true });   // the engine's off choice expired at the reset
+    const before = reads(daemon).length;
+    fireEvent.focus(window);
+    await waitFor(() => expect(reads(daemon).length).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByRole("switch").dataset.state).toBe("on"));
     sync.stop();
   });
 });
