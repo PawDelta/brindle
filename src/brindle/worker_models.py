@@ -79,18 +79,16 @@ CATALOG: tuple[Model, ...] = (
     _pick("antigravity", "gemini-4-argon", CLI, "antigravity", "dev.gemini"),
     _pick("local-qwen3-coder", "qwen3-coder:30b", LOCAL, "native", "dev.qwen3-coder"),
     _pick("or-qwen3-coder", "qwen/qwen3-coder", KEY, "native", "developer-or-qwen3-coder", ("light", "medium")),
+    _pick("or-glm-4.6", "z-ai/glm-4.6", KEY, "native", "developer-or-glm-4.6", ("medium", "heavy")),
+    _pick("or-kimi-k2", "moonshotai/kimi-k2", KEY, "native", "developer-or-kimi-k2", ("medium", "heavy")),
     _pick("or-glm-5.3", "z-ai/glm-5.3", KEY, "native", "developer-or-glm-5.3", ("medium", "heavy")),
     _pick("or-kimi-k3", "moonshotai/kimi-k3", KEY, "native", "developer-or-kimi-k3", ("medium", "heavy")),
 )
 
 
-# Saved routing choices follow the upgraded profiles.
-_PICK_ALIASES = {
-    "gpt-6.1-sol": "gpt-6.2-sol",
-    "gpt-6-astra": "gpt-6.2-astra",
-    "or-glm-4.6": "or-glm-5.3",
-    "or-kimi-k2": "or-kimi-k3",
-}
+# Saved routing choices follow the upgraded built-in profiles. Hosted (KEY) models are
+# never moved: a newer one can cost several times more, so the person picks it.
+_PICK_ALIASES = {"gpt-6.1-sol": "gpt-6.2-sol", "gpt-6-astra": "gpt-6.2-astra"}
 
 
 def find(model_id: object) -> Model | None:
@@ -226,17 +224,9 @@ def _apply(cfg, user: dict, repo_root: str | None, user_library: bool = False) -
 
     for tier, m in picks.items():
         if m is not None and tier in m.tiers and allowed(acc, m, repo_root, user_library=user_library) and is_ready(m):
-            # A hosted upgrade has a new filename. Keep the old user profile intact.
-            try:
-                if m.how == KEY and user[f"routing_{tier}"] != m.id:
-                    ensure_profile(m)
-            except OSError:
-                pass  # Keep the built-in routing if the new profile can't be written.
-            else:
-                cfg.routing[tier] = [m.profile]
-                cfg.routing_sources[tier] = str(user_config_path())
-                continue
-        if (tier, str(user.get(f"routing_{tier}"))) not in _warned:
+            cfg.routing[tier] = [m.profile]
+            cfg.routing_sources[tier] = str(user_config_path())
+        elif (tier, str(user.get(f"routing_{tier}"))) not in _warned:
             _warned.add((tier, str(user.get(f"routing_{tier}"))))
             name = m.label if m else user.get(f"routing_{tier}")
             print(f"brindle: {name} isn't ready for {tier} tasks; using the built-in {tier} profile "

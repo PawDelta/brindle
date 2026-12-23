@@ -66,7 +66,8 @@ def test_worker_routes_upgrade_in_place(monkeypatch):
     for profile, old_id, new_id, provider, model in (
         ("dev.gpt-sol", "gpt-6.1-sol", "gpt-6.2-sol", "codex", "gpt-6.2-sol"),
         ("dev.gpt-astra", "gpt-6-astra", "gpt-6.2-astra", "codex", "gpt-6.2-astra"),
-        ("developer-or-glm-5.3", "or-glm-4.6", "or-glm-5.3", "native", "z-ai/glm-5.3"),
+        # A hosted pick is never moved to a newer (pricier) model behind the person's back.
+        ("developer-or-glm-4.6", "or-glm-4.6", "or-glm-4.6", "native", "z-ai/glm-4.6"),
     ):
         cfg = RepoConfig()
         worker_models.apply(cfg, {"routing_heavy": old_id})
