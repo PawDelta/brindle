@@ -132,13 +132,17 @@ def test_an_answer_in_another_terminal_as_this_one_checks_is_not_asked_for_again
     assert active_ping.enabled() is (answer == "y\n")
 
 
-@pytest.mark.parametrize("ends", [
-    pytest.param("y", marks=pytest.mark.variant("two terminals had the question up at once: the person answered twice")),
-    pytest.param("eof", marks=pytest.mark.variant("the end of the input kept the question from every later command")),
-    pytest.param("ctrl-c", marks=pytest.mark.variant("Ctrl-C kept the question from every later command")),
+@pytest.mark.parametrize("saw_it, ends", [
+    pytest.param(True, "y", marks=pytest.mark.variant(
+        "two terminals had the question up at once: the person answered twice")),
+    pytest.param(False, "y", marks=pytest.mark.variant("... a person who never saw the notice")),
+    pytest.param(True, "eof", marks=pytest.mark.variant(
+        "the end of the input kept the question from every later command")),
+    pytest.param(True, "ctrl-c", marks=pytest.mark.variant("Ctrl-C kept the question from every later command")),
 ])
-def test_while_one_terminal_asks_no_other_does(person, monkeypatch, tmp_path, ends):  # noqa: F811
-    _saw_the_notice(monkeypatch)
+def test_while_one_terminal_asks_no_other_does(person, monkeypatch, tmp_path, saw_it, ends):  # noqa: F811
+    if saw_it:
+        _saw_the_notice(monkeypatch)
     said = []
 
     def commands_elsewhere_meanwhile():
@@ -167,6 +171,29 @@ def test_a_yes_to_the_apps_notice_is_an_answer(person, monkeypatch, tmp_path):  
     _another_install(monkeypatch, tmp_path)
     assert active_ping.POLICY_URL not in _command()
     assert person.asked == 0
+
+
+@pytest.mark.parametrize("meanwhile", [
+    pytest.param("off", marks=pytest.mark.variant("shown from a switch read before another terminal turned it off")),
+    pytest.param("seen", marks=pytest.mark.variant("shown again from a state read before another terminal's notice")),
+])
+def test_a_default_notice_settled_in_another_terminal_is_not_shown(person, monkeypatch, meanwhile):  # noqa: F811
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: False)
+    monkeypatch.setattr(active_ping, "_note_person_seen", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "start", lambda **kwargs: None)
+    switched_on, checks = active_ping._switched_on, []
+
+    def settled_elsewhere_meanwhile(**kwargs):
+        on = switched_on(**kwargs)
+        checks.append(on)
+        if len(checks) == 1:
+            _command(*(["privacy", "off"] if meanwhile == "off" else []))
+        return on
+
+    monkeypatch.setattr(active_ping, "_switched_on", settled_elsewhere_meanwhile)
+    result = CliRunner().invoke(cli.app, [])        # takes the screen: shows it and waits for Enter
+    assert (result.exit_code, person.asked) == (0, 0)
+    assert active_ping.POLICY_URL not in result.stderr
 
 
 @pytest.mark.variant("a person in a region that needs no opt-in was asked, or shown the notice again")

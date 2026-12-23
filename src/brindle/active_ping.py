@@ -2232,19 +2232,20 @@ def _keep_answer(yes: bool, shown: str, signin: str | None, seen: bool) -> bool:
 @contextmanager
 def _reserved_question():
     """Reserve the opt-in question while it is up, for all this OS user's
-    installs: False when another terminal has it up, or it can't be reserved.
+    installs: False while another terminal has it up. Where it can't be
+    reserved at all (~/.brindle can't be written), it is asked all the same.
     Closing the file lets it go, however the question (or its command) ended."""
     path = _person_path().with_name("privacy-question.lock")
-    fd = None
+    fd, ours = None, True
     try:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
             filelock.acquire(fd, blocking=False)
-        except OSError:
+        except BlockingIOError:
             ours = False
-        else:
-            ours = True
+        except OSError:
+            pass
         yield ours
     finally:
         if fd is not None:
@@ -2253,14 +2254,12 @@ def _reserved_question():
 
 def _ask_opt_in(ask) -> None:
     """Ask for the region's opt-in (cli_trigger), if it is still to be asked
-    for. A person who saw the notice before is asked in one terminal at a
-    time: another leaves the question to a later command."""
+    for, in one terminal at a time: another leaves it to a later command."""
     with _reserved_question() as ours:
         # Read once it's reserved: another terminal may have answered until now.
         state = config._read_json(_state_path())
         seen = _notice_current(state)
-        if ((ours or not seen) and _notice_due(state) and _notice_kind(state) == OPT_IN
-                and config.active_ping_setting()):
+        if ours and _notice_due(state) and _notice_kind(state) == OPT_IN and config.active_ping_setting():
             shown, signin = notice_text(state), _signin_mark()
             ask(shown, lambda yes: _keep_answer(yes, shown, signin, seen))
 
@@ -2305,10 +2304,11 @@ def cli_trigger(show_notice, ask, launch, *, count_activity: bool, waits: bool =
             # and once per policy, ACCOUNT_TIMEOUT at most). While the sign-in
             # kept changing as it was asked, the notice waits for a later one.
             held = not sync_account()
-            state = config._read_json(path)
         else:
             held = False
-        if send and not held and _notice_due(state):
+        # Read again: seen, or switched off, in another terminal while this one checked.
+        state = config._read_json(path)
+        if send and not held and _notice_due(state) and config.active_ping_setting():
             kind = _notice_kind(state)
             if kind == OPT_IN or waits:
                 if kind == OPT_IN:

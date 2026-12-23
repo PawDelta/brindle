@@ -245,17 +245,16 @@ def test_a_yes_counts_only_while_what_was_shown_still_holds(person, monkeypatch,
     assert config.user_settings().get("active_ping") is not True
 
 
-@pytest.mark.variant("with the question up in two terminals, a no after the other's yes left the consent given")
+@pytest.mark.variant("a no after `brindle privacy on` in another terminal, the question still up, left the consent given")
 def test_a_no_withdraws_a_yes_given_in_another_terminal_meanwhile(person):
     def yes_elsewhere_then_no():
-        person.answers = ["y\n"]
-        _command()
+        _command("privacy", "on")
         assert active_ping.enabled() is True
         return "n\n"
 
     person.answers = [yes_elsewhere_then_no]
     _command()
-    assert person.asked == 2
+    assert person.asked == 1
     assert "consent" not in _state()
     assert (active_ping.enabled(), config.active_ping_setting()) == (False, False)
 
