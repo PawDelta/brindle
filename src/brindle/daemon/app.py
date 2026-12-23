@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 
 async def meta(request: Request) -> JSONResponse:
     """What the app checks before anything else: which engine and API this is."""
-    from brindle import doctor
+    from brindle import doctor, model_choice
 
     listening = getattr(request.app.state, "first_meta_listening_at", None)
     began = time.monotonic()
@@ -55,6 +55,7 @@ async def meta(request: Request) -> JSONResponse:
         "airgap": airgap.enabled(),
         "pty_view": True,       # WS /v1/pty_view: the Windows app's WSL bridge
         "visuals": visuals.enabled(),   # the visuals capability: the app shows the feature only when on
+        "model_choice_input_terms": model_choice.input_terms(),
         "chat": chat.SUPPORTED,   # the session message box: the app shows it only when on (the chat routes send and queue)
         "resuming": getattr(request.app.state, "resuming", False),
         "recovered_at": getattr(request.app.state, "recovered_at", None),

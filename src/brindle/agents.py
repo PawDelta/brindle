@@ -4398,22 +4398,32 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
     with db.tx():
         if not claim():
             return False
-        if pull:
-            db.enqueue_held(agent.id, body, None)
-            unread = db.claim_notice(agent.id)
-            if unread is None:
-                return True
-            text = unread_notice(db, unread)
-        else:
-            text = _message_text(db, agent, body, None,
-                                 condensed=agent.mode == "interactive" and agent.provider != "shell")
-        message_id = db.enqueue(agent.id, text, None, notice=pull)
-    if not agent.headless:
+        queued = queue_system_message(db, agent, body, pull=pull)
+    hand_over_system_message(db, agent, queued)
+    return True
+
+
+def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool) -> tuple[int, str] | None:
+    """Save a system message and its delivery notice in the caller's transaction."""
+    if pull:
+        db.enqueue_held(agent.id, body, None)
+        unread = db.claim_notice(agent.id)
+        if unread is None:
+            return None
+        text = unread_notice(db, unread)
+    else:
+        text = _message_text(db, agent, body, None,
+                             condensed=agent.mode == "interactive" and agent.provider != "shell")
+    return db.enqueue(agent.id, text, None, notice=pull), text
+
+
+def hand_over_system_message(db: DB, agent: Agent, queued: tuple[int, str] | None) -> None:
+    if queued is not None and not agent.headless:
+        message_id, text = queued
         try:
             _hand_over(db, agent, message_id, text, None)
         except Exception as e:  # the message is already queued for delivery
             log.warning("brindle: could not hand over queued message %s (%s)", message_id, type(e).__name__)
-    return True
 
 
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
@@ -6874,7 +6884,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         request_id = uuid.uuid4().hex
         claim = _review_request_file(ws.id, request_key)
         pending = claim.with_suffix("." + request_id)
-        pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
+        pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}\n{profile or ''}")
         pending.replace(claim)
         _detach(processes.orphaned([*argv, "--request-id", request_id]))
     return None
@@ -6912,6 +6922,22 @@ def _review_requested(workspace_id: str, request_key: str, request_id: str | Non
         return _review_request_file(workspace_id, request_key).read_text().split("\n", 1)[0] == request_id
     except FileNotFoundError:
         return False
+
+
+def review_request_matches_model(ws: Workspace, profile: str, request_id: str | None,
+                                 second: bool, slot: str | None, automatic: bool) -> bool:
+    """Whether brindle already scheduled this exact model in the review helper's claim."""
+    from brindle import pipeline
+
+    if request_id is None:
+        return False
+    resolved_slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
+    key = _review_request_key(profile, resolved_slot, automatic, second)
+    try:
+        claim = _review_request_file(ws.id, key).read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    return len(claim) >= 5 and claim[0] == request_id and claim[4] == profile
 
 
 def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None) -> bool:
@@ -7559,6 +7585,23 @@ def pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     """Claude Code's PreToolUse hook: the decision of ``_pre_tool_decision``, plus
     a one-time ``additionalContext`` nudge toward the code map on a broad search.
     The nudge never changes or delays the decision."""
+    tool = payload.get("tool_name")
+    if tool == "Workflow":
+        # The hook payload has no established, structured list of agent models
+        # for a Workflow. Its script would need to be interpreted to know.
+        return None
+    if tool == "Agent":
+        from brindle import model_choice
+
+        why = model_choice.claude_helper_denial(db, agent.id, payload)
+        if why:
+            _note_pre_tool(db, agent, payload, "deny", why)
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": why,
+            }}
+        return None
     out = _pre_tool_decision(db, agent, payload)
     command = _shell_command(payload)
     if command is None or (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
@@ -9919,7 +9962,7 @@ def pre_tool_failure(event: str, error: BaseException | None = None) -> str:
     }})
 
 
-def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True, *,
+def hook_main(db: DB | Callable[[], DB], agent_id: str | None, event: str, stdin_text: str, trusted: bool = True, *,
               launch_token: str | None = None) -> str:
     """``trusted`` is False when ``agent_id`` came from the environment,
     which can be stale (see ClaudeCode._hook): then an agent already known
@@ -9928,10 +9971,21 @@ def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool 
         payload = json.loads(stdin_text) if stdin_text.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    if event == "pre-tool" and not (isinstance(payload, dict) and payload.get("tool_name")):
-        # Nothing says what the call or the mode is. Fail the hook: its caller
-        # (entry's fast path, cli.hook) refuses the call (pre_tool_failure).
-        raise ValueError("brindle: unreadable PreToolUse input")
+    if event == "pre-tool":
+        if not (isinstance(payload, dict) and payload.get("tool_name")):
+            # The hook's caller refuses unreadable input (pre_tool_failure).
+            raise ValueError("brindle: unreadable PreToolUse input")
+        tool = payload["tool_name"]
+        if tool == "Workflow":
+            return ""
+        if tool == "Agent":
+            from brindle import model_choice
+
+            if model_choice.claude_helper_model(payload) is None:
+                return ""
+    if not agent_id:
+        return pre_tool_failure(event) if event in PRE_TOOL_EVENTS else ""
+    db = db() if callable(db) else db
     current = True
     if launch_token is not None:
         from brindle import wake
