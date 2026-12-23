@@ -4,14 +4,14 @@ import os
 import stat
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
-from brindle import disk, git, pidctl, private_file, procs, trash, worktree_cleanup
+from brindle import disk, git, pidctl, private_file, procs, worktree_cleanup
 from brindle.cli import app
 
 
@@ -58,7 +58,7 @@ def test_clean_lists_and_removes_only_stale_dead_pytest_runs(db, pytest_root, mo
     other.mkdir()
     kept.append(_run(other, "pytest-8"))
 
-    now = time.time() + 3 * 3600
+    now = time.time() + 25 * 3600
     child = pytest_root / "pytest-9" / "output"
     child.touch()
     os.utime(child, (now, now))
@@ -89,7 +89,7 @@ def test_automatic_cleanup_removes_pytest_leftovers_daily(db, pytest_root, monke
     monkeypatch.setattr(disk, "trim_caches", lambda db: None)
     monkeypatch.setattr(worktree_cleanup, "sweep", lambda *args: None)
     first = _run(pytest_root)
-    now = time.time() + 3 * 3600
+    now = time.time() + 25 * 3600
 
     disk.now_and_then(db, now)
     disk._cache_sweep.join()
@@ -104,17 +104,21 @@ def test_automatic_cleanup_removes_pytest_leftovers_daily(db, pytest_root, monke
     assert not second.exists()
 
 
-def test_automatic_cleanup_runs_off_the_caller_once_and_its_failure_keeps_the_cache_trim(db, monkeypatch):
-    started, release, cleaned, trimmed = threading.Event(), threading.Event(), [], []
+def test_automatic_cleanup_runs_off_the_caller_once_and_after_the_cache_trim(db, monkeypatch):
+    started, release, steps = threading.Event(), threading.Event(), []
+
+    def trim(own):
+        steps.append(("trim", threading.current_thread()))
+        raise RuntimeError("trim failed")
 
     def blocked(now):
-        cleaned.append(threading.current_thread())
+        steps.append(("clean", threading.current_thread()))
         started.set()
         release.wait(30)
         raise RuntimeError("cleanup failed")
 
     monkeypatch.setattr(disk, "clean_pytest_leftovers", blocked)
-    monkeypatch.setattr(disk, "trim_caches", trimmed.append)
+    monkeypatch.setattr(disk, "trim_caches", trim)
     monkeypatch.setattr(worktree_cleanup, "sweep", lambda *args: None)
     now = time.time()
 
@@ -125,7 +129,7 @@ def test_automatic_cleanup_runs_off_the_caller_once_and_its_failure_keeps_the_ca
     release.set()
     sweep.join()
 
-    assert cleaned == [sweep] and len(trimmed) == 1
+    assert steps == [("trim", sweep), ("clean", sweep)]
 
 
 def test_cleanup_does_nothing_when_the_user_name_cannot_be_read(pytest_root, monkeypatch):
@@ -135,27 +139,60 @@ def test_cleanup_does_nothing_when_the_user_name_cannot_be_read(pytest_root, mon
         raise ImportError("No module named 'pwd'")   # Windows, Python 3.11 and 3.12
 
     monkeypatch.setattr(getpass, "getuser", getuser)
-    assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == []
+    assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
     assert folder.is_dir()
 
 
-def test_cleanup_keeps_a_run_a_process_is_in_or_may_be_in(pytest_root, monkeypatch, process_scan):
-    used, free = _run(pytest_root), _run(pytest_root, "pytest-2")
-    (used / "child").mkdir()
-    process_scan[4242] = str(used / "child")
-    now = time.time() + 3 * 3600
+@pytest.mark.variant("the processes are listed after the last scan, and an unknown listing keeps the run")
+def test_cleanup_keeps_a_run_a_process_may_be_in_or_enters_during_its_last_scan(pytest_root, monkeypatch, process_scan):
+    first, second = _run(pytest_root), _run(pytest_root, "pytest-2")
+    runs = {folder.stat().st_ino: str(folder / "child") for folder in (first, second)}
+    listed = []
+    cwds, quiet = procs.cwds, disk._pytest_quiet
 
-    with monkeypatch.context() as patch:
-        def unknown(ignore=()):
-            raise OSError("cannot list processes")
+    def listing(ignore=()):
+        listed.append(True)
+        return cwds(ignore)
 
-        patch.setattr(procs, "cwds", unknown)
-        assert disk.clean_pytest_leftovers(now=now) == []
+    def scan(directory, before, *args):
+        if listed and not process_scan:   # it enters the first run scanned after a listing was taken
+            process_scan[4242] = runs[before.st_ino]
+        return quiet(directory, before, *args)
+
+    def unknown(ignore=()):
+        raise OSError("cannot list processes")
+
+    now = time.time() + 25 * 3600
+    monkeypatch.setattr(procs, "cwds", unknown)
+    assert disk.clean_pytest_leftovers(now=now) == []
+
+    monkeypatch.setattr(procs, "cwds", listing)
+    monkeypatch.setattr(disk, "_pytest_quiet", scan)
+    assert disk.clean_pytest_leftovers(now=now) == [first]
+    assert second.is_dir()
+
+
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Linux mount table")
+def test_cleanup_keeps_a_run_with_a_mount_in_it_or_an_unreadable_mount_table(pytest_root, tmp_path, monkeypatch):
+    mounted, itself, free = (_run(pytest_root, f"pytest-{n}") for n in (1, 2, 3))
+    (mounted / "a dir").mkdir()
+    monkeypatch.setattr(disk, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(procs, "PROC", tmp_path / "proc")
+    now = time.time() + 25 * 3600
+
+    assert disk.clean_pytest_leftovers(now=now) == []   # no mount table to read
+
+    table = tmp_path / "proc" / "self" / "mountinfo"
+    table.parent.mkdir(parents=True)
+    points = ["/", os.path.realpath(mounted / "a dir").replace(" ", "\\040"), os.path.realpath(itself)]
+    table.write_text("".join(f"{n} 1 8:1 /real {point} rw shared:1 - ext4 /dev/sda1 rw\n"
+                             for n, point in enumerate(points, 20)))
 
     assert disk.clean_pytest_leftovers(now=now) == [free]
-    assert (used / "child").is_dir()
+    assert (mounted / "a dir").is_dir() and itself.is_dir()
 
 
+@pytest.mark.variant("the device differs, not the age, owner or lock")
 def test_cleanup_keeps_a_run_mounted_from_another_device(pytest_root, monkeypatch):
     folder = _run(pytest_root)
     inode = pytest_root.stat().st_ino
@@ -172,7 +209,7 @@ def test_cleanup_keeps_a_run_mounted_from_another_device(pytest_root, monkeypatc
     monkeypatch.setattr(os, "lstat", elsewhere(os.lstat))
     monkeypatch.setattr(os, "fstat", elsewhere(os.fstat))
 
-    assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == []
+    assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
     assert folder.is_dir()
 
 
@@ -195,26 +232,33 @@ def test_cleanup_removes_locked_folders_and_goes_on_past_what_it_cannot_remove(p
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "unlink", unlink)
-        assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == []
+        assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
 
     assert sorted(os.listdir(folder)) == [".lock", "0-held", "1-held"]
     assert len([r for r in caplog.records if str(folder) in r.getMessage()]) == 1
-    assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == [folder]
+    assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == [folder]
 
 
 @pytest.mark.skipif(pidctl.WINDOWS, reason="POSIX permission bits")
-def test_cleanup_keeps_recent_output_found_in_an_unreadable_folder(pytest_root):
+@pytest.mark.variant("recent output shows only once the folder is opened; its mode and siblings must survive")
+def test_cleanup_keeps_a_run_whole_for_recent_output_in_an_unreadable_folder(pytest_root):
     folder = _run(pytest_root)
+    stale = folder / "stale"
+    stale.touch()
     sealed = folder / "sealed"
     sealed.mkdir()
     output = sealed / "output"
     output.touch()
-    now = time.time() + 3 * 3600
+    now = time.time() + 25 * 3600
     os.utime(output, (now, now))
     sealed.chmod(0)
 
-    assert disk.clean_pytest_leftovers(now=now) == []
-    assert output.exists() and (folder / ".lock").exists()
+    try:
+        assert disk.clean_pytest_leftovers(now=now) == []
+        assert stat.S_IMODE(sealed.stat().st_mode) == 0
+    finally:
+        sealed.chmod(0o700)
+    assert output.exists() and stale.exists() and (folder / ".lock").exists()
 
 
 def test_cleanup_leaves_links_outside_the_run_untouched(pytest_root):
@@ -232,7 +276,7 @@ def test_cleanup_leaves_links_outside_the_run_untouched(pytest_root):
             pytest.skip("Windows runner lacks permission to create symlinks")
         raise
 
-    now = time.time() + 3 * 3600
+    now = time.time() + 25 * 3600
     os.utime(payload, (now, now))
     assert disk.clean_pytest_leftovers(now=now) == [nested]
     assert payload.read_text() == "keep"
@@ -243,18 +287,20 @@ def test_cleanup_leaves_links_outside_the_run_untouched(pytest_root):
     pytest_root.symlink_to(original, target_is_directory=True)
     kept = _run(original, "pytest-4")
 
-    assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == []
+    assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
     assert kept.is_dir()
 
 
+@pytest.mark.variant("the activity is two folders down, and idle for less than a day is kept too")
 def test_cleanup_keeps_a_run_with_recent_nested_output(pytest_root):
     folder = _run(pytest_root)
     nested = folder / "child" / "grandchild"
     nested.mkdir(parents=True)
     output = nested / "output"
     output.write_text("before\n")
-    now = time.time() + 3 * 3600
+    now = time.time() + 25 * 3600
 
+    assert disk.clean_pytest_leftovers(now=now - 2 * 3600) == []   # idle for less than a day
     assert disk.clean_pytest_leftovers(dry_run=True, now=now) == [folder]
     with output.open("a") as stream:
         stream.write("still running\n")
@@ -264,71 +310,32 @@ def test_cleanup_keeps_a_run_with_recent_nested_output(pytest_root):
     assert output.read_text().splitlines() == ["before", "still running"]
 
 
-@pytest.mark.parametrize("blocked_at", ["unlink", "rmdir"])
-def test_cleanup_finishes_a_partial_removal_on_a_later_sweep(pytest_root, monkeypatch, blocked_at):
+def test_cleanup_finishes_on_a_later_sweep_when_the_run_folder_itself_could_not_go(pytest_root, monkeypatch):
     folder = _run(pytest_root)
-    (folder / "a-output").touch()
-    (folder / "z-held").touch()
-    real_scandir = os.scandir
-    real_unlink = os.unlink
+    (folder / "output").touch()
     real_rmdir = os.rmdir
 
-    @contextmanager
-    def ordered_scandir(path):
-        # Make the old rmtree encounter .lock before either payload file.
-        with real_scandir(path) as entries:
-            yield iter(sorted(entries, key=lambda entry: entry.name))
-
-    def unlink(path, *args, **kwargs):
-        if blocked_at == "unlink" and os.path.basename(path) == "z-held":
-            raise PermissionError(errno.EACCES, "file in use")
-        real_unlink(path, *args, **kwargs)
-
     def rmdir(path, *args, **kwargs):
-        if blocked_at == "rmdir" and os.path.basename(path) == folder.name:
+        if os.path.basename(path) == folder.name:
             raise PermissionError(errno.EACCES, "directory in use")
         real_rmdir(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "scandir", ordered_scandir)
-        patch.setattr(os, "unlink", unlink)
         patch.setattr(os, "rmdir", rmdir)
-        assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == []
+        assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
 
-    assert not (folder / "a-output").exists()
-    assert (folder / "z-held").is_file() == (blocked_at == "unlink")
-    assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == [folder]
+    assert os.listdir(folder) == [".lock"]
+    assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == [folder]
     assert not folder.exists()
 
 
-@pytest.mark.variant("nested output becomes active between discovery and deletion")
-def test_cleanup_rechecks_a_run_after_it_is_selected(pytest_root, monkeypatch):
-    folder = _run(pytest_root)
-    child = folder / "child"
-    child.mkdir()
-    output = child / "output"
-    output.touch()
-    now = time.time() + 3 * 3600
-    real_check = disk._pytest_run
-
-    def check(root, path, cutoff):
-        found = real_check(root, path, cutoff)
-        if found is not None:
-            os.utime(output, (now, now))
-        return found
-
-    monkeypatch.setattr(disk, "_pytest_run", check)
-
-    assert disk.clean_pytest_leftovers(now=now) == []
-    assert output.stat().st_mtime > now - 3600
-
-
-def test_windows_cleanup_removes_readonly_files_and_continues_past_open_files(pytest_root, monkeypatch):
+def test_windows_cleanup_keeps_readonly_files_and_continues_past_open_files(pytest_root, monkeypatch):
     held = _run(pytest_root)
     disposable = _run(pytest_root, "pytest-2")
     foreign = _run(pytest_root, "pytest-3")
     junction = _run(pytest_root, "pytest-4")
-    readonly = disposable / "output"
+    (disposable / "output").touch()
+    readonly = _run(pytest_root, "pytest-5") / "output"
     readonly.touch()
     readonly.chmod(stat.S_IREAD)
     real_unlink = os.unlink
@@ -365,14 +372,13 @@ def test_windows_cleanup_removes_readonly_files_and_continues_past_open_files(py
     monkeypatch.setattr(os, "lstat", lstat)
     monkeypatch.setattr(os, "fstat", fstat)
     monkeypatch.setattr(private_file, "windows_owned", lambda path: Path(path) != foreign)
-    monkeypatch.setattr(trash, "_windows", lambda: True)
     if not private_file.WINDOWS:
         monkeypatch.setattr(private_file, "windows_pin_directory", nullcontext)
     monkeypatch.setattr(os, "unlink", windows_unlink)
     try:
-        assert disk.clean_pytest_leftovers(now=time.time() + 3 * 3600) == [disposable]
+        assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == [disposable]
         assert all(folder.is_dir() for folder in (held, foreign, junction))
         assert not disposable.exists()
+        assert not real_lstat(readonly).st_mode & stat.S_IWRITE
     finally:
-        if readonly.exists():
-            readonly.chmod(stat.S_IREAD | stat.S_IWRITE)
+        readonly.chmod(stat.S_IREAD | stat.S_IWRITE)

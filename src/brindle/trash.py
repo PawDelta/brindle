@@ -65,20 +65,6 @@ def _in_use(path: Path, e: OSError) -> TrashInUse:
                       f"Windows said: {e.strerror}", str(path))
 
 
-def unlink(path: str) -> None:
-    """Unlink a file; on Windows, a read-only one too, if it is a plain file with no other name."""
-    try:
-        os.unlink(path)
-    except PermissionError as error:
-        st = os.lstat(path)
-        if (not _windows() or getattr(error, "winerror", None) not in (None, 5)
-                or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & stat.S_IWRITE
-                or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise
-        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)  # mode-ok: clears the read-only bit to delete it
-        os.unlink(path)
-
-
 def rmtree(path: str | Path) -> None:
     """``shutil.rmtree``, which on Windows clears a file's read-only bit when
     deleting it is refused for that (git keeps its objects read-only) and
