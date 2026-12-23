@@ -1007,6 +1007,7 @@ def set_goal(db: DB, root_id: str, goal: str,
                 parts, _, goal_baseline = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
                 if index in retargeted:
                     goal_baseline = None   # the old target's head says nothing about the new one
+                    kept = [[*part[:3], None, *part[4:]] for part in kept]
                 if kept or goal_baseline is not None:
                     c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                               (root_id, f"push_snapshot:{m.id}", _encode_push_snapshot(kept, goal_baseline)))
@@ -2490,7 +2491,8 @@ def _same_lines(path: str, parent: str, merged: str, ours: str, theirs: str, nam
 def _push_contains_merges(path: str, target: str, pushed: str, parts: list, session: str) -> bool | str | None:
     """True when ``pushed`` delivers every landing: on the lines each one changed it has what the session's
     commit ``session`` has, so a fix kept, improved or undone there counts once that is pushed. False when one
-    isn't pushed yet. The names of the fixes, when they were pushed but ``pushed`` has lines the session never
+    isn't pushed yet: also while ``pushed`` is still the head the target had when it landed, without it, however
+    the lines read. The names of the fixes, when they were pushed but ``pushed`` has lines the session never
     had (edited on the target's branch). None when it can't be told. A checkout switched to a branch that never
     held a landing isn't the session for it: the branch it landed on is read instead."""
     from brindle import git
@@ -2503,6 +2505,8 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list, sess
         head = git.out(["rev-parse", "--verify", f"{session}^{{commit}}"], path)
         for parent, merged, *rest in parts:
             touched = set(_touched(path, parent, merged))
+            if len(rest) > 1 and rest[1] == pushed and not _held(path, parent, merged, pushed, touched):
+                return False   # nothing was pushed since it landed
             names = sorted(touched)
             ours = head
             branch = rest[3] if len(rest) > 3 else None   # [source, baseline, order, branch]

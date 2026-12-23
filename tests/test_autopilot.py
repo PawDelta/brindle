@@ -922,6 +922,41 @@ def test_after_push_undone_fix_with_decorated_grep(repo, monkeypatch):
     assert autopilot._push_contains_merges(str(repo), "678", undone, [[base, landed, "Fix"]], session) is True
 
 
+@pytest.mark.parametrize("later, on_target, expected", [
+    pytest.param({"a.py": "bug\n" + REST}, "base", "pending", id="undone",
+                 marks=pytest.mark.variant("An undone fix reads like the unpushed target, whose old CI is green")),
+    pytest.param({"a.py": "bug\n" + REST, "helper.py": "fixed(better)\n"}, "base", "pending", id="moved-and-rewritten",
+                 marks=pytest.mark.variant("A fix rewritten elsewhere can't be found by its lines")),
+    pytest.param({}, "landed", "passed", id="already-there",
+                 marks=pytest.mark.variant("A target that had the fix when it landed has nothing left to be sent")),
+])
+def test_after_push_needs_a_push_since_the_landing(db, root, monkeypatch, later, on_target, expected):
+    _, ws = root
+    path = Path(ws.path)
+
+    def commit(files):
+        for name, text in files.items():
+            (path / name).write_text(text)
+        git.run(["add", *files], ws.path)
+        git.run(["commit", "--allow-empty", "-qm", "change"], ws.path)
+        return git.head(ws.path)
+
+    base = commit({"a.py": "bug\n" + REST})
+    landed = commit({"a.py": "fix\n" + REST})
+    commit(later)
+    target = {"base": base, "landed": landed}[on_target]
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, target, source="Fix")
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: target)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: target)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
+    assert db.milestones("boss")[0].status == expected
+
+
 def test_after_push_branch_edited_directly(db, root, monkeypatch):
     """The fix was pushed, then its line edited on the PR itself: it waits, naming the fix, until the session
     has that edit."""
