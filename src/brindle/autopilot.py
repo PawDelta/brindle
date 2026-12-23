@@ -2592,8 +2592,8 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     else:
         if baseline is None and pushed is not None:
             # The first observation establishes a baseline.
-            if parts:
-                parts[-1][3] = pushed
+            for part in parts:
+                part[3] = part[3] or pushed
             observed = _encode_push_snapshot(parts, goal_baseline if parts else pushed)
             if not db.swap_mark(m.root_id, key, snapshot, observed):
                 return False, False

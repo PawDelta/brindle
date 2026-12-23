@@ -1122,6 +1122,41 @@ def test_after_push_retarget_without_parts(db, root, scoped_push, monkeypatch):
     assert verify() == "passed"
 
 
+@pytest.mark.variant("A move clears every fix's baseline, so an earlier fix rewritten elsewhere needs its own again")
+def test_after_push_retarget_keeps_every_fix_waiting(db, root, monkeypatch):
+    _, ws = root
+    path = Path(ws.path)
+
+    def commit(files):
+        for name, text in files.items():
+            (path / name).write_text(text)
+        git.run(["add", *files], ws.path)
+        git.run(["commit", "-qm", "change"], ws.path)
+        return git.head(ws.path)
+
+    base = commit({"a.py": "bug\n", "b.py": "bug\n"})
+    first = commit({"a.py": "fix\n"})
+    second = commit({"b.py": "fix\n"})
+    commit({"a.py": "bug\n", "helper.py": "fixed(better)\n"})
+    git.run(["checkout", "-qb", "pr", base], ws.path)
+    git.run(["cherry-pick", second], ws.path)
+    only_second = git.head(ws.path)
+    git.run(["checkout", "-q", ws.branch], ws.path)
+    for target in ("678", "679"):
+        autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks", None, None, None, None, target)])
+        if target == "678":
+            for landed, fix in ((first, "A"), (second, "B")):
+                autopilot.wait_for_push(db, db.milestones("boss")[0], target, landed, base, source=fix)
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: only_second)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: only_second)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "679")
+    assert db.milestones("boss")[0].status == "pending"
+
+
 @pytest.fixture
 def pushed_ci(db, root, monkeypatch):
     _, ws = root
