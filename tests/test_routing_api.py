@@ -37,7 +37,11 @@ def test_rule_update_and_undo(routing_client, tmp_path):
     assert (restored["pick"], restored["rule"]) == ("dev.claude-opus", initial)
 
 
-@pytest.mark.parametrize("stale", [None, {"always": "dev.claude-sonnet"}], ids=["undo", "save"])
+@pytest.mark.parametrize("stale", [
+    pytest.param(None, id="undo", marks=pytest.mark.variant("a stale Undo must not remove a newer rule")),
+    pytest.param({"always": "dev.claude-sonnet"}, id="save",
+                 marks=pytest.mark.variant("a stale save must not replace a newer rule")),
+])
 def test_rule_write_against_an_older_rule_is_refused(routing_client, tmp_path, stale):
     def put(rule, base):
         return routing_client.put("/v1/routing/rules/medium",
@@ -53,9 +57,11 @@ def test_rule_write_against_an_older_rule_is_refused(routing_client, tmp_path, s
 
 @pytest.mark.parametrize("settings,size,backup", [
     pytest.param({"agent_models": {"qa": {"medium": ["dev.claude-opus", "dev.claude-haiku"]}}}, "medium",
-                 "dev.claude-haiku", id="agent"),
+                 "dev.claude-haiku", id="agent",
+                 marks=pytest.mark.variant("a worker agent's backup is pinned too")),
     pytest.param({"agent_models": {"reviewer": {"medium": ["review.claude-opus", "review.claude-sonnet.high"]}}},
-                 "reviewer", "review.claude-sonnet.high", id="reviewer"),
+                 "reviewer", "review.claude-sonnet.high", id="reviewer",
+                 marks=pytest.mark.variant("reviewer orders are read separately from worker ones")),
     pytest.param({"review_profile": "review.claude-opus", "reviewer_fallbacks": ["review.claude-sonnet.high"]},
                  "reviewer", "review.claude-sonnet.high", id="older-reviewer-setting"),
 ])
