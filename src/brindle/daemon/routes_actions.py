@@ -2361,9 +2361,11 @@ def put_routing(db: DB, params: dict, body: Body) -> Any:
         updated.append("agent_models")
     # Clearing a whole role also removes the older setting that pins it, or it would stay pinned.
     # Clearing one job size leaves that separate, every-size pin alone.
-    reviewer_sizes = agent_changes.get("reviewer", {})
-    cleared = {"reviewer": all(reviewer_sizes.get(size, "kept") is None for size in config.WEIGHTS),
-               "supervisor": "supervisor" in agent_changes.get("supervisor", {})}
+    every_size = {name: all(agent_changes.get(name, {}).get(size, "kept") is None for size in config.WEIGHTS)
+                  for name in ("reviewer", "supervisor")}
+    # The supervisor's is also cleared by its own name, as the doctor names it.
+    cleared = {**every_size,
+               "supervisor": every_size["supervisor"] or "supervisor" in agent_changes.get("supervisor", {})}
     remove ={"user": config.forget_user, "local": functools.partial(config.unset_local, repo),
               "repo": functools.partial(config.unset_repo, repo)}[scope]
     for name, keys in (("reviewer", ("review_profile",)),

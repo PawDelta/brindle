@@ -129,6 +129,8 @@ def test_learned_off_with_newer_versions_reads_no_key_and_asks_no_cli(routing_cl
     pytest.param("supervisor", ["supervisor"],
                  {"supervisor_profile": "supervisor", "supervisor_fallbacks": ["developer"]}, "supervisor",
                  marks=pytest.mark.variant("the supervisor pin has no job size and takes its backups with it")),
+    pytest.param("supervisor", ["light", "medium", "heavy", "advanced"], {"supervisor_profile": "supervisor"},
+                 "supervisor", marks=pytest.mark.variant("the drawer's Clear model pin names every job size instead")),
 ])
 def test_clearing_a_legacy_pin_returns_the_role_to_automatic(routing_client, tmp_path, agent, sizes, pinned, pin):
     repo = str(tmp_path)
