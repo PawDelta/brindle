@@ -71,8 +71,8 @@ class Journey:
         token = "t" * 43
         self.client = TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
         monkeypatch.setattr(subscription_usage, "identity", lambda: "preview")
-        # The journeys' sessions have no tmux server to inherit an environment from.
-        monkeypatch.setattr(agents, "_inherited_environment", lambda session: {})
+        # No tmux server: a new pane inherits this process's environment, as tmux.inherited_env gives it.
+        monkeypatch.setattr(agents, "_inherited_environment", lambda session: dict(os.environ))
 
     def load(self, scenario, **changed_accounts):
         accounts, self.usage = load_scenario(scenario, config.brindle_home(), self.monkeypatch, **changed_accounts)

@@ -585,6 +585,7 @@ function feedbackCell(issue){
   owner.after(row);
   return cell;
 }
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);}
 function report(issue,state,message){
   const outcome=document.createElement("div");
   outcome.id="outcome";
@@ -592,7 +593,7 @@ function report(issue,state,message){
   feedbackCell(issue).prepend(outcome);
   $("toast").classList.remove("on");
   $("outcome").dataset.state=state;
-  $("outcome").innerHTML=`<div class="action"><b>${message}</b><button class="btn btn-secondary" onclick="undo()">Undo</button></div>`;
+  $("outcome").innerHTML=`<div class="action"><b>${esc(message)}</b><button class="btn btn-secondary" onclick="undo()">Undo</button></div>`;
 }
 
 function resolveIssue(issue,action,value){
@@ -737,7 +738,7 @@ function render(){
   const paid=learning();
   $("plan").innerHTML=`<div class="plan ${paid?"on":"off"}">
     <span class="dot ${paid?"ok":"off"}"></span>
-    <div><b>Model learning</b> · ${paid?"Included with "+document.querySelector("#planSeg .on").textContent:"Available on all paid plans"}
+    <div><b>Model learning</b> · ${paid?"Included with "+esc(document.querySelector("#planSeg .on").textContent):"Available on all paid plans"}
       <div>${paid?"Brindle model learning is selecting the best model for each of your tasks.":
         "Save tokens on everyday tasks and keep your best models available for the hard stuff."}</div>
       <div class="small muted">${paid?"This preview uses built-in rankings because it has no task history.":

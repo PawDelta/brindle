@@ -46,11 +46,11 @@ interface Readings {
   providers: Record<string, { updated_at: number; windows: { minutes: number; used: number; resets_at: number }[] }>;
 }
 
-const readings = import.meta.glob<Readings>("../../tests/fixtures/agents_routing/*/usage.json", { import: "default" });
+const readings = new Map(Object.entries(import.meta.glob<Readings>("../../tests/fixtures/agents_routing/*/usage.json", { import: "default" })));
 
 /* The subscription readings a scenario was recorded with, as GET /v1/usage gives them. */
 async function scenarioUsage(scenario: string): Promise<Usage | undefined> {
-  const load = readings[`../../tests/fixtures/agents_routing/${scenario}/usage.json`];
+  const load = readings.get(`../../tests/fixtures/agents_routing/${scenario}/usage.json`);
   if (!load) return undefined;
   const { providers } = await load();
   return {
