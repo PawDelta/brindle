@@ -720,7 +720,7 @@ def test_not_yet_does_not_hide_a_later_ship_reminder_at_the_same_merged_count(db
                             merged=3, total=3 + len(not_done), not_done=list(not_done))
 
     shown = [ready("a", "b", "c")]
-    monkeypatch.setattr(inbox, "_ship_ready_items", lambda db, repo_root: list(shown))
+    monkeypatch.setattr(inbox, "_ship_ready_items", lambda db, repo_root, me: list(shown))
     inbox.dismiss_item(db, shown[0].to_json())                  # Not yet, at 3 of 6
     assert inbox.items(db, None, panes={}) == []
     shown[:] = [ready("a", "b", "c", "d")]                      # a new split: 3 of 7
