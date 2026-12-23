@@ -826,10 +826,20 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     live in the checkout keep running either way."""
     from brindle import keystore, secrets, session_switch
 
+    if session_id:
+        named = [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
+                 if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id)]
+        match = next((a for a in named if a.id == session_id), named[0] if len(named) == 1 else None)
+        if match:
+            session_switch.check_ready_to_resume(db, match.id)
+
     chats = (a for a in reversed(db.list_agents(ws.id))
              if a.mode == "interactive" and (not session_id or a.id.startswith(session_id))
+             and not db.mark(a.id, sessions_mod.TRANSFERRED_TO)
              and (agents.is_alive(a) or a.status == "failed"))
-    live = (None if session_id else agents.find_running(db, ws, "supervisor")) or next(chats, None)
+    live = None if session_id else agents.find_running(db, ws, "supervisor")
+    if not live or db.mark(live.id, sessions_mod.TRANSFERRED_TO):
+        live = next(chats, None)
     live_needs_recovery = False
     if live:
         workers = agents.tree(db, live.id)
@@ -997,12 +1007,14 @@ def merge(db: DB, ws: Workspace, squash: bool = False) -> str:
             old = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
         except git.GitError:
             log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-            return workspaces.merge_back(db, ws, squash)
+            old = None
         target = workspaces.merge_back(db, ws, squash)
         try:
-            autopilot.recheck_after_merge(db, home, old, git.head(target))
+            if old is not None:
+                autopilot.recheck_after_merge(db, home, old, git.head(target))
         except Exception:
             log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
+        session_sync.start_checks(db, home)
         return target
 
 

@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 import pytest
 
 from brindle import airgap, bus, model_availability, plans, visual_offers
-from brindle.daemon import routes_read
+from brindle.daemon import routes_actions, routes_read
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, license, local_library, warm_token
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
@@ -443,6 +443,70 @@ def test_removed_member_does_not_get_kept_team_content(remote, monkeypatch, refu
         assert _get(path, AUTH) == (200, {"docs": []})
     else:
         assert _get(path, AUTH)[0] == 429
+
+
+@pytest.mark.variant("a scopes refresh omitting a team evicts its fallbacks even while a combined read is running")
+@pytest.mark.parametrize("read", [
+    "all-topics",
+    pytest.param("all-docs", marks=pytest.mark.variant("late combined listings preserve a retained copy of a duplicate")),
+    pytest.param("team-docs", marks=pytest.mark.variant("a late team listing must refuse the removed team")),
+    pytest.param("team-topics", marks=pytest.mark.variant("a late team topic response must refuse the removed team")),
+])
+def test_removed_member_noticed_by_scopes_only(remote, read):
+    path = "/v1/analysis-docs"
+    topics_path = f"{path}/topics"
+    scopes = "GET /analysis-docs/scopes"
+    removed = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
+    removed_topics = "GET /analysis-docs/topics?scope_kind=group&scope_id=team_1"
+    retained = "GET /analysis-docs?scope_kind=group&scope_id=team_2"
+    remaining = [SHARED[0], {"kind": "group", "id": "team_2"}]
+    doc = {"doc_id": "team-secret", "topics": ["secret", "shared"]}
+    other_doc = {"doc_id": "still-shared", "topics": ["shared"]}
+    duplicate = {"doc_id": other_doc["doc_id"], "topics": ["secret"]}
+    own_doc = {"doc_id": "mine", "topics": ["personal"]}
+    team_docs = {"docs": [doc, duplicate]}
+    team_topics = {"topics": [{"topic": "secret", "count": 2}, {"topic": "shared", "count": 1}]}
+    remote.switches = {"store": "on"}
+    remote.routes[scopes] = [(200, {"scopes": [*SHARED, remaining[1]]})]
+    remote.routes[MINE] = [(200, {"docs": [own_doc]})]
+    remote.routes[removed] = [(200, team_docs)]
+    remote.routes[removed_topics] = [(200, team_topics)]
+    remote.routes[retained] = [(200, {"docs": [other_doc]})]
+
+    assert _get(path, AUTH) == (200, {"docs": [own_doc, doc, duplicate]})
+    assert _get(topics_path, AUTH) == (200, {"topics": [team_topics["topics"][0],
+                                                       {"topic": "personal", "count": 1}, team_topics["topics"][1]]})
+    assert _get(path, AUTH, "scope=team:team_1") == (200, team_docs)
+    assert _get(topics_path, AUTH, "scope=team:team_1") == (200, team_topics)
+    assert _get(path, AUTH, "scope=team:team_2") == (200, {"docs": [other_doc]})
+
+    def read_before_removal(form, headers):
+        remote.routes[scopes] = [(200, {"scopes": remaining})]
+        routes_actions.forget_docs_scopes()
+        observed = []
+        other = threading.Thread(target=lambda: observed.append(_get(f"{path}/scopes", AUTH)))
+        other.start()
+        other.join()
+        assert observed == [(200, {"scopes": remaining})]
+        return 200, team_topics if read == "team-topics" else team_docs
+
+    remote.routes[removed_topics if read == "team-topics" else removed] = read_before_removal
+    endpoint = topics_path if read.endswith("topics") else path
+    if read.startswith("team-"):
+        status, body = _get(endpoint, AUTH, "scope=team:team_1")
+        assert status == 403 and body["error"]["code"] == "forbidden"
+    elif read == "all-docs":
+        assert _get(endpoint, AUTH) == (200, {"docs": [own_doc, other_doc]})
+    else:
+        assert _get(endpoint, AUTH) == (200, {"topics": [{"topic": "personal", "count": 1},
+                                                          {"topic": "shared", "count": 1}]})
+    busy = [(429, {"error": "rate_limited"})]
+    for route in (MINE, removed, removed_topics, retained):
+        remote.routes[route] = busy
+    for listing, query in [(path, "scope=team:team_1"), (topics_path, "scope=team:team_1"),
+                           (path, ""), (topics_path, "")]:
+        assert _get(listing, AUTH, query)[0] == 429
+    assert _get(path, AUTH, "scope=team:team_2") == (200, {"docs": [other_doc]})
 
 
 @pytest.mark.parametrize("action", [

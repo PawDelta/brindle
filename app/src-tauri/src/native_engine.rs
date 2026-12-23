@@ -1149,12 +1149,15 @@ mod tests {
         let own = |_: &DaemonInfo| Running::Own;
         let ask = |_: &DaemonInfo| -> Stop { panic!("asked to stop") };
         let never = || -> Result<Starting, String> { panic!("started while the old daemon runs") };
-        let refused = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // The port it listened on. Whether it refuses is the test's to say: a real
+        // port freed for that can be taken by another test meanwhile and answer.
+        let port = 9;
 
         for case in ["refuses", "starting", "pausing", "listens", "restarted"] {
             let home = scratch(&format!("stopped-listening-{case}"));
             let pending = Mutex::new(Pending::new());
-            let port = refused();       // it listened there; closed now, every connection is refused
+            let listening = std::cell::Cell::new(false); // it listened there; closed now, every connection is refused
+            let refuses_now = |_: &DaemonInfo| !listening.get();
             if case == "starting" {
                 write_info(&home, port, "stuck", 42, 5);
             } else {
@@ -1163,12 +1166,11 @@ mod tests {
             if case == "pausing" {
                 std::fs::write(home.join("daemon-pausing"), "42").unwrap();
             }
-            let again = std::cell::RefCell::new(Vec::new());
             let asked = std::cell::Cell::new(None);
             let end = |pid: u32, from: u64, still: &dyn Fn() -> bool| -> Result<bool, String> {
                 asked.set(Some((pid, from)));
                 match case {
-                    "listens" => again.borrow_mut().push(TcpListener::bind(("127.0.0.1", port)).unwrap()),
+                    "listens" => listening.set(true),
                     "restarted" => write_listening(&home, port, "restarted", 42, 5),
                     _ => {}
                 }
@@ -1176,7 +1178,7 @@ mod tests {
                 ended.set(go);
                 Ok(go)
             };
-            let stale = Stale { refuses: &refuses, end: &end };
+            let stale = Stale { refuses: &refuses_now, end: &end };
             let (starting, _ended) = fake_start();
             let starting = std::cell::Cell::new(Some(starting));
             let start = || Ok(starting.take().unwrap());

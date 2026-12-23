@@ -449,11 +449,11 @@ def _open_locked(path, *, shared: bool = False):
 
 
 @contextmanager
-def marker(kind: str, ws_id: str):
+def marker(kind: str, ws_id: str, *, shared: bool = True):
     """Mark something of ``kind`` at work on workspace ``ws_id`` for as long
-    as this is held (``marked`` tells). Shared, so two holders don't wait on
-    each other, and the lock goes with a holder that dies."""
-    with _open_locked(_marker_file(kind, ws_id), shared=True) as f:
+    as this is held (``marked`` tells). The lock goes with a holder that dies.
+    With ``shared=False``, holders take turns."""
+    with _open_locked(_marker_file(kind, ws_id), shared=shared) as f:
         try:
             yield
         finally:
@@ -994,6 +994,9 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
     cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     keeps_up = session_sync.keeps_up(db, ws)
     with ExitStack() as held:
+        if keeps_up:
+            # Release deferred sync checks after the PR gate has used its milestone claim.
+            held.callback(session_sync.start_checks, db, ws)
         try:
             try:
                 held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
