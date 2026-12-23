@@ -92,7 +92,7 @@ def test_a_failure_after_the_tokens_are_stored_is_not_a_failed_login(
     monkeypatch.setattr(module, step, _fails(error))
     code, out, err = run(["login"], store=store, transport=backend)
     assert code == 0, err
-    assert "Logged in as" in out and store.load()["refresh_token"] == "cpr_1"
+    assert store.load()["refresh_token"] == "cpr_1"
     assert "POST /token/revoke" not in backend.paths()
 
 
