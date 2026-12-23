@@ -4,7 +4,6 @@ import os
 import stat
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -334,6 +333,32 @@ def test_cleanup_stops_at_a_file_written_after_the_scan(pytest_root, monkeypatch
 
     assert disk.clean_pytest_leftovers(now=now) == []
     assert output.read_text() == "new" and (folder / ".lock").exists()
+
+
+@pytest.mark.variant("each lands between the last scan and the removal, where nothing in it looks new")
+@pytest.mark.parametrize("late", ["moved in", "made", "run moved away"])
+def test_cleanup_removes_no_folder_the_scan_did_not_see(pytest_root, tmp_path, monkeypatch, process_scan, late):
+    folder, project = _run(pytest_root), tmp_path / "project"
+    (folder / "child").mkdir()
+    project.mkdir()
+    (project / "main.py").write_text("old")
+    moved = tmp_path / "moved"
+
+    def listing(ignore=()):
+        if late == "moved in":
+            project.rename(folder / "child" / "project")
+        elif late == "made":
+            (folder / "child" / "output").mkdir()
+        else:
+            folder.rename(moved)
+        return dict(process_scan)
+
+    monkeypatch.setattr(procs, "cwds", listing)
+
+    assert disk.clean_pytest_leftovers(now=time.time() + 25 * 3600) == []
+    kept = {"moved in": folder / "child" / "project" / "main.py", "made": folder / "child" / "output",
+            "run moved away": moved / "child"}
+    assert kept[late].exists()
 
 
 def test_cleanup_removes_files_with_two_names_in_the_run(pytest_root, monkeypatch):

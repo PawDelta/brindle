@@ -1104,9 +1104,10 @@ def _pytest_unseal(parent: int, name: str, st, unsealed: ExitStack) -> os.stat_r
     return os.fstat(fd)
 
 
-def _pytest_quiet(directory: int, before: os.stat_result, cutoff: float, unsealed: ExitStack | None) -> bool:
+def _pytest_quiet(directory: int, before: os.stat_result, cutoff: float, unsealed: ExitStack | None,
+                  scanned: dict[tuple[int, int], int]) -> bool:
     """Whether nothing at or below ``directory`` changed since ``cutoff``.
-    Unreadable folders are opened through ``unsealed``; without it (a dry
+    ``scanned`` gets each folder's identity and mtime. Unreadable folders are opened through ``unsealed``; without it (a dry
     run) they are passed over."""
     def unchanged() -> bool:
         st = os.fstat(directory)
@@ -1115,6 +1116,7 @@ def _pytest_quiet(directory: int, before: os.stat_result, cutoff: float, unseale
 
     if not unchanged():
         return False
+    scanned[before.st_dev, before.st_ino] = before.st_mtime_ns
     with os.scandir(directory) as entries:
         for entry in entries:
             child = entry.stat(follow_symlinks=False)
@@ -1127,7 +1129,7 @@ def _pytest_quiet(directory: int, before: os.stat_result, cutoff: float, unseale
                     continue
                 child = _pytest_unseal(directory, entry.name, child, unsealed)
             with _pytest_open_dir(entry.name, directory) as opened:
-                if not _pytest_quiet(opened, child, cutoff, unsealed):
+                if not _pytest_quiet(opened, child, cutoff, unsealed, scanned):
                     return False
     return unchanged()
 
@@ -1150,6 +1152,12 @@ def _has_mount(folder: str | Path) -> bool:
     return False
 
 
+def _pytest_named(root: int, run: int, folder: Path) -> bool:  # posix-only: as _pytest_pid
+    """Whether ``folder`` still leads to the opened run: the checks by path hold only then."""
+    return (os.path.samestat(os.lstat(folder.parent), os.fstat(root))
+            and os.path.samestat(os.stat(folder.name, dir_fd=root, follow_symlinks=False), os.fstat(run)))
+
+
 def _pytest_in_use(root: int, run: int, folder: Path) -> bool:
     """Whether a process has its folder in ``folder``, something is mounted
     there or its run is alive; unknown counts as in use."""
@@ -1158,17 +1166,20 @@ def _pytest_in_use(root: int, run: int, folder: Path) -> bool:
     if cwds is None or any(_inside(c, real) for c in cwds.values()) or _has_mount(folder):
         return True
     pid = _pytest_pid(run)
-    # The checks by path hold only while the path still leads to the opened root.
-    return pid is None or procs.alive(pid) or not os.path.samestat(os.lstat(folder.parent), os.fstat(root))
+    return pid is None or procs.alive(pid) or not _pytest_named(root, run, folder)
 
 
-def _pytest_empty(directory: int, cutoff: float, unlinked: set[tuple[int, int]]) -> None:  # posix-only: as _pytest_pid
+def _pytest_empty(directory: int, cutoff: float, scanned: dict[tuple[int, int], int],  # posix-only: as _pytest_pid
+                  unlinked: set[tuple[int, int]]) -> None:
     """Empty a folder, going on past what can't be removed, then raise the
-    first failure. A file that changed since the scan stops it all at once
-    (RuntimeError). ``.lock`` goes last, and only if all else did, so that a
+    first failure. A file or folder that isn't as the scan found it stops it
+    all at once (RuntimeError). ``.lock`` goes last, and only if all else did, so that a
     later sweep can pick up what is left. ``unlinked``: files whose other
     names went already, which changed their ctime."""
-    mode = stat.S_IMODE(os.fstat(directory).st_mode)
+    st = os.fstat(directory)
+    if scanned.get((st.st_dev, st.st_ino)) != st.st_mtime_ns:
+        raise RuntimeError("a folder changed since it was checked")
+    mode = stat.S_IMODE(st.st_mode)
     if mode & 0o300 != 0o300:
         os.fchmod(directory, mode | 0o300)  # mode-ok: only while it is emptied
     failed = None
@@ -1181,9 +1192,7 @@ def _pytest_empty(directory: int, cutoff: float, unlinked: set[tuple[int, int]])
             try:
                 if entry.is_dir(follow_symlinks=False):
                     with _pytest_open_dir(entry.name, directory) as child:
-                        if os.fstat(child).st_dev != os.fstat(directory).st_dev:
-                            raise OSError(errno.EXDEV, "on another device", entry.name)
-                        _pytest_empty(child, cutoff, unlinked)
+                        _pytest_empty(child, cutoff, scanned, unlinked)
                     os.rmdir(entry.name, dir_fd=directory)
                     continue
                 st = os.stat(entry.name, dir_fd=directory, follow_symlinks=False)
@@ -1209,16 +1218,19 @@ def _pytest_clear(root: int, folder: Path, cutoff: float, dry_run: bool) -> bool
     if (not stat.S_ISDIR(before.st_mode) or before.st_uid != os.getuid() or before.st_mode & 0o700 != 0o700
             or before.st_dev != os.fstat(root).st_dev or max(before.st_mtime, before.st_ctime) > cutoff):
         return False
+    scanned: dict[tuple[int, int], int] = {}
     with ExitStack() as unsealed, _pytest_open_dir(folder.name, root) as run:
         pid = _pytest_pid(run)
         # Mounts are asked about here too: no folder in one may be unsealed.
         if (pid is None or procs.alive(pid) or _has_mount(folder)
-                or not _pytest_quiet(run, before, cutoff, None if dry_run else unsealed)
+                or not _pytest_quiet(run, before, cutoff, None if dry_run else unsealed, scanned)
                 or _pytest_in_use(root, run, folder)):
             return False
         if dry_run:
             return True
-        _pytest_empty(run, cutoff, set())
+        _pytest_empty(run, cutoff, scanned, set())
+        if not _pytest_named(root, run, folder):
+            raise RuntimeError("the folder was moved while it was emptied")
         try:
             os.rmdir(folder.name, dir_fd=root)
         except OSError:   # put the marker back, for a later sweep

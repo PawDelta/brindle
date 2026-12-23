@@ -872,7 +872,7 @@ def clean(
             typer.echo(f"would {_RETAIN_VERB.get(it.why, 'remove')} {it.path} "
                        f"({disk.human(it.size)}, {it.why})")
         for folder in disk.clean_pytest_leftovers(dry_run=True):
-            typer.echo(f"would remove {folder} (pytest leftovers)")
+            typer.echo(f"would remove {folder} (pytest leftovers, unless in use)")
         return
 
     def removed(r: dict) -> None:
