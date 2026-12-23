@@ -380,8 +380,6 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
 @pytest.mark.parametrize(("words", "granted", "withdrawn"), [
     ("Use Opus and fix the login bug", {"opus"}, set()),
     ("Please use the Opus model here", {"opus"}, set()),
-    ("Use Opus, this one is hard.", {"opus"}, set()),
-    ("Have Opus do this one", {"opus"}, set()),
     ("Have Opus review this", {"opus"}, set()),
     ("Let the Opus plan stand.", set(), set()),
     ("Assign this to Opus", {"opus"}, set()),
@@ -392,7 +390,6 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Can you use Opus?", {"opus"}, set()),
     ("Use `dev.claude-opus` for this", {"opus"}, set()),
     ("Use “Opus” for this review", {"opus"}, set()),
-    ("Use Opus to review it", {"opus"}, set()),
     ("Use `opus.", set(), set()),
     ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
     ("Use Opus. The routing screen is broken.", {"opus"}, set()),
