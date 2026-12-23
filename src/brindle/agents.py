@@ -80,15 +80,24 @@ class Definition:
         # An unlisted id is kept as written; only choosing one needs a listed model (_stage).
         if self.model is not None and not self.model.isprintable():
             raise ValueError("Choose a listed model or omit the model field")
+        try:    # a lone surrogate can't be saved or sent back
+            self.instructions.encode()
+        except UnicodeEncodeError:
+            raise ValueError("Remove the invalid characters from the instructions") from None
 
     def differences(self, previous: "Definition") -> dict:
         return {f.name: (getattr(previous, f.name), getattr(self, f.name)) for f in fields(self)
                 if getattr(previous, f.name) != getattr(self, f.name)}
 
 
+MAX_IMPORT_BYTES = 256 * 1024     # an agent file is a page or two of instructions
+
+
 def import_markdown(text: str, *, keep: str | None = None) -> Definition:
     """A draft from a Markdown file. ``keep``, the model the updated agent
     already has, is accepted though unlisted."""
+    if len(text.encode(errors="surrogatepass")) > MAX_IMPORT_BYTES:
+        raise ValueError(f"Keep the agent file under {MAX_IMPORT_BYTES // 1024} KB")
     lines = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if lines[0] != "---" or "---" not in lines[1:]:
         raise ValueError("Enclose the agent fields between two --- lines")
@@ -145,7 +154,8 @@ def export_markdown(definition: Definition) -> str:
 
 
 def revision(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+    # surrogatepass: a refused import with a lone surrogate is still logged.
+    return hashlib.sha256(text.encode(errors="surrogatepass")).hexdigest()
 
 
 @dataclass(frozen=True)

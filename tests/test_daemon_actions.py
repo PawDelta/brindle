@@ -117,6 +117,13 @@ def test_repo_git_identity_is_set_for_that_repo_only(db, world, tmp_path, monkey
     assert [s["id"] for s in conflict["sessions"]] == ["sup"]
 
 
+@pytest.mark.parametrize("instructions", ["bad \ud800 text", "x" * 300_000], ids=["unicode", "size"])
+def test_importing_an_unusable_agent_file_is_refused(brindle_home, tmp_path, instructions):
+    text = f"---\nname: demo\ndescription: Demo\nextends: developer\n---\n{instructions}"
+    code, out = _send("POST", "/v1/definitions/preview", {"repo": str(tmp_path), "text": text})
+    assert code == 400, out
+
+
 def _send(method: str, path: str, body: dict | None = None, peer_pid: int | None = None,
           token: str | None = TOKEN, tcp: bool = False) -> tuple[int, dict]:
     raw = json.dumps(body or {}).encode()
