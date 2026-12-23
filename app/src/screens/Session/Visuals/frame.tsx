@@ -495,17 +495,17 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
   }
   const probes: [ColorScheme, Width][] = [["light", "viewed"], ["dark", "viewed"]];
   if (resize) probes.push(["light", "narrow"], ["light", "wide"]);
-  const sizing = presentation?.replace ? [...SIZED, "width", "height"] : SIZED;
-  const measure = (nodes: Element[]) => probes.map(([scheme, width]) => {
+  const dimensions = ["width", "height"];
+  const measure = (nodes: Element[], properties: string[]) => probes.map(([scheme, width]) => {
     const undo = forceScheme(doc, scheme);
     try {
       if (width !== "viewed") resize!(width);
       try {
-        return nodes.map((element) => element.isConnected && laidOut(element) ? values(read(element), sizing) : null);
+        return nodes.map((element) => element.isConnected && laidOut(element) ? values(read(element), properties) : null);
       } finally { if (width !== "viewed") resize!("viewed"); }
     } finally { undo(); }
   });
-  const page = measure(elements);
+  const page = measure(elements, presentation?.replace ? [...SIZED, ...dimensions] : SIZED);
 
   const classes = new Map<string, string>();
   const light: string[] = [];
@@ -548,24 +548,41 @@ export function inlineStyles(doc: Document, read: StyleReader = (element, pseudo
     if (declared) element.setAttribute("style", declared);
     else element.removeAttribute("style");
   }
-  let exported: (Captured | null)[][];
-  try { exported = measure(rendered); } finally {
+  const literals = new Map<string, string>();
+  const writeLiterals = (element: Element, index: number, names: string[]) => {
+    if (!names.length) return;
+    const [lit, dim] = [page[0][index]!, page[1][index]!];
+    const declared = (from: Captured, properties: string[]) => properties.map((name) =>
+      `${name === "height" ? "min-height" : name}:${from[name]} !important`).join(";");
+    const parts: [string, string][] = [[declared(lit, names.filter((name) => lit[name] && keptValue(lit[name]))),
+      declared(dim, names.filter((name) => dim[name] && dim[name] !== lit[name] && keptValue(dim[name])))]];
+    element.classList.add(classFor(literals, "brindle-z", parts, light, dark));
+  };
+  try {
+    const exported = measure(rendered, SIZED);
+    rendered.forEach((element, index) => {
+      if (!element.isConnected) return;
+      writeLiterals(element, index, SIZED.filter((name) =>
+        probes.some((_, p) => page[p][index]?.[name] !== exported[p][index]?.[name])));
+    });
+
+    const replaced = rendered.flatMap((element, index) =>
+      element !== elements[index] && element.isConnected ? [{ element, index }] : []);
+    if (replaced.length) {
+      // Lost spacing can affect a replacement's used width and height. Measure with that spacing
+      // restored, and leave dimensions that move with the viewport to the replacement's layout.
+      generated.textContent = sheetText(light, dark);
+      const resized = measure(replaced.map(({ element }) => element), dimensions);
+      replaced.forEach(({ element, index }, i) => {
+        writeLiterals(element, index, dimensions.filter((name) =>
+          probes.every(([, width], p) => width === "viewed" || page[p][index]?.[name] === page[0][index]?.[name])
+          && probes.some((_, p) => page[p][index]?.[name] !== resized[p][i]?.[name])));
+      });
+    }
+  } finally {
     styles.forEach((sheet, i) => { sheet.textContent = kept[i]; });
     rendered.forEach((element, i) => { const style = inline[i]; if (style === null) element.removeAttribute("style"); else element.setAttribute("style", style); });
   }
-  const literals = new Map<string, string>();
-  rendered.forEach((element, index) => {
-    if (!element.isConnected) return;
-    // A different tag can also lose the width or height set by its original selector.
-    const properties = element === elements[index] ? SIZED : sizing;
-    const differs = properties.filter((name) => probes.some((_, p) => page[p][index]?.[name] !== exported[p][index]?.[name]));
-    if (!differs.length) return;
-    const [lit, dim] = [page[0][index]!, page[1][index]!];
-    const declared = (from: Captured, names: string[]) => names.map((name) => `${name}:${from[name]} !important`).join(";");
-    const parts: [string, string][] = [[declared(lit, differs.filter((name) => lit[name] && keptValue(lit[name]))),
-      declared(dim, differs.filter((name) => dim[name] && dim[name] !== lit[name] && keptValue(dim[name])))]];
-    element.classList.add(classFor(literals, "brindle-z", parts, light, dark));
-  });
   splitBySchemes(splits);
   generated.textContent = sheetText(light, dark);
   return doc.documentElement.outerHTML;
