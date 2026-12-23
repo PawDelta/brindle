@@ -287,7 +287,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     const raw = doc.documentElement.outerHTML;
     let html = raw;
     // forceScheme also rewrites media attributes on the live stylesheets. Restore the
-    // authored queries on the copy so the hidden frame can render either palette.
+    // authored queries on the copy so the hidden frame can resolve the requested theme.
     if (doc.querySelector("style[media]")) {
       const parser = new DOMParser();
       const original = parser.parseFromString(source, "text/html").querySelectorAll("style[media]");
@@ -301,7 +301,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     const state = current.current;
     const palette = choicePalette();
     let disposed = false;
-    void computedSnapshot(html, element.getBoundingClientRect(), {
+    void computedSnapshot(html, element.getBoundingClientRect(), currentAppTheme(), {
       paint: copy => paintChoices(copy, state, palette),
       replace: staticChoices,
     })
