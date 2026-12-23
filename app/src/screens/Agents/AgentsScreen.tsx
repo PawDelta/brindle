@@ -41,7 +41,8 @@ const UNDO_MS = 4000;
 
 interface Loaded {
   routing: RoutingDTO;
-  findings: AgentDoctorFindingDTO[];
+  /* null when the preference check failed. */
+  findings: AgentDoctorFindingDTO[] | null;
 }
 
 /* What a person can do with a preference Brindle can't follow. */
@@ -131,7 +132,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     if (doctor.status === "rejected") {
       setFindings([]);
       setDoctorError(message(doctor.reason));
-      return null;
+      return { routing: picked.value, findings: null };
     }
     setFindings(doctor.value.findings);
     setDoctorError(null);
@@ -280,7 +281,8 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       });
       const now = await load();
       if (!now) return;
-      if (now.findings.some((x) => findingKey(x) === findingKey(f))) {
+      // With no preference check, the write stands: still offer its Undo.
+      if (now.findings?.some((x) => findingKey(x) === findingKey(f))) {
         setSaveError("The preference is still there: it's also set in your Brindle config.");
         return;
       }

@@ -359,6 +359,27 @@ describe("agents page: plan, token use, models and preference issues", () => {
     expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", agents: { reviewer: { models: { light: before, medium: before, heavy: before, advanced: before } } } });
   });
 
+  it("still offers Undo when the preference check fails right after a replacement", async () => {
+    const daemon = new FakeDaemon(data());
+    await daemon.loadScenario("unavailable-reviewer");
+    let written = false;
+    setup(
+      {},
+      (d) => async (input, init) => {
+        if (init?.method === "PUT") return (written = true), reply({});
+        if (written && new URL(String(input)).pathname.endsWith("/agents/doctor")) return reply({ error: { code: "failed", message: "no" } }, 500);
+        return d.fetch(input, init);
+      },
+      daemon,
+    );
+    const issue = await screen.findByTestId("issue");
+    fireEvent.click(issue.querySelector<HTMLButtonElement>('[data-action="auto"]')!);
+
+    await screen.findByTestId("preferences-unchecked");
+    await waitFor(() => expect(document.querySelector('[data-state="resolved"]')).toBeTruthy());
+    expect(within(document.querySelector<HTMLElement>('[data-state="resolved"]')!).getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+
   it("keeps a preference on request: acknowledged, not resolved", async () => {
     const { writes } = await scenario("unavailable-reviewer");
     const issue = await screen.findByTestId("issue");
