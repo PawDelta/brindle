@@ -134,6 +134,7 @@ class LaunchContext:
     mcp_recovery: bool = False  # a fresh reviewer after a failed MCP connection
     chrome_chosen: bool | None = None  # claude_chrome_chosen of the pane's environment, where it's known
     resolved_model: str | None = None  # Claude model already checked in the launch context
+    launch_token: str | None = None  # fences Claude's mail hooks to this process launch
 
 
 def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
@@ -1995,28 +1996,35 @@ class ClaudeCode(Provider):
         return prompt_answer.next_key(menu, prompt_answer.Decision("decline", option))
 
     def hooks_disabled(self, cwd: str | None, setting_sources: list[str] | None = None) -> str | None:
-        # brindle's hooks come in through --settings, which disableAllHooks
-        # (also what /hooks writes) turns off from any settings file Claude
-        # Code loads, as does a managed allowManagedHooksOnly. --setting-sources
-        # limits which of the person's own files it loads; managed ones always count.
+        # Claude takes the highest-precedence disableAllHooks value. The
+        # flags file adds brindle's hooks without setting that key, and
+        # managed allowManagedHooksOnly can also suppress them.
         config = claude_config_dir()
-        files = [(p, ("disableAllHooks", "allowManagedHooksOnly")) for p in managed_settings_paths()]
-        sources = {"user": [os.path.join(config, "settings.json")]}
+        files = [(p, True) for p in managed_settings_paths()]
+        sources = {"user": os.path.join(config, "settings.json")}
         if cwd:
-            sources["project"] = [os.path.join(cwd, ".claude", "settings.json")]
-            sources["local"] = [os.path.join(cwd, ".claude", "settings.local.json")]
-        for source in setting_sources or ("user", "project", "local"):
-            files += [(p, ("disableAllHooks",)) for p in sources.get(source, [])]
-        for path, keys in files:
+            sources["project"] = os.path.join(cwd, ".claude", "settings.json")
+            sources["local"] = os.path.join(cwd, ".claude", "settings.local.json")
+        files += [(sources[source], False) for source in ("local", "project", "user")
+                  if source in sources and (not setting_sources or source in setting_sources)]
+        for path, managed in files:
             try:
                 data = _read_json(path)
             except (OSError, ValueError):
                 continue
-            key = next((k for k in keys if isinstance(data, dict) and data.get(k) is True), None)
-            if key:
-                home = os.path.expanduser("~")
-                shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
-                return f"{key} in {shown}"
+            if not isinstance(data, dict):
+                continue
+            if managed and data.get("allowManagedHooksOnly") is True:
+                key = "allowManagedHooksOnly"
+            elif data.get("disableAllHooks") is True:
+                key = "disableAllHooks"
+            elif data.get("disableAllHooks") is False:
+                return None
+            else:
+                continue
+            home = os.path.expanduser("~")
+            shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
+            return f"{key} in {shown}"
         return None
 
     @classmethod
@@ -2039,7 +2047,7 @@ class ClaudeCode(Provider):
 
     @staticmethod
     def _hook(event: str, agent_id: str, waiter: bool = False, timeout: int | None = None,
-              fail_closed: bool = False, waiter_only: bool = False) -> list[dict]:
+              fail_closed: bool = False, waiter_only: bool = False, launch_token: str | None = None) -> list[dict]:
         # The agent's id (and where brindle keeps its state) go in the command
         # itself, not just the pane's environment: Claude Code may run the
         # session in a process its background daemon started earlier, whose
@@ -2050,6 +2058,8 @@ class ClaudeCode(Provider):
 
         def command(name: str, block: bool = False) -> dict:
             hook = ["_hook", name, "--agent", agent_id]
+            if launch_token is not None:
+                hook += ["--launch-token", launch_token]
             if pidctl.WINDOWS:
                 # With ``args`` Claude Code starts the program itself: there the
                 # shell may be Git Bash or PowerShell, and neither reads the other.
@@ -2122,22 +2132,23 @@ class ClaudeCode(Provider):
             self._require_exec_hooks()
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
+        launch = {"launch_token": ctx.launch_token} if ctx.launch_token else {}
         settings = {
             "hooks": {
-                "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter),
-                "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id),
-                "Stop": self._hook("stop", ctx.agent_id, waiter=waiter),
-                "Notification": self._hook("notification", ctx.agent_id),
+                "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter, **launch),
+                "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id, **launch),
+                "Stop": self._hook("stop", ctx.agent_id, waiter=waiter, **launch),
+                "Notification": self._hook("notification", ctx.agent_id, **launch),
                 # After a permission prompt is answered, the tool runs; flip
                 # 'waiting' back to 'processing'.
-                "PostToolUse": self._hook("tool-done", ctx.agent_id),
+                "PostToolUse": self._hook("tool-done", ctx.agent_id, **launch),
                 # A turn that ends on an API error (e.g. the usage limit) runs
                 # this instead of Stop.
-                "StopFailure": self._hook("stop-failure", ctx.agent_id),
+                "StopFailure": self._hook("stop-failure", ctx.agent_id, **launch),
                 # The agent's own built-in subagents (its Agent tool), so the
                 # sidebar can nest them under it.
-                "SubagentStart": self._hook("subagent-start", ctx.agent_id),
-                "SubagentStop": self._hook("subagent-stop", ctx.agent_id),
+                "SubagentStart": self._hook("subagent-start", ctx.agent_id, **launch),
+                "SubagentStop": self._hook("subagent-stop", ctx.agent_id, **launch),
                 # A shell command whose every part matches the profile's
                 # allowed_tools is approved here, so `cd sub && pytest`
                 # doesn't prompt (Claude Code's own rules match a compound
@@ -2149,7 +2160,7 @@ class ClaudeCode(Provider):
                 # puts the file tools it covers under the hook too.
                 "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
                                 **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)))[0]}],
+                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]}],
                 # When a tool would prompt, brindle's permission policy (off
                 # unless permission_policy is "on"; see brindle.permissions)
                 # may answer allow or deny from the structured request; no
@@ -2157,11 +2168,11 @@ class ClaudeCode(Provider):
                 # open it holds the request for the app's answer for the
                 # repo's permission_hold_seconds: Claude Code must let it.
                 "PermissionRequest": self._hook("permission-request", ctx.agent_id,
-                                                timeout=_permission_hook_timeout(ctx.cwd)),
+                                                timeout=_permission_hook_timeout(ctx.cwd), **launch),
                 # A person's chat: brindle writes its poke file (watched
                 # through the SessionStart hook's watchPaths) to start a
                 # waiter when none is live, instead of typing (wake.poke).
-                **({"FileChanged": self._hook(wake.EVENT, ctx.agent_id, waiter_only=True)}
+                **({"FileChanged": self._hook(wake.EVENT, ctx.agent_id, waiter_only=True, **launch)}
                    if wake.applies_poke(self.name, ctx.mode, bool(ctx.profile.headless)) else {}),
             },
             # Claude Code only tells status lines how much of the plan's usage

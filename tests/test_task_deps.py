@@ -851,7 +851,6 @@ def test_requeue_restart_before_registration(db, dependency_rows, monkeypatch, b
     old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
                         branch=None, done_when=None, files=None, depends_on=None)
     tasks.cancel(db, caller, old.id)
-    warnings = []
 
     def vanish(db, *args, task_id, **kwargs):
         assert tasks.sweep(db) == 0
@@ -875,14 +874,16 @@ def test_requeue_restart_before_registration(db, dependency_rows, monkeypatch, b
     legacy = tasks.enqueue(db, caller, boss, "developer", "legacy", "assign", isolate=True,
                            branch=None, done_when=None, files=None, depends_on=None)
     assert db.claim_task(legacy.id)
-    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: warnings.append(True))
     restarted = DB(db.path)
     try:
         assert tasks.sweep(restarted) == 0
         assert restarted.get_task(replacement.id).state == "interrupted"
         assert replacement.id in tasks.requeue(restarted, caller, boss, old.id)
         assert tasks.sweep(restarted) == 0
-        assert len(warnings) == 1 and not launched
+        assert restarted.pending_count(caller.id) == 1
+        notice = restarted.pop_pending(caller.id)
+        assert notice is not None and replacement.id in notice.body
+        assert not launched
         assert restarted.get_task(legacy.id).state == "starting"
         assert len(restarted.list_tasks()) == 3
         tasks.cancel(restarted, caller, replacement.id)

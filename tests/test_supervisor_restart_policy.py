@@ -41,6 +41,29 @@ def test_org_policy_starts_restart_past_limit(db, supervisor, tmp_path, monkeypa
     assert detached and db.restart_holding(root.id)
 
 
+def test_restart_leaves_a_live_supervisor_that_handed_over_its_work(db, supervisor, monkeypatch):
+    from brindle import sessions
+
+    serve_policy(monkeypatch, {"dangerous": {"supervisor_restart_tokens": 50_000}})
+    root, payload, detached = supervisor
+    db.set_status(root.id, "idle")
+    assert supervisor_state.on_turn_end(db, root, payload)
+    token = detached.pop()[-2]
+
+    def seed_after_handover(*args):
+        db.set_mark(root.id, sessions.TRANSFERRED_TO, "successor")
+        return "prepared restart"
+
+    monkeypatch.setattr(supervisor_state, "seed_prompt", seed_after_handover)
+    stopped = []
+    monkeypatch.setattr(agents, "_stop", lambda _db, agent: stopped.append(agent.id))
+    assert supervisor_state.restart(db, root.id, token) is None
+    assert db.get_agent(root.id).status == "idle" and not stopped
+    assert not db.restart_holding(root.id)
+    assert not supervisor_state.on_turn_end(db, root, payload)
+    assert not detached
+
+
 @pytest.mark.variant("local config bypass attempts must fail through real dispatch, even where seed tests cover the same policy branches")
 @pytest.mark.parametrize("policy", [
     "absent",
