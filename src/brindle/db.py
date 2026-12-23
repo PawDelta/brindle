@@ -2091,6 +2091,19 @@ CREATE TABLE IF NOT EXISTS check_memory (
     updated_at REAL NOT NULL,
     PRIMARY KEY (repo_root, command)
 );
+-- What each test took when a check last ran it, and what starting a run's
+-- xdist workers last cost, per repo (see check_share.workers_for).
+CREATE TABLE IF NOT EXISTS test_durations (
+    repo_root TEXT NOT NULL,
+    file TEXT NOT NULL,
+    test TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    PRIMARY KEY (repo_root, test)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS worker_startup (
+    repo_root TEXT PRIMARY KEY,
+    seconds REAL NOT NULL
+) WITHOUT ROWID;
 """
 
 
@@ -7018,6 +7031,34 @@ class DB:
                 "peak_bytes=excluded.peak_bytes, width=excluded.width, updated_at=excluded.updated_at",
                 (paths.native(repo_root), command, average_bytes, width, time.time()),
             )
+
+    def test_durations(self, repo_root: str, files: list[str]) -> dict[str, float]:
+        """The recorded seconds of the tests in ``files``, by test id."""
+        rows = self.conn.execute(
+            f"SELECT test, seconds FROM test_durations WHERE {_same_path('repo_root')} "
+            f"AND file IN ({','.join('?' * len(files))})",
+            (_path_arg(repo_root), *files),
+        ).fetchall()
+        return {row["test"]: row["seconds"] for row in rows}
+
+    def worker_startup(self, repo_root: str) -> float | None:
+        row = self.conn.execute(f"SELECT seconds FROM worker_startup WHERE {_same_path('repo_root')}",
+                                (_path_arg(repo_root),)).fetchone()
+        return row["seconds"] if row else None
+
+    def set_test_durations(self, repo_root: str, tests: list[tuple[str, str, float]],
+                           startup: float | None) -> None:
+        """Record (file, test id, seconds) of the tests a run ran, and its workers' ``startup``."""
+        root = paths.native(repo_root)
+        with self.tx() as c:
+            c.executemany(
+                "INSERT INTO test_durations (repo_root, file, test, seconds) VALUES (?,?,?,?) "
+                "ON CONFLICT(repo_root, test) DO UPDATE SET file=excluded.file, seconds=excluded.seconds",
+                [(root, *test) for test in tests],
+            )
+            if startup is not None:
+                c.execute("INSERT INTO worker_startup (repo_root, seconds) VALUES (?,?) "
+                          "ON CONFLICT(repo_root) DO UPDATE SET seconds=excluded.seconds", (root, startup))
 
     def increment_check_share(self, kind: str, *, timeout_rerun: bool, queue_wait_seconds: float,
                               idle_budget_wait_seconds: float = 0.0) -> None:
