@@ -1061,26 +1061,24 @@ CREATE TABLE IF NOT EXISTS session_sync_checks (
     claim TEXT,
     PRIMARY KEY (workspace_id, branch)
 );
--- Keep backoff separate so the released dispatcher can still read and claim jobs.
+-- Keep the attempt count separate from the shipped check table.
 CREATE TABLE IF NOT EXISTS session_sync_check_dispatch (
     workspace_id TEXT NOT NULL,
     branch TEXT NOT NULL,
-    new_sha TEXT NOT NULL,
     attempts INTEGER NOT NULL,
-    due_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, branch),
     FOREIGN KEY (workspace_id, branch) REFERENCES session_sync_checks(workspace_id, branch) ON DELETE CASCADE
 );
 -- The Git ref and SQLite cannot commit together. Save the range before a merge
 -- moves HEAD so an interrupted sync can still publish its check obligation.
--- Released is 0 until session use, then the earliest second for a recovery probe.
+-- A null attempt count means the session has yet to release the intent.
 CREATE TABLE IF NOT EXISTS session_sync_check_intents (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
     old_sha TEXT NOT NULL,
     upstream_sha TEXT NOT NULL,
     checks INTEGER NOT NULL,
-    released INTEGER NOT NULL,
+    attempts INTEGER,
     PRIMARY KEY (workspace_id, branch)
 );
 -- Completed failures awaiting the checkout's current supervisor.
@@ -1088,8 +1086,8 @@ CREATE TABLE IF NOT EXISTS session_sync_check_notices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
-    body TEXT NOT NULL,
-    due_at INTEGER NOT NULL
+    new_sha TEXT NOT NULL,
+    body TEXT NOT NULL
 );
 -- One automatic resolution attempt per conflicting origin commit, retained
 -- after failure so repeated syncs do not start another worker.
