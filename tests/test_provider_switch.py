@@ -193,10 +193,79 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
         profiles = repo / ".brindle" / "agents"
         profiles.mkdir(parents=True, exist_ok=True)
         (profiles / "supervisor.md").write_text(f"---\nauth: {auth}\n---\n")
-    config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW)
-    assert [call["provider_name"] for call in spawned] == (["codex"] if billing == "codex_sign_in" else [])
-    assert provider_switch.open_offer(db, "root") is None
+    if billing == "codex_sign_in":
+        assert [call["provider_name"] for call in spawned] == ["codex"]
+        return
+    # The only target bills per token: brindle asks, saying so, and spends nothing meanwhile.
+    target = "codex" if billing == "codex_key" else "claude"
+    [card] = provider_switch.inbox_items(db, None, now=NOW)
+    assert spawned == [] and card.detail == f"{source} → {target} · billed per token: {target}"
+
+
+@pytest.mark.variant("an open card for a billed target must not hold up a switch that costs nothing")
+def test_a_subscription_with_less_room_is_taken_over_a_billed_offer(db, repo, world, spawned, monkeypatch):
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
+    _session(db, repo, provider="codex")
+    world["installed"] = {"claude", "codex"}
+    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert spawned == [] and provider_switch.open_offer(db, "root").to_provider == "claude"
+    world["installed"].add("antigravity")
+    world["quotas"]["antigravity"] = quota.Quota("antigravity", [quota.Window(20, NOW + HOUR)])
+    quota.path().touch()
+    provider_switch.sweep(db, NOW + 1)
+    assert [call["provider_name"] for call in spawned] == ["antigravity"]
+
+
+@pytest.mark.variant("the way back is judged apart from the way out, and must not start billing unasked")
+def test_a_return_to_a_key_billed_provider_waits_for_a_press(db, repo, world, spawned):
+    from brindle.daemon import routes_actions
+
+    _session(db, repo, provider="opencode")     # OpenCode always counts as billed per token
+    world["installed"] = {"claude", "opencode"}
+    world["quotas"]["opencode"] = _limited("opencode", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert [call["provider_name"] for call in spawned] == ["claude"]
+    [notice] = provider_switch.inbox_items(db, None, now=NOW)     # its button goes back at once
+    assert notice.detail.endswith(" · billed per token: opencode")
+    world["quotas"].clear()
+    provider_switch.sweep(db, NOW + HOUR + 1)
+    [card] = provider_switch.inbox_items(db, None, now=NOW + HOUR + 1)
+    assert len(spawned) == 1 and card.detail == "claude → opencode · billed per token: opencode"
+    routes_actions.provider_switch(db, {"root": card.root_id}, {"offer": card.request_id, "accept": True, "always": True})
+    assert [call["provider_name"] for call in spawned] == ["claude", "opencode"]
+
+
+def test_an_unanswered_billed_return_does_not_hold_up_the_next_switch(db, repo, world, spawned):
+    _session(db, repo, provider="opencode")
+    world["installed"] = {"claude", "opencode"}
+    world["quotas"]["opencode"] = _limited("opencode", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    world["quotas"].clear()
+    later = NOW + HOUR + 1
+    provider_switch.sweep(db, later)
+    assert provider_switch.open_offer(db, "new1").kind == "back"
+    world["installed"].add("codex")
+    world["quotas"]["claude"] = _limited("claude", later + HOUR)
+    quota.path().touch()
+    provider_switch.sweep(db, later + 1)
+    assert [call["provider_name"] for call in spawned] == ["claude", "codex"]
+
+
+@pytest.mark.variant("with only billed targets left nothing switches, so a lost target would leave no card at all")
+def test_a_billed_offer_moves_to_another_when_its_target_goes(db, repo, world, spawned, monkeypatch):
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
+    _session(db, repo, provider="codex")
+    world["installed"] = {"claude", "opencode"}
+    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert provider_switch.open_offer(db, "root").to_provider == "claude"
+    world["installed"].remove("claude")
+    quota.path().touch()
+    provider_switch.sweep(db, NOW + 1)
+    [card] = provider_switch.inbox_items(db, None, now=NOW + 1)
+    assert spawned == [] and card.detail == "codex → opencode · billed per token: opencode"
 
 
 @pytest.mark.parametrize("claude_method,codex_method,codex_auth", [
@@ -282,6 +351,7 @@ def test_auto_existing_offer_revalidates_limit_and_target(db, repo, world, spawn
 @pytest.mark.variant("audit regression: an alternatives suffix was read as the target provider's name")
 def test_offer_detail_names_one_target_even_with_alternatives(db, repo, world):
     _session(db, repo)
+    config.set_user("quota_switch", "ask")
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR),
                        "codex": quota.Quota("codex", [quota.Window(80, NOW + HOUR)]),
                        "antigravity": quota.Quota("antigravity", [quota.Window(20, NOW + HOUR)])}
@@ -292,6 +362,7 @@ def test_offer_detail_names_one_target_even_with_alternatives(db, repo, world):
 
 def test_offer_when_supervisor_out_of_quota_names_an_in_quota_provider(db, repo, world, monkeypatch):
     _session(db, repo)
+    config.set_user("quota_switch", "ask")
     monkeypatch.setattr(provider_switch.time, "time", lambda: NOW)
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR),
                        "antigravity": _limited("antigravity", NOW + 2 * HOUR)}
@@ -407,6 +478,7 @@ def test_switch_passes_over_a_rate_limited_target(db, repo, world, monkeypatch):
     from brindle import provider_health
 
     _session(db, repo)
+    config.set_user("quota_switch", "ask")
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR)}
     provider_health.record_rate_limited("codex", now=NOW)
 
@@ -471,6 +543,7 @@ def test_offer_ignores_workers_and_inactive_sessions_and_scopes_cards(db, repo, 
 def test_offer_is_created_at_the_limit_recording_hook(db, repo, world, monkeypatch, reporter):
     from brindle import antigravity
 
+    config.set_user("quota_switch", "ask")
     ws = _session(db, repo, provider="antigravity")
     _session(db, repo, provider="antigravity", root_id="other")
     db.add_agent(Agent("worker", ws.id, "developer", "antigravity", "root", "assign", "running",
@@ -625,6 +698,7 @@ def test_a_limit_is_one_inbox_card_for_every_session_and_worker_and_answers_them
     other = tmp_path / "other"
     other.mkdir()
     sh("git init -q", other)
+    config.set_user("quota_switch", "ask")
     week = _sessions_and_workers_reach_the_weekly_limit(db, world, monkeypatch, repo, ("a", repo), ("b", repo),
                                                         ("c", other))
     # A session the sweep would move elsewhere is on the same limit all the same.
@@ -950,7 +1024,27 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     assert provider_switch.handoff_note(db, "root", NOW).count(transcript_correction) == 1
 
 
+@pytest.mark.variant("the offer path builds its note itself, so it must save a legacy handoff's only copy first")
+def test_quota_offer_switch_keeps_a_legacy_handoffs_context(db, repo, world, spawned):
+    from brindle import sessions
+
+    _session(db, repo)
+    db.update_agent("root", task="Preserve the original request", status="paused")
+    _session(db, repo, "codex", "legacy")
+    excerpt = "Legacy transcript: the source verified the desktop fallback."
+    db.update_agent("legacy", task=sessions.handover_prompt(db, db.get_agent("root"), excerpt))
+    db.set_mark("root", sessions.TRANSFERRED_TO, "legacy")
+    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
+    _offer_row(db, "o1", "legacy", "switch", "codex", "claude", "open", limited_until=NOW + HOUR)
+
+    new = provider_switch.switch(db, "o1", NOW)
+
+    archive = provider_switch.read_handoff(db, new.id, 0)
+    assert "Preserve the original request" in archive and excerpt in archive
+
+
 def test_switch_back_once_original_limit_resets(db, repo, world, spawned):
+    config.set_user("quota_switch", "ask")
     ws = _session(db, repo)
     db.update_agent("root", status="paused")
     db.add_agent(Agent("now", ws.id, "supervisor", "codex", None, "interactive", "running", "@3", None, NOW))

@@ -507,10 +507,12 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     ws = db.get_workspace(agent.workspace_id) if agent else None
     if agent is None or ws is None:
         return 0
-    profile = agents._profile_for(db, agent, ws)
     try:
+        profile = agents._profile_for(db, agent, ws)
+        agents._check_launch_model(ws.repo_root, agent.provider, profile.model,
+                                   profile if agent.mode in agents.REPORTING_MODES else None)
         endpoint = endpoint_for(profile)
-    except ValueError as e:
+    except (agents.AgentError, ValueError) as e:
         print(f"brindle: {e}", flush=True)
         db.set_status(agent_id, "idle")
         return 2

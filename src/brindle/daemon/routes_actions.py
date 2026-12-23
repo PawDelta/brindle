@@ -46,7 +46,8 @@ from brindle.daemon import terminal
 from brindle.db import DB, NATIVE_STOP_EVENT, Agent, Workspace
 from brindle.service import inbox
 from brindle.service import sessions as svc
-from brindle.service.dto import SessionDTO
+from brindle.service.dto import (DefinitionDTO, DefinitionMarkdownDTO, DefinitionPreviewDTO, DefinitionRemovedDTO,
+                              DefinitionResultDTO, DefinitionSuggestionDTO, DefinitionSuggestionsDTO, SessionDTO)
 from brindle.service.errors import ServiceError, from_exception, network_error
 
 log = logging.getLogger(__name__)
@@ -443,6 +444,54 @@ def switch_provider_targets(db: DB, params: dict, body: Body) -> Any:
     workers = [a.provider for a in agents.tree(db, root.id) if session_switch.worker_can_switch(a)]
     return {"targets": [dict(t, workers=len(workers) - workers.count(t["provider"])) for t in targets],
             "workers": len(workers)}
+
+
+def _token_saving_session(db: DB, agent_id: str) -> tuple[Agent, Workspace]:
+    root, ws = _root(db, autopilot.root_of(db, agent_id))
+    if root.parent_id is not None or root.mode != "interactive" or root.dismissed_at is not None or root.status == "done":
+        raise ServiceError("not_found", "Session not found", 404)
+    return root, ws
+
+
+def _token_saving_forecasts(ws: Workspace, root: Agent) -> list:
+    from brindle.policy import workspace_models
+    from brindle.service.routing import subscription_forecast
+
+    return subscription_forecast(ws.repo_root, model_fields=workspace_models(ws, parent_id=root.id))
+
+
+def _token_saving_reply(ws: Workspace, enabled: bool, forecasts: list) -> Any:
+    """``low``: the forecast would turn saving on, so the switch is offered."""
+    from brindle import config
+    from brindle.service.dto import SessionTokenSavingDTO
+
+    low = config.load_repo_config(ws.repo_root).make_it_last and bool(autopilot.saving_cycles(forecasts))
+    return SessionTokenSavingDTO(enabled=enabled, low=low).to_json()
+
+
+def session_token_saving(db: DB, params: dict, body: Body) -> Any:
+    from brindle import keystore
+
+    root, ws = _token_saving_session(db, params["root"])
+    with keystore.no_prompts():   # re-read on every usage reading: a background read
+        forecasts = _token_saving_forecasts(ws, root)
+    return _token_saving_reply(ws, db.session_token_saving(root.id), forecasts)
+
+
+def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
+    from brindle.service.dto import SessionTokenSavingDTO
+
+    root, ws = _token_saving_session(db, params["root"])
+    if not _get(body, "enabled", bool, required=True):
+        # Turning off records the windows forecast to run short, so those are needed first.
+        forecasts = _token_saving_forecasts(ws, root)
+        return _token_saving_reply(ws, autopilot.set_session_token_saving(db, root.id, False, forecasts), forecasts)
+    enabled = autopilot.set_session_token_saving(db, root.id, True)
+    try:
+        return _token_saving_reply(ws, enabled, _token_saving_forecasts(ws, root))
+    except Exception:  # noqa: BLE001 - saving is back on; an unknown forecast keeps the switch shown
+        log.exception("forecast for %s's token saving failed", root.id)
+        return SessionTokenSavingDTO(enabled=enabled, low=True).to_json()
 
 
 def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
@@ -1972,6 +2021,84 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
             **provider_updates.setting_fields()}
 
 
+def put_agents_doctor(db: DB, params: dict, body: Body) -> Any:
+    from pydantic import ValidationError
+
+    from brindle import doctor
+    from brindle.service.dto import AgentDoctorFindingDTO
+
+    repo = params.get("repo")
+    if not repo:
+        raise ServiceError("invalid", "repo is required", 400)
+    try:
+        finding = AgentDoctorFindingDTO.model_validate(body, strict=True)
+    except ValidationError:
+        raise ServiceError("invalid", "Send the finding to acknowledge", 400) from None
+    return doctor.agent_findings(db, repo, user_only=params.get("scope") == "user", keep=finding).to_json()
+
+
+def dismiss_routing_migration(db: DB, params: dict, body: Body) -> Any:
+    """Keep the "What's changed" notice closed for this person, in every repo;
+    ``dismissed: false`` brings it back (Undo)."""
+    from brindle import config
+    from brindle.service.routing import MIGRATION_DISMISSED
+
+    dismissed = _get(body, "dismissed", bool) is not False
+    config.set_user(MIGRATION_DISMISSED, dismissed)
+    return {"dismissed": dismissed}
+
+
+@agents.reading_launch_environment()
+def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
+    """Set one scoped rule, or drop that scope's override with a null rule."""
+    from brindle import config, keystore, profiles
+    from brindle.pro import license
+    from brindle.service.dto import RoutingRuleUpdateDTO
+    from brindle.service.routing import RoutingPolicy, RoutingPreview
+
+    repo = _get(body, "repo", required=True)
+    if not repo.strip():
+        raise ServiceError("invalid", "repo is required")
+    scope = _get(body, "scope", default="local")
+    size = params["size"]
+    if "rule" not in body:
+        raise ServiceError("invalid", "rule is required")
+    rule = _get(body, "rule", dict)
+    workspace = db.workspace_by_path(repo)
+    if workspace:
+        repo = workspace.repo_root
+    updates = {"user": config.update_user, "local": functools.partial(config.update_local, repo),
+               "repo": functools.partial(config.update_repo, repo)}
+    if scope not in updates:
+        raise ServiceError("invalid", "scope must be user, local or repo")
+    layers = {"user_only": scope == "user", "include_local": scope != "repo"}
+    with profiles.reading(), license.reading(), keystore.reading():
+        cfg = config.load_repo_config(repo, **layers)
+        policy = RoutingPolicy.load(repo, user_library=scope == "user", workspace=workspace)
+        if policy.access.error:
+            raise ServiceError("forbidden", policy.access.error, 403)
+        try:
+            RoutingPreview(db, cfg, policy, workspace).validate(size, rule or {})
+        except ValueError as exc:
+            raise ServiceError("invalid", str(exc)) from None
+
+    previous = None
+
+    def save(value):
+        nonlocal previous
+        rules = dict(value) if isinstance(value, dict) else {}
+        previous = rules.get(size)
+        if rule is None:
+            if size not in rules:
+                return config.KEEP_SETTING
+            del rules[size]
+            return rules
+        return {**rules, size: rule}
+
+    updates[scope]("routing_rules", save)
+    return RoutingRuleUpdateDTO(previous=previous).to_json()
+
+
 def put_debug(db: DB, params: dict, body: Body) -> Any:
     """``enabled``: turn debug logs on (403 unless the account is brindle staff) or off."""
     from brindle import debuglog
@@ -2002,7 +2129,9 @@ def put_routing(db: DB, params: dict, body: Body) -> Any:
     Each kind also takes ``effort`` and ``instructions`` (null clears), applied
     to whatever runs that kind at launch.
     ``agents`` changes per-size model orders, with null removing a size override
-    in the selected scope.
+    in the selected scope. A role's whole pin is cleared by the size named
+    after it ("reviewer", or all four job sizes; "supervisor"), which also
+    removes that scope's ``review_profile`` / ``supervisor_profile``.
     ``clear_orders`` removes saved orders in that scope, by size and setting,
     if they still match the order seen by the caller.
     A profile the org's policy doesn't allow, or any change while the policy
@@ -2213,6 +2342,34 @@ def put_routing(db: DB, params: dict, body: Body) -> Any:
 
         path = update("agent_models", update_agents)
         updated.append("agent_models")
+    # Clearing a whole role also removes the older setting that pins it, or it would stay pinned.
+    # Clearing one job size leaves that separate, every-size pin alone.
+    reviewer_sizes = agent_changes.get("reviewer", {})
+    cleared = {"reviewer": all(reviewer_sizes.get(size, "kept") is None for size in config.WEIGHTS),
+               "supervisor": "supervisor" in agent_changes.get("supervisor", {})}
+    remove ={"user": config.forget_user, "local": functools.partial(config.unset_local, repo),
+              "repo": functools.partial(config.unset_repo, repo)}[scope]
+    for name, keys in (("reviewer", ("review_profile",)),
+                       ("supervisor", ("supervisor_profile", "supervisor_fallbacks"))):
+        if not cleared[name]:
+            continue
+        path = config.scope_paths(repo)[scope]
+        mine = config._read_json(path)
+        if not (pinned_by := [key for key in keys if key in mine]):
+            continue
+        for key in pinned_by:
+            remove(key)
+            updated.append(key)
+
+        def unlock(value, name=name):
+            locks = config.locked_kinds(value)
+            if name not in locks:
+                return config.KEEP_SETTING
+            del locks[name]
+            return locks
+
+        # The row's lock was the pin's: left behind, it would become an Always rule.
+        update("routing_locked", unlock)
     if not updated:
         raise ServiceError("invalid", "give tiers, reviewer, exclude_providers, kinds, agents or clear_orders")
     return {"updated": updated, "path": str(path)}
@@ -2340,6 +2497,61 @@ def put_profile(db: DB, params: dict, body: Body) -> Any:
             raise ServiceError("invalid", str(e)) from e
         disk._replace(target, lambda out: out.write(text.encode("utf-8")), stat.S_IMODE(target.stat().st_mode))
     return {"name": name, "path": str(target)}
+
+
+def _definition(body: Body) -> agents.Definition:
+    given = _get(body, "definition", dict, required=True)
+    return agents.Definition(_get(given, "name", required=True), _get(given, "description") or "",
+                             _get(given, "role", required=True), _get(given, "instructions") or "",
+                             _get(given, "model"))
+
+
+def preview_definition(db: DB, params: dict, body: Body) -> Any:
+    """The draft a Markdown file makes; an unusable file says what to correct."""
+    preview = agents.preview_markdown(_get(body, "repo", required=True), _get(body, "text", required=True),
+                                      update=_get(body, "update"))
+    return DefinitionPreviewDTO(draft=DefinitionDTO(**vars(preview.draft))).to_json()
+
+
+def export_definition(db: DB, params: dict, body: Body) -> Any:
+    return DefinitionMarkdownDTO(markdown=agents.export_markdown(_definition(body))).to_json()
+
+
+def definition_suggestions(db: DB, params: dict, body: Body) -> Any:
+    """Optional wording advice on a draft, beside what its role already says."""
+    from brindle import profiles
+
+    repo, draft = _get(body, "repo", required=True), _definition(body)
+    found = agents.suggestions(draft, inherited=profiles.load_profile(draft.role, repo).prompt)
+    return DefinitionSuggestionsDTO(suggestions=[
+        DefinitionSuggestionDTO(**vars(s), key=s.key) for s in found]).to_json()
+
+
+def put_definition(db: DB, params: dict, body: Body) -> Any:
+    """Review a personal agent's definition and, on approval, save it."""
+    repo, draft = _get(body, "repo", required=True), _definition(body)
+    if draft.name != params["name"]:
+        raise ServiceError("invalid", "the definition's name must match the path")
+    given = _get(body, "dispositions", list) or []
+    if not all(isinstance(d, dict) for d in given):
+        raise ServiceError("invalid", "dispositions must be a list of objects")
+    dispositions = tuple(agents.Disposition(*(_get(d, key, required=True)
+                                              for key in ("field", "category", "key", "choice"))) for d in given)
+    result = agents.save_definition(repo, draft, expected_version=_get(body, "expected_version"),
+                                    source=_get(body, "source", required=True),
+                                    accept_warning=_get(body, "accept_warning", bool) is True,
+                                    dispositions=dispositions, rules=_profile_rules(body, repo),
+                                    restore=_get(body, "restore"))
+    return DefinitionResultDTO(verdict=result.verdict, saved=result.saved, guidance=result.guidance,
+                               record=result.record, version=result.version,
+                               overridable=result.overridable, previous=result.previous).to_json()
+
+
+def delete_definition(db: DB, params: dict, body: Body) -> Any:
+    """Remove a personal agent; built-in, team and organization agents are refused."""
+    return DefinitionRemovedDTO(previous=agents.remove_definition(
+        _get(body, "repo", required=True), params["name"],
+        expected_version=_get(body, "expected_version", required=True))).to_json()
 
 
 def change_permissions(db: DB, params: dict, body: Body) -> Any:
@@ -4202,6 +4414,8 @@ ROUTES = [
     _post("/sessions/{root}/rename", rename_session),
     _post("/sessions/{root}/handover", handover_session),
     Route("/v1/sessions/{root}/switch-provider", _endpoint(switch_provider_targets), methods=["GET"]),
+    Route("/v1/sessions/{root}/token-saving", _endpoint(session_token_saving), methods=["GET"]),
+    Route("/v1/sessions/{root}/token-saving", _endpoint(put_session_token_saving), methods=["PUT"]),
     _post("/sessions/{root}/switch-provider", switch_session_provider),
     _post("/sessions/{root}/transfer", transfer_session),
     _post("/sessions/{root}/provider-switch", provider_switch),
@@ -4250,10 +4464,18 @@ ROUTES = [
     # Agents never get here: the guard refuses them (see brindle.daemon.auth).
     Route("/v1/user-settings", _endpoint(patch_user_settings), methods=["PATCH"]),
     Route("/v1/routing", _endpoint(put_routing), methods=["PUT"]),
+    Route("/v1/routing/rules/{size}", _endpoint(put_routing_rule), methods=["PUT"]),
+    Route("/v1/agents/doctor", _endpoint(put_agents_doctor), methods=["PUT"]),
+    Route("/v1/routing/migration/dismiss", _endpoint(dismiss_routing_migration), methods=["POST"]),
     Route("/v1/debug", _endpoint(put_debug), methods=["PUT"]),
     _post("/debug/log", post_debug_log),
     _post("/profiles", create_profile),
     Route("/v1/profiles/{name}", _endpoint(put_profile), methods=["PUT"]),
+    _post("/definitions/preview", preview_definition),
+    _post("/definitions/export", export_definition),
+    _post("/definitions/suggestions", definition_suggestions),
+    Route("/v1/definitions/{name}", _endpoint(put_definition), methods=["PUT"]),
+    Route("/v1/definitions/{name}", _endpoint(delete_definition), methods=["DELETE"]),
     _post("/permissions", change_permissions),
     # The permission policy (brindle.permissions, brindle.permission_grants); agents never get here.
     Route("/v1/permissions", _endpoint(patch_permissions), methods=["PATCH"]),

@@ -1,0 +1,197 @@
+import time
+
+import pytest
+from starlette.testclient import TestClient
+
+from brindle import agents, config, doctor, keystore, model_catalog, providers, quota
+from brindle.daemon.app import build_app
+from brindle.db import Agent, Workspace
+from brindle.model_availability import Availability
+
+
+@pytest.fixture
+def routing_client(brindle_home, monkeypatch):
+    monkeypatch.setattr(doctor, "signin_providers", lambda: ["claude"])
+    monkeypatch.setattr(providers, "unusable", lambda provider, env=None: None if provider == "claude" else "missing")
+    monkeypatch.setattr(providers, "signed_out", lambda provider, env=None: None)
+    monkeypatch.setattr(quota, "headroom", lambda *args: 0)
+    monkeypatch.setattr(agents._model_checker, "check", lambda *args, **kw: Availability("unverified", ""))
+    token = "t" * 43
+    return TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
+
+
+@pytest.mark.variant("replacing an existing override reports the new pick as a rule and Undo restores the old override")
+def test_rule_update_and_undo(routing_client, tmp_path):
+    repo = str(tmp_path)
+    path = "/v1/routing/rules/medium"
+    initial = {"always": "dev.claude-opus"}
+    saved = routing_client.put(path, json={"repo": repo, "rule": initial})
+    assert saved.status_code == 200, saved.text
+    changed = routing_client.put(path, json={"repo": repo, "rule": {"always": "dev.claude-haiku"}})
+    assert changed.status_code == 200, changed.text
+    medium = routing_client.get("/v1/routing", params={"repo": repo}).json()["sizes"]["medium"]
+    assert (medium["pick"], medium["source"]) == ("dev.claude-haiku", "rule")
+    undo = routing_client.put(path, json={"repo": repo, "rule": changed.json()["previous"]})
+    assert undo.status_code == 200, undo.text
+    restored = routing_client.get("/v1/routing", params={"repo": repo}).json()["sizes"]["medium"]
+    assert (restored["pick"], restored["rule"]) == ("dev.claude-opus", initial)
+
+
+@pytest.mark.variant("Avoid must refuse removing every eligible model even when none is pinned")
+def test_avoid_refuses_to_leave_no_model(routing_client, tmp_path):
+    response = routing_client.put("/v1/routing/rules/light", json={
+        "repo": str(tmp_path), "rule": {"avoid": ["dev.claude-haiku", "dev.claude-sonnet", "dev.claude-opus",
+                                                 "dev.claude-fable", "developer"]},
+    })
+    assert response.status_code == 400, response.text
+    assert "at least one eligible model" in response.json()["error"]["message"]
+
+
+def test_shared_rule_edit_and_undo_ignore_local_preferences(routing_client, tmp_path):
+    repo = str(tmp_path)
+    path = "/v1/routing/rules/medium"
+    config.set_repo(repo, "agent_models", {"qa": {"medium": ["dev.claude-opus"]}})
+    config.set_local(repo, "agent_models", {"qa": {"medium": []}})
+    private = {"always": "dev.claude-opus"}
+    config.set_local(repo, "routing_rules", {"medium": private})
+    personal = {"always": "dev.claude-sonnet"}
+    config.set_user("routing_rules", {"medium": personal})
+
+    def put(rule):
+        return routing_client.put(path, json={"repo": repo, "scope": "repo", "rule": rule})
+
+    saved = put({"always": "dev.claude-haiku"})
+    assert saved.status_code == 200, saved.text
+    undone = put(saved.json()["previous"])
+    assert undone.status_code == 200, undone.text
+    assert "medium" not in config._read_json(config.scope_paths(repo)["repo"]).get("routing_rules", {})
+    assert config.load_repo_config(repo, include_local=False).routing_rules["medium"] == personal
+    assert config.load_repo_config(repo).routing_rules["medium"] == private
+    refused = put({"avoid": ["dev.claude-opus"]})
+    assert refused.status_code == 400, refused.text
+
+
+@pytest.mark.variant("a missing configured reviewer can change the pick without any learner override")
+def test_missing_reviewer_uses_configured_fallback_without_learning(routing_client, tmp_path):
+    repo = str(tmp_path)
+    config.set_repo(repo, "reviewer", "removed-profile")
+    config.set_repo(repo, "reviewer_fallbacks", ["review.claude-sonnet.low"])
+    config.set_repo(repo, "learning", "off")
+    routing = routing_client.get("/v1/routing", params={"repo": repo}).json()
+    reviewer = routing["sizes"]["reviewer"]
+    assert (reviewer["pick"], reviewer["source"]) == ("review.claude-sonnet.low", "table")
+    assert routing["kinds"]["reviewer"]["learned"] is None
+
+
+@pytest.mark.variant("learned=0 still computes the forecast the sidebar and Agents read")
+def test_learned_off_still_computes_forecast(routing_client, tmp_path, monkeypatch):
+    import brindle.service.routing as service_routing
+
+    from brindle.quota import Forecast
+
+    repo = str(tmp_path)
+    sentinel = Forecast(provider="claude", model=None, state="on_track", windows=[], governing_window=None, next_expiry=None)
+    monkeypatch.setattr(service_routing, "subscription_forecast", lambda *args, **kw: [sentinel])
+    routing = routing_client.get("/v1/routing", params={"repo": repo, "learned": "0"}).json()
+    assert [(f["provider"], f["state"]) for f in routing["forecast"]] == [("claude", "on_track")]
+
+
+@pytest.mark.variant("a newer published version must not start launch version discovery on a polled read")
+def test_learned_off_with_newer_versions_reads_no_key_and_asks_no_cli(routing_client, tmp_path, monkeypatch):
+    now = time.time()
+    quota.record("codex", [quota.Window(40, now + 3600, 300, name="GPT")])   # a model cap: the forecast resolves models
+    asked = []
+    monkeypatch.setattr(model_catalog, "newer_versions", lambda model: [model + "-99"])   # tier rows too
+    monkeypatch.setattr(keystore, "get_key", asked.append)
+    monkeypatch.setattr(agents._model_checker, "first_listed", lambda profile, *a, **kw: asked.append(profile.name))
+    routing = routing_client.get("/v1/routing", params={"repo": str(tmp_path), "scope": "user", "learned": "0"}).json()
+    assert asked == []
+    assert "codex" in {f["provider"] for f in routing["forecast"]}
+
+
+@pytest.mark.parametrize("agent,sizes,pinned,pin", [
+    pytest.param("reviewer", ["reviewer"], {"review_profile": "review.claude-opus"},
+                 "review.claude-opus", marks=pytest.mark.variant("the reviewer pin covers every job size")),
+    pytest.param("supervisor", ["supervisor"],
+                 {"supervisor_profile": "supervisor", "supervisor_fallbacks": ["developer"]}, "supervisor",
+                 marks=pytest.mark.variant("the supervisor pin has no job size and takes its backups with it")),
+])
+def test_clearing_a_legacy_pin_returns_the_role_to_automatic(routing_client, tmp_path, agent, sizes, pinned, pin):
+    repo = str(tmp_path)
+    # As the older Agents screen saved a pin: the setting and the row's lock.
+    for key, value in {**pinned, "routing_locked": {agent: True}}.items():
+        config.set_user(key, value)
+    params = {"repo": repo, "scope": "user"}
+
+    def heavy():
+        return routing_client.get("/v1/routing", params=params).json()["agents"][agent]["models"].get("heavy", {})
+
+    assert heavy()["model"] == pin
+    routing_client.put("/v1/routing", json={**params, "agents": {agent: {"models": {"light": None}}}})
+    assert heavy()["model"] == pin   # one job size is not the whole role
+    cleared =routing_client.put("/v1/routing", json={**params, "agents": {agent: {"models": dict.fromkeys(sizes)}}})
+    assert cleared.status_code == 200, cleared.text
+    assert heavy().get("model") != pin
+    cfg = config.load_repo_config(repo, user_only=True)
+    assert (cfg.review_profile, cfg.supervisor_profile, cfg.supervisor_fallbacks) == (None, None, [])
+    assert agent not in cfg.routing_rules   # no lock left to turn the old default into an Always rule
+
+
+@pytest.mark.variant("dismissing the migration notice must hide it and undoing must bring it back")
+def test_migration_notice_dismiss_and_undo(routing_client, tmp_path):
+    params = {"repo": str(tmp_path), "scope": "user"}
+    config.set_user("routing", {"medium": ["dev.claude-opus", "dev.claude-haiku"]})
+
+    def notice():
+        return routing_client.get("/v1/routing", params=params).json()["migration"]
+
+    assert notice()["converted"] == {"medium": {"models": ["dev.claude-opus", "dev.claude-haiku"], "rule": None}}
+    dismissed = routing_client.post("/v1/routing/migration/dismiss")
+    assert dismissed.status_code == 200, dismissed.text
+    assert notice() is None
+    routing_client.post("/v1/routing/migration/dismiss", json={"dismissed": False})
+    assert notice()["converted"]
+
+
+@pytest.mark.parametrize("cap", [
+    pytest.param(None, marks=pytest.mark.variant("a worker can disable saving for a plan window on its supervisor")),
+    pytest.param("Sonnet", marks=pytest.mark.variant(
+        "a named cap can run short on a healthy plan and still be usable when another profile cannot load")),
+])
+def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch, tmp_path, cap):
+    now = 1800000000
+    monkeypatch.setattr(quota.time, "time", lambda: now)
+    affected = quota.Window(84, now + 175392, 10080, cap)
+    windows = [affected] if cap is None else [quota.Window(26, now + 175392, 10080), affected]
+    reading = quota.Quota("claude", windows, updated_at=now)
+    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: reading if provider == "claude" else None)
+    ws = Workspace("root", str(tmp_path), "main", "root", "", None, str(tmp_path), None, "", 0.0)
+    db.add_workspace(ws)
+    root = Agent("session", ws.id, "supervisor", "claude", None, "interactive", "running", "", None, now)
+    db.add_agent(root)
+    worker = Agent("worker", ws.id, "developer", "claude", root.id, "assign", "running", "", None, now)
+    db.add_agent(worker)
+    if cap:
+        library = tmp_path / ".brindle" / "agents"
+        library.mkdir(parents=True)
+        (library / "broken.md").write_text("---\nname: broken\nextends: missing-parent\n---\n")
+    routing = routing_client.get("/v1/routing", params={"repo": ws.repo_root})
+    assert routing.status_code == 200, routing.text
+    forecast = routing.json()["forecast"]
+    if cap:
+        assert any(row["state"] == "on_track" and row["model"] is None for row in forecast)
+        assert any(row["state"] == "shortfall" and row["model"] and row["governing_window"] == cap for row in forecast)
+    path = "/v1/sessions/session/token-saving"
+    assert routing_client.get(path).json() == {"enabled": True, "low": True}
+    reply = routing_client.put("/v1/sessions/worker/token-saving", json={"enabled": False})
+    assert reply.status_code == 200, reply.text
+    assert reply.json() == {"enabled": False, "low": True}
+    assert routing_client.get(path).json() == {"enabled": False, "low": True}
+    with monkeypatch.context() as broken:
+        broken.setattr("brindle.service.routing.subscription_forecast", lambda *args, **kwargs: 1 / 0)
+        reply = routing_client.put(path, json={"enabled": True})
+        assert reply.status_code == 200, reply.text
+        assert reply.json() == {"enabled": True, "low": True}
+    assert routing_client.put(path, json={"enabled": False}).json() == {"enabled": False, "low": True}
+    now = affected.resets_at
+    assert routing_client.get(path).json() == {"enabled": True, "low": False}

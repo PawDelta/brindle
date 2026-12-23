@@ -1,35 +1,29 @@
-/* What the Agents page works on, apart from React (A1, "separate layers"):
-   who does a task (agents: how to work, no model) and what model runs each
-   job size (one shared table). Everything comes from GET /v1/routing: every
-   profile with its kind (model, agent or pinned), model, provider,
-   availability, cost and automatic check (lint_errors); per size the
-   owner's pick, its ordered fallbacks, the lock and what hosted learning
-   runs instead; and per agent its description, rules and the sizes where it
-   keeps a model of its own (`agents[name].models`).
+/* What the Agents page works on, apart from React: who does a task (agents:
+   how to work) and the models that can run it. It comes from GET /v1/routing:
+   every profile with its kind (model, agent or pinned), model, provider,
+   availability, cost and automatic check (lint_errors); and per agent its
+   description, rules and the sizes where it keeps a model of its own
+   (`agents[name].models`).
 
    In the person's words, a built-in model profile is a model ("Sonnet 5.5
    on Claude Code"); an agent is named. The word "profile" isn't shown. */
 
-import type { RoutingDTO, RoutingKindDTO, RoutingModelOrderDTO, RoutingProfileDTO } from "../../api/schema";
-import type { KindExtras, WorksLike } from "../../api/client";
+import type { RoutingDTO, RoutingModelOrderDTO, RoutingProfileDTO } from "../../api/schema";
 import { FACTS } from "../../api/providers";
 
 export const SIZES = ["light", "medium", "heavy", "advanced"] as const;
 export type Size = (typeof SIZES)[number];
-export const KINDS = [...SIZES, "reviewer", "supervisor"] as const;
-export type Kind = (typeof KINDS)[number];
-export const isSize = (k: Kind): boolean => (SIZES as readonly string[]).includes(k);
 
-export const KIND_INFO: Record<Kind, { name: string; blurb: string }> = {
+/* The kinds of work a model is picked for, as the Models table names them. */
+export const KIND_INFO: Record<Size | "reviewer", { name: string; blurb: string }> = {
   light: { name: "Light", blurb: "Docs, renames, simple tests" },
   medium: { name: "Medium", blurb: "Features and bugfixes" },
   heavy: { name: "Heavy", blurb: "Architecture, broad refactors" },
   advanced: { name: "Advanced", blurb: "Long-running design and build" },
-  reviewer: { name: "Reviewer", blurb: "Reviews every branch before it merges. Never edits." },
-  supervisor: { name: "Supervisor", blurb: "Plans the work, sizes each task, hands it out, merges." },
+  reviewer: { name: "Reviews", blurb: "Checks each branch before merge" },
 };
 
-export const EFFORT = ["low", "medium", "high"] as const;
+export const taskName = (size: string): string => KIND_INFO[size as Size]?.name ?? size.charAt(0).toUpperCase() + size.slice(1);
 
 export type Cost = "low" | "medium" | "high";
 export const COST_MARK: Record<string, string> = { low: "$", medium: "$$", high: "$$$", unknown: "?" };
@@ -148,60 +142,17 @@ export const missingChoice = (id: string): Choice => ({ id, label: id, custom: t
 
 export const problemCount = (n: number): string => (n === 1 ? "1 problem" : `${n} problems`);
 
-/* One kind of work as GET /routing gives it, with what the app adds ("More"). */
-export interface KindState {
-  model: string | null;
-  fallbacks: string[];
-  locked: boolean;
-  learned: string | null;
-  effort: string | null;
-  instructions: string;
-}
-
-/* `kinds` when the engine sends it; from the tiers and the reviewer when it's older. */
-export function kindsOf(routing: RoutingDTO): Record<Kind, KindState> {
-  const out = {} as Record<Kind, KindState>;
-  for (const k of KINDS) {
-    const got = (routing.kinds?.[k] ?? {}) as RoutingKindDTO & KindExtras;
-    const tier = isSize(k) ? (routing.tiers[k]?.values ?? []) : k === "reviewer" ? routing.reviewer.values : [];
-    out[k] = {
-      model: got.model ?? tier[0] ?? null,
-      fallbacks: got.fallbacks ?? tier.slice(1),
-      locked: got.locked ?? false,
-      learned: got.locked ? null : (got.learned ?? null),
-      effort: got.effort ?? null,
-      instructions: got.instructions ?? "",
-    };
-  }
-  return out;
-}
-
-/* What a kind's work runs on, in order: what learning picked first when it
-   runs something else, then the owner's pick and fallbacks. */
-export function runOrder(k: KindState): string[] {
-  const own = [k.model, ...k.fallbacks].filter((x): x is string => !!x);
-  return k.learned ? [k.learned, ...own.filter((x) => x !== k.learned)] : own;
-}
-
 /* The profiles a kind's list offers: the built-in reviewers for the
-   reviewer, the built-in developers for a size or the supervisor (one per
-   model), and the person's custom agents that pin a model for any. An agent
-   (how to work, no model of its own) is never a model to pick. One the org
-   refuses never shows. */
-export function offeredFor(kind: Kind, profiles: RoutingProfileDTO[]): RoutingProfileDTO[] {
+   reviewer, the built-in developers for a size (one per model), and the
+   person's custom agents that pin a model for any. An agent (how to work, no
+   model of its own) is never a model to pick. One the org refuses never
+   shows. */
+export function offeredFor(kind: Size | "reviewer", profiles: RoutingProfileDTO[]): RoutingProfileDTO[] {
   const role = kind === "reviewer" ? "reviewer" : "developer";
   return profiles.filter((p) => {
     if (p.kind === "agent" || HELPERS.has(p.role ?? "") || HELPER_PROVIDERS.has(p.provider) || p.allowed === false) return false;
     return isCustom(p) || p.role === role;
   });
-}
-
-export function move<T>(list: T[], from: number, to: number): T[] {
-  if (to < 0 || to >= list.length || from === to) return list;
-  const next = [...list];
-  const [item] = next.splice(from, 1);
-  next.splice(to, 0, item);
-  return next;
 }
 
 /* ---- Who does the work: the agents. ---- */
@@ -262,29 +213,5 @@ export function agentRows(routing: RoutingDTO): AgentRow[] {
   return rows.sort((a, b) => rank(a) - rank(b) || at(a) - at(b) || a.name.localeCompare(b.name));
 }
 
-/* ---- An agent being added or edited: the form's answers. ---- */
-export interface Draft {
-  name: string;
-  purpose: string;
-  instructions: string;
-  rules: string[];
-  worksLike: WorksLike;
-  /* Model: follows the job size, or the sizes given here run their own. */
-  own: Partial<Record<Size, string>>;
-}
-
-export const newDraft = (): Draft => ({ name: "", purpose: "", instructions: "", rules: [], worksLike: "developer", own: {} });
-
-export const WORKS_LIKE: WorksLike[] = ["developer", "qa", "reviewer"];
-
 /* The agent's name as it is saved (its file's name). */
 export const cleanName = (name: string): string => name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-
-/* What stops Create, or null. */
-export function draftProblem(d: Draft, taken: string[]): string | null {
-  const name = cleanName(d.name);
-  if (!name) return "Give it a name.";
-  if (!d.purpose.trim()) return "Say what it's for.";
-  if (taken.includes(name)) return `There's already an agent called ${name}.`;
-  return null;
-}

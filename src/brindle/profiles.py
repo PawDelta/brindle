@@ -96,14 +96,15 @@ def source_reads(repo_root: str):
 
 
 @contextmanager
-def reading():
+def reading(*, draft: tuple[str, str] | None = None):
     """Share profile text and resolution within a read, never across requests.
 
     Routing and diagnostics visit the same profiles through config, policy,
     lint and display helpers. Reuse the files and profiles already read;
     the next read sees edits to profiles, connections and org settings.
+    A (name, text) draft substitutes that definition only within this read.
     """
-    token = _request_reads.set({})
+    token = _request_reads.set({"draft": draft} if draft else {})
     try:
         yield
     finally:
@@ -656,6 +657,9 @@ def _read_exact(name: str, repo_root: str | None) -> tuple[str, str] | None:
     """The text of ``<name>.md`` and where it came from, by lookup order:
     the repo, the user, the org's library, the built-ins. A pinned org
     profile comes before the repo and user files."""
+    reads = _request_reads.get()
+    if reads and (draft := reads.get("draft")) and draft[0] == name:
+        return draft[1], str(user_profiles_dir() / f"{name}.md")
     org = _org_item("profile", name)
     local = [d / f"{name}.md" for d in _search_dirs(repo_root)]
     for f in local:
@@ -1132,8 +1136,9 @@ def profile_text(name: str, description: str, prompt: str, *, extends: str | Non
         rules=f"rules: {', '.join(rules)}\n" if rules else "", prompt=prompt)
 
 
-def edit_profile_text(text: str, fields: dict[str, str], prompt: str | None) -> str:
-    """Replace selected frontmatter fields, retaining the other lines as written."""
+def edit_profile_text(text: str, fields: dict[str, str | None], prompt: str | None) -> str:
+    """Replace selected frontmatter fields, retaining the other lines as written.
+    A field given as None is dropped."""
     _, body = _frontmatter(text)  # report an unclosed header before editing
     header = _FRONTMATTER.match(text) if text.startswith("---") else None
     lines = []
@@ -1146,7 +1151,7 @@ def edit_profile_text(text: str, fields: dict[str, str], prompt: str | None) -> 
             replacing = line.partition(":")[0].strip() in fields
         if not replacing:
             lines.append(line)
-    lines.extend(f"{key}: {value}\n" for key, value in fields.items())
+    lines.extend(f"{key}: {value}\n" for key, value in fields.items() if value is not None)
     tail = (body if header else f"\n{body}") if prompt is None else f"\n{prompt}\n"
     return "---\n" + "".join(lines) + "---" + tail
 

@@ -550,6 +550,7 @@ def test_rejected_transfer_preserves_goal_and_worker(db, repo, world, monkeypatc
     contents = goal_file.read_bytes()
     monkeypatch.setattr(agents, "_launch", launch)
     if departure == "quota":
+        config.set_user("quota_switch", "auto")
         dest = workspaces.checkout_for(db, str(repo), branch="integration")
         db.add_agent(replace(root, id="dest", workspace_id=dest.id))
         db.conn.execute("INSERT INTO session_provider_pins VALUES ('root', 'claude')")
@@ -595,7 +596,9 @@ def test_reported_conflict_resolver_moves(db, setup, monkeypatch):
 
 
 @pytest.mark.variant("Workers on different providers need different preview counts")
-def test_preview_counts_workers_for_each_target(db, repo, world):
+def test_preview_counts_workers_for_each_target(db, repo, world, monkeypatch):
+    from brindle import quota
+
     _session(db, repo)
     worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign", status="processing")
     db.add_agent(worker)
@@ -604,3 +607,26 @@ def test_preview_counts_workers_for_each_target(db, repo, world):
     assert status == 200
     counts = {t["provider"]: t["workers"] for t in preview["targets"]}
     assert (counts["codex"], counts["antigravity"]) == (1, 2)
+    monkeypatch.setenv("CODEX_MODEL", "gpt-5")
+    world["quotas"]["codex"] = quota.Quota("codex", [quota.Window(100, None, name="GPT")])
+    choices = session_switch.targets(db, "root", NOW)
+    assert not next(t for t in choices if t["provider"] == "codex")["available"]
+    with pytest.raises(agents.AgentError):
+        session_switch.switch(db, "root", "codex", NOW)
+    assert db.get_agent("root").status == "running"
+
+
+@pytest.mark.variant("A previous session pin can hide the locked reviewer's primary model on the next switch")
+def test_second_switch_routes_active_reviewer_on_destination(db, repo, world, monkeypatch):
+    _session(db, repo)
+    db.conn.execute("INSERT INTO session_provider_pins VALUES ('root', 'claude')")
+    reviewer = replace(db.get_agent("root"), id="review", profile="review.claude-sonnet.high",
+                       parent_id="root", mode="review", agent="reviewer", status="processing")
+    db.add_agent(reviewer)
+    cfg = config.RepoConfig(reviewer="review.gpt", reviewer_fallbacks=[reviewer.profile],
+                            routing_rules=False, routing_locked={"reviewer": True})
+    monkeypatch.setattr(config, "load_repo_config", lambda *args, **kwargs: cfg)
+    monkeypatch.setattr(agents, "_launch", launch)
+    result = session_switch.switch(db, "root", "codex", NOW)
+    moved = db.get_agent(reviewer.id)
+    assert (moved.parent_id, moved.provider, moved.profile) == (result["root_id"], "codex", "review.gpt")

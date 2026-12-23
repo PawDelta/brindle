@@ -7,7 +7,7 @@ import { DaemonClient, type Usage } from "../api/client";
 import type { SessionDTO } from "../api/schema";
 import type { Route } from "../routes";
 import { UsageProvider } from "../store/usage";
-import { FakeDaemon, type DaemonData } from "../test/fakeDaemon";
+import { FakeDaemon, freshProviders, type DaemonData } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { DESIGN_NOW, usageScenario, type UsageScenario } from "../test/usage";
 import { Sidebar } from "./Sidebar";
@@ -47,16 +47,17 @@ const loadedReading = () =>
 
 describe("the sidebar's weekly usage reading", () => {
   it.each(["normal", "several"] as const)("sidebar foot usage line shows weekly usage and warnings, initials open Account, and theme choices live in Settings (%s)", async (scenario) => {
-    const { daemon } = app(scenario, { account: { signed_in: true, name: "Hannah Lerner", plan: "pro" } });
+    const { daemon } = app(scenario, { account: { signed_in: true, name: "Alex Rivera", plan: "pro" }, providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
     await waitFor(() => expect(usageAsked(daemon)).toBeGreaterThan(0));
     await waitFor(() => expect(screen.getByTestId("sidebar-foot-row")).toBeTruthy());
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
     expect(reading.className).toContain(scenario === "normal" ? "text-ink-3" : "text-sap");
-    expect(reading.textContent).toContain(scenario === "normal" ? "9%" : "63%");
+    expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.provider)).toEqual(scenario === "several" ? ["claude", "antigravity"] : ["claude", "codex"]);
+    expect(screen.getByRole("tooltip").textContent).toContain(scenario === "normal" ? "9%" : "63%");
     expect(screen.queryByRole("group", { name: "Theme" })).toBeNull();
-    const account = screen.getByRole("button", { name: "Open Account › Usage" });
-    await waitFor(() => expect(account.firstElementChild!.textContent).toBe("HL"));
+    const account = screen.getByRole("button", { name: /^Open Account Usage/ });
+    await waitFor(() => expect(account.firstElementChild!.textContent).toBe("AR"));
     fireEvent.click(account);
     expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: "Account" }));
@@ -72,10 +73,10 @@ describe("the sidebar's weekly usage reading", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
     await screen.findByText("Waiting for the browser…");
     daemon.completeLogin();
-    await waitFor(() => expect(screen.getByRole("button", { name: "Open Account › Usage" }).firstElementChild!.textContent).toBe("SR"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Open Account Usage/ }).firstElementChild!.textContent).toBe("SR"));
     // Settings opens from the profile.
     expect(within(screen.getByTestId("sidebar-foot-row")).queryByRole("button", { name: "Settings" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open Account › Usage" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Open Account Usage/ }));
     fireEvent.click(await screen.findByRole("tab", { name: "General" }));
     const settings = await screen.findByRole("region", { name: "Settings" });
     const theme = within(settings).getByRole("group", { name: "Theme" });
@@ -88,15 +89,13 @@ describe("the sidebar's weekly usage reading", () => {
     expect(within(screen.getByRole("complementary", { name: "Sidebar" })).queryByRole("group", { name: "Theme" })).toBeNull();
     // The walkthrough has no button in the foot any more.
     expect(screen.queryByRole("button", { name: "Show the walkthrough" })).toBeNull();
-    // The reset day shows only from 80% of the week: Codex at 41% has none, at 82% it does.
-    expect(reading.textContent?.includes("·")).toBe(scenario === "several");
     expect(within(foot()).queryByTestId("connection")).toBeNull();
     // The footer stays on one row.
     const pages = screen.getByTestId("sidebar-foot-row");
     expect(pages.className).toContain("flex-nowrap");
     expect(pages.className).toContain("whitespace-nowrap");
-    expect(within(pages).getByRole("button", { name: "Open Account › Usage" }).querySelector("button")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open Account › Usage" }));
+    expect(within(pages).getByRole("button", { name: /^Open Account Usage/ }).querySelector("button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Open Account Usage/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Account" }));
     await screen.findByTestId("plan");
   });
@@ -107,9 +106,9 @@ describe("the sidebar's weekly usage reading", () => {
     app("near");
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
-    expect(reading.textContent).toContain("63%");
+    expect(screen.getByRole("tooltip").textContent).toContain("63%");
     expect(reading.className).toContain("text-sap");
-    expect(reading.closest("button")?.getAttribute("aria-label")).toBe("Open Account › Usage");
+    expect(reading.closest("button")?.getAttribute("aria-label")).toMatch(/^Open Account Usage/);
     expect(screen.queryByTestId("usage-more")).toBeNull();
     expect(reading.closest("button")?.parentElement).toBe(screen.getByTestId("sidebar-foot-row"));
 
@@ -128,7 +127,7 @@ describe("the sidebar's weekly usage reading", () => {
     // The reading follows the session's provider (Claude 9%), rather than the fuller Codex (41%).
     const reading = screen.getByTestId("profile-usage");
     expect(reading.dataset.provider).toBe("claude");
-    expect(reading.textContent).toContain("9%");
+    expect(screen.getByRole("tooltip").textContent).toContain("9%");
     stop();
     cleanup();
 
@@ -139,7 +138,7 @@ describe("the sidebar's weekly usage reading", () => {
       { ...root.agents![0], model: "claude-opus-4-7" },
       { ...root.agents![0], id: "sup2", provider: "antigravity", profile: "antigravity", model: "gemini-3-pro" },
     ];
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, sup2], workspaces: [{ ...root, agents }], usage: usageScenario("several") });
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, sup2], workspaces: [{ ...root, agents }], usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
     const { client, store, sync } = connectDaemon(daemon);
     const tree = (root: string) => (
       inTestContext(<><UsageProvider client={client} pollMs={60_000}>
@@ -150,13 +149,13 @@ describe("the sidebar's weekly usage reading", () => {
     await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude"));
     expect(screen.queryByTestId("usage-model")).toBeNull();
     expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
-    expect(screen.getByTestId("profile-usage").textContent).toContain("63%");
+    expect(screen.getByRole("tooltip").textContent).toContain("63%");
     view.rerender(tree("sup2"));
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("none"));
+    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.provider).toBe("antigravity"));
     const second = screen.getByTestId("profile-usage");
-    expect(second.dataset.provider).toBeUndefined();
+    expect(second.dataset.state).toBe("reading");
     expect(second.querySelector("[role=progressbar]")).toBeNull();
-    expect(second.className).toContain("text-sap");
+    expect(second.className).toContain("text-fail");
   });
 
   it("clicked again with Account already open, scrolls back to Usage", async () => {

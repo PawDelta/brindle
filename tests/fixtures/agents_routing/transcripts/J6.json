@@ -1,0 +1,4288 @@
+[
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/routing?repo=demo&learned=0",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "migration": null,
+        "tiers": {
+          "light": {
+            "values": [
+              "dev.gpt",
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-haiku",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "haiku",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-sonnet",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "sonnet",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.qwen3-coder",
+                "provider": "native",
+                "provider_name": "native",
+                "model": "qwen3-coder:30b",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-luna",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6-luna",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-terra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.1-terra",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "medium": {
+            "values": [
+              "dev.gpt",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-sonnet",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "sonnet",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-terra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.1-terra",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-sol",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-sol",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "heavy": {
+            "values": [
+              "dev.claude-opus",
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gemini",
+                "provider": "antigravity",
+                "provider_name": "Google Antigravity",
+                "model": "gemini-4-argon",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-sol",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-sol",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-astra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-astra",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "advanced": {
+            "values": [
+              "dev.claude-fable",
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.claude-fable",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "fable",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gemini",
+                "provider": "antigravity",
+                "provider_name": "Google Antigravity",
+                "model": "gemini-4-argon",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          }
+        },
+        "reviewer": {
+          "values": [
+            "review.claude-sonnet.high"
+          ],
+          "source": "default"
+        },
+        "exclude_providers": {
+          "values": [],
+          "source": "default"
+        },
+        "profiles": [
+          {
+            "name": "backend-auditor",
+            "kind": "agent",
+            "description": "Reviews a branch as a backend security audit (extends reviewer)",
+            "rules": [
+              "security/backend"
+            ],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "medium",
+            "builtin": true,
+            "role": "backend-auditor",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "coordinator",
+            "kind": "pinned",
+            "description": "Coordinates the queued work of every session in a repo, woken on events (brindle Pro; off unless \"coordinator\" is on in config)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "haiku",
+            "display": "Claude Haiku 5.5",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "helper",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.carbon",
+            "kind": "pinned",
+            "description": "Implements advanced tasks with Carbon.",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-carbon",
+            "display": "Gemini 4 Carbon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": false,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-fable",
+            "kind": "model",
+            "description": "Implements a complex, long-running system-design or implementation task on its own branch, on Fable with high effort (the advanced tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "fable",
+            "display": "Claude Fable 5.2",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-haiku",
+            "kind": "model",
+            "description": "Implements a small, well-specified task on its own branch, on Haiku with low effort (the baseline of the light tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "haiku",
+            "display": "Claude Haiku 5.5",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-opus",
+            "kind": "model",
+            "description": "Implements a design-heavy or subtle task on its own branch, on Opus with high effort (the heavy tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "opus",
+            "display": "Claude Opus 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-sonnet",
+            "kind": "model",
+            "description": "Implements a light or medium task on its own branch, on Sonnet with high effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gemini",
+            "kind": "model",
+            "description": "Implements a heavy coding or architectural task on its own branch, using Google Antigravity (Gemini) with high effort (the heavy tier of weight routing)",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-argon",
+            "display": "Gemini 4 Argon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, using Codex (the medium tier of weight routing)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-astra",
+            "kind": "model",
+            "description": "Implements a design-heavy or subtle task on its own branch, on GPT-6.2-Astra through Codex (the heavy tier)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.2-astra",
+            "display": "GPT‑6.2 Astra",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-luna",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, on GPT-6-Luna through Codex (a light-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6-luna",
+            "display": "GPT‑6 Luna",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-sol",
+            "kind": "model",
+            "description": "Implements a task on its own branch, on GPT-6.2-Sol through Codex (a medium and heavy-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.2-sol",
+            "display": "GPT‑6.2 Sol",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-terra",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, on GPT-6.1-Terra through Codex (a light and medium-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.1-terra",
+            "display": "GPT‑6.1 Terra",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.hydrogen",
+            "kind": "pinned",
+            "description": "Implements coding tasks with Hydrogen.",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-hydrogen",
+            "display": "Gemini 4 Hydrogen",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": false,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.opencode",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, using OpenCode with whatever model it's set up for",
+            "rules": [],
+            "provider": "opencode",
+            "provider_name": "OpenCode",
+            "model": "opencode/big-pickle",
+            "display": "Big Pickle",
+            "maker": "Unknown",
+            "tool": "OpenCode",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.qwen3-coder",
+            "kind": "model",
+            "description": "Implements a small, well-specified task on a local open-weight model (Ollama), at no cost",
+            "rules": [],
+            "provider": "native",
+            "provider_name": "native",
+            "model": "qwen3-coder:30b",
+            "display": "Qwen3 Coder 30B",
+            "maker": "Local",
+            "tool": "Ollama",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "developer",
+            "kind": "agent",
+            "description": "Implements a well-scoped coding task on its own branch",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "qa",
+            "kind": "agent",
+            "description": "Writes and fixes tests without touching the code under test (extends developer)",
+            "rules": [
+              "tests/only"
+            ],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "qa",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.claude-sonnet.high",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks on Sonnet at high effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.claude-sonnet.low",
+            "kind": "model",
+            "description": "Reviews small or docs/test-only branches with Sonnet at low effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gemini",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using Google Antigravity (Gemini) for a second model's view",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-argon",
+            "display": "Gemini 4 Argon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using Codex for a second model's view",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt-luna",
+            "kind": "pinned",
+            "description": "Reviews branches with GPT-6 Luna.",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6-luna",
+            "display": "GPT‑6 Luna",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": false,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt.low",
+            "kind": "model",
+            "description": "Reviews small branches with the existing Codex model at low effort",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": "low",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.opencode",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using OpenCode for another model's view",
+            "rules": [],
+            "provider": "opencode",
+            "provider_name": "OpenCode",
+            "model": "opencode/big-pickle",
+            "display": "Big Pickle",
+            "maker": "Unknown",
+            "tool": "OpenCode",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.qwen3-coder",
+            "kind": "model",
+            "description": "Reviews a branch's changes on a local open-weight model (Ollama), at no cost, without editing code",
+            "rules": [],
+            "provider": "native",
+            "provider_name": "native",
+            "model": "qwen3-coder:30b",
+            "display": "Qwen3 Coder 30B",
+            "maker": "Local",
+            "tool": "Ollama",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "reviewer",
+            "kind": "agent",
+            "description": "Reviews a branch's changes for bugs and risks without editing code",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "medium",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "subagent",
+            "kind": "pinned",
+            "description": "Does the task in your own Claude Code subagent (Agent tool) on its own brindle branch; starts no separate process",
+            "rules": [],
+            "provider": "subagent",
+            "provider_name": "subagent",
+            "model": null,
+            "display": "Claude",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "helper",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "supervisor",
+            "kind": "agent",
+            "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "supervisor",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          }
+        ],
+        "policy": {
+          "applies": false,
+          "org_id": null,
+          "editable": true,
+          "reason": null,
+          "allowed_providers": null,
+          "allowed_models": null,
+          "allowed_profiles": null,
+          "deny_personal_keys": false,
+          "models": {},
+          "locked": []
+        },
+        "kinds": {
+          "light": {
+            "model": "dev.gpt",
+            "fallbacks": [
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "medium": {
+            "model": "dev.gpt",
+            "fallbacks": [
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "heavy": {
+            "model": "dev.claude-opus",
+            "fallbacks": [
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "advanced": {
+            "model": "dev.claude-fable",
+            "fallbacks": [
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "reviewer": {
+            "model": "review.gpt-luna",
+            "fallbacks": [],
+            "locked": true,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "supervisor": {
+            "model": null,
+            "fallbacks": [],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          }
+        },
+        "agents": {
+          "backend-auditor": {
+            "kind": "agent",
+            "description": "Reviews a branch as a backend security audit (extends reviewer)",
+            "rules": [
+              "security/backend"
+            ],
+            "role": "backend-auditor",
+            "builtin": true,
+            "models": {}
+          },
+          "developer": {
+            "kind": "agent",
+            "description": "Implements a well-scoped coding task on its own branch",
+            "rules": [],
+            "role": "developer",
+            "builtin": true,
+            "models": {}
+          },
+          "qa": {
+            "kind": "agent",
+            "description": "Writes and fixes tests without touching the code under test (extends developer)",
+            "rules": [
+              "tests/only"
+            ],
+            "role": "qa",
+            "builtin": true,
+            "models": {}
+          },
+          "reviewer": {
+            "kind": "agent",
+            "description": "Reviews a branch's changes for bugs and risks without editing code",
+            "rules": [],
+            "role": "reviewer",
+            "builtin": true,
+            "models": {
+              "light": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "medium": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "heavy": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "advanced": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              }
+            }
+          },
+          "supervisor": {
+            "kind": "agent",
+            "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+            "rules": [],
+            "role": "supervisor",
+            "builtin": true,
+            "models": {}
+          }
+        },
+        "orders": {
+          "light": {
+            "recommended": [
+              "dev.gpt",
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "medium": {
+            "recommended": [
+              "dev.gpt",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "heavy": {
+            "recommended": [
+              "dev.claude-opus",
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "advanced": {
+            "recommended": [
+              "dev.claude-fable",
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          }
+        },
+        "sizes": {},
+        "plan_status": null,
+        "forecast": [
+          {
+            "provider": "claude",
+            "model": null,
+            "state": "shortfall",
+            "windows": [
+              {
+                "scope": "plan",
+                "used": 84.0,
+                "observed_at": 1800000000.0,
+                "resets_at": 1800175392.0,
+                "projected_percent": 118.30985915492958,
+                "exhausts_at": 1800081792.0,
+                "remaining_per_day": 7.8817733990147785,
+                "confident": true,
+                "reason": null
+              }
+            ],
+            "governing_window": "plan",
+            "next_expiry": 1800000900.0
+          },
+          {
+            "provider": "codex",
+            "model": null,
+            "state": "shortfall",
+            "windows": [
+              {
+                "scope": "plan",
+                "used": 75.0,
+                "observed_at": 1800000000.0,
+                "resets_at": 1800241920.0,
+                "projected_percent": 125.0,
+                "exhausts_at": 1800120960.0,
+                "remaining_per_day": 8.928571428571429,
+                "confident": true,
+                "reason": null
+              }
+            ],
+            "governing_window": "plan",
+            "next_expiry": 1800000900.0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/routing?repo=demo&scope=user&learned=0",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "migration": null,
+        "tiers": {
+          "light": {
+            "values": [
+              "dev.gpt",
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-haiku",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "haiku",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-sonnet",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "sonnet",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.qwen3-coder",
+                "provider": "native",
+                "provider_name": "native",
+                "model": "qwen3-coder:30b",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-luna",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6-luna",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-terra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.1-terra",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "medium": {
+            "values": [
+              "dev.gpt",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-sonnet",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "sonnet",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-terra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.1-terra",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-sol",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-sol",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "heavy": {
+            "values": [
+              "dev.claude-opus",
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gemini",
+                "provider": "antigravity",
+                "provider_name": "Google Antigravity",
+                "model": "gemini-4-argon",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-sol",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-sol",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-astra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-astra",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "advanced": {
+            "values": [
+              "dev.claude-fable",
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.claude-fable",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "fable",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gemini",
+                "provider": "antigravity",
+                "provider_name": "Google Antigravity",
+                "model": "gemini-4-argon",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          }
+        },
+        "reviewer": {
+          "values": [
+            "review.claude-sonnet.high"
+          ],
+          "source": "default"
+        },
+        "exclude_providers": {
+          "values": [],
+          "source": "default"
+        },
+        "profiles": [
+          {
+            "name": "backend-auditor",
+            "kind": "agent",
+            "description": "Reviews a branch as a backend security audit (extends reviewer)",
+            "rules": [
+              "security/backend"
+            ],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "medium",
+            "builtin": true,
+            "role": "backend-auditor",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "coordinator",
+            "kind": "pinned",
+            "description": "Coordinates the queued work of every session in a repo, woken on events (brindle Pro; off unless \"coordinator\" is on in config)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "haiku",
+            "display": "Claude Haiku 5.5",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "helper",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.carbon",
+            "kind": "pinned",
+            "description": "Implements advanced tasks with Carbon.",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-carbon",
+            "display": "Gemini 4 Carbon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": false,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-fable",
+            "kind": "model",
+            "description": "Implements a complex, long-running system-design or implementation task on its own branch, on Fable with high effort (the advanced tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "fable",
+            "display": "Claude Fable 5.2",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-haiku",
+            "kind": "model",
+            "description": "Implements a small, well-specified task on its own branch, on Haiku with low effort (the baseline of the light tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "haiku",
+            "display": "Claude Haiku 5.5",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-opus",
+            "kind": "model",
+            "description": "Implements a design-heavy or subtle task on its own branch, on Opus with high effort (the heavy tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "opus",
+            "display": "Claude Opus 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-sonnet",
+            "kind": "model",
+            "description": "Implements a light or medium task on its own branch, on Sonnet with high effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gemini",
+            "kind": "model",
+            "description": "Implements a heavy coding or architectural task on its own branch, using Google Antigravity (Gemini) with high effort (the heavy tier of weight routing)",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-argon",
+            "display": "Gemini 4 Argon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, using Codex (the medium tier of weight routing)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-astra",
+            "kind": "model",
+            "description": "Implements a design-heavy or subtle task on its own branch, on GPT-6.2-Astra through Codex (the heavy tier)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.2-astra",
+            "display": "GPT‑6.2 Astra",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-luna",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, on GPT-6-Luna through Codex (a light-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6-luna",
+            "display": "GPT‑6 Luna",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-sol",
+            "kind": "model",
+            "description": "Implements a task on its own branch, on GPT-6.2-Sol through Codex (a medium and heavy-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.2-sol",
+            "display": "GPT‑6.2 Sol",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-terra",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, on GPT-6.1-Terra through Codex (a light and medium-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.1-terra",
+            "display": "GPT‑6.1 Terra",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.hydrogen",
+            "kind": "pinned",
+            "description": "Implements coding tasks with Hydrogen.",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-hydrogen",
+            "display": "Gemini 4 Hydrogen",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": false,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.opencode",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, using OpenCode with whatever model it's set up for",
+            "rules": [],
+            "provider": "opencode",
+            "provider_name": "OpenCode",
+            "model": "opencode/big-pickle",
+            "display": "Big Pickle",
+            "maker": "Unknown",
+            "tool": "OpenCode",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.qwen3-coder",
+            "kind": "model",
+            "description": "Implements a small, well-specified task on a local open-weight model (Ollama), at no cost",
+            "rules": [],
+            "provider": "native",
+            "provider_name": "native",
+            "model": "qwen3-coder:30b",
+            "display": "Qwen3 Coder 30B",
+            "maker": "Local",
+            "tool": "Ollama",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "developer",
+            "kind": "agent",
+            "description": "Implements a well-scoped coding task on its own branch",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "qa",
+            "kind": "agent",
+            "description": "Writes and fixes tests without touching the code under test (extends developer)",
+            "rules": [
+              "tests/only"
+            ],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "qa",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.claude-sonnet.high",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks on Sonnet at high effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.claude-sonnet.low",
+            "kind": "model",
+            "description": "Reviews small or docs/test-only branches with Sonnet at low effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gemini",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using Google Antigravity (Gemini) for a second model's view",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-argon",
+            "display": "Gemini 4 Argon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using Codex for a second model's view",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt-luna",
+            "kind": "pinned",
+            "description": "Reviews branches with GPT-6 Luna.",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6-luna",
+            "display": "GPT‑6 Luna",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": false,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt.low",
+            "kind": "model",
+            "description": "Reviews small branches with the existing Codex model at low effort",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": "low",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.opencode",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using OpenCode for another model's view",
+            "rules": [],
+            "provider": "opencode",
+            "provider_name": "OpenCode",
+            "model": "opencode/big-pickle",
+            "display": "Big Pickle",
+            "maker": "Unknown",
+            "tool": "OpenCode",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.qwen3-coder",
+            "kind": "model",
+            "description": "Reviews a branch's changes on a local open-weight model (Ollama), at no cost, without editing code",
+            "rules": [],
+            "provider": "native",
+            "provider_name": "native",
+            "model": "qwen3-coder:30b",
+            "display": "Qwen3 Coder 30B",
+            "maker": "Local",
+            "tool": "Ollama",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "reviewer",
+            "kind": "agent",
+            "description": "Reviews a branch's changes for bugs and risks without editing code",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "medium",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "subagent",
+            "kind": "pinned",
+            "description": "Does the task in your own Claude Code subagent (Agent tool) on its own brindle branch; starts no separate process",
+            "rules": [],
+            "provider": "subagent",
+            "provider_name": "subagent",
+            "model": null,
+            "display": "Claude",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "helper",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "supervisor",
+            "kind": "agent",
+            "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "supervisor",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          }
+        ],
+        "policy": {
+          "applies": false,
+          "org_id": null,
+          "editable": true,
+          "reason": null,
+          "allowed_providers": null,
+          "allowed_models": null,
+          "allowed_profiles": null,
+          "deny_personal_keys": false,
+          "models": {},
+          "locked": []
+        },
+        "kinds": {
+          "light": {
+            "model": "dev.gpt",
+            "fallbacks": [
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "medium": {
+            "model": "dev.gpt",
+            "fallbacks": [
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "heavy": {
+            "model": "dev.claude-opus",
+            "fallbacks": [
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "advanced": {
+            "model": "dev.claude-fable",
+            "fallbacks": [
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "reviewer": {
+            "model": "review.gpt-luna",
+            "fallbacks": [],
+            "locked": true,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "supervisor": {
+            "model": null,
+            "fallbacks": [],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          }
+        },
+        "agents": {
+          "backend-auditor": {
+            "kind": "agent",
+            "description": "Reviews a branch as a backend security audit (extends reviewer)",
+            "rules": [
+              "security/backend"
+            ],
+            "role": "backend-auditor",
+            "builtin": true,
+            "models": {}
+          },
+          "developer": {
+            "kind": "agent",
+            "description": "Implements a well-scoped coding task on its own branch",
+            "rules": [],
+            "role": "developer",
+            "builtin": true,
+            "models": {}
+          },
+          "qa": {
+            "kind": "agent",
+            "description": "Writes and fixes tests without touching the code under test (extends developer)",
+            "rules": [
+              "tests/only"
+            ],
+            "role": "qa",
+            "builtin": true,
+            "models": {}
+          },
+          "reviewer": {
+            "kind": "agent",
+            "description": "Reviews a branch's changes for bugs and risks without editing code",
+            "rules": [],
+            "role": "reviewer",
+            "builtin": true,
+            "models": {
+              "light": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "medium": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "heavy": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "advanced": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              }
+            }
+          },
+          "supervisor": {
+            "kind": "agent",
+            "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+            "rules": [],
+            "role": "supervisor",
+            "builtin": true,
+            "models": {}
+          }
+        },
+        "orders": {
+          "light": {
+            "recommended": [
+              "dev.gpt",
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "medium": {
+            "recommended": [
+              "dev.gpt",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "heavy": {
+            "recommended": [
+              "dev.claude-opus",
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "advanced": {
+            "recommended": [
+              "dev.claude-fable",
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          }
+        },
+        "sizes": {},
+        "plan_status": null,
+        "forecast": [
+          {
+            "provider": "claude",
+            "model": null,
+            "state": "shortfall",
+            "windows": [
+              {
+                "scope": "plan",
+                "used": 84.0,
+                "observed_at": 1800000000.0,
+                "resets_at": 1800175392.0,
+                "projected_percent": 118.30985915492958,
+                "exhausts_at": 1800081792.0,
+                "remaining_per_day": 7.8817733990147785,
+                "confident": true,
+                "reason": null
+              }
+            ],
+            "governing_window": "plan",
+            "next_expiry": 1800000900.0
+          },
+          {
+            "provider": "codex",
+            "model": null,
+            "state": "shortfall",
+            "windows": [
+              {
+                "scope": "plan",
+                "used": 75.0,
+                "observed_at": 1800000000.0,
+                "resets_at": 1800241920.0,
+                "projected_percent": 125.0,
+                "exhausts_at": 1800120960.0,
+                "remaining_per_day": 8.928571428571429,
+                "confident": true,
+                "reason": null
+              }
+            ],
+            "governing_window": "plan",
+            "next_expiry": 1800000900.0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/profiles",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": [
+        {
+          "name": "backend-auditor",
+          "description": "Reviews a branch as a backend security audit (extends reviewer)",
+          "provider": "claude",
+          "model": "sonnet",
+          "permission_mode": "dontAsk",
+          "effort": "medium",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "coordinator",
+          "description": "Coordinates the queued work of every session in a repo, woken on events (brindle Pro; off unless \"coordinator\" is on in config)",
+          "provider": "claude",
+          "model": "haiku",
+          "permission_mode": "dontAsk",
+          "effort": "low",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.carbon",
+          "description": "Implements advanced tasks with Carbon.",
+          "provider": "antigravity",
+          "model": "gemini-4-carbon",
+          "permission_mode": "auto",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.claude-fable",
+          "description": "Implements a complex, long-running system-design or implementation task on its own branch, on Fable with high effort (the advanced tier of weight routing)",
+          "provider": "claude",
+          "model": "fable",
+          "permission_mode": "auto",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.claude-haiku",
+          "description": "Implements a small, well-specified task on its own branch, on Haiku with low effort (the baseline of the light tier of weight routing)",
+          "provider": "claude",
+          "model": "haiku",
+          "permission_mode": "auto",
+          "effort": "low",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.claude-opus",
+          "description": "Implements a design-heavy or subtle task on its own branch, on Opus with high effort (the heavy tier of weight routing)",
+          "provider": "claude",
+          "model": "opus",
+          "permission_mode": "auto",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.claude-sonnet",
+          "description": "Implements a light or medium task on its own branch, on Sonnet with high effort",
+          "provider": "claude",
+          "model": "sonnet",
+          "permission_mode": "auto",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.gemini",
+          "description": "Implements a heavy coding or architectural task on its own branch, using Google Antigravity (Gemini) with high effort (the heavy tier of weight routing)",
+          "provider": "antigravity",
+          "model": "gemini-4-argon",
+          "permission_mode": "auto",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.gpt",
+          "description": "Implements a well-scoped coding task on its own branch, using Codex (the medium tier of weight routing)",
+          "provider": "codex",
+          "model": null,
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.gpt-astra",
+          "description": "Implements a design-heavy or subtle task on its own branch, on GPT-6.2-Astra through Codex (the heavy tier)",
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.gpt-luna",
+          "description": "Implements a well-scoped coding task on its own branch, on GPT-6-Luna through Codex (a light-tier pick)",
+          "provider": "codex",
+          "model": "gpt-6-luna",
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.gpt-sol",
+          "description": "Implements a task on its own branch, on GPT-6.2-Sol through Codex (a medium and heavy-tier pick)",
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.gpt-terra",
+          "description": "Implements a well-scoped coding task on its own branch, on GPT-6.1-Terra through Codex (a light and medium-tier pick)",
+          "provider": "codex",
+          "model": "gpt-6.1-terra",
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.hydrogen",
+          "description": "Implements coding tasks with Hydrogen.",
+          "provider": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "permission_mode": "auto",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.opencode",
+          "description": "Implements a well-scoped coding task on its own branch, using OpenCode with whatever model it's set up for",
+          "provider": "opencode",
+          "model": null,
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "dev.qwen3-coder",
+          "description": "Implements a small, well-specified task on a local open-weight model (Ollama), at no cost",
+          "provider": "native",
+          "model": "qwen3-coder:30b",
+          "permission_mode": "acceptEdits",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [
+            "developer-light"
+          ],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "developer",
+          "description": "Implements a well-scoped coding task on its own branch",
+          "provider": "claude",
+          "model": null,
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "qa",
+          "description": "Writes and fixes tests without touching the code under test (extends developer)",
+          "provider": "claude",
+          "model": null,
+          "permission_mode": "auto",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.claude-sonnet.high",
+          "description": "Reviews a branch's changes for bugs and risks on Sonnet at high effort",
+          "provider": "claude",
+          "model": "sonnet",
+          "permission_mode": "dontAsk",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.claude-sonnet.low",
+          "description": "Reviews small or docs/test-only branches with Sonnet at low effort",
+          "provider": "claude",
+          "model": "sonnet",
+          "permission_mode": "dontAsk",
+          "effort": "low",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.gemini",
+          "description": "Reviews a branch's changes for bugs and risks without editing code, using Google Antigravity (Gemini) for a second model's view",
+          "provider": "antigravity",
+          "model": "gemini-4-argon",
+          "permission_mode": "dontAsk",
+          "effort": "high",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.gpt",
+          "description": "Reviews a branch's changes for bugs and risks without editing code, using Codex for a second model's view",
+          "provider": "codex",
+          "model": null,
+          "permission_mode": "dontAsk",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.gpt-luna",
+          "description": "Reviews branches with GPT-6 Luna.",
+          "provider": "codex",
+          "model": "gpt-6-luna",
+          "permission_mode": "dontAsk",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.gpt.low",
+          "description": "Reviews small branches with the existing Codex model at low effort",
+          "provider": "codex",
+          "model": null,
+          "permission_mode": "dontAsk",
+          "effort": "low",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.opencode",
+          "description": "Reviews a branch's changes for bugs and risks without editing code, using OpenCode for another model's view",
+          "provider": "opencode",
+          "model": null,
+          "permission_mode": "dontAsk",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "review.qwen3-coder",
+          "description": "Reviews a branch's changes on a local open-weight model (Ollama), at no cost, without editing code",
+          "provider": "native",
+          "model": "qwen3-coder:30b",
+          "permission_mode": "dontAsk",
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [
+            "reviewer"
+          ],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "reviewer",
+          "description": "Reviews a branch's changes for bugs and risks without editing code",
+          "provider": "claude",
+          "model": "sonnet",
+          "permission_mode": "dontAsk",
+          "effort": "medium",
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "subagent",
+          "description": "Does the task in your own Claude Code subagent (Agent tool) on its own brindle branch; starts no separate process",
+          "provider": "subagent",
+          "model": null,
+          "permission_mode": null,
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        },
+        {
+          "name": "supervisor",
+          "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+          "provider": "claude",
+          "model": null,
+          "permission_mode": null,
+          "effort": null,
+          "headless": false,
+          "local": false,
+          "fallback": [],
+          "lint_errors": [],
+          "lint_warnings": []
+        }
+      ]
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/routing?repo=demo&scope=user",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "migration": null,
+        "tiers": {
+          "light": {
+            "values": [
+              "dev.gpt",
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-haiku",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "haiku",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-sonnet",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "sonnet",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.qwen3-coder",
+                "provider": "native",
+                "provider_name": "native",
+                "model": "qwen3-coder:30b",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-luna",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6-luna",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-terra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.1-terra",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "medium": {
+            "values": [
+              "dev.gpt",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-sonnet",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "sonnet",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-terra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.1-terra",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-sol",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-sol",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "heavy": {
+            "values": [
+              "dev.claude-opus",
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gemini",
+                "provider": "antigravity",
+                "provider_name": "Google Antigravity",
+                "model": "gemini-4-argon",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "developer",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "claude-sonnet-5-6",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-5.3-codex",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-sol",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-sol",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gpt-astra",
+                "provider": "codex",
+                "provider_name": "Codex",
+                "model": "gpt-6.2-astra",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          },
+          "advanced": {
+            "values": [
+              "dev.claude-fable",
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "source": "default",
+            "models": [
+              {
+                "profile": "dev.claude-fable",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "fable",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.claude-opus",
+                "provider": "claude",
+                "provider_name": "Claude Code",
+                "model": "opus",
+                "allowed": true,
+                "skip_reason": null
+              },
+              {
+                "profile": "dev.gemini",
+                "provider": "antigravity",
+                "provider_name": "Google Antigravity",
+                "model": "gemini-4-argon",
+                "allowed": true,
+                "skip_reason": null
+              }
+            ]
+          }
+        },
+        "reviewer": {
+          "values": [
+            "review.claude-sonnet.high"
+          ],
+          "source": "default"
+        },
+        "exclude_providers": {
+          "values": [],
+          "source": "default"
+        },
+        "profiles": [
+          {
+            "name": "backend-auditor",
+            "kind": "agent",
+            "description": "Reviews a branch as a backend security audit (extends reviewer)",
+            "rules": [
+              "security/backend"
+            ],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "medium",
+            "builtin": true,
+            "role": "backend-auditor",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "coordinator",
+            "kind": "pinned",
+            "description": "Coordinates the queued work of every session in a repo, woken on events (brindle Pro; off unless \"coordinator\" is on in config)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "haiku",
+            "display": "Claude Haiku 5.5",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "helper",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.carbon",
+            "kind": "pinned",
+            "description": "Implements advanced tasks with Carbon.",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-carbon",
+            "display": "Gemini 4 Carbon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": false,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-fable",
+            "kind": "model",
+            "description": "Implements a complex, long-running system-design or implementation task on its own branch, on Fable with high effort (the advanced tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "fable",
+            "display": "Claude Fable 5.2",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-haiku",
+            "kind": "model",
+            "description": "Implements a small, well-specified task on its own branch, on Haiku with low effort (the baseline of the light tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "haiku",
+            "display": "Claude Haiku 5.5",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-opus",
+            "kind": "model",
+            "description": "Implements a design-heavy or subtle task on its own branch, on Opus with high effort (the heavy tier of weight routing)",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "opus",
+            "display": "Claude Opus 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.claude-sonnet",
+            "kind": "model",
+            "description": "Implements a light or medium task on its own branch, on Sonnet with high effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gemini",
+            "kind": "model",
+            "description": "Implements a heavy coding or architectural task on its own branch, using Google Antigravity (Gemini) with high effort (the heavy tier of weight routing)",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-argon",
+            "display": "Gemini 4 Argon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": true,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, using Codex (the medium tier of weight routing)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-astra",
+            "kind": "model",
+            "description": "Implements a design-heavy or subtle task on its own branch, on GPT-6.2-Astra through Codex (the heavy tier)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.2-astra",
+            "display": "GPT‑6.2 Astra",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-luna",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, on GPT-6-Luna through Codex (a light-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6-luna",
+            "display": "GPT‑6 Luna",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-sol",
+            "kind": "model",
+            "description": "Implements a task on its own branch, on GPT-6.2-Sol through Codex (a medium and heavy-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.2-sol",
+            "display": "GPT‑6.2 Sol",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.gpt-terra",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, on GPT-6.1-Terra through Codex (a light and medium-tier pick)",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6.1-terra",
+            "display": "GPT‑6.1 Terra",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.hydrogen",
+            "kind": "pinned",
+            "description": "Implements coding tasks with Hydrogen.",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-hydrogen",
+            "display": "Gemini 4 Hydrogen",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": false,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.opencode",
+            "kind": "model",
+            "description": "Implements a well-scoped coding task on its own branch, using OpenCode with whatever model it's set up for",
+            "rules": [],
+            "provider": "opencode",
+            "provider_name": "OpenCode",
+            "model": "opencode/big-pickle",
+            "display": "Big Pickle",
+            "maker": "Unknown",
+            "tool": "OpenCode",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "dev.qwen3-coder",
+            "kind": "model",
+            "description": "Implements a small, well-specified task on a local open-weight model (Ollama), at no cost",
+            "rules": [],
+            "provider": "native",
+            "provider_name": "native",
+            "model": "qwen3-coder:30b",
+            "display": "Qwen3 Coder 30B",
+            "maker": "Local",
+            "tool": "Ollama",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "developer",
+            "kind": "agent",
+            "description": "Implements a well-scoped coding task on its own branch",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "developer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "qa",
+            "kind": "agent",
+            "description": "Writes and fixes tests without touching the code under test (extends developer)",
+            "rules": [
+              "tests/only"
+            ],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "qa",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.claude-sonnet.high",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks on Sonnet at high effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "high",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.claude-sonnet.low",
+            "kind": "model",
+            "description": "Reviews small or docs/test-only branches with Sonnet at low effort",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "low",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gemini",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using Google Antigravity (Gemini) for a second model's view",
+            "rules": [],
+            "provider": "antigravity",
+            "provider_name": "Google Antigravity",
+            "model": "gemini-4-argon",
+            "display": "Gemini 4 Argon",
+            "maker": "Google",
+            "tool": "Antigravity",
+            "effort": "high",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "high",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using Codex for a second model's view",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt-luna",
+            "kind": "pinned",
+            "description": "Reviews branches with GPT-6 Luna.",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-6-luna",
+            "display": "GPT‑6 Luna",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": null,
+            "builtin": false,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.gpt.low",
+            "kind": "model",
+            "description": "Reviews small branches with the existing Codex model at low effort",
+            "rules": [],
+            "provider": "codex",
+            "provider_name": "Codex",
+            "model": "gpt-5.3-codex",
+            "display": "GPT‑5.3 Codex",
+            "maker": "OpenAI",
+            "tool": "Codex",
+            "effort": "low",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.opencode",
+            "kind": "model",
+            "description": "Reviews a branch's changes for bugs and risks without editing code, using OpenCode for another model's view",
+            "rules": [],
+            "provider": "opencode",
+            "provider_name": "OpenCode",
+            "model": "opencode/big-pickle",
+            "display": "Big Pickle",
+            "maker": "Unknown",
+            "tool": "OpenCode",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": false,
+            "signed_in": false,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "review.qwen3-coder",
+            "kind": "model",
+            "description": "Reviews a branch's changes on a local open-weight model (Ollama), at no cost, without editing code",
+            "rules": [],
+            "provider": "native",
+            "provider_name": "native",
+            "model": "qwen3-coder:30b",
+            "display": "Qwen3 Coder 30B",
+            "maker": "Local",
+            "tool": "Ollama",
+            "effort": null,
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "low",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "reviewer",
+            "kind": "agent",
+            "description": "Reviews a branch's changes for bugs and risks without editing code",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "sonnet",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": "medium",
+            "builtin": true,
+            "role": "reviewer",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "medium",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "subagent",
+            "kind": "pinned",
+            "description": "Does the task in your own Claude Code subagent (Agent tool) on its own brindle branch; starts no separate process",
+            "rules": [],
+            "provider": "subagent",
+            "provider_name": "subagent",
+            "model": null,
+            "display": "Claude",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "helper",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          },
+          {
+            "name": "supervisor",
+            "kind": "agent",
+            "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+            "rules": [],
+            "provider": "claude",
+            "provider_name": "Claude Code",
+            "model": "claude-sonnet-5-6",
+            "display": "Claude Sonnet 5.6",
+            "maker": "Anthropic",
+            "tool": "Claude Code",
+            "effort": null,
+            "builtin": true,
+            "role": "supervisor",
+            "installed": true,
+            "signed_in": true,
+            "excluded": false,
+            "cost_tier": "unknown",
+            "allowed": true,
+            "refusal": null,
+            "skip_reason": null,
+            "lint_errors": [],
+            "lint_warnings": []
+          }
+        ],
+        "policy": {
+          "applies": false,
+          "org_id": null,
+          "editable": true,
+          "reason": null,
+          "allowed_providers": null,
+          "allowed_models": null,
+          "allowed_profiles": null,
+          "deny_personal_keys": false,
+          "models": {},
+          "locked": []
+        },
+        "kinds": {
+          "light": {
+            "model": "dev.gpt",
+            "fallbacks": [
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "medium": {
+            "model": "dev.gpt",
+            "fallbacks": [
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "heavy": {
+            "model": "dev.claude-opus",
+            "fallbacks": [
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "advanced": {
+            "model": "dev.claude-fable",
+            "fallbacks": [
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "reviewer": {
+            "model": "review.gpt-luna",
+            "fallbacks": [],
+            "locked": true,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          },
+          "supervisor": {
+            "model": null,
+            "fallbacks": [],
+            "locked": false,
+            "learned": null,
+            "effort": null,
+            "instructions": null
+          }
+        },
+        "agents": {
+          "backend-auditor": {
+            "kind": "agent",
+            "description": "Reviews a branch as a backend security audit (extends reviewer)",
+            "rules": [
+              "security/backend"
+            ],
+            "role": "backend-auditor",
+            "builtin": true,
+            "models": {}
+          },
+          "developer": {
+            "kind": "agent",
+            "description": "Implements a well-scoped coding task on its own branch",
+            "rules": [],
+            "role": "developer",
+            "builtin": true,
+            "models": {}
+          },
+          "qa": {
+            "kind": "agent",
+            "description": "Writes and fixes tests without touching the code under test (extends developer)",
+            "rules": [
+              "tests/only"
+            ],
+            "role": "qa",
+            "builtin": true,
+            "models": {}
+          },
+          "reviewer": {
+            "kind": "agent",
+            "description": "Reviews a branch's changes for bugs and risks without editing code",
+            "rules": [],
+            "role": "reviewer",
+            "builtin": true,
+            "models": {
+              "light": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "medium": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "heavy": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              },
+              "advanced": {
+                "model": "review.gpt-luna",
+                "fallbacks": [],
+                "locked": true,
+                "learned": null
+              }
+            }
+          },
+          "supervisor": {
+            "kind": "agent",
+            "description": "Plans work, delegates to workers on separate branches, reviews and merges",
+            "rules": [],
+            "role": "supervisor",
+            "builtin": true,
+            "models": {}
+          }
+        },
+        "orders": {
+          "light": {
+            "recommended": [
+              "dev.gpt",
+              "dev.claude-haiku",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.qwen3-coder",
+              "dev.gpt-luna",
+              "dev.gpt-terra"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "medium": {
+            "recommended": [
+              "dev.gpt",
+              "dev.claude-sonnet",
+              "developer",
+              "dev.claude-opus",
+              "dev.gpt-terra",
+              "dev.gpt-sol"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "heavy": {
+            "recommended": [
+              "dev.claude-opus",
+              "dev.gemini",
+              "developer",
+              "dev.gpt",
+              "dev.gpt-sol",
+              "dev.gpt-astra"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          },
+          "advanced": {
+            "recommended": [
+              "dev.claude-fable",
+              "dev.claude-opus",
+              "dev.gemini"
+            ],
+            "saved": [
+              {
+                "scope": "user",
+                "setting": "agent_models",
+                "agent": "reviewer",
+                "order": [
+                  "review.gpt-luna"
+                ],
+                "locked": false
+              }
+            ]
+          }
+        },
+        "sizes": {
+          "light": {
+            "pick": "dev.gpt-luna",
+            "fallback": "dev.gpt",
+            "source": "saving",
+            "rule": {},
+            "skipped": [
+              {
+                "model": "dev.qwen3-coder",
+                "reason": "local model server not answering, skipped dev.qwen3-coder"
+              },
+              {
+                "model": "dev.gemini",
+                "reason": "agy isn't installed, skipped dev.gemini"
+              },
+              {
+                "model": "dev.claude-fable",
+                "reason": "Fable is reserved for design-heavy tasks, skipped dev.claude-fable"
+              },
+              {
+                "model": "dev.opencode",
+                "reason": "opencode isn't installed, skipped dev.opencode"
+              },
+              {
+                "model": "dev.carbon",
+                "reason": "agy isn't installed, skipped dev.carbon"
+              },
+              {
+                "model": "dev.hydrogen",
+                "reason": "agy isn't installed, skipped dev.hydrogen"
+              }
+            ],
+            "pin_reason": null
+          },
+          "medium": {
+            "pick": "dev.gpt-luna",
+            "fallback": "dev.gpt",
+            "source": "saving",
+            "rule": {},
+            "skipped": [
+              {
+                "model": "dev.gemini",
+                "reason": "agy isn't installed, skipped dev.gemini"
+              },
+              {
+                "model": "dev.claude-fable",
+                "reason": "Fable is reserved for design-heavy tasks, skipped dev.claude-fable"
+              },
+              {
+                "model": "dev.qwen3-coder",
+                "reason": "local model server not answering, skipped dev.qwen3-coder"
+              },
+              {
+                "model": "dev.opencode",
+                "reason": "opencode isn't installed, skipped dev.opencode"
+              },
+              {
+                "model": "dev.carbon",
+                "reason": "agy isn't installed, skipped dev.carbon"
+              },
+              {
+                "model": "dev.hydrogen",
+                "reason": "agy isn't installed, skipped dev.hydrogen"
+              }
+            ],
+            "pin_reason": null
+          },
+          "heavy": {
+            "pick": "dev.gpt-luna",
+            "fallback": "dev.claude-opus",
+            "source": "saving",
+            "rule": {},
+            "skipped": [
+              {
+                "model": "dev.gemini",
+                "reason": "agy isn't installed, skipped dev.gemini"
+              },
+              {
+                "model": "dev.claude-fable",
+                "reason": "Fable is reserved for design-heavy tasks, skipped dev.claude-fable"
+              },
+              {
+                "model": "dev.qwen3-coder",
+                "reason": "local model server not answering, skipped dev.qwen3-coder"
+              },
+              {
+                "model": "dev.opencode",
+                "reason": "opencode isn't installed, skipped dev.opencode"
+              },
+              {
+                "model": "dev.carbon",
+                "reason": "agy isn't installed, skipped dev.carbon"
+              },
+              {
+                "model": "dev.hydrogen",
+                "reason": "agy isn't installed, skipped dev.hydrogen"
+              }
+            ],
+            "pin_reason": null
+          },
+          "advanced": {
+            "pick": "dev.gpt-luna",
+            "fallback": "dev.claude-opus",
+            "source": "saving",
+            "rule": {},
+            "skipped": [
+              {
+                "model": "dev.claude-fable",
+                "reason": "Fable is reserved for design-heavy tasks, skipped dev.claude-fable"
+              },
+              {
+                "model": "dev.gemini",
+                "reason": "agy isn't installed, skipped dev.gemini"
+              },
+              {
+                "model": "dev.qwen3-coder",
+                "reason": "local model server not answering, skipped dev.qwen3-coder"
+              },
+              {
+                "model": "dev.opencode",
+                "reason": "opencode isn't installed, skipped dev.opencode"
+              },
+              {
+                "model": "dev.carbon",
+                "reason": "agy isn't installed, skipped dev.carbon"
+              },
+              {
+                "model": "dev.hydrogen",
+                "reason": "agy isn't installed, skipped dev.hydrogen"
+              }
+            ],
+            "pin_reason": null
+          },
+          "reviewer": {
+            "pick": "review.gpt-luna",
+            "fallback": "review.claude-sonnet.high",
+            "source": "table",
+            "rule": {},
+            "skipped": [
+              {
+                "model": "review.gemini",
+                "reason": "agy isn't installed, skipped review.gemini"
+              },
+              {
+                "model": "review.opencode",
+                "reason": "opencode isn't installed, skipped review.opencode"
+              },
+              {
+                "model": "review.qwen3-coder",
+                "reason": "local model server not answering, skipped review.qwen3-coder"
+              }
+            ],
+            "pin_reason": null
+          }
+        },
+        "plan_status": {
+          "plan": "pro",
+          "learning_entitled": true,
+          "learned_picks": 0
+        },
+        "forecast": [
+          {
+            "provider": "claude",
+            "model": null,
+            "state": "shortfall",
+            "windows": [
+              {
+                "scope": "plan",
+                "used": 84.0,
+                "observed_at": 1800000000.0,
+                "resets_at": 1800175392.0,
+                "projected_percent": 118.30985915492958,
+                "exhausts_at": 1800081792.0,
+                "remaining_per_day": 7.8817733990147785,
+                "confident": true,
+                "reason": null
+              }
+            ],
+            "governing_window": "plan",
+            "next_expiry": 1800000900.0
+          },
+          {
+            "provider": "codex",
+            "model": null,
+            "state": "shortfall",
+            "windows": [
+              {
+                "scope": "plan",
+                "used": 75.0,
+                "observed_at": 1800000000.0,
+                "resets_at": 1800241920.0,
+                "projected_percent": 125.0,
+                "exhausts_at": 1800120960.0,
+                "remaining_per_day": 8.928571428571429,
+                "confident": true,
+                "reason": null
+              }
+            ],
+            "governing_window": "plan",
+            "next_expiry": 1800000900.0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/agents/doctor?repo=demo&scope=user",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "findings": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/sessions/session/token-saving",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "enabled": true,
+        "low": true
+      }
+    }
+  }
+]

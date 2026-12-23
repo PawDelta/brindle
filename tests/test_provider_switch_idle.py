@@ -13,6 +13,12 @@ from brindle import (
 from brindle.db import Agent, Workspace
 
 
+@pytest.fixture(autouse=True)
+def asks_first(brindle_home):
+    """These tests read the sweep's offers, which it makes for a person who chose to be asked."""
+    config.set_user("quota_switch", "ask")
+
+
 def _install(bin_dir, *names):
     """Programs on ``bin_dir``: the multiplexer brindle runs (psmux on Windows) and ``names``,
     each as the platform finds it on PATH (an .exe on Windows)."""
@@ -62,7 +68,7 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
 
     def targets(*args, **kwargs):
         calls["targets"] += 1
-        return ["codex"]
+        return {"codex": False}
 
     settings = config.user_settings
 
@@ -180,7 +186,7 @@ def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypa
             "limited_until, new_root_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             ("original", "old", "switch", "claude", "codex", "done", now - 1, "replacement", now, now),
         )
-    monkeypatch.setattr(provider_switch, "_targets", lambda *args, **kwargs: ["claude"])
+    monkeypatch.setattr(provider_switch, "_targets", lambda *args, **kwargs: {"claude": False})
     monkeypatch.setattr(quota, "get", lambda *args, **kwargs: None)
 
     assert provider_switch.sweep(db, now) == []

@@ -21,9 +21,11 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from brindle import filelock, pidctl, spawn
 from brindle.model_names import canonical
+from brindle.routing_rules import RoutingRule, check_structure
 from brindle.worker_models import TIER_PREFERENCES
 
 CONFIG_DIR = ".brindle"
@@ -298,9 +300,15 @@ class RepoConfig:
     # Effective tier's origin for doctor and routing-skip diagnostics; not a setting.
     routing_sources: dict[str, str] = field(default_factory=lambda: {k: "DEFAULT_ROUTING" for k in WEIGHTS})
     exclude_providers: list[str] = field(default_factory=list)  # providers weight routing never picks
+    skip_unrunnable: bool = True  # skip models the active provider account cannot run
+    make_it_last: bool = True  # use quota forecasts to prefer models for new assignments
     # Kind of work -> whether hosted learning may never override it. Per kind, so a scope can
     # unlock one a lower scope locked and a write to one kind leaves the others as they are.
     routing_locked: dict[str, bool] = field(default_factory=dict)
+    routing_rules: dict[str, RoutingRule] | Literal[False] = field(default_factory=dict)
+    # Derived on load, for the "What's changed" notice: kind -> (the saved list or lock that
+    # loading converted, the rule it became or None for automatic selection). Not a setting.
+    migrated_lists: dict[str, tuple[list[str], RoutingRule | None]] = field(default_factory=dict)
     # Kind of work -> {"effort", "instructions"} applied to whatever runs that kind at launch,
     # merged per kind and field: user, then repo, then config.local.json.
     routing_overrides: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -565,7 +573,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "learning_candidates", "limit_cooldown_minutes", "message_delivery", "permission_policy",
                 "permission_hold_seconds", "permission_supervisor_hold_seconds",
                 "native_permission_wait_seconds", "agy_approvals",
-                "learned_rules_repeats", "learned_rules_profile", "exclude_providers",
+                "learned_rules_repeats", "learned_rules_profile", "exclude_providers", "skip_unrunnable", "make_it_last",
                 "reviewer_fallbacks", "supervisor_profile", "supervisor_fallbacks", "scoped_checks",
                 "scoped_checks_max_files", "scoped_checks_max_tests", "pre_pr_full", "agent_env_mode"):
         for source in (local, shared, user):
@@ -615,12 +623,18 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
     for source, path in ((user, user_config_path()), (shared, base / CONFIG_FILE),
                          (local, base / LOCAL_CONFIG_FILE)):  # per tier, keeping the other tiers
         routing = source.get("routing")
+        locks = locked_kinds(source.get("routing_locked"))
+        cfg.routing_locked.update(locks)
+        changed = set(locks)
+        listed: set[str] = set()
         if isinstance(routing, dict):
             for tier, names in routing.items():
                 norm_tier = normalize_weight(tier)
                 if norm_tier in WEIGHTS and isinstance(names, list):
                     cfg.routing[norm_tier] = [current(n) for n in names if isinstance(n, str)]
                     cfg.routing_sources[norm_tier] = str(path)
+                    changed.add(norm_tier)
+                    listed.add(norm_tier)
         agent_models = source.get("agent_models")
         if isinstance(agent_models, dict):
             for agent, tiers in agent_models.items():
@@ -633,8 +647,42 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                     if norm_tier in WEIGHTS and isinstance(names, list):
                         cfg.agent_models.setdefault(current(agent), {})[norm_tier] = [
                             current(n) for n in names if isinstance(n, str)]
-    for source in (user, shared, local):  # per kind, a later scope overriding an earlier one
-        cfg.routing_locked.update(locked_kinds(source.get("routing_locked")))
+        rules_by_size = source.get("routing_rules")
+        if "routing_rules" in source and rules_by_size is not False and not isinstance(rules_by_size, dict):
+            raise ValueError(f"{path}: routing_rules must be an object or false")
+        if rules_by_size is False:
+            cfg.routing_rules = False
+            continue
+        if cfg.routing_rules is False:
+            if not isinstance(rules_by_size, dict):
+                continue
+            cfg.routing_rules = {}
+        # Interpret legacy settings in their own scope. A saved rule (including
+        # an explicit clear) wins there; the old lists stay available for rollback.
+        for size in changed:
+            names = cfg.routing.get(size, [])
+            if size == "reviewer":
+                names = [cfg.reviewer, *cfg.reviewer_fallbacks]
+            names = list(dict.fromkeys(names))
+            migrated: RoutingRule | None = None
+            if names and cfg.routing_locked.get(size):
+                migrated = {"always": names[0]}
+                if len(names) > 1:
+                    migrated["if_busy"] = names[1]
+                cfg.routing_rules[size] = migrated
+            else:
+                cfg.routing_rules.pop(size, None)
+            if names and (size in listed or cfg.routing_locked.get(size)):
+                cfg.migrated_lists[size] = (names, migrated)
+            else:    # a higher scope unlocked it: the lower scope's rule isn't in effect
+                cfg.migrated_lists.pop(size, None)
+        if isinstance(rules_by_size, dict):
+            for size, rule in rules_by_size.items():
+                try:
+                    check_structure(size, rule)
+                except ValueError as exc:
+                    raise ValueError(f"{path}: routing_rules.{size}: {exc}") from exc
+                cfg.routing_rules[size] = rule
     for source in (user, shared, local):
         for kind, fields in kind_overrides(source.get("routing_overrides")).items():
             cfg.routing_overrides.setdefault(kind, {}).update(fields)

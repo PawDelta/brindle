@@ -339,6 +339,7 @@ class OrgPolicy:
     required_profiles: tuple[str, ...] = ()
     required_rule_packs: tuple[str, ...] = ()
     kill_switch: bool = False
+    require_definition_review: bool = False
     # Enterprise "managed_models": the provider the org's workers must use, and
     # whether personal API keys are stripped from their panes.
     provider_config: ProviderConfig | None = None
@@ -376,6 +377,7 @@ class OrgPolicy:
 
     def rollout(self) -> dict:
         return {"min_version": self.min_version,
+                **({"require_definition_review": True} if self.require_definition_review else {}),
                 "required_profiles": list(self.required_profiles),
                 "required_rule_packs": list(self.required_rule_packs),
                 "kill_switch": self.kill_switch}
@@ -514,7 +516,10 @@ def _rollout(p: dict) -> dict:
     from brindle.pro import rollout
 
     try:
-        return rollout.parse_fields(p)
+        required = p.get("require_definition_review", False)
+        if not isinstance(required, bool):
+            raise ValueError("malformed require_definition_review")
+        return {**rollout.parse_fields(p), "require_definition_review": required}
     except ValueError as e:
         raise PolicyUnavailable(str(e)) from e
 
@@ -1462,6 +1467,8 @@ class Access:
     agent_setup: AgentSetup | None = None               # its Claude route may pin an alias to an allowed id
     repo_root: str | None = None                        # the repo whose custom profiles shadow old ids
     routing_goal: object | None = None                  # brindle.routing_goal.OrgGoal, or None
+    require_definition_review: bool = False
+    policy_version: int = 0
 
     def pinned(self, provider: str | None, model: str | None) -> str | None:
         """The route id the org's Claude route pins ``model`` (an alias) to, or None."""
@@ -1543,7 +1550,8 @@ def access(repo_root: str | None) -> Access:
     return Access(org_id=p.org_id, allowed_providers=p.allowed_providers,
                   allowed_models=p.allowed_models, allowed_profiles=p.allowed_profiles,
                   deny_personal_keys=deny_keys, unrouted=unrouted, agent_setup=p.agent_setup,
-                  routing_goal=p.routing_goal, repo_root=repo_root)
+                  routing_goal=p.routing_goal, repo_root=repo_root,
+                  require_definition_review=p.require_definition_review, policy_version=p.version)
 
 
 def make(repo_root: str) -> ProPolicy:
