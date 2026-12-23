@@ -126,6 +126,8 @@ def test_session_repo_branch_column_moves_out_and_no_released_table_gains_a_colu
     now = _columns(db.conn)
     assert {t: sorted(now[t] - set(cols.split())) for t, cols in V0_5_12.items()
             if t in now and now[t] - set(cols.split())} == {}
+    # PR #764 ships this table before dispatch backoff.
+    assert now["session_sync_checks"] == set("workspace_id branch old_sha new_sha milestone_base released claim".split())
 
 
 @pytest.mark.parametrize("interleaved", [True])

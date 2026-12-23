@@ -819,7 +819,7 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
             raise AutopilotError(f"Milestone {title!r} names repo {repo_alias!r}, which isn't attached "
                                  "to this session (list_repos shows what is).")
         item = (title, check, (str(m.get("detail") or "").strip() or None),
-                (str(m.get("profile") or "").strip() or None), repo_alias)
+                str(m.get("profile") or "").strip() if "profile" in m else None, repo_alias)
         phase = " ".join(str(m.get("phase") or "").split())
         items.append(item + (phase,) if phase else item)
     return items
@@ -828,7 +828,8 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
-             drop: list[str] | None = None, carried: bool = False) -> list[str]:
+             drop: list[str] | None = None, carried: bool = False,
+             from_agent: bool = False, asked: str | None = None) -> list[str]:
     """Record the goal and its milestones, ``(title, check, detail[, profile[, repo[, phase]]])``.
     Append omitted milestones in their old order unless named in ``drop`` or
     replacing the goal. Return the titles removed from the goal in their old order.
@@ -870,11 +871,14 @@ def set_goal(db: DB, root_id: str, goal: str,
         fields["goal_sha"] = _commit(ws, tracked_only=True)
     # Sweeps must see the old goal and its landing claims, or the complete
     # replacement. Preserved check results belong to the same transaction.
-    from brindle import sessions
+    from brindle import model_choice, sessions
     from brindle.tasks import session_queue_lock
 
     with session_queue_lock(db, root_id), db.tx() as c:
         previous = db.milestones(root_id)
+        changed = []
+        if from_agent:
+            milestones, changed = model_choice.prepare_milestones(db, root_id, milestones, previous, asked)
         old = {(m.title, m.check_cmd): m for m in previous}
         sent = {m[0] for m in milestones}
         omitted = [m for m in previous if m.title not in sent]
@@ -895,6 +899,7 @@ def set_goal(db: DB, root_id: str, goal: str,
                             auditor_id=None, audit_sha=None, audit_ok=None, **fields)
         sessions.reclaim_work(c, root_id)
         db.set_milestones(root_id, milestones)
+        model_choice.record_milestones(c, root_id, changed, from_agent=from_agent)
         for m in db.milestones(root_id):
             prev = old.get((m.title, m.check_cmd))
             if prev and prev.status != "pending":
@@ -1406,7 +1411,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     by size like any other (the agent's own ``agent_models`` order first) and
     ``decision["agent"]`` names who, for the launch to join to the pick.
     Naming a model or a pinned profile runs that profile, as before."""
-    from brindle import cascade
+    from brindle import cascade, model_choice
     from brindle.profiles import existing_profiles
 
     pin = session_switch.routing_pin(db, caller_id)
@@ -1456,15 +1461,15 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     learned = False
     routed: dict = {}
     if not name:
-        pending = next((m for m in db.milestones(root_of(db, caller_id)) if m.status != "passed"), None)
-        if pending and pending.profile and weight:
-            if who is None and (milestone_agent := routed_agent(pending.profile.strip(), repo_root)):
+        root = root_of(db, caller_id)
+        pending = next((m for m in db.milestones(root) if m.status != "passed"), None)
+        m_profile, person_pick = model_choice.milestone_profile(db, root, pending, repo_root) if pending else (None, False)
+        if m_profile and weight:
+            if who is None and (milestone_agent := routed_agent(m_profile, repo_root)):
                 who = milestone_agent
             elif why is not None and who is None:
-                why.append(f"weight {weight} overrides milestone profile {pending.profile.strip()}")
-        elif pending and pending.profile and (
-                not (pin or require_available) or candidates_for_session([pending.profile.strip()])):
-            m_profile = pending.profile.strip()
+                why.append(f"weight {weight} overrides milestone profile {m_profile}")
+        elif m_profile and (not (pin or require_available) or candidates_for_session([m_profile])):
             if ceiling and weight_order[profile_weight(m_profile, cfg, repo_root)] > weight_order[ceiling]:
                 candidates = candidates_for_session([*cfg.routing.get(ceiling, []), cfg.default_agent])
                 name = next(iter(candidates), "")
@@ -1473,7 +1478,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             else:
                 name = m_profile
                 if why is not None:
-                    why.append(f"Milestone worker → {info(name)}")
+                    source = model_choice.REQUESTED if person_pick else "Milestone worker"
+                    why.append(f"{source} → {info(name)}")
     if not name:
         from brindle import learning
         from brindle.config import normalize_weight
@@ -1585,7 +1591,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     except KeyError:
         raise AutopilotError(
             f"no agent profile named {name!r}; see list_agent_profiles, "
-            "or pass agent_profile explicitly"
+            "or pass weight and leave agent_profile out"
         ) from None
     from brindle.local_setup import memory_problem
 

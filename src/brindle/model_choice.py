@@ -1,0 +1,265 @@
+"""Person authorization for explicit built-in model choices at agent entry points.
+
+Each sentence is one instruction. A negation withdraws every model named in
+that sentence, so "Use Sonnet, not Opus" withdraws both. An uncertain sentence
+grants nothing. A separate, affirmative sentence such as "Use Sonnet" can
+authorize the choice. Only a short list of filler words may come between the
+directive and the model name. A request for the model's output, such as "Use
+the Opus summary", grants nothing. The person can type "Use Opus" instead.
+"""
+from __future__ import annotations
+
+import os
+import re
+from functools import lru_cache
+from pathlib import Path
+
+from brindle import autopilot, model_names, profiles, visual_offers, visuals
+from brindle.db import DB, Milestone
+
+REQUESTED = "Requested by the person"
+
+_SENTENCE = re.compile(r"(?<=[.!?…？！。])\s+|\n+")
+_WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn|"
+                       r"aren|isn|wasn|weren|haven|hasn|hadn|ain)t|"
+                       r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|forget|drop|ditch|cancel|remove|except|"
+                       r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
+_LEAD = r"(?:(?:please|ok|okay|yes|now|actually|and|also|then|let['’]s)[\s,]+)*"
+_POLITE = r"(?:can|could|would|will)\s+you"
+_PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
+_DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
+                        r"(?:(?:" + _PREFERENCE + r"\s+(?:(?:you\s+)?to\s+)?)?"
+                        r"(?:(?P<have_or_let>have|let)|use|try|run|put|give|assign|pick|choose|switch|go\s+with)"
+                        r"(?P<filler>(?:\s+(?:the|a|an|only|just|it|this|that|these|to|with|on|claude|gpt|"
+                        r"task|job|review|reviewer|worker|developer)){0,4})|"
+                        + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
+_MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
+_POSSESSIVE_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))", re.I)
+_ARTIFACT_SUFFIX = re.compile(r"\s+(?:(?:output|answer|review|plan|version|"
+                              r"result|draft|note|code|work)s?|summar(?:y|ies))\b", re.I)
+_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
+                     r"suggested|quoted|heard)\b", re.I)
+_QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
+                       r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
+_DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|let\s+brindle)\b", re.I)
+_QUOTE_ENDS = dict(zip("`'\"“«「『„‘", "`'\"”»」』“’"))
+
+
+class ModelChoiceError(ValueError):
+    pass
+
+
+@lru_cache(maxsize=1)
+def _model_labels() -> dict[str, set[str]]:
+    labels: dict[str, set[str]] = {}
+    for profile in profiles.builtin_names():
+        if not profile.startswith(("dev.", "review.")):
+            continue
+        family = profile.split(".")[1]
+        names = {profile, family, family.replace("-", " ")}
+        if family.startswith(("claude-", "gpt-")):
+            names.add(family.split("-", 1)[1])
+        raw = profiles._builtin_text("brindle.builtin_agents", profile)
+        if raw:
+            model = profiles._frontmatter(raw)[0].get("model")
+            if model:
+                names.update((model, model.replace("-", " ")))
+        for name in names:
+            labels.setdefault(name.casefold(), set()).add(profile)
+    for old, current in model_names.ALIASES.items():
+        labels.setdefault(old, set()).add(current)
+    return labels
+
+
+def input_terms() -> list[str]:
+    """Terms the terminal can recognize before sending potential consent for verification."""
+    return sorted(_model_labels().keys() | {"default", "defaults", "let brindle"})
+
+
+@lru_cache(maxsize=1)
+def _model_mention() -> re.Pattern:
+    names = sorted(_model_labels(), key=len, reverse=True)
+    return re.compile(r"(?<![\w.-])(" + "|".join(map(re.escape, names)) + r")(?![\w-]|\.\w)", re.I)
+
+
+def _mask_quote(match: re.Match[str]) -> str:
+    span = match[0]
+    if span[-1] == _QUOTE_ENDS.get(span[0], span[0]) and span[1:-1].casefold() in _model_labels():
+        return span       # a quoted model is a name, not a quoted directive
+    return "\0" * len(span)
+
+
+def _sentences(text: str):
+    """Yield each sentence's instruction text and its exact original wording."""
+    unquoted = visual_offers._QUOTED.sub(_mask_quote, text)
+    start = 0
+    for sentence in _SENTENCE.split(unquoted):
+        start = unquoted.index(sentence, start)
+        original = text[start:start + len(sentence)]
+        start += len(sentence)
+        yield sentence.strip(" \t\r\0"), original.strip()
+
+
+def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
+    prefix, suffix = sentence[:mention.start()], sentence[mention.end():]
+    if closing_quote := _QUOTE_ENDS.get(prefix[-1:]):
+        prefix = prefix[:-1]
+        suffix = suffix.removeprefix(closing_quote)
+    directive = _DIRECTIVE.fullmatch(prefix)
+    suffix = _MODEL_QUALIFIERS.sub("", suffix)
+    if not directive or _POSSESSIVE_SUFFIX.match(suffix):
+        return False
+    return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])
+
+
+def _instructions(text: str) -> dict[str, list[str]]:
+    """Map profiles to authorizing sentences, or an empty list for withdrawal."""
+    labels = _model_labels()
+    choices: dict[str, list[str]] = {}
+    for sentence, original in _sentences(text):
+        mentions = list(_model_mention().finditer(sentence))
+        named = {profile for mention in mentions for profile in labels[mention[0].casefold()]}
+        if not named:
+            if _DEFAULTS.search(sentence):
+                choices = {profile: [] for models in labels.values() for profile in models}
+        elif _WITHDRAW.search(sentence):
+            choices.update((profile, []) for profile in named)
+        elif (len({profile.split(".")[1] for profile in named}) == 1
+              and _picks_model(sentence, mentions[0])
+              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
+            for profile in named:
+                choices.setdefault(profile, []).append(original)
+    return choices
+
+
+def note_person_words(c, root_id: str, text: str, at: float) -> None:
+    """Store per-model instructions from verified typed input, in input order."""
+    if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
+        return
+    c.executemany("INSERT INTO person_model_grants (root_id, profile, words, said_at) VALUES (?,?,?,?) "
+                  "ON CONFLICT(root_id, profile) DO UPDATE SET words=excluded.words, said_at=excluded.said_at "
+                  "WHERE excluded.said_at>said_at",
+                  [(root_id, profile, text if sentences else "", at)
+                   for profile, sentences in _instructions(text).items()])
+
+
+def named_model(profile: str | None, repo_root: str | None) -> str | None:
+    name = (profile or "").strip()
+    canonical = model_names.canonical(name)
+    if (canonical.startswith(("dev.", "review.")) and canonical in profiles.builtin_names()
+            and profiles.current_name(name, repo_root) == canonical):
+        return canonical
+    return None
+
+
+def _current_words(db: DB, root_id: str, profile: str) -> str:
+    row = db.conn.execute("SELECT words FROM person_model_grants WHERE root_id=? AND profile=?",
+                          (root_id, profile)).fetchone()
+    return row["words"] if row else ""
+
+
+_CLAUDE_HELPER_FAMILY = re.compile(r"claude-(?:\d+(?:-\d+)*-)?(fable|opus|sonnet|haiku)(?:-\d+(?:-\d+)*)?")
+_CLAUDE_HELPER_ALIASES = ("fable", "opus", "sonnet", "haiku")
+
+
+def claude_helper_model(payload: dict) -> str | None:
+    """The explicit override, if Claude Code's Agent call supplied one."""
+    tool_input = payload.get("tool_input")
+    model = tool_input.get("model") if isinstance(tool_input, dict) else None
+    if not isinstance(model, str) or model.strip().lower() in ("", "inherit"):
+        return None   # Claude Code uses the agent type's model or inherits the session's
+    return model.strip().lower()
+
+
+def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
+    """Agent has no field for quoting the person, so read their current grant directly."""
+    model = claude_helper_model(payload)
+    if model is None:
+        return None
+
+    from brindle import model_catalog, supervisor_state
+
+    model_id = model.removesuffix("[1m]")
+    path, session = payload.get("transcript_path"), payload.get("session_id")
+    if isinstance(path, str) and path and isinstance(session, str) and session:
+        current = supervisor_state.claude_tool_model(Path(path), session, payload.get("tool_use_id"))
+        if current:
+            current = current.strip().lower()
+            if model_id in _CLAUDE_HELPER_ALIASES:
+                override = os.environ.get(f"ANTHROPIC_DEFAULT_{model_id.upper()}_MODEL")
+                if override:
+                    same_model = model_catalog.builtin_normalize(override) == model_catalog.builtin_normalize(current)
+                else:
+                    current_family = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(current))
+                    same_model = current_family is not None and model_id == current_family[1]
+            else:
+                same_model = model_id == current.removesuffix("[1m]")
+            if same_model:
+                return None
+
+    match = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(model))
+    family = match[1] if match else None
+    if family and _current_words(db, autopilot.root_of(db, caller_id), f"dev.claude-{family}"):
+        return None
+    how = f" The person can type “Use {family.title()}” in the Brindle app chat for this session." if family else ""
+    return f"Only the person may choose a helper model. Please leave model out.{how}"
+
+
+def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | None,
+          asked: str | None, *, guidance: str = "leave agent_profile out and pass weight",
+          from_agent: bool = False) -> bool:
+    """Enforce the choice only for an explicit model supplied by an agent."""
+    model = named_model(profile, repo_root) if caller_id or from_agent else None
+    if model is None:
+        return False
+    words = _current_words(db, autopilot.root_of(db, caller_id), model) if caller_id else ""
+    if words and asked and len(asked) <= visual_offers.MAX_KEPT_CHARS:
+        quote = asked.strip()
+        sentences = _instructions(words).get(model, ())
+        if (sentences and quote and _instructions(quote).get(model) and visual_offers.word_quote(quote).search(words)
+                and any(quote in sentence or sentence in quote for sentence in sentences)):
+            return True
+    family = model.split(".")[1].removeprefix("claude-").removeprefix("gpt-").replace("-", " ").title()
+    how = ("Pass the person's exact request from the app chat as asked." if words
+           else f"The person can type “Use {family}” in the Brindle app chat for this session.")
+    raise ModelChoiceError(f"Only the person may choose a built-in model. Please {guidance}. {how}")
+
+
+def prepare_milestones(db: DB, root_id: str, items: list[tuple], previous: list[Milestone],
+                       asked: str | None) -> tuple[list[tuple], list[tuple]]:
+    from brindle import repos
+
+    repo_root = repos.own_root(db, root_id)
+    stored = {milestone.title: milestone.profile for milestone in previous}
+    merged, changed = [], []
+    for title, check_cmd, detail, profile, alias, *phase in items:
+        prior = stored.get(title)
+        selected = profile or prior
+        item = (title, check_cmd, detail, selected, alias, *phase)
+        if selected != prior:
+            attached = repos.resolve_attached(db, root_id, alias) if alias else None
+            check(db, root_id, attached.repo_root if attached else repo_root, selected, asked,
+                  guidance="omit the milestone profile and pass weight when assigning")
+            changed.append(item)
+        merged.append(item)
+    return merged, changed
+
+
+def record_milestones(c, root_id: str, sent: list[tuple], *, from_agent: bool) -> None:
+    """Keep provenance for an explicit agent-written milestone profile."""
+    c.execute("DELETE FROM agent_milestone_profiles WHERE root_id=? AND NOT EXISTS "
+              "(SELECT 1 FROM milestones m WHERE m.root_id=? AND m.title=agent_milestone_profiles.title "
+              "AND m.profile=agent_milestone_profiles.profile)", (root_id, root_id))
+    if from_agent:
+        c.executemany("INSERT OR IGNORE INTO agent_milestone_profiles VALUES (?,?,?)",
+                      [(root_id, m[0], m[3]) for m in sent if len(m) > 3 and m[3]])
+
+
+def milestone_profile(db: DB, root_id: str, milestone: Milestone, repo_root: str) -> tuple[str | None, bool]:
+    profile = (milestone.profile or "").strip()
+    model = named_model(profile, repo_root)
+    if model and db.conn.execute(
+            "SELECT 1 FROM agent_milestone_profiles WHERE root_id=? AND title=? AND profile=?",
+            (root_id, milestone.title, milestone.profile)).fetchone():
+        return (profile, True) if _current_words(db, root_id, model) else (None, False)
+    return profile or None, False

@@ -1876,7 +1876,7 @@ def _credential_file_denies() -> list[str]:
 
 
 def _pre_tool_matcher(ctx: "LaunchContext") -> str:
-    """Which tools Claude Code's PreToolUse hook sees: Bash always, the edit
+    """Which tools the general Claude Code PreToolUse hook sees: Bash always, the edit
     tools for a plan_first worker, every tool the permission policy rules on
     (the file, fetch and MCP tools, by name pattern: agents._pre_tool_policy
     denies or forces the prompt there) when the policy is on, and the file
@@ -2153,14 +2153,18 @@ class ClaudeCode(Provider):
                 # allowed_tools is approved here, so `cd sub && pytest`
                 # doesn't prompt (Claude Code's own rules match a compound
                 # command only as a whole). Anything else is left to Claude
-                # Code's permission system. The one thing brindle denies is a
-                # file edit by a plan_first worker whose plan isn't approved,
-                # so only those agents run the hook on edit tools too.
+                # Code's permission system. The hook also checks explicit
+                # helper models and gates edits for plan_first workers.
                 # A profile's write or read scope (brindle Pro guardrails)
                 # puts the file tools it covers under the hook too.
-                "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
-                                **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]}],
+                "PreToolUse": [
+                    {"matcher": _pre_tool_matcher(ctx),
+                     **self._hook("pre-tool", ctx.agent_id, fail_closed=(
+                         start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]},
+                    # Claude Code matches tool names before it can inspect their inputs.
+                    # A helper with no model to check must survive a hook startup failure.
+                    {"matcher": "Agent|Workflow", **self._hook("pre-tool", ctx.agent_id, **launch)[0]},
+                ],
                 # When a tool would prompt, brindle's permission policy (off
                 # unless permission_policy is "on"; see brindle.permissions)
                 # may answer allow or deny from the structured request; no

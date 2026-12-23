@@ -328,6 +328,26 @@ def _tail_entries(path: Path) -> list[dict]:
     return out
 
 
+def claude_tool_model(path: Path, session_id: str, tool_use_id: str | None) -> str | None:
+    """Read the session's latest assistant model, matching the tool use when identified."""
+    for entry in reversed(_tail_entries(path)):
+        if entry.get("sessionId") != session_id or entry.get("type") != "assistant" or entry.get("isSidechain"):
+            continue
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            continue
+        if tool_use_id:
+            content = message.get("content")
+            if not isinstance(content, list) or not any(
+                    isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") == tool_use_id
+                    for block in content):
+                continue
+        model = message.get("model")
+        if isinstance(model, str) and model and model != "<synthetic>":
+            return model
+    return None
+
+
 def context_tokens(path: Path) -> int | None:
     """The context the supervisor's last turn read (its last assistant
     message's input, cached or not), from its Claude Code transcript."""

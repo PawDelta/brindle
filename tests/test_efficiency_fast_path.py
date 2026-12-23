@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
-from brindle import agents, autopilot, cli, mcp_server, pipeline, workspaces
+from brindle import agents, autopilot, cli, mcp_server, pipeline, visual_offers, workspaces
 from brindle.db import SMALL_FIX
 from test_merge_order import add, fake_spawn, quiet_removal
 
@@ -151,5 +151,11 @@ def test_fast_path_routing_never_falls_through_to_a_heavy_worker(db, repo, sessi
 ])
 def test_fast_path_refuses_big_or_open_ended_work(db, repo, session, kw):
     session(fast_path=True)
+    if "agent_profile" in kw:
+        asked = "Use Opus for this work"
+        visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
+        kw = {**kw, "asked": asked}
+        preview = asyncio.run(mcp_server.assign(task="Fix the typo", dry_run=True, **kw))
+        assert preview.startswith("Dry run")
     reply = asyncio.run(mcp_server.assign(task="Fix the typo", fast_path=True, **kw))
     assert reply.startswith("Not started") and db.list_tasks(str(repo)) == []
