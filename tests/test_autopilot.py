@@ -830,16 +830,22 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     assert verify().status == "passed"
 
 
-@pytest.mark.parametrize("fixes, beside, name", [
-    pytest.param(["fix"], "changed on the PR's base", "a.py", id="adjacent-line", marks=pytest.mark.variant(
-        "A conflict-resolved cherry-pick beside the base's change delivers, whatever else the session has")),
-    pytest.param(["fix", "fix, improved"], "line 4", "a.py", id="squashed-follow-up", marks=pytest.mark.variant(
-        "A fix and its follow-up squashed into one commit delivers, whatever else the session has")),
-    pytest.param(["fix"], "line 4", "b.py", id="renamed-on-the-pr", marks=pytest.mark.variant(
-        "A fix applied to the file the PR's base renamed is read there")),
+@pytest.mark.parametrize("fixes, beside, name, unpushed, session_name", [
+    pytest.param(["fix"], "changed on the PR's base", "a.py", "unrelated work\n", "a.py", id="adjacent-line",
+                 marks=pytest.mark.variant(
+                     "A conflict-resolved cherry-pick beside the base's change delivers, whatever else there is")),
+    pytest.param(["fix", "fix, improved"], "line 4", "a.py", "unrelated work\n", "a.py", id="squashed-follow-up",
+                 marks=pytest.mark.variant("A fix and its follow-up squashed into one commit delivers")),
+    pytest.param(["fix"], "line 4", "b.py", "unrelated work\n", "a.py", id="renamed-on-the-pr",
+                 marks=pytest.mark.variant("A fix applied to the file the PR's base renamed is read there")),
+    pytest.param(["    return None", "    return value"], "line 4", "a.py", "    return None\n", "a.py",
+                 id="replaced-line-seen-elsewhere", marks=pytest.mark.variant(
+                     "A line changed in place hasn't moved to unrelated code that adds the same line")),
+    pytest.param(["fix"], "changed on the PR's base", "a.py", "unrelated work\n", "c.py", id="renamed-since",
+                 marks=pytest.mark.variant("An unpushed rename of the fix's file must not hold the fix")),
 ])
-def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, name):
-    """The PR's history never holds these fixes, and the session has unpushed work: only the fixes' lines count."""
+def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, name, unpushed, session_name):
+    """The session has unpushed work, and the PR has the fixes its own way: only the fixes' lines count."""
     def commit(file, text):
         (repo / file).write_text(text)
         git.run(["add", file], repo)
@@ -850,7 +856,9 @@ def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, na
     landings = [base]
     for fix in fixes:
         landings.append(commit("a.py", REST.replace("line 3", fix)))
-    session = commit("other.py", "unrelated work\n")
+    if session_name != "a.py":
+        git.run(["mv", "a.py", session_name], repo)
+    session = commit("other.py", unpushed)
     git.run(["checkout", "-qb", "pr", base], repo)
     if name != "a.py":
         git.run(["mv", "a.py", name], repo)
@@ -869,6 +877,9 @@ def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, na
                  marks=pytest.mark.variant("A moved block is absent at its old place in the session and in an old push")),
     pytest.param({"a.py": "fix\n" + REST}, {"a.py": REST, "helper.py": "def helper():\n    fix\n"}, id="moved-file",
                  marks=pytest.mark.variant("A block moved to another file leaves this one as an old push has it")),
+    pytest.param({"a.py": "fix_one()\nfix_two()\n" + REST},
+                 {"a.py": REST, "helper.py": "fix_one()\nfix_two(arg)\n"}, id="moved-and-edited",
+                 marks=pytest.mark.variant("A moved block with one line edited is no longer found whole")),
 ])
 def test_after_push_moved_fix_never_pushed(repo, monkeypatch, fixed, moved):
     def commit(files):
