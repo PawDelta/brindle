@@ -29,6 +29,9 @@ from brindle.worker_models import TIER_PREFERENCES
 CONFIG_DIR = ".brindle"
 CONFIG_FILE = "config.json"
 LOCAL_CONFIG_FILE = "config.local.json"
+PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
+PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
+           'width="18" height="13" alt="">')
 
 PORT_RANGE_START = 20000
 PORT_BLOCK_SIZE = 10

@@ -2221,6 +2221,12 @@ class ClaudeCode(Provider):
             # sign-in a real lapse needs (cloud_login.sign_in) instead.
             "gcpAuthRefresh": "",
         }
+        # Use the same repo config as PR creation, including in linked worktrees.
+        # An unreadable config must not prevent a Claude launch.
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            cwd = ctx.cwd or os.getcwd()
+            if user_config.load_repo_config(linked_main(cwd) or cwd).pr_footer:
+                settings["attribution"] = {"commit": "", "pr": f"{user_config.PR_LOGO} {user_config.PR_FOOTER}"}
         if ctx.mode != "interactive":
             # A worker's file tools may not touch the credential stores its
             # shell commands are denied (permissions.prints_credentials):
