@@ -85,19 +85,20 @@ const KEPT = new Set([...TEXT, ...BOX, ...LAYOUT, ...SIZED, ...STOP, ...PAINT.fi
   "list-style", "list-style-position", "caption-side", "dominant-baseline"]);
 const SHORTHANDS: Record<string, string[]> = {
   margin: SIDES.map((side) => `margin-${side}`), padding: SIDES.map((side) => `padding-${side}`), inset: SIDES,
-  background: ["background-color", "background-image"],
+  background: ["background-color", "background-image", "background-size", "background-position", "background-repeat"],
   font: [...TEXT.filter((name) => name.startsWith("font-")), "line-height"],
   border: SIDES.flatMap((side) => ["style", "width", "color"].map((part) => `border-${side}-${part}`)),
   "border-radius": CORNERS.map((corner) => `border-${corner}-radius`),
   ...Object.fromEntries(["style", "width", "color"].map((part) => [`border-${part}`, SIDES.map((side) => `border-${side}-${part}`)])),
   ...Object.fromEntries(SIDES.map((side) => [`border-${side}`, ["style", "width", "color"].map((part) => `border-${side}-${part}`)])),
   "text-decoration": ["text-decoration-line"], overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"],
-  grid: ["grid-template-columns", "grid-auto-flow"], "grid-template": ["grid-template-columns"],
+  grid: ["grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-auto-flow", "grid-auto-columns", "grid-auto-rows"],
+  "grid-template": ["grid-template-columns", "grid-template-rows", "grid-template-areas"],
   "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"],
   "grid-area": ["grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end"],
   "place-items": ["align-items", "justify-items"], "place-content": ["align-content", "justify-content"],
   "place-self": ["align-self", "justify-self"], flex: ["flex-grow", "flex-shrink", "flex-basis"],
-  "flex-flow": ["flex-direction", "flex-wrap"], "list-style": ["list-style-type"],
+  "flex-flow": ["flex-direction", "flex-wrap"], "list-style": ["list-style-type", "list-style-position"],
 };
 const KEPT_FUNCTIONS = new Set(["repeat", "minmax", "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
   "color-mix", "calc", "min", "max", "clamp", "fit-content", "linear-gradient", "radial-gradient", "conic-gradient",
@@ -326,7 +327,7 @@ export function localReference(value: string | undefined, doc: Document): string
 }
 
 /* The declarations to write for one element or pseudo-element. */
-function declarations(tag: string, captured: Captured): string {
+function declarations(tag: string, captured: Captured, includeInitial = false): string {
   const omitted = new Set<string>();
   for (const side of SIDES) {
     const style = `border-${side}-style`;
@@ -339,7 +340,7 @@ function declarations(tag: string, captured: Captured): string {
     if (omitted.has(name) || !value || FETCHES.test(value)
       || (name === "background-image" && !/gradient\(/.test(value))
       || (name === "content" && value !== "none" && !QUOTED.test(value))) continue;
-    const initial = UA_BOXED.has(tag) && name !== "content" ? undefined : INITIAL[name];
+    const initial = includeInitial || (UA_BOXED.has(tag) && name !== "content") ? undefined : INITIAL[name];
     if (!initial?.includes(value)) out.push(`${name}:${value}`);
   }
   return out.join(";");
@@ -453,7 +454,7 @@ function keptDeclarations(style: CSSStyleDeclaration, pseudo = false): string {
 
 /* The layout part of the page's own CSS that the export keeps. */
 function keptCss(rules: CSSRuleList, onWidthRule?: (selector: string, declarations: string) => void,
-  inWidth = false): string {
+  inWidth = false, baseRule?: (selector: string, body: string) => string): string {
   let out = "";
   for (const rule of Array.from(rules)) {
     const { selectorText, style } = rule as CSSStyleRule;
@@ -462,7 +463,7 @@ function keptCss(rules: CSSRuleList, onWidthRule?: (selector: string, declaratio
       const plain = selectorText.replace(PSEUDO_ELEMENT, "");
       const body = keptDeclarations(style, plain !== selectorText);
       if (body && FLAT.test(plain)) {
-        out += `${selectorText}{${body}}`;
+        out += !inWidth && baseRule ? baseRule(selectorText, body) : `${selectorText}{${body}}`;
         if (inWidth) onWidthRule?.(selectorText, body);
       }
     } else if (!inWidth) {
@@ -475,11 +476,57 @@ function keptCss(rules: CSSRuleList, onWidthRule?: (selector: string, declaratio
   return out;
 }
 
+/* Expand only shorthands affected by a fallback. Otherwise omitting, for example, a padding
+   reset would also discard the sides the original base still supplies. */
+function baseDeclarations(body: string, exclusions: ReadonlyMap<string, string>, scratch: CSSStyleDeclaration): string[] {
+  if (!body) return [];
+  return body.split(";").flatMap((declaration) => {
+    const name = declaration.split(":", 1)[0];
+    const parts = SHORTHANDS[name];
+    if (!parts?.some((part) => exclusions.has(part))) return [declaration];
+    scratch.cssText = declaration;
+    const expanded = parts.flatMap((part) => {
+      const value = scratch.getPropertyValue(part);
+      return value ? [`${part}:${value}${declaration.endsWith(" !important") ? " !important" : ""}`] : [];
+    });
+    return expanded.length ? expanded : [declaration];
+  });
+}
+
+function withoutWidthRules<T>(styles: HTMLStyleElement[], read: () => T,
+  sources?: ReturnType<typeof snapshotSource>[]): T {
+  const widths = styles.flatMap((sheet, i) => {
+    if (!sheet.sheet || (sources && !sources[i].widths.size)) return [];
+    return Array.from(sheet.sheet.cssRules).flatMap((rule) => {
+      const group = rule as CSSMediaRule;
+      const query = group.media?.mediaText;
+      if (!query || !group.cssRules) return [];
+      const width = widthMedia(`@media ${query}`);
+      return width && (!sources || sources[i].widths.has(width)) ? [{ media: group.media, query }] : [];
+    });
+  });
+  try {
+    for (const { media } of widths) media.mediaText = "not all";
+    return read();
+  } finally {
+    for (const { media, query } of widths) media.mediaText = query;
+  }
+}
+
+function ruleTarget(selector: string) {
+  const trimmed = selector.trim();
+  const pseudo = /::?(before|after)$/.exec(trimmed);
+  const subject = pseudo ? trimmed.slice(0, pseudo.index) : trimmed;
+  return {
+    target: !subject || /[\s>+~]$/.test(subject) ? `${subject}*` : subject,
+    tail: pseudo?.[0] ?? "",
+    part: !pseudo ? 0 : pseudo[1] === "before" ? 1 : 2,
+  };
+}
+
 function forRuleTargets(doc: Document, selectors: string, visit: (element: Element, part: number) => void) {
   for (const selector of selectors.split(",")) {
-    const pseudo = /::?(before|after)$/.exec(selector.trim());
-    const part = !pseudo ? 0 : pseudo[1] === "before" ? 1 : 2;
-    const target = pseudo ? selector.trim().slice(0, pseudo.index) || "*" : selector;
+    const { target, part } = ruleTarget(selector);
     let matching: NodeListOf<Element>;
     try { matching = doc.querySelectorAll(target); } catch { continue; }
     for (const element of matching) visit(element, part);
@@ -498,6 +545,53 @@ function widthProperties(doc: Document, rules: CSSRuleList, properties: Map<Elem
       properties.set(element, parts);
     });
   });
+}
+
+/* A zero-specificity exclusion keeps each unaffected element's original selector and cascade. */
+function excludeBaseRules(doc: Document, styles: HTMLStyleElement[], elements: Element[],
+  exclusions: ReadonlyMap<string, string>[]) {
+  const scratch = doc.createElement("span").style;
+  const baseRule = (selectors: string, body: string) => {
+    const properties = body.split(";").flatMap((decl) => {
+      const name = decl.split(":", 1)[0];
+      return [name, ...(SHORTHANDS[name] ?? [])];
+    });
+    if (!properties.some((name) => exclusions.some((scope) => scope.has(name)))) return `${selectors}{${body}}`;
+    return selectors.split(",").map((selector) => {
+      const { target, tail, part } = ruleTarget(selector);
+      const relevant = new Map<string, string>();
+      forRuleTargets(doc, selector, (element) => {
+        for (const name of properties) {
+          const skip = exclusions[part].get(name);
+          if (skip && element.classList.contains(skip)) relevant.set(name, skip);
+        }
+      });
+      if (!relevant.size) return `${target}${tail}{${body}}`;
+      const compiled: { selector: string; declarations: string[] }[] = [];
+      for (const declaration of baseDeclarations(body, relevant, scratch)) {
+        const skip = relevant.get(declaration.split(":", 1)[0]);
+        const qualifier = skip ? `:not(:where(.${skip}))` : "";
+        const subject = `${target}${qualifier}${tail}`;
+        const last = compiled.at(-1);
+        if (last?.selector === subject) last.declarations.push(declaration);
+        else compiled.push({ selector: subject, declarations: [declaration] });
+      }
+      return compiled.map((rule) => `${rule.selector}{${rule.declarations.join(";")}}`).join("");
+    }).join("");
+  };
+  for (const sheet of styles) {
+    if (sheet.isConnected && sheet.sheet) sheet.textContent = keptCss(sheet.sheet.cssRules, undefined, false, baseRule);
+  }
+  for (const element of elements) {
+    const style = (element as HTMLElement).style;
+    if (!style?.length) continue;
+    const blocked = new Map([...exclusions[0]].filter(([, nameClass]) => element.classList.contains(nameClass)));
+    if (!blocked.size) continue;
+    const declared = baseDeclarations(keptDeclarations(style), blocked, scratch)
+      .filter((declaration) => !blocked.has(declaration.split(":", 1)[0])).join(";");
+    if (declared) element.setAttribute("style", declared);
+    else element.removeAttribute("style");
+  }
 }
 
 /* SVG paint and markers that point at the page's own #id become attributes (CSS can't carry them
@@ -582,22 +676,12 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
     presentation?.paint?.(doc);
     seen = elements.map((element) => capture(element, read));
     page = measure(elements, presentation?.replace ? [...SIZED, ...dimensions] : SIZED);
-    const widths = styles.flatMap((sheet, i) => {
-      if (!sources[i].widths.size || !sheet.sheet) return [];
-      return Array.from(sheet.sheet.cssRules).flatMap((rule) => {
-        const media = (rule as CSSMediaRule).media;
-        const query = media?.mediaText;
-        return query && sources[i].widths.has(widthMedia(`@media ${query}`)) ? [{ media, query }] : [];
-      });
-    });
-    try {
-      // Read the defaults even when the capture itself is inside a breakpoint.
-      for (const { media } of widths) media.mediaText = "not all";
-      base = widths.length ? elements.map((element) => capture(element, read)) : seen;
-      basePage = widths.length ? measure(elements, presentation?.replace ? [...SIZED, ...dimensions] : SIZED) : page;
-    } finally {
-      for (const { media, query } of widths) media.mediaText = query;
-    }
+    const hasWidths = sources.some(({ widths }) => widths.size);
+    // Read the defaults even when the capture itself is inside a breakpoint.
+    [base, basePage] = hasWidths ? withoutWidthRules(styles, () => [
+      elements.map((element) => capture(element, read)),
+      measure(elements, presentation?.replace ? [...SIZED, ...dimensions] : SIZED),
+    ], sources) : [seen, page];
     const root = seen[0][0];
     const body = seen[1]?.[0];
     const transparent = (part?: Captured) => !part?.["background-color"] || INITIAL["background-color"].includes(part["background-color"]);
@@ -620,6 +704,7 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
   const fallbacks = new Map<string, string>();
   const fallbackRules: string[] = [];
   const responsive = new Map<Element, Set<string>[]>();
+  const fallbackProperties = new Map<Element, string[][]>();
   for (const [i, sheet] of styles.entries()) {
     try {
       const media = sheet.getAttribute("media") ?? "";
@@ -650,8 +735,11 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
     if (element.namespaceURI === SVG) settleReferences(element, parts[0]);
     element.classList.add(classFor(classes, "brindle-s", parts.map((part) => declarations(element.localName, part)), rules));
     if (controlled) {
-      const defaults = base[index].map((captured, part) => declarations(element.localName, unsized(captured, part, true)));
-      if (defaults.some(Boolean)) element.classList.add(classFor(fallbacks, "brindle-w", defaults, fallbackRules));
+      const defaults = base[index].map((captured, part) => declarations(element.localName, unsized(captured, part, true), true));
+      if (defaults.some(Boolean)) {
+        fallbackProperties.set(element, defaults.map((body) => body.split(";").filter(Boolean).map((decl) => decl.split(":", 1)[0])));
+        element.classList.add(classFor(fallbacks, "brindle-w", defaults, fallbackRules));
+      }
     }
   });
   for (const element of elements) {
@@ -682,6 +770,17 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
     else element.removeAttribute("style");
   }
   const literals = new Map<string, string>();
+  const exclusions = [new Map<string, string>(), new Map<string, string>(), new Map<string, string>()];
+  let exclusionCount = 0;
+  const excludeBase = (element: Element, part: number, name: string) => {
+    const scope = exclusions[part];
+    let nameClass = scope.get(name);
+    if (!nameClass) {
+      nameClass = `brindle-o${exclusionCount++}`;
+      scope.set(name, nameClass);
+    }
+    element.classList.add(nameClass);
+  };
   const writeLiterals = (element: Element, index: number, names: string[]) => {
     if (!names.length) return;
     const controlled = responsive.get(element)?.[0];
@@ -694,18 +793,36 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
         ? responsiveColumns(source.map((probe) => probe[index]?.[name] ?? ""))
         : source[0][index]?.[name];
       if (!value || !keptValue(value)) continue;
-      if (responsiveName) weak.push(`${name}:${value}`);
-      else strong.push(`${name === "height" ? "min-height" : name}:${value} !important`);
+      const property = name === "height" && !controlled?.has("height") ? "min-height" : name;
+      if (responsiveName) {
+        weak.push(`${property}:${value}`);
+        excludeBase(element, 0, property);
+      } else strong.push(`${property}:${value} !important`);
     }
     if (strong.length) element.classList.add(classFor(literals, "brindle-z", [strong.join(";")], rules));
     if (weak.length) element.classList.add(classFor(fallbacks, "brindle-w", [weak.join(";")], fallbackRules));
   };
   try {
     const exported = measure(rendered, SIZED);
+    const exportedBase = responsive.size ? withoutWidthRules(styles, () => {
+      rendered.forEach((element, index) => {
+        if (!element.isConnected) return;
+        fallbackProperties.get(elements[index])?.forEach((names, part) => {
+          if (!names.length) return;
+          const actual = read(element, [undefined, "::before", "::after"][part]);
+          for (const name of names) {
+            if (actual.getPropertyValue(name).trim() !== base[index][part][name]) excludeBase(element, part, name);
+          }
+        });
+      });
+      return measure(rendered, SIZED);
+    }) : exported;
     rendered.forEach((element, index) => {
       if (!element.isConnected) return;
-      writeLiterals(element, index, SIZED.filter((name) =>
-        probes.some((_, p) => page[p][index]?.[name] !== exported[p][index]?.[name])));
+      const controlled = responsive.get(element)?.[0];
+      writeLiterals(element, index, SIZED.filter((name) => probes.some((_, p) => controlled?.has(name)
+        ? basePage[p][index]?.[name] !== exportedBase[p][index]?.[name]
+        : page[p][index]?.[name] !== exported[p][index]?.[name])));
     });
 
     const replaced = rendered.flatMap((element, index) =>
@@ -715,6 +832,7 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
       // restored, and leave dimensions that move with the viewport to the replacement's layout.
       generated.textContent = rules.join("");
       fallback.textContent = fallbackRules.join("");
+      if (exclusionCount) excludeBaseRules(doc, styles, rendered, exclusions);
       const resized = measure(replaced.map(({ element }) => element), dimensions);
       replaced.forEach(({ element, index }, i) => {
         writeLiterals(element, index, dimensions.filter((name) =>
@@ -726,6 +844,7 @@ export function inlineStyles(doc: Document, scheme: ColorScheme, read: StyleRead
     styles.forEach((sheet, i) => { sheet.textContent = kept[i]; });
     rendered.forEach((element, i) => { const style = inline[i]; if (style === null) element.removeAttribute("style"); else element.setAttribute("style", style); });
   }
+  if (exclusionCount) excludeBaseRules(doc, styles, rendered, exclusions);
   generated.textContent = rules.join("");
   if (fallbackRules.length) fallback.textContent = fallbackRules.join("");
   else fallback.remove();

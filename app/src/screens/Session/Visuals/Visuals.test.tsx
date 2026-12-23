@@ -1880,12 +1880,13 @@ describe("export snapshot", () => {
     try {
       const doc = frame.contentDocument!;
       doc.head.innerHTML = responsive
-        ? '<style>.grid{grid-template-columns:1fr 1fr}.drawing{width:180px;margin:auto}'
+        ? '<style>*{padding:0}.grid{grid-template-columns:1fr 1fr}.drawing{width:180px;margin:auto}'
           + '[data-grid]{padding-top:14px;padding-left:12px;margin-top:10px}'
           + '@media(max-width:640px){.grid{grid-template-columns:1fr} div{padding:8px 12px}}'
           + '@media(min-width: 8/**/00px){.grid{padding-left:80px}}</style>'
         : flex
-          ? '<style>div{display:flex;flex-direction:row-reverse}@media(max-width:640px){div{flex-direction:column}}</style>'
+          ? '<style>div{display:flex;flex-direction:row-reverse;font-size:20px}[data-grid]{font-size:24px}'
+            + '@media(max-width:640px){div{flex-direction:column;font-size:16px}}</style>'
           : '<style>[data-grid] { width: 95%; }</style>';
       const sheet = doc.querySelector("style")!;
       doc.body.innerHTML = '<div class="grid" data-grid><p class="drawing">Text that wraps at narrow widths</p></div>';
@@ -1906,6 +1907,10 @@ describe("export snapshot", () => {
           const query = Array.from(sheet.sheet!.cssRules).find((rule): rule is CSSMediaRule => "media" in rule);
           if (name === "display") return "flex";
           if (name === "flex-direction") return width !== "wide" && query?.media.mediaText !== "not all" ? "column" : "row-reverse";
+          if (name === "font-size") {
+            if (width !== "wide" && query?.media.mediaText !== "not all") return "16px";
+            return css.includes("[data-grid]") ? "24px" : "20px";
+          }
           return "";
         }
         if (name === "display") return "grid";
@@ -1918,17 +1923,27 @@ describe("export snapshot", () => {
         if (name === "grid-template-rows") return width === "narrow" ? "48px" : "24px";
         return "";
       } }), (to) => { width = to; });
+      const grid = doc.querySelector(".grid")!;
+      const baseRules = Array.from(sheet.sheet!.cssRules).filter((rule): rule is CSSStyleRule =>
+        typeof (rule as CSSStyleRule).selectorText === "string" && !(rule as CSSStyleRule).selectorText.includes("[data-grid]"));
+      const baseDeclarations = (element: Element, name: string, shorthand = name) => baseRules.filter((rule) =>
+        element.matches(rule.selectorText) && (rule.style.getPropertyValue(name) || rule.style.getPropertyValue(shorthand)));
       if (responsive) {
         expect(html).toMatch(/@media\s*\(max-width:\s*640px\)/);
-        expect(html).not.toMatch(/margin-left:|(?:grid-template-columns|padding-top|padding-left):[^;}]+ !important/);
+        expect(html).not.toMatch(/margin-left:[\d.]+px|(?:grid-template-columns|padding-top|padding-left):[^;}]+ !important/);
         expect(html).not.toContain("min-width:");
         expect(html).toMatch(/:where\(\.brindle-w\d+\)\{[^}]*padding-top:14px(?:;|\})[^]*@media/);
         expect(html).toContain("margin-top:10px !important");
+        expect(baseDeclarations(grid, "padding-top", "padding")).toHaveLength(0);
+        expect(baseDeclarations(grid, "padding-right", "padding").length).toBeGreaterThan(0);
+        expect(baseDeclarations(grid.firstElementChild!, "padding-top", "padding").length).toBeGreaterThan(0);
       } else if (flex) {
         expect(html).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{\s*div\s*\{\s*flex-direction:\s*column/);
         expect(sheet.textContent).toMatch(/^div\s*\{\s*flex-direction:\s*row-reverse/);
         expect(html).toMatch(/:where\(\.brindle-w\d+\)\{[^}]*flex-direction:row-reverse(?:;|\})[^]*@media/);
         expect(html).not.toMatch(/\.brindle-s\d+\{[^}]*flex-direction:column/);
+        expect(html).toMatch(/:where\(\.brindle-w\d+\)\{[^}]*font-size:24px(?:;|\})/);
+        expect(baseDeclarations(grid, "font-size")).toHaveLength(0);
       } else {
         expect(html).toContain(`grid-template-columns:${expected} !important`);
       }
