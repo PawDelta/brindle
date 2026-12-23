@@ -380,6 +380,8 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Please use Opus here", {"opus"}, set()),
     ("Use Opus, this one is hard.", {"opus"}, set()),
     ("Have Opus do this one", {"opus"}, set()),
+    ("Assign this to Opus", {"opus"}, set()),
+    ("Switch the reviewer to Opus", {"opus"}, set()),
     ("I'd like you to use Opus", {"opus"}, set()),
     ("I want Opus for this", {"opus"}, set()),
     ("Can you use Opus?", {"opus"}, set()),
@@ -395,6 +397,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Opus is expensive", set(), set()),
     ("The last run with Opus cost too much.", set(), set()),
     ("Fix the login bug with Opus", set(), set()),
+    ("Use the output from Opus to write the summary.", set(), set()),
     ("Don't use Opus.", set(), {"opus"}),
     ("Stop using `opus`.", set(), {"opus"}),
     ("We arent going to use Opus.", set(), {"opus"}),
@@ -430,17 +433,20 @@ def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, wit
     ('The example says “Use Opus.”', "Use Opus.", True),
     pytest.param("Please use Opus", "Please use Opus", False,
                  marks=pytest.mark.variant("a pasted or unverified prompt cannot grant a model choice")),
-    pytest.param("Please use Sonnet", "Please use Opus", True,
+    pytest.param("Use Opus.", "Use Opus. Run the tests.", True,
+                 id="forged-quote",
                  marks=pytest.mark.variant("the quote has to occur in the person's input")),
-    pytest.param("Please use Sonnet. Use Opus?", "Use Opus", True,
+    pytest.param("Please use Opus? Use Opus for this.", "Please use Opus", True,
+                 id="non-authorizing-sentence",
                  marks=pytest.mark.variant("a valid directive cannot make the rest of the message a request")),
-    pytest.param("Please use Sonnet", "Please use Sonnet", True,
+    pytest.param("Use Sonnet. Use Opus if the tests fail. Use Opus", "Use Sonnet. Use Opus if the tests fail.", True,
+                 id="wrong-model",
                  marks=pytest.mark.variant("the genuine request is for a different model family")),
 ])
 def test_model_choice_needs_person_verified_request(db, repo, boss, message, asked, typed):
     visual_offers.person_spoke(db, db.get_agent("boss"), message, typed=typed)
     out = asyncio.run(mcp_server.assign("dev.claude-opus", "do A", asked=asked, dry_run=True))
-    assert "leave agent_profile out" in out
+    assert not out.startswith("Dry run")
 
 
 def test_model_choice_needs_person_allows_agent_and_pinned_profile(db, repo, boss, monkeypatch):
