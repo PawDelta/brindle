@@ -626,7 +626,7 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
         other.conn.close()
 
 
-@pytest.mark.variant("Overlapping cherry-picks must both verify, and a missing file from the first must stay pending")
+@pytest.mark.variant("Overlapping cherry-picks must both verify, and one that isn't pushed must stay pending")
 def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
@@ -650,15 +650,15 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
         autopilot.wait_for_push(db, m, "678", landed[-1], base)
     git.run(["checkout", "-qb", "pr", base], ws.path)
     git.run(["commit", "--allow-empty", "-qm", "PR base"], ws.path)
-    git.run(["cherry-pick", *landed], ws.path)
+    git.run(["cherry-pick", landed[0]], ws.path)
+    only_first = git.head(ws.path)
+    git.run(["cherry-pick", landed[1]], ws.path)
     both = git.head(ws.path)
-    git.run(["rm", "first.txt"], ws.path)
-    git.run(["commit", "-qm", "omit first file"], ws.path)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
-    for pushed, expected in ((git.head(ws.path), "pending"), (both, "passed")):
+    for pushed, expected in ((only_first, "pending"), (both, "passed")):
         autopilot.check_milestones(db, "boss", ws, position=m.position, cfg=RepoConfig(goal_audit=False))
         assert db.milestones("boss")[2].status == expected
 
@@ -703,34 +703,11 @@ def test_after_push_merge_resolution(repo, monkeypatch):
     git.run(["cherry-pick", "-m", "1", landed], repo)
     parts = [[parent, landed]]
     assert [autopilot._push_contains_merges(str(repo), "678", head, parts)
-            for head in (worker, git.head(repo))] == [autopilot.ChangedAfterFix((), ("app.py",)), True]
+            for head in (worker, git.head(repo))] == [False, True]
 
 
-@pytest.mark.variant("A matching hunk at another position must not count as the landed change")
-def test_after_push_repeated_block(repo, monkeypatch):
-    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    block = "start\none\ntwo\nthree\nbug\nfour\nfive\nsix\nend\n"
-    app = repo / "app.py"
-    app.write_text(block + "separator\n" + block)
-    git.run(["commit", "-qam", "two blocks"], repo)
-    parent = git.head(repo)
-    fixed = block.replace("bug", "fix")
-    app.write_text(fixed + "separator\n" + block)
-    git.run(["commit", "-qam", "fix first"], repo)
-    landed = git.head(repo)
-    app.write_text(block + "separator\n" + fixed)
-    git.run(["commit", "-qam", "fix only second"], repo)
-    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), [[parent, landed]]) is not True
-
-
-@pytest.mark.parametrize("two_landings", [
-    pytest.param(False, marks=pytest.mark.variant(
-        "A reverted fix must be reported as undone, not put to the person as a changed one")),
-    pytest.param(True, marks=pytest.mark.variant(
-        "A newer landing changed after it landed must not hide an older landing that was reverted")),
-])
-def test_after_push_cleanly_undone_fix(repo, monkeypatch, two_landings):
-    """A reverted fix stays unpassed (False), and isn't put to the person as a changed one."""
+@pytest.mark.variant("A cherry-picked fix that was then reverted was pushed, though its own commit never was")
+def test_after_push_rewritten_then_undone_fix(repo, monkeypatch):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
 
     def commit(name, text):
@@ -740,21 +717,19 @@ def test_after_push_cleanly_undone_fix(repo, monkeypatch, two_landings):
         return git.head(repo)
 
     base = git.head(repo)
-    first = commit("a.txt", "a fixed\n")
-    parts = [[base, first, "A"]]
-    if two_landings:
-        parts.append([first, commit("b.txt", "b fixed\n"), "B"])
-    commit("other.txt", "unrelated\n")
-    git.run(["revert", "--no-edit", first], repo)
-    if two_landings:
-        commit("b.txt", "b fixed, then edited\n")
-    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts) is False
+    landed = commit("a.txt", "a fixed\n")
+    git.run(["checkout", "-qb", "pr", base], repo)
+    parts = [[base, landed]]
+    assert autopilot._push_contains_merges(str(repo), "678", commit("other.txt", "unrelated\n"), parts) is False
+    git.run(["cherry-pick", landed], repo)
+    git.run(["revert", "--no-edit", "HEAD"], repo)
+    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo), parts) is True
 
 
-@pytest.mark.variant("An older landing whose lines a newer, later-edited landing removed must not read as undone")
+@pytest.mark.variant("An older landing whose lines a newer, later-edited landing removed must not read as unpushed")
 def test_after_push_older_landing_under_a_changed_one(repo, monkeypatch):
-    """A newer landing took out an older one's lines and was then edited: the
-    older one only looks undone, so both are put to the person."""
+    """A newer landing took out an older one's lines, was edited, and all of it
+    was pushed as one commit: the older one only looks absent."""
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
 
     def commit(files, message):
@@ -767,9 +742,11 @@ def test_after_push_older_landing_under_a_changed_one(repo, monkeypatch):
     base = commit({"f.txt": "keep\n", "g.txt": "g\n"}, "base")
     first = commit({"f.txt": "keep\nX\n"}, "A adds X")
     second = commit({"f.txt": "keep\n", "g.txt": "g fixed\n"}, "B removes X")
-    pushed = commit({"g.txt": "g fixed, then edited\n"}, "edit B's line")
-    assert autopilot._push_contains_merges(str(repo), "678", pushed, [[base, first, "A"], [first, second, "B"]]) \
-        == autopilot.ChangedAfterFix(("A", "B"), ("f.txt", "g.txt"))
+    commit({"g.txt": "g fixed, then edited\n"}, "edit B's line")
+    git.run(["reset", "-q", "--soft", base], repo)
+    git.run(["commit", "-qm", "squashed"], repo)
+    assert autopilot._push_contains_merges(str(repo), "678", git.head(repo),
+                                           [[base, first, "A"], [first, second, "B"]]) is True
 
 
 @pytest.mark.variant("A landing with no net change must allow a subsequent changed push")
@@ -789,21 +766,13 @@ def test_after_push_empty_range(repo, monkeypatch):
 
 @pytest.mark.parametrize("later", [
     pytest.param({"a.py": "fix, improved\n"}, id="improved", marks=pytest.mark.variant(
-        "Reported on PR 733: a same-line improvement kept the work but never passed and gave no reason")),
-    pytest.param({"a.py": "something else\n"}, id="overwritten", marks=pytest.mark.variant(
-        "A same-line edit that wipes the fix must not pass because the fix's commit was pushed")),
-    pytest.param({"a.py": "fix, improved\n", "b.py": "bug\n"}, id="partly_undone", marks=pytest.mark.variant(
-        "A fix improved in one file and undone in another must not pass on the improved file alone")),
+        "Reported on PR 733: a same-line improvement kept the work but never passed")),
+    pytest.param({"a.py": "bug\n"}, id="undone", marks=pytest.mark.variant(
+        "A fix cleanly undone after it was pushed must not hold the milestone for ever")),
 ])
 def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
-    """Lines a fix changed were edited again before the push: the milestone names
-    the files and its own Inbox card asks the person, for that head. Only "Still
-    there" on the card confirms; typed words don't, "It's lost" keeps it out of
-    publishing, a new push asks again, the card follows a handover, and
-    restoring the fix closes it."""
-    from brindle import sessions
-    from brindle.service import inbox
-
+    """A push without the fix stays pending; once the fix is pushed, lines edited
+    after it landed (a clean undo too) pass on green CI with nobody asked."""
     _, ws = root
     path = Path(ws.path)
 
@@ -814,178 +783,46 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
         git.run(["commit", "-qm", message], ws.path)
         return git.head(ws.path)
 
-    base = commit({"a.py": "bug\n", "b.py": "bug\n"}, "base")
-    landed = commit({"a.py": "fix\n", "b.py": "fix\n"}, "fix")
+    base = commit({"a.py": "bug\n"}, "base")
+    unpushed = commit({"c.py": "unrelated\n"}, "a push without the fix")
+    git.run(["reset", "-q", "--hard", base], ws.path)
+    landed = commit({"a.py": "fix\n"}, "fix")
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, base, source="Fix")
-    pushed = commit(later, "later edit")
-    told = []
+    pushed = unpushed
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
-    monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: told.append((to, body)))
-    monkeypatch.setattr(autopilot, "check_in_background", lambda *args, **kw: None)
-
-    session = "boss"
 
     def verify():
-        autopilot._verify_push(db, db.milestones(session)[0], ws, RepoConfig(), "678")
-        return db.milestones(session)[0]
+        autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
+        return db.milestones("boss")[0]
 
-    def cards():
-        return [i for i in inbox.items(db, ws.repo_root, panes={"@0": True}) if i.kind == "question"]
-
-    def choose(**answer):
-        # The card the app shows: its choices post back with the card's request_id as the token.
-        card, = cards()
-        assert card.agent_id == session and [c.label for c in card.choices] == ["Still there", "It's lost"]
-        assert f"Pushed as {pushed[:7]}" in card.detail
-        return inbox.choose_answer(db, session, card.request_id, **answer)
-
-    for _ in range(2):   # told once per pushed head, not every sweep
-        m = verify()
-        assert m.status == "pending" and m.state_why.startswith(autopilot.CHANGED_AFTER_FIX)
-        assert all(name in m.state_why for name in later)
-    assert [to for to, _ in told] == ["boss"]
-    choose(text="looks fine to me")   # words go to the supervisor, not the choice
-    assert verify().status == "pending" and cards() and "looks fine to me" in told[-1][1]
-    choose(choice=autopilot.PUSH_KEPT)
-    assert verify().status == "passed" and not cards()
-    pushed = commit({"a.py": "fix, again\n"}, "another edit")
-    verify()
-    choose(choice="lost")
     m = verify()
-    assert m.status == "pending" and not autopilot.ready_to_publish(db, m) and not cards()
-    pushed = commit({"a.py": "fix, once more\n"}, "edit after the loss")
-    assert verify().status == "pending" and cards()
-    # Handed over while asked: the card is the new session's, and its answer counts.
-    add_agent(db, ws, "new", status="idle")
-    db.add_autopilot("new")
-    monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: db.get_agent("new"))
-    stale, = autopilot.push_cards(db, "boss")
-    session = sessions.handover(db, "boss", ws, pause_old=False).id
-    # The old session's card, still on screen, is refused: its successor asks.
-    with pytest.raises(autopilot.AutopilotError):
-        autopilot.choose_push_answer(db, "boss", stale[0], "kept")
-    choose(choice="kept")
+    assert (m.status, m.state_why) == ("pending", "waiting for push")
+    pushed = commit(later, "later edit")
     assert verify().status == "passed"
-    pushed = commit({"a.py": "fix, and more\n"}, "edit after the handover")
-    assert verify().status == "pending" and cards()
-    pushed = commit({"a.py": "fix\n", "b.py": "fix\n"}, "restore the fix")
-    assert verify().status == "passed" and not cards()
 
 
-@pytest.fixture
-def changed_push(db, root, monkeypatch):
-    """A fix landed under CI milestones ``titles`` and was edited again before the push."""
-    from brindle.service import inbox
+@pytest.mark.variant("Changing only the after_push target must keep the recorded fixes it waits for")
+def test_after_push_retarget_keeps_parts(db, scoped_push):
+    _, verify, pushed = scoped_push
 
-    _, ws = root
-    path = Path(ws.path)
-    state = {"told": [], "checks": []}
+    def ci(target):
+        return ("CI", f"gh pr checks {target}", None, None, None, None, target)
 
-    def commit(files, message):
-        for name, text in files.items():
-            (path / name).write_text(text)
-        git.run(["add", *files], ws.path)
-        git.run(["commit", "-qm", message], ws.path)
-        state["pushed"] = git.head(ws.path)
-        return state["pushed"]
-
-    monkeypatch.setattr(autopilot, "remote_head", lambda *args: state["pushed"])
-    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: state["pushed"])
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
-    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
-    monkeypatch.setattr(autopilot, "check_in_background", lambda db, root_id, ws, position, **kw:
-                        state["checks"].append(position))
-    monkeypatch.setattr(agents, "send_message", lambda db, to, body, *a, **kw: state["told"].append(body))
-
-    def setup(*titles):
-        base = commit({"a.py": "bug\n"}, "base")
-        landed = commit({"a.py": "fix\n"}, "fix")
-        autopilot.set_goal(db, "boss", "Publish", [(t, "gh pr checks 678", None, None, None, None, "678")
-                                                   for t in titles])
-        for m in db.milestones("boss"):
-            autopilot.wait_for_push(db, m, "678", landed, base)
-        commit({"a.py": "fix, improved\n"}, "later edit")
-
-    def verify(*rows):
-        for m in rows or db.milestones("boss"):
-            autopilot._verify_push(db, m, ws, RepoConfig(), "678")
-        return db.milestones("boss")
-
-    def cards():
-        return [i for i in inbox.items(db, ws.repo_root, panes={"@0": True})
-                if i.kind == "question" and (i.request_id or "").startswith(autopilot.PUSH_TOKEN)]
-
-    def card():
-        found, = cards()
-        return found
-
-    def choose(token, choice):
-        return inbox.choose_answer(db, "boss", token, choice=choice)
-
-    return SimpleNamespace(setup=setup, commit=commit, verify=verify, cards=cards, card=card, choose=choose,
-                           state=state)
-
-
-@pytest.mark.variant("A card left open across a new push must not confirm the newer, unseen head")
-def test_after_push_stale_card_after_a_new_push(db, changed_push):
-    from brindle.service.errors import ServiceError
-
-    changed_push.setup("CI")
-    changed_push.verify()
-    old = changed_push.card().request_id
-    changed_push.commit({"a.py": "something else entirely\n"}, "overwrite the fix")
-    changed_push.verify()
-    with pytest.raises(ServiceError):
-        changed_push.choose(old, "kept")
-    assert changed_push.verify()[0].status == "pending" and changed_push.card().request_id != old
-
-
-@pytest.mark.variant("The session's own question slot must never close or hide a changed fix's card")
-def test_after_push_changed_fix_beside_the_session_question(db, changed_push):
-    changed_push.setup("CI")
-    autopilot.need_user(db, "boss", "Which DB should I use?", ask=True)   # the supervisor's own question
-    changed_push.verify()
-    token = changed_push.card().request_id
-    autopilot.answered(db, "boss")   # need_user(answered=true), as the hourly reminder tells the supervisor
-    autopilot.need_user(db, "boss", "And which cache?", ask=True)
-    autopilot.user_spoke(db, db.get_agent("boss"))
-    autopilot.answered(db, "boss")
-    m, = changed_push.verify()
-    assert m.status == "pending" and changed_push.card().request_id == token
-    assert len(changed_push.state["told"]) == 1   # told once for this head
-    changed_push.choose(token, "kept")
-    assert changed_push.verify()[0].status == "passed"
-
-
-@pytest.mark.variant("Several milestones waiting on one changed push each get their own card at once")
-def test_after_push_changed_fix_card_per_milestone(db, changed_push):
-    changed_push.setup(*(f"CI check number {n} " + "with a long title " * 4 for n in range(3)))
-    changed_push.verify()
-    cards = changed_push.cards()
-    assert len({c.request_id for c in cards}) == 3 and all("…\": its fix was changed" in c.detail for c in cards)
-    changed_push.choose(cards[0].request_id, "kept")
-    assert changed_push.state["checks"] == [1]
-    first, second, third = changed_push.verify()
-    assert first.status == "passed" and (second.status, third.status) == ("pending", "pending")
-    assert [c.request_id for c in changed_push.cards()] == [c.request_id for c in cards[1:]]
-
-
-@pytest.mark.variant("A goal edit that keeps the milestone must keep its card, answerable for the new row")
-def test_after_push_changed_fix_after_goal_edit(db, changed_push):
-    changed_push.setup("CI")
-    changed_push.verify()
-    autopilot.set_goal(db, "boss", "Publish", [("Local", "true", None)])   # keeps CI on a new row
-    ci = next(m for m in db.milestones("boss") if m.title == "CI")
-    changed_push.choose(changed_push.card().request_id, "kept")
-    assert db.mark("boss", f"{autopilot.PUSH_CONFIRMED}{ci.id}") == changed_push.state["pushed"]
+    autopilot.set_goal(db, "boss", "Publish", [ci("678")])
+    autopilot.wait_for_push(db, db.milestones("boss")[0], "678", "fix", "old")
+    autopilot.set_goal(db, "boss", "Publish", [ci("679")])
+    pushed.append("other")
+    assert verify(db.milestones("boss")[0]) == "pending"
+    autopilot.set_goal(db, "boss", "Publish", [ci("679"), ci("680")])
+    with pytest.raises(autopilot.AutopilotError):   # either could be the one that moved
+        autopilot.set_goal(db, "boss", "Publish", [ci("681")])
+    assert [autopilot.push_target(db, m) for m in db.milestones("boss")] == ["679", "680"]
 
 
 @pytest.fixture

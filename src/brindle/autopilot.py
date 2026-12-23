@@ -864,6 +864,28 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
     return items
 
 
+def _retargeted(db: DB, previous: list[Milestone], milestones: list[tuple]) -> dict[int, Milestone]:
+    """The after-push rows of a goal edit that only changed their ``after_push``
+    target, as {index in ``milestones``: the old row}: matched on title and
+    repo, only when one old row whose target the new goal no longer uses can be
+    the one new row. More than one possible match is refused."""
+    old_rows = [(m, target) for m in previous if (target := push_target(db, m))]
+    new_rows = [(i, item) for i, item in enumerate(milestones) if len(item) > 6 and item[6]]
+    known = {(m.title, target, m.repo) for m, target in old_rows}
+    used = {(item[6], item[4]) for _, item in new_rows}
+    found: dict[int, Milestone] = {}
+    for title, repo in {(m.title, m.repo) for m, _ in old_rows}:
+        old = [m for m, target in old_rows if (m.title, m.repo) == (title, repo) and (target, repo) not in used]
+        new = [i for i, item in new_rows if (item[0], item[4]) == (title, repo) and (title, item[6], repo) not in known]
+        if not old or not new:
+            continue
+        if len(old) > 1 or len(new) > 1:
+            raise AutopilotError(f"Not set: which after-push milestone {title!r} moves to which target is ambiguous. "
+                                 "Change one after_push target at a time, or give the milestones different titles.")
+        found[new[0]] = old[0]
+    return found
+
+
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
@@ -939,6 +961,7 @@ def set_goal(db: DB, root_id: str, goal: str,
             milestones = milestones + [_stored_item(db, m) for m in omitted if m.title not in drop_titles]
         if not milestones:
             raise AutopilotError("give at least one milestone")
+        retargeted = {} if replace else _retargeted(db, previous, milestones)
         if ap is None or replace:
             c.execute("DELETE FROM phase_landings WHERE root_id=?", (root_id,))
             c.execute("DELETE FROM phase_prs WHERE root_id=?", (root_id,))
@@ -964,11 +987,13 @@ def set_goal(db: DB, root_id: str, goal: str,
             else:
                 key = (old.title, old.check_cmd)
             previous_by_key[key] = old
-        for m, item in zip(current, milestones):
+        for index, (m, item) in enumerate(zip(current, milestones)):
             target = item[6] if len(item) > 6 else None
             follows = item[7] if len(item) > 7 else None
             key = (m.title, target, m.repo) if target else (m.title, m.check_cmd)
             prev = previous_by_key.get(key)
+            if old := retargeted.get(index):
+                prev, key = old, (old.title, push_target(db, old), old.repo)
             if target:
                 prev = previous_by_scope.get((key, frozenset(follows) if follows is not None else None), prev)
                 if follows is not None:
@@ -985,6 +1010,11 @@ def set_goal(db: DB, root_id: str, goal: str,
                               (root_id, f"push_snapshot:{m.id}", _encode_push_snapshot(kept, goal_baseline)))
                 elif not prev:
                     new_push_targets.append((m, target))
+                if index in retargeted:
+                    # Its history comes along; the old target's verdict doesn't.
+                    c.execute("UPDATE milestones SET passed_sha=?, ever_passed=? WHERE id=?",
+                              (prev.passed_sha, prev.ever_passed, m.id))
+                    continue
                 if [part[:4] for part in kept] != [part[:4] for part in parts]:
                     continue
                 if not prev or not _same_push_scope(follows, push_follows(db, prev)):
@@ -992,10 +1022,9 @@ def set_goal(db: DB, root_id: str, goal: str,
             if prev and m.check_cmd != prev.check_cmd:
                 continue  # The merge evidence still applies, but the verdict belongs to the old command.
             if target and prev:
-                for kind in ("push_failure:", *PUSH_CONFIRM_KINDS):
-                    c.execute("INSERT INTO agent_marks(agent_id, kind, value) SELECT agent_id, ?, value "
-                              "FROM agent_marks WHERE agent_id=? AND kind=?",
-                              (f"{kind}{m.id}", root_id, f"{kind}{prev.id}"))
+                c.execute("INSERT INTO agent_marks(agent_id, kind, value) SELECT agent_id, ?, value "
+                          "FROM agent_marks WHERE agent_id=? AND kind=?",
+                          (f"push_failure:{m.id}", root_id, f"push_failure:{prev.id}"))
             if prev and prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
@@ -1004,10 +1033,9 @@ def set_goal(db: DB, root_id: str, goal: str,
                 c.execute("UPDATE milestones SET output=?, state_why=?, passed_sha=?, ever_passed=? WHERE id=?",
                           (prev.output, prev.state_why, prev.passed_sha, prev.ever_passed, m.id))
         for m in previous:
-            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?,?,?,?)",
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
                       (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}",
-                       f"push_failure:{m.id}", f"push_follows:{m.id}",
-                       *(f"{kind}{m.id}" for kind in PUSH_CONFIRM_KINDS)))
+                       f"push_failure:{m.id}", f"push_follows:{m.id}"))
         db.bump_progress(root_id)
     from brindle import milestone_gate
 
@@ -2183,13 +2211,10 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
 
 
 def ready_to_publish(db: DB, m: Milestone) -> bool:
-    """A confirmed pass, or a remote check waiting for its enabling push (or
-    for the person to confirm a fix that changed after landing). Work the
-    person called lost is not ready."""
+    """A confirmed pass, or a remote check waiting for its enabling push."""
     return m.status == "passed" or (
         m.status == "pending" and bool(push_target(db, m))
-        and (not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of ")
-             or m.state_why.startswith(CHANGED_AFTER_FIX)))
+        and (not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of ")))
 
 
 def _push_snapshot(value: str | None) -> tuple[list, str | None, str | None]:
@@ -2277,166 +2302,46 @@ def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
     return any(push_target(db, m) for m in db.milestones(root_id) if position is None or position == m.position)
 
 
-@dataclass(frozen=True)
-class ChangedAfterFix:
-    """Landings whose lines changed after they merged: neither contained nor cleanly undone."""
-    sources: tuple[str, ...]  # the milestones whose fixes landed
-    files: tuple[str, ...]    # files those landings touched that differ at the pushed head
-
-    def why(self, pushed: str) -> str:
-        fix = ("the fix for " + ", ".join(f"\"{s}\"" for s in self.sources)) if self.sources else "its fix"
-        return (f"{CHANGED_AFTER_FIX}{fix} was changed after it merged ({', '.join(self.files) or 'its files'}) "
-                f"before push {pushed[:12]}; asked in the Inbox whether the work is still there")
-
-
-def _few_files(files: list[str] | tuple[str, ...]) -> str:
-    """At most two files, then how many more."""
-    more = f", +{len(files) - 2} more" if len(files) > 2 else ""
-    return ", ".join(files[:2]) + more or "its files"
-
-
-CHANGED_AFTER_FIX = "changed after the fix: "
-LOST_AFTER_FIX = "work lost after the fix: "   # not ready to publish: it waits for a push that restores it
-# Per milestone row, and moved with it: the head a changed fix was last judged
-# at with its files ([head, files]), and the person's answers for a head. Only
-# their Inbox choice (choose_push_answer) writes an answer.
-PUSH_CHANGED = "push_changed:"
-PUSH_CONFIRMED = "push_confirmed:"
-PUSH_LOST = "push_lost:"
-PUSH_CONFIRM_KINDS = (PUSH_CHANGED, PUSH_CONFIRMED, PUSH_LOST)
-PUSH_KEPT = "kept"
-PUSH_CHOICES = ((PUSH_KEPT, "Still there"), ("lost", "It's lost"))
-PUSH_TOKEN = "push:"   # a card's token: push:<milestone id>:<head>
-
-
-def _short_title(m: Milestone) -> str:
-    return m.title if len(m.title) <= 60 else m.title[:59].rstrip() + "…"
-
-
-def push_cards(db: DB, root_id: str) -> list[tuple[str, str]]:
-    """The session's open questions about changed fixes, derived from its
-    milestones: ``(token, question)`` for each one judged changed at a head the
-    person hasn't answered for. They never use the session's question slot.
-    None for a session that handed its goal away: its successor asks."""
-    from brindle.sessions import handed_away
-
-    ap = db.get_autopilot(root_id)
-    if ap is not None and handed_away(ap):
-        return []
-    cards = []
-    for m in db.milestones(root_id):
-        value = db.mark(root_id, f"{PUSH_CHANGED}{m.id}")
-        if not value or m.status != "pending":
-            continue
-        head, files = json.loads(value)
-        if head in (db.mark(root_id, f"{PUSH_CONFIRMED}{m.id}"), db.mark(root_id, f"{PUSH_LOST}{m.id}")):
-            continue
-        cards.append((f"{PUSH_TOKEN}{m.id}:{head}", f"Milestone {m.position} \"{_short_title(m)}\": its fix was "
-                      f"changed after it merged ({_few_files(files)}). Pushed as {head[:7]}. Is the work still there?"))
-    return cards
-
-
-def _mark_changed(db: DB, m: Milestone, pushed: str, changed: ChangedAfterFix) -> str | None:
-    """In the caller's transaction: record the head and files the Inbox card
-    shows, and what ``m`` waits on. Returns the supervisor's notice the first
-    time ``m`` waits on the person at this head."""
-    key = f"{PUSH_CHANGED}{m.id}"
-    before = db.mark(m.root_id, key)
-    db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                    (m.root_id, key, json.dumps([pushed, list(changed.files)])))
-    if db.mark(m.root_id, f"{PUSH_CONFIRMED}{m.id}") == pushed:
-        _push_pending(db, m, f"waiting for CI on {pushed}")   # answered while this check ran
-        return None
-    if db.mark(m.root_id, f"{PUSH_LOST}{m.id}") == pushed:
-        _push_pending(db, m, _lost_why(changed.files))
-        return None
-    _push_pending(db, m, changed.why(pushed))
-    if before and json.loads(before)[0] == pushed:
-        return None
-    return (f"[brindle autopilot] Milestone {m.position} \"{_short_title(m)}\": its fix was changed after it merged "
-            f"({_few_files(changed.files)}). It waits for the person to say in the Inbox whether the work is "
-            "still there. Don't answer for them.")
-
-
-def choose_push_answer(db: DB, root_id: str, token: str, choice: str | None, text: str | None = None) -> None:
-    """The person's answer on a changed fix's card: "still there" lets the
-    milestone go on to CI at that head; "lost" leaves it waiting for a push
-    that restores the work. Either way the supervisor is told and the
-    milestone is checked again. Their own words only go to the supervisor.
-    A card for another head is refused."""
-    with db.tx():
-        if token not in dict(push_cards(db, root_id)):
-            raise AutopilotError("that question is no longer waiting for this answer")
-        mid, head = token.removeprefix(PUSH_TOKEN).split(":", 1)
-        m = next(x for x in db.milestones(root_id) if str(x.id) == mid)
-        about = f"[brindle autopilot] Milestone {m.position} \"{_short_title(m)}\": "
-        if text is None and choice not in dict(PUSH_CHOICES):
-            raise AutopilotError("unknown choice")
-        kept = choice == PUSH_KEPT
-        if text is None:
-            db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                            (root_id, f"{PUSH_CONFIRMED if kept else PUSH_LOST}{m.id}", head))
-        if text is None and not kept:
-            _push_pending(db, m, _lost_why(json.loads(db.mark(root_id, f"{PUSH_CHANGED}{m.id}"))[1]))
-    if text is not None:
-        _tell_supervisor(db, root_id, f"{about}about its changed fix, the person says: {text.strip()} "
-                         "(this confirms nothing; the Inbox card stays open)")
-        return
-    _tell_supervisor(db, root_id, about + ("the person says the work is still there; brindle checks it again."
-                                           if kept else "the person says the work is lost. Restore it and push "
-                                           "again; the milestone lists the files."))
-    root = db.get_agent(root_id)
-    ws = db.get_workspace(root.workspace_id) if root else None
-    if ws:
-        check_in_background(db, root_id, ws, m.position, queue=True)
-
-
-def _lost_why(files: Iterable[str]) -> str:
-    return f"{LOST_AFTER_FIX}the person says the work is lost ({', '.join(files) or 'its files'}); waiting for a push that restores it"
-
-
-def _tell_supervisor(db: DB, root_id: str, body: str) -> None:
-    from brindle import agents
-
-    try:
-        agents.send_message(db, root_id, body)
-    except Exception:   # noqa: BLE001 -- a supervisor that can't take it now reads it later
-        db.enqueue(root_id, body, None)
-
-
 def _touched(path: str, parent: str, merged: str) -> set[str]:
     from brindle import git
 
-    return set(git.out_once(["diff", "--name-only", parent, merged], path).splitlines())
+    names = git.out_once(["diff", "--name-only", "--no-renames", "-z", parent, merged], path, raw=True)
+    return {name for name in names.split("\0") if name}
 
 
-def _changed_files(path: str, touched: set[str], merged: str, pushed: str) -> tuple[str, ...]:
-    """The ``touched`` files that differ between the landing and the pushed head."""
+def _was_pushed(path: str, parent: str, merged: str, pushed: str, touched: set[str]) -> bool:
+    """Whether ``pushed``'s history ever held the landing: its commit, or (when
+    rebased, squashed or cherry-picked) a commit with its change. Lines missing
+    from ``pushed`` then were edited after they were pushed."""
     from brindle import git
 
-    if not touched:
-        return ()
-    return tuple(git.out_once(["diff", "--name-only", merged, pushed, "--", *sorted(touched)], path).splitlines())
+    if git.is_ancestor(path, merged, pushed):
+        return True
+    commits = git.out_once(["rev-list", "--full-history", pushed, f"^{parent}", "--", *sorted(touched)], path)
+    for commit in commits.splitlines():
+        held = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", commit, merged], path, check=False)
+        if held.returncode not in (0, 1):
+            raise git.GitError(f"couldn't compare {commit} with the landing {merged}")
+        if not held.returncode and held.stdout.strip() == git.out_once(["rev-parse", f"{commit}^{{tree}}"], path):
+            return True
+    return False
 
 
-def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | ChangedAfterFix | None:
-    """True when every landing is in ``pushed``; False when any was cleanly
-    undone; ``ChangedAfterFix`` (every such landing's sources and files) when
-    the others are in but some lines changed after landing; None when it can't
-    be told."""
+def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | None:
+    """True when every landing is delivered by ``pushed``: its change is there,
+    or its lines were edited after it landed (a clean undo too). False when one
+    isn't pushed yet; None when it can't be told."""
     from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
-    sources: list[str] = []
-    files: set[str] = set()
-    unpeeled: set[str] = set()   # files of newer landings left in the tree as changed
+    unpeeled: set[str] = set()   # files of newer landings left in the tree as edited
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return None
         current = pushed
         tree = git.out_once(["rev-parse", f"{current}^{{tree}}"], path)
         # Undo newer landings first so their edits don't mask an earlier range.
-        for index, (parent, merged, *rest) in enumerate(reversed(parts)):
+        for index, (parent, merged, *_) in enumerate(reversed(parts)):
             before, after = git.out_once(["rev-parse", f"{parent}^{{tree}}", f"{merged}^{{tree}}"], path).splitlines()
             if before == after:
                 continue
@@ -2450,32 +2355,34 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
             if applied.returncode not in (0, 1):
                 return None
             if applied.returncode or applied.stdout.strip() != tree:
-                # Not contained. Undone only if reverting the range changes nothing;
-                # otherwise a later edit improved, overwrote or partly undid it.
+                # Not contained. It looks absent if reverting the range changes
+                # nothing; otherwise a later edit improved, overwrote or partly undid it.
                 undo = git.run(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent],
                                path, check=False)
                 if undo.returncode not in (0, 1):
                     return None
                 touched = _touched(path, parent, merged)
                 if not undo.returncode and undo.stdout.strip() == tree and not touched & unpeeled:
-                    return False
+                    # Cleanly undone after it was pushed, or never pushed: history tells.
+                    if not _was_pushed(path, parent, merged, pushed, touched):
+                        return False
+                    continue
+                if git.is_ancestor(path, pushed, merged):
+                    return False   # a head older than the landing: nothing edited it since
                 # Its edits can't be peeled off: check the older landings against this tree. An
-                # older landing sharing its files may only look undone, so that one is changed too.
-                if rest and rest[0] and rest[0] not in sources:
-                    sources.append(rest[0])
+                # older landing sharing its files may only look undone, so that one is edited too.
                 unpeeled |= touched
-                files.update(_changed_files(path, touched, merged, pushed))
                 continue
             reverted = git.out(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent], path)
             if reverted == tree:
-                return False
+                if not _was_pushed(path, parent, merged, pushed, _touched(path, parent, merged)):
+                    return False
+                continue
             tree = reverted
             if index + 1 < len(parts):
                 # merge-tree takes commits. Wrap the intermediate tree without updating a ref.
                 current = git.out([*git.identity_args(path), "commit-tree", tree, "-m", "after-push verification"],
                                   path)
-        if sources or files:
-            return ChangedAfterFix(tuple(reversed(sources)), tuple(sorted(files)))
         return True
     except (git.GitError, OSError):
         return None
@@ -2491,8 +2398,6 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     parts, baseline, goal_baseline = _push_snapshot(snapshot)
     pushed = remote_head(checkout.path, target)
     contains = False
-    changed = notice = None
-    judged = False   # the landings were compared with a new push
     if any(isinstance(part[1], dict) for part in parts):
         contains = None  # Older unresolved snapshots cannot prove a landing.
     elif baseline is None and pushed is not None:
@@ -2505,10 +2410,6 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         snapshot = observed
     elif pushed and baseline is not None and pushed != baseline:
         contains = not parts or _push_contains_merges(checkout.path, target, pushed, parts)
-        judged = contains is not None
-        if isinstance(contains, ChangedAfterFix):
-            # Only the person's Inbox answer for this very head lets it go on to CI.
-            changed, contains = contains, db.mark(m.root_id, f"{PUSH_CONFIRMED}{m.id}") == pushed
     waiting = not contains
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None
@@ -2530,18 +2431,10 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                                "(status='failed' AND ? IS NOT NULL AND checked_sha IS NOT ?))",
                                (m.id, pushed, pushed)).fetchone():
                 _push_pending(db, m, f"waiting for CI on {pushed}" if pushed else "waiting for remote verification")
-        elif waiting and changed is not None:
-            notice = _mark_changed(db, m, pushed, changed)
-        else:
-            if judged:   # no landing waits on the person at this head: no card
-                db.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?",
-                                (m.root_id, f"{PUSH_CHANGED}{m.id}"))
-            if waiting:
-                _push_pending(db, m, "waiting for push")
-            elif not ready or m.checked_sha != pushed:
-                _push_pending(db, m, f"waiting for CI on {pushed}")
-    if notice:
-        _tell_supervisor(db, m.root_id, notice)
+        elif waiting:
+            _push_pending(db, m, "waiting for push")
+        elif not ready or m.checked_sha != pushed:
+            _push_pending(db, m, f"waiting for CI on {pushed}")
     if not ready:
         return False, False
 

@@ -9,14 +9,11 @@ if TYPE_CHECKING:
     from brindle.db import DB, Milestone
 
 
-AFTER_PUSH_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows",
-                    # a fix changed after it merged, and the person's answers (autopilot.PUSH_CONFIRM_KINDS)
-                    "push_changed", "push_confirmed", "push_lost")
-_KINDS = AFTER_PUSH_KINDS
+AFTER_PUSH_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows")
 
 
 def after_push_marks(db: DB, milestone: Milestone) -> dict[str, str]:
-    return {kind: value for kind in _KINDS
+    return {kind: value for kind in AFTER_PUSH_KINDS
             if (value := db.mark(milestone.root_id, f"{kind}:{milestone.id}")) is not None}
 
 
@@ -24,7 +21,7 @@ def restore_after_push_marks(db: DB, milestone: Milestone, marks: dict[str, str]
     """Bind saved values to the recreated row inside the caller's transaction."""
     db.conn.executemany("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                         [(milestone.root_id, f"{kind}:{milestone.id}", marks[kind])
-                         for kind in _KINDS if kind in marks])
+                         for kind in AFTER_PUSH_KINDS if kind in marks])
 
 
 def carry_after_push(db: DB, source: list[tuple[Milestone, dict[str, str]]], new_root: str) -> None:

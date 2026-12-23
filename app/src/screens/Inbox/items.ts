@@ -268,9 +268,7 @@ export const itemKey = (item: InboxItemDTO) => {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
-  // A session can have several changed-fix questions, one per milestone and push (token "push:<id>:<head>").
-  if (item.request_id && (isPlan(item) || item.kind === "plan_offer" || PLAN_CARD_KINDS.includes(item.kind)
-      || (item.kind === "question" && item.request_id.startsWith("push:")))) {
+  if (item.request_id && (isPlan(item) || item.kind === "plan_offer" || PLAN_CARD_KINDS.includes(item.kind))) {
     id = JSON.stringify([id, item.request_id]);
   }
   return `${item.kind}:${id}:${item.workspace_id ?? ""}`;
