@@ -1684,8 +1684,8 @@ class ActivePingStatusDTO(_DTO):
     ("login_profile_unread") or is turned off ("login_profile_off"), so
     the person runs `brindle privacy forget` in a terminal; else None.
     ``notice_due``: the app
-    shows the notice (unseen, and only the region's opt-in, if anything,
-    holds the sends). ``consent_required``:
+    shows the notice (unseen, or seen without the opt-in this region needs,
+    and only that opt-in, if anything, holds the sends). ``consent_required``:
     this machine's region sends nothing without an explicit opt-in (then
     ``active_ping`` is on only once given); ``consent``: "granted" once the
     person turned it on (``consent_at``, the local day), else None.
