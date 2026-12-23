@@ -830,11 +830,45 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     assert verify().status == "passed"
 
 
+@pytest.mark.parametrize("fixes, beside, name", [
+    pytest.param(["fix"], "changed on the PR's base", "a.py", id="adjacent-line", marks=pytest.mark.variant(
+        "A conflict-resolved cherry-pick beside the base's change delivers, whatever else the session has")),
+    pytest.param(["fix", "fix, improved"], "line 4", "a.py", id="squashed-follow-up", marks=pytest.mark.variant(
+        "A fix and its follow-up squashed into one commit delivers, whatever else the session has")),
+    pytest.param(["fix"], "line 4", "b.py", id="renamed-on-the-pr", marks=pytest.mark.variant(
+        "A fix applied to the file the PR's base renamed is read there")),
+])
+def test_after_push_fix_rewritten_on_the_pr(repo, monkeypatch, fixes, beside, name):
+    """The PR's history never holds these fixes, and the session has unpushed work: only the fixes' lines count."""
+    def commit(file, text):
+        (repo / file).write_text(text)
+        git.run(["add", file], repo)
+        git.run(["commit", "-qm", file], repo)
+        return git.head(repo)
+
+    base = commit("a.py", REST)
+    landings = [base]
+    for fix in fixes:
+        landings.append(commit("a.py", REST.replace("line 3", fix)))
+    session = commit("other.py", "unrelated work\n")
+    git.run(["checkout", "-qb", "pr", base], repo)
+    if name != "a.py":
+        git.run(["mv", "a.py", name], repo)
+    without = commit(name, REST.replace("line 4", beside) + "a change on the PR\n")
+    pr = commit(name, REST.replace("line 3", fixes[-1]).replace("line 4", beside))
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    parts = [[parent, merged, "Fix"] for parent, merged in zip(landings, landings[1:])]
+    assert autopilot._push_contains_merges(str(repo), "678", without, parts, session) is False
+    assert autopilot._push_contains_merges(str(repo), "678", pr, parts, session) is True
+
+
 @pytest.mark.parametrize("fixed, moved", [
     pytest.param({"new.py": "fix\n"}, {"new.py": None, "moved.py": "fix\n"}, id="renamed-file",
                  marks=pytest.mark.variant("A renamed fix is absent at its old name in the session and in an old push")),
     pytest.param({"a.py": "fix\n" + REST}, {"a.py": REST + "fix\n"}, id="moved-block",
                  marks=pytest.mark.variant("A moved block is absent at its old place in the session and in an old push")),
+    pytest.param({"a.py": "fix\n" + REST}, {"a.py": REST, "helper.py": "def helper():\n    fix\n"}, id="moved-file",
+                 marks=pytest.mark.variant("A block moved to another file leaves this one as an old push has it")),
 ])
 def test_after_push_moved_fix_never_pushed(repo, monkeypatch, fixed, moved):
     def commit(files):

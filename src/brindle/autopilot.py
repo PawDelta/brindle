@@ -2319,17 +2319,13 @@ def _held(path: str, parent: str, merged: str, tip: str, touched: set[str]) -> b
     if git.is_ancestor(path, merged, tip):
         return True
     commits = git.out_once(["rev-list", "--full-history", tip, f"^{parent}", "--", *sorted(touched)], path)
-    return any(_has_changes(path, parent, commit, merged) for commit in commits.splitlines())
-
-
-def _has_changes(path: str, base: str, tip: str, commit: str) -> bool:
-    """Whether commit ``tip`` already has everything ``commit`` changed from ``base``."""
-    from brindle import git
-
-    applied = git.run(["merge-tree", "--write-tree", f"--merge-base={base}", tip, commit], path, check=False)
-    if applied.returncode not in (0, 1):
-        raise git.GitError(f"couldn't compare {tip} with {commit}")
-    return not applied.returncode and applied.stdout.strip() == git.out_once(["rev-parse", f"{tip}^{{tree}}"], path)
+    for commit in commits.splitlines():
+        held = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", commit, merged], path, check=False)
+        if held.returncode not in (0, 1):
+            raise git.GitError(f"couldn't compare {commit} with the landing {merged}")
+        if not held.returncode and held.stdout.strip() == git.out_once(["rev-parse", f"{commit}^{{tree}}"], path):
+            return True
+    return False
 
 
 def _entry(path: str, commit: str, name: str) -> list[str] | None:
@@ -2340,13 +2336,60 @@ def _entry(path: str, commit: str, name: str) -> list[str] | None:
     return line.split("\t", 1)[0].split()[::2] if line else None
 
 
-def _hunks(path: str, old: str, new: str, name: str) -> list[tuple[int, int, int, int]] | None:
-    """The changes to ``name`` from ``old`` to ``new``, each as 0-based ``(start, length)`` in ``old`` then
-    in ``new``; None where git can't give them by line (a binary file)."""
+def _renames(path: str, old: str, new: str) -> dict[str, str]:
+    """``{name in old: name in new}`` of the files git reads as renamed from ``old`` to ``new``."""
     from brindle import git
 
-    diff = git.out_once(["--literal-pathspecs", "diff-tree", "-r", "-p", "--unified=0", "--no-renames",
-                         "--no-ext-diff", "--no-textconv", old, new, "--", name], path, raw=True)
+    fields = git.out_once(["diff-tree", "-r", "-M", "--diff-filter=R", "--name-status", "-z", old, new],
+                          path, raw=True).split("\0")
+    return dict(zip(fields[1::3], fields[2::3]))
+
+
+def _moved(path: str, merged: str, ours: str, lines: list[str]) -> list[tuple[str, int, int]]:
+    """Where ``ours`` has ``lines`` among what it added since ``merged``, however indented, each as ``(name,
+    start, end)``. Lines without a letter or digit are too common to be told apart, and aren't looked for."""
+    from brindle import git
+
+    wanted = [line.strip() for line in lines]
+    if not any(c.isalnum() for line in wanted for c in line):
+        return []
+    # Only the files that have the lines are diffed: an unrelated one needn't even be UTF-8.
+    search = git.run(["grep", "-z", "-l", "-I", "-F", "-e", max(wanted, key=len), ours, "--"], path, check=False)
+    if search.returncode not in (0, 1):
+        raise git.GitError(f"couldn't search {ours}")
+    holding = [entry.split(":", 1)[1] for entry in search.stdout.split("\0") if entry]
+    if not holding:
+        return []
+    before = [old for old, new in _renames(path, merged, ours).items() if new in holding]
+    diff = git.out_once(["--literal-pathspecs", "-c", "core.quotePath=false", "diff-tree", "-r", "-p", "-M",
+                         "--unified=0", "--no-ext-diff", "--no-textconv", merged, ours, "--", *holding, *before],
+                        path, raw=True)
+    runs: list[tuple[str, int, list[str]]] = []   # (name, 0-based start, the lines added there)
+    name, in_hunk = "", False
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif found := re.match(r"@@ -\S+ \+(\d+)", line):
+            in_hunk = True
+            runs.append((name, int(found[1]) - 1, []))
+        elif in_hunk and line.startswith("+"):
+            runs[-1][2].append(line[1:].strip())
+        elif not in_hunk and line.startswith("+++ "):
+            name = line[4:].removesuffix("\t").removeprefix("b/")
+    return [(name, start + i, start + i + len(wanted)) for name, start, added in runs
+            for i in range(len(added) - len(wanted) + 1) if added[i:i + len(wanted)] == wanted]
+
+
+def _hunks(path: str, old: str, new: str, name: str,
+           renamed: str | None = None) -> list[tuple[int, int, int, int]] | None:
+    """The changes to ``name`` from ``old`` to ``new`` (where it is called ``renamed``), each as 0-based
+    ``(start, length)`` in ``old`` then in ``new``; None where git can't give them by line (a binary file)."""
+    from brindle import git
+
+    names = [name] if renamed in (None, name) else [name, renamed]
+    diff = git.out_once(["--literal-pathspecs", "diff-tree", "-r", "-p", "--unified=0",
+                         "--no-renames" if len(names) == 1 else "-M",
+                         "--no-ext-diff", "--no-textconv", old, new, "--", *names], path, raw=True)
     if "\nBinary files " in diff:
         return None
     hunks = []
@@ -2382,24 +2425,40 @@ def _follow(hunks: list, start: int, end: int) -> tuple[int, int]:
 
 def _same_lines(path: str, parent: str, merged: str, ours: str, theirs: str, names: list[str]) -> bool:
     """Whether commit ``theirs`` has what commit ``ours`` has on the lines the landing ``parent``..``merged``
-    changed in ``names``, wherever they have moved and whatever has replaced them since."""
+    changed in ``names``, wherever they have moved (a renamed file, a block moved within it or to another) and
+    whatever has replaced them since."""
+    from brindle import git
+
+    renamed = _renames(path, merged, ours)
     for name in names:
-        held, there = _entry(path, ours, name), _entry(path, theirs, name)
-        if held == there:
-            continue
+        here = renamed.get(name, name)
         before, after = _entry(path, parent, name), _entry(path, merged, name)
-        if held is None or there is None or after is None:
-            return False
-        if (before is None or before[0] != after[0]) and held[0] != there[0]:
-            return False   # the landing set the file's mode
-        changed = _hunks(path, parent, merged, name)
-        since = _hunks(path, merged, ours, name)
-        differs = _hunks(path, ours, theirs, name)
-        if changed is None or since is None or differs is None:
-            return False
-        for _, _, at, length in changed:
-            start, end = _follow(since, at, at + length)
-            if any(_touches(h[0], h[1], start, end) for h in differs):
+        changed: list | None = []
+        since: list | None = []
+        if after is not None:   # else the landing removed the file, which is compared whole
+            changed, since = _hunks(path, parent, merged, name), _hunks(path, merged, ours, name, here)
+        places: dict[str, list[tuple[int, int]]] = {here: []}
+        for _, _, at, length in (changed or []) if since is not None else []:
+            places[here].append(_follow(since, at, at + length))
+            for start, removed, _, _ in since:
+                first, last = max(at, start), min(at + length, start + removed)
+                if first < last:   # lines of the landing that left their place: look where they went
+                    lines = git.out_once(["cat-file", "blob", f"{merged}:{name}"], path, raw=True).split("\n")
+                    for moved, *found in _moved(path, merged, ours, lines[first:last]):
+                        places.setdefault(moved, []).append(tuple(found))
+        for place, ranges in places.items():
+            there_name = place
+            if place not in renamed.values() and _entry(path, theirs, place) is None:
+                there_name = _renames(path, ours, theirs).get(place, place)   # the target renamed it
+            held, there = _entry(path, ours, place), _entry(path, theirs, there_name)
+            if held == there:
+                continue
+            if held is None or there is None or after is None or changed is None or since is None:
+                return False
+            if place == here and (before is None or before[0] != after[0]) and held[0] != there[0]:
+                return False   # the landing set the file's mode
+            differs = _hunks(path, ours, theirs, place, there_name)
+            if differs is None or any(_touches(h[0], h[1], start, end) for h in differs for start, end in ranges):
                 return False
     return True
 
@@ -2427,17 +2486,14 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list, sess
                 found = git.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
                                 path, check=False)
                 ours = found.stdout.strip() or merged   # that branch is gone: the fix as it landed
-            same = _same_lines(path, parent, merged, ours, pushed, names)
-            if not _held(path, parent, merged, pushed, touched):
-                # The push never had the fix, and the session may have moved it from the lines compared: it
-                # delivers only with everything the session has changed since.
-                if same and _has_changes(path, parent, pushed, ours):
-                    continue
-                return False
-            if same:
+            if _same_lines(path, parent, merged, ours, pushed, names):
                 continue
+            if not _held(path, parent, merged, pushed, touched):
+                return False
             # The push may only be behind: it then has these lines as the session once did.
-            later = git.out_once(["rev-list", ours, f"^{parent}", "--", *names], path).splitlines()
+            renamed = _renames(path, merged, ours)
+            later = git.out_once(["rev-list", ours, f"^{parent}", "--", *names,
+                                  *(renamed[name] for name in names if name in renamed)], path).splitlines()
             if any(_same_lines(path, parent, merged, version, pushed, names) for version in [merged, *later]):
                 return False
             edited.append(rest[0] if rest else merged[:12])
