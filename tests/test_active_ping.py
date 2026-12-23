@@ -1407,21 +1407,55 @@ def test_an_app_opt_in_through_the_daemon_is_recorded_as_consent(ping, monkeypat
 
 
 @pytest.mark.variant("the app shared a notice acceptance even though a new opt-out arrived while its grant was written")
-def test_an_app_notice_acceptance_does_not_share_a_grant_overridden_by_an_opt_out(ping, monkeypatch):
+@pytest.mark.parametrize("opt_out", [
+    "switch",
+    pytest.param("BRINDLE_NO_ACTIVE_PING", marks=pytest.mark.variant("an environment opt-out arrived during the grant")),
+])
+def test_an_app_notice_acceptance_does_not_share_a_grant_overridden_by_an_opt_out(ping, monkeypatch, opt_out):
     monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
     replace = config._replace_json
 
     def write(path, data):
         if path == active_ping._state_path() and data.get(active_ping.CONSENT) == active_ping.GRANTED:
-            config.mark_opted_out("active_ping")
+            if opt_out == "switch":
+                config.mark_opted_out("active_ping")
+            else:
+                monkeypatch.setenv(opt_out, "1")
         replace(path, data)
 
     monkeypatch.setattr(config, "_replace_json", write)
     status = ping.app.post("/v1/active-ping", json={**seen(), "enabled": True}).json()
 
-    assert (status["notice_seen"], status["active_ping"]) == (True, False)
+    assert status["notice_seen"] is True
+    assert status["enabled"] is False
+    if opt_out == "switch":
+        assert status["active_ping"] is False
     assert active_ping.CONSENT_NOTICE not in _state()
     assert active_ping._person()["policy_version"] == active_ping.POLICY_VERSION
+    assert not active_ping._person_answered()
+
+
+@pytest.mark.variant("a failed answer marker write must leave the grant in place and still purge usage counts")
+def test_an_unwritable_answer_marker_does_not_prevent_purging_usage(ping, monkeypatch):
+    from brindle import usage_events
+
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    spool = usage_events.spool_path()
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.write_text(json.dumps({ping.clock.day.isoformat(): {str(Path.cwd()): {"session_started": 1}}}))
+    replace = config._replace_json
+
+    def write(path, data):
+        if path == active_ping._state_path() and active_ping.CONSENT_NOTICE in data:
+            raise OSError("no space left")
+        replace(path, data)
+
+    monkeypatch.setattr(config, "_replace_json", write)
+    status = ping.app.post("/v1/active-ping", json={**seen(), "enabled": True, "usage_stats": False}).json()
+
+    assert (status["consent"], status["notice_seen"]) == ("granted", True)
+    assert not spool.exists()
+    assert active_ping.CONSENT_NOTICE not in _state()
     assert not active_ping._person_answered()
 
 

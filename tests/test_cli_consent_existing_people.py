@@ -216,10 +216,19 @@ def test_a_locally_saved_notice_answer_is_shared_on_the_next_run(person, monkeyp
     assert active_ping.enabled()
     assert not active_ping._person_answered()
 
-    if surface == "app":
-        active_ping.app_trigger(count_activity=False)
-    else:
-        _command()
+    def trigger():
+        if surface == "app":
+            active_ping.app_trigger(count_activity=False)
+        else:
+            _command()
+
+    with monkeypatch.context() as blocked:
+        blocked.setenv("DO_NOT_TRACK" if surface == "app" else "BRINDLE_AIRGAP", "1")
+        trigger()
+        assert not active_ping._person_answered()
+
+    active_ping.update(enabled=True, clear_environment_opt_out=True)
+    trigger()
     asked = person.asked
     _another_install(monkeypatch, tmp_path)
     _command()

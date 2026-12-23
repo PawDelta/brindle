@@ -236,8 +236,13 @@ def test_dev_launcher_limits_its_active_ping_opt_out_to_a_throwaway_home(tmp_pat
     launch("", "brindle=unset", "npm=unset")
     regular = tmp_path / "regular"
     regular.mkdir()
+    (regular / ".kept").touch()
     monkeypatch.setenv("BRINDLE_HOME", str(regular))
     launch("", "brindle=unset", "npm=unset")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("BRINDLE_HOME", str(empty))
+    launch("", "brindle=1", "npm=1")
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "scratch" / "throwaway"))
     launch("", "brindle=1", "npm=1")
     launch("", "brindle=unset", "npm=unset")

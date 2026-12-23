@@ -1411,7 +1411,7 @@ def _note_person_seen(version: str | None = None, *, account: str | None = None,
         pass
 
 
-def _share_local_seen(state: dict) -> None:
+def _share_local_seen(state: dict, *, app: bool = False) -> None:
     """An install that recorded the current notice before the person's record
     existed (or whose write of it failed) gives it to the person's record,
     including a yes at the notice while that grant still holds."""
@@ -1422,13 +1422,14 @@ def _share_local_seen(state: dict) -> None:
     person = _person()
     seen = _policy(person.get("policy_version")) or ""
     if version and (person.get(PERSON_ANSWERED) is not True or seen < version):
+        _snapshot_repos(app, fresh=True)
         path = _state_path()
         try:
             with _locked(path, shell=False):
                 # A switch-off or forget may have cleared it since the trigger read it.
                 current = config._read_json(path)
                 version = _policy(current.get(CONSENT_NOTICE))
-                if version and _granted(current) and config.active_ping_setting():
+                if version and _granted(current) and _switched_on(app=app):
                     if current.get("notice_seen") == POLICY_VERSION:
                         version = max(version, POLICY_VERSION)
                     _note_person_seen(version, answered=True)
@@ -1888,6 +1889,8 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     if disables:
         mark_opt_outs(enabled=enabled, usage_stats=usage_stats)
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
+    if notice_seen and enabled is True:
+        _snapshot_repos(True, fresh=True)   # the app's answer is shared under the lock
     try:
         with _disabling(disables):
             acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
@@ -1962,7 +1965,7 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
     for key, marks in seen.items():     # the turn-on and its consent are written
         config.clear_opt_out(key, marks)
     if acknowledged or answered:
-        _share_notice_locked(path, changed, answered=answered)
+        _share_notice_locked(path, changed, answered=answered, app=True)
     if enabled is False or usage_stats is False:
         # The ping's switch-off is forget(turn_off): its forget request is
         # queued in this same transaction, so a forget dispatch finishing
@@ -2219,13 +2222,15 @@ def _record_locked(path: Path, state: dict, *, opted_in: bool = False) -> None:
     _wake_waiting_sends()
 
 
-def _share_notice_locked(path: Path, state: dict, *, answered: bool) -> None:
+def _share_notice_locked(path: Path, state: dict, *, answered: bool, app: bool = False) -> None:
     # An opt-out can set its own marker while the state lock is held. Check
     # after writing the grant before keeping its answer for other installs.
-    answered = answered and config.active_ping_setting()
+    answered = answered and _switched_on(app=app)
     if answered:
-        state[CONSENT_NOTICE] = POLICY_VERSION
-        config._replace_json(path, state)
+        try:
+            config._replace_json(path, {**state, CONSENT_NOTICE: POLICY_VERSION})
+        except OSError:
+            answered = False
     _note_person_seen(answered=answered)
 
 
@@ -2396,7 +2401,7 @@ def app_trigger(version: str | None = None, *, count_activity: bool = True) -> N
     try:
         note_environment_opt_out()
         state = config._read_json(_state_path())
-        _share_local_seen(state)
+        _share_local_seen(state, app=True)
         if count_activity and _may_send(True) and (_due(state, _today(), "app") or usage_events.due(state)):
             learn_staff()
         if _account_due(state):
