@@ -14,7 +14,7 @@ import pytest
 
 from brindle import bus, company_login, keystore
 from brindle.pro import account, auth, credentials, license, loopback
-from pro_fixtures import BASE, backend, pro_env, signing_key  # noqa: F401 - fixtures
+from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 from test_pro_auth import _signing_in, device_backend
 from test_pro_login_browser import GOOD_CODE, TTY, cli_token, fake_browser, local_terminal, run  # noqa: F401
 
@@ -113,9 +113,10 @@ def test_a_login_whose_tokens_cannot_be_stored_ends_cleanly(store, backend, monk
         "the save itself works, without the entitlement: the app must still be told of it until the next refresh")),
 ])
 def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(
-        store, backend, monkeypatch, local_terminal, error):
+        backend, monkeypatch, local_terminal, error):
     """The tokens are stored and the store then refuses the entitlement: the person is
     signed in, the app is told so meanwhile, and the next refresh stores the entitlement."""
+    store = credentials.default_store()
     device_backend(backend, ["ISSUE"])
     real = store.save
 
@@ -134,9 +135,36 @@ def test_an_entitlement_that_cannot_be_stored_does_not_undo_the_login(
     assert store.load()["entitlement"] and store.load()["refresh_token"] == "cpr_1"
 
 
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_an_entitlement_of_another_store_is_never_served(store, backend, monkeypatch, unreadable):
+    """A login and a refresh with a store of their own, which has no room for the entitlement:
+    brindle, which reads the default store, must go on with the account in that one."""
+    credentials.default_store().save({**backend.issue(), "base_url": BASE, "entitlement": sign(
+        backend.key, claims(sub="user_2", org_id="org_2", plan="team"))})
+    device_backend(backend, ["ISSUE"])
+    real = store.save
+
+    def save(record):
+        if record.get("entitlement"):
+            raise keystore.TooLong("too long")
+        real(record)
+
+    monkeypatch.setattr(store, "save", save)
+    client = auth.Client(BASE, backend)
+    for sign_in in (lambda: auth.login(client, store, show=lambda text: None),
+                    lambda: auth.refresh(client, store, force=True)):
+        with monkeypatch.context() as m:
+            if unreadable:
+                m.setattr(credentials, "default_store", _fails(keystore.CredentialError("keychain read failed")))
+            assert sign_in().org_id == "org_1"
+        served = license.current(refresh=False)
+        assert (served.org_id, served.plan) == ("org_2", "team")
+
+
 @pytest.mark.variant("a logout lands as the login lets go of the refresh lock: the same lines as above, in the one "
                      "order where the entitlement could outlive the sign-in")
-def test_a_logout_right_after_the_login_is_not_undone_by_its_entitlement(store, backend, monkeypatch, local_terminal):
+def test_a_logout_right_after_the_login_is_not_undone_by_its_entitlement(backend, monkeypatch, local_terminal):
+    store = credentials.default_store()
     device_backend(backend, ["ISSUE"])
     real_save, real_lock, logged_out = store.save, auth.refresh_lock, []
 

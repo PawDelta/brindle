@@ -88,8 +88,9 @@ NOT_SAVED = "not_saved"    # the credential store refused a write
 SPEND_SENDS = 3            # times one rotation may be sent while its outcome is unknown (_spend)
 SPEND_WITHIN = 20.0        # ... and only this soon after the first: the server's grace is 30 s
 SAVE_TRIES = 3             # times a sign-in just issued is offered to a store that refuses it
-# The longest a rotation takes: its last send and its last save each start within SPEND_WITHIN.
-ROTATION_LIMIT = SPEND_WITHIN + TIMEOUT + SPEND_WITHIN + keystore.STORE_WRITE_LIMIT
+# The longest a rotation takes: its first send may connect for TIMEOUT, and its last send and its
+# last save each start within SPEND_WITHIN.
+ROTATION_LIMIT = TIMEOUT + SPEND_WITHIN + TIMEOUT + SPEND_WITHIN + keystore.STORE_WRITE_LIMIT
 
 
 class AuthError(Exception):
@@ -268,12 +269,13 @@ _POOL = _ConnectionPool()
 
 
 class _NotSent(urllib.error.URLError):
-    """No connection was made (the TLS handshake included), or not in time (_send_by): no
+    """No connection was made (the TLS handshake included), or not in time (_first_sent): no
     part of the request was sent."""
 
 
-# When (time.monotonic) a request is no longer to be sent, however long its connection took.
-_send_by: ContextVar[float | None] = ContextVar("pro_send_by", default=None)
+# For a request that may be sent again only within SPEND_WITHIN of the first time, however long
+# its connection takes: when (time.monotonic) that was, put in here as it is about to be written.
+_first_sent: ContextVar[list[float] | None] = ContextVar("pro_first_sent", default=None)
 
 
 class _KeepAlive:
@@ -310,10 +312,14 @@ class _KeepAlive:
             elif isinstance(req.timeout, (int, float)):
                 conn.timeout = req.timeout
                 conn.sock.settimeout(req.timeout)
-            by = _send_by.get()
-            if by is not None and time.monotonic() > by:
-                conn.close()
-                raise _NotSent(TimeoutError("connected too late to send the request"))
+            first = _first_sent.get()
+            if first is not None:
+                at = time.monotonic()
+                if not first:
+                    first.append(at)
+                elif at - first[0] > SPEND_WITHIN:
+                    conn.close()
+                    raise _NotSent(TimeoutError("connected too late to send the request"))
             try:
                 try:
                     conn.request(method, req.selector, req.data, headers,
@@ -1003,7 +1009,7 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
                 except Exception as e:  # noqa: BLE001 - see above
                     log.warning("signed in, but not all of brindle was told (%s)", _sanitize(e))
             if not whole:       # under the lock: a logout or switch comes after it, and clears it
-                license.hold(got[1], clock())
+                license.hold(got[1], clock(), creds["refresh_token"])
     except Exception:
         if not signed_in:
             _revoke_quietly(client, creds.get("refresh_token"))
@@ -1303,7 +1309,8 @@ def _spend(client: Client, old: str, recovers: bool) -> tuple[int, dict]:
     """Send the rotation of ``old`` and return the answer. When a reply is lost (the
     connection dropped, a gateway gave up), the server may have rotated already. It takes
     the spent token again only within its grace, so the same token is sent again at once,
-    SPEND_SENDS times in all and only within SPEND_WITHIN of the first.
+    SPEND_SENDS times in all and only within SPEND_WITHIN of the first, counted from when that
+    one was connected and about to be written: the server's grace can't have begun before.
 
     A token still unanswered after that is sent by a later refresh as any other: if the
     server never got it, it still works, and nothing else would. If the server did rotate,
@@ -1317,27 +1324,31 @@ def _spend(client: Client, old: str, recovers: bool) -> tuple[int, dict]:
         if recovers:
             raise TransportError("the brindle Pro server didn't answer in time; brindle asks it again shortly",
                                  unsent=True)
-    began = _unanswered.get(key, time.monotonic())
+    first = [_unanswered[key]] if key in _unanswered else []
     for left in reversed(range(SPEND_SENDS)):
-        before = _send_by.set(began + SPEND_WITHIN)     # a slow connection counts too
+        asked, before = time.monotonic(), _first_sent.set(first)
         try:
             status, body = client.post("/token/refresh", {
                 "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
         except AirGapped:
             raise
         except TransportError as e:
-            if not e.unsent:
-                _unanswered[key] = began
+            if not e.unsent and not first:
+                first.append(asked)     # by a transport that doesn't say when
+            if first:
+                _unanswered[key] = first[0]
             again = left > 0 and _lately_unanswered(key)
             if not again:
                 raise
             continue
         finally:
-            _send_by.reset(before)
+            _first_sent.reset(before)
         if status not in (502, 504):
             _unanswered.pop(key, None)
             return status, body
-        _unanswered[key] = began
+        if not first:
+            first.append(asked)
+        _unanswered[key] = first[0]
         if not left or not _lately_unanswered(key):
             break
     return status, body
@@ -1526,7 +1537,7 @@ def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
     whole = _save(store, cur)
     license.clear_cache()
     if not whole:       # as in login: a read of the store wouldn't find it
-        license.hold(got[1], t)
+        license.hold(got[1], t, cur["refresh_token"])
     return got[1]
 
 

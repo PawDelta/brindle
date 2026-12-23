@@ -4,12 +4,16 @@ reply that never arrives, a request or a process that ends meanwhile), brindle m
 be left holding only the spent one."""
 import errno
 import http.client
+import io
+import json
 import os
 import signal
 import socket
 import subprocess
 import threading
 import time
+import types
+import urllib.parse
 
 import pytest
 
@@ -239,6 +243,57 @@ def test_a_recovery_held_up_past_the_servers_grace_sends_nothing(store, backend,
     assert not e.value.revoked and spent(backend) == ["cpr_1"] * 3
 
 
+@pytest.mark.parametrize("again_takes, recovered", [
+    (3.0, True),
+    pytest.param(7.0, False, marks=pytest.mark.variant(
+        "connected 21 s after the first send: the window starts later now, and must still end")),
+])
+def test_a_slow_first_connection_takes_nothing_from_the_time_to_ask_again(
+        store, backend, monkeypatch, again_takes, recovered):
+    """The server's grace starts when it gets the token, so not while brindle still connects:
+    14 s to connect and 14 s until the reply is given up leave time to ask again."""
+    seed(store, backend)
+    losing_replies(backend, lost=1)
+    late, connects, real = [0.0], [14.0, again_takes], time.monotonic
+
+    class Connection:
+        sock = None
+
+        def __init__(self, host, **kwargs):
+            self.host = host
+
+        def connect(self):
+            late[0] += connects.pop(0) if connects else 0.0
+
+        def request(self, method, path, body, headers, **kwargs):
+            form = dict(urllib.parse.parse_qsl((body or b"").decode()))
+            self.asked = method, f"https://{self.host}{path}", form, headers
+
+        def getresponse(self):
+            try:
+                status, body = backend.request(*self.asked)
+            except TransportError:
+                late[0] += 14.0
+                raise TimeoutError("timed out") from None
+            read = io.BytesIO(json.dumps(body).encode()).read
+            return types.SimpleNamespace(status=status, reason="", msg=http.client.HTTPMessage(), read=read,
+                                         isclosed=lambda: True, will_close=True)
+
+        def close(self):
+            pass
+
+    client = auth.Client(BASE, auth.UrllibTransport())
+    monkeypatch.setattr(time, "monotonic", lambda: real() + late[0])
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    if recovered:
+        assert auth.refresh(client, store).plan == "pro"
+        assert spent(backend) == ["cpr_1", "cpr_1"] and store.load()["refresh_token"] == "cpr_2"
+    else:
+        with pytest.raises(TransportError):
+            auth.refresh(client, store)
+        assert spent(backend) == ["cpr_1"] and store.load()["refresh_token"] == "cpr_1"
+
+
 def test_a_recovery_whose_connection_takes_too_long_sends_nothing(store, backend, monkeypatch):
     """It began in time, but the server's grace is over once it is connected."""
     seed(store, backend)
@@ -424,7 +479,7 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
     """The store refused the pair and works again by the time the daemon stops, while another
     refresh, which has the refresh lock, waits for its turn: the pair must not end with the
     process, and whoever stops the daemon must be told to wait. The rotation under way took
-    65 of the exit's 85 seconds, and the lock is taken for a moment more: there is time."""
+    80 of the exit's 100 seconds, and the lock is taken for a moment more: there is time."""
     seed(store, backend)
     replace, ends = refused("replace")
     monkeypatch.setattr(private_file, "replace", replace)
@@ -452,7 +507,7 @@ def test_a_pair_kept_in_memory_is_saved_as_the_daemon_exits(store, backend, clie
             lock.acquire()
             other.start()
             assert waits.wait(30)
-            late[0] = 65.0
+            late[0] = 80.0
             return True
 
         def release(self):

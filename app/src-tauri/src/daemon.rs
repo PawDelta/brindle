@@ -97,10 +97,10 @@ const PAUSE_GRACE: Duration = Duration::from_secs(20);
 const PAUSING_FILE: &str = "daemon-pausing";
 /// How long in all a daemon being replaced has once it said it is renewing the
 /// Pro sign-in: PAUSE_GRACE, and the longest a renewal takes
-/// (brindle.pro.auth.ROTATION_LIMIT, 85 s). Killed between the server's answer and
+/// (brindle.pro.auth.ROTATION_LIMIT, 100 s). Killed between the server's answer and
 /// its save, it would sign the person out. A renewal normally ends in a moment.
 #[cfg(not(windows))]
-const SAVE_GRACE: Duration = Duration::from_secs(105);
+const SAVE_GRACE: Duration = Duration::from_secs(120);
 /// The file in brindle's home that names the daemon (its pid) while it renews
 /// the sign-in, stopping or not (lifecycle.SAVING_FILE).
 const SAVING_FILE: &str = "daemon-saving-sign-in";
