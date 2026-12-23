@@ -34,6 +34,7 @@ def _throwaway_home() -> None:
     home = os.environ.get("BRINDLE_HOME")
     if not home or Path(home).resolve() == (Path.home() / ".brindle").resolve():
         sys.exit("set BRINDLE_HOME to a throwaway home holding a copy of the DB (never ~/.brindle)")
+    os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
 
 
 async def _call(app, path: str, query: str = "") -> tuple[int, object]:

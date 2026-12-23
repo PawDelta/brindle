@@ -1,6 +1,7 @@
 """Worktrees share build caches instead of building their own (brindle.build_caches)."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -194,3 +195,59 @@ def test_engine_builds_of_two_worktrees_sharing_a_cargo_target_keep_separate_wor
                               capture_output=True, text=True)
         assert proc.returncode != 0 and (app / "src-tauri" / "target" / "engine-build" / "downloads").is_dir(), proc.stderr
     assert not shared.exists()
+
+
+@pytest.mark.variant("dev.sh must not persist its throwaway opt-out in a personal home; shell coverage is unavailable")
+@no_macos_app
+def test_dev_launcher_limits_its_active_ping_opt_out_to_a_throwaway_home(tmp_path, monkeypatch):
+    script = Path(__file__).resolve().parents[1] / "app" / "scripts" / "dev.sh"
+    scripts = tmp_path / "app" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "dev.sh").write_text(script.read_text())
+    (tmp_path / "app" / "node_modules").mkdir()
+    bin_dir = tmp_path / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    report = r"""printf '%s=%s\n' "${0##*/}" "${BRINDLE_NO_ACTIVE_PING-unset}" """
+    for path, body in {
+        bin_dir / "brindle": 'if [ "${2:-}" = stop ]; then ' + report + '; fi',
+        bin_dir / "npm": report,
+        bin_dir / "open": '[ "$#" -eq 1 ] && ' + report,
+        scripts / "smoke_bundle.sh": report,
+    }.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    target = tmp_path / "target"
+    (target / "release" / "bundle" / "macos" / "brindle.app").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), "/usr/bin", "/bin")))
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.delenv("BRINDLE_NO_ACTIVE_PING")
+    monkeypatch.delenv("BRINDLE_HOME")
+
+    def launch(args, *outputs):
+        lines = sh(f"bash app/scripts/dev.sh {args}", tmp_path).splitlines()
+        assert set(outputs) <= set(lines)
+
+    default_home = tmp_path / ".brindle"
+    assert not default_home.exists()
+    monkeypatch.setenv("BRINDLE_HOME", f"{tmp_path}/./.brindle/")
+    launch("", "brindle=unset", "npm=unset")
+    monkeypatch.delenv("BRINDLE_HOME")
+    launch("", "brindle=unset", "npm=unset")
+    regular = tmp_path / "regular"
+    regular.mkdir()
+    (regular / ".kept").touch()
+    monkeypatch.setenv("BRINDLE_HOME", str(regular))
+    launch("", "brindle=unset", "npm=unset")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("BRINDLE_HOME", str(empty))
+    launch("", "brindle=1", "npm=1")
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "scratch" / "throwaway"))
+    launch("", "brindle=1", "npm=1")
+    launch("", "brindle=unset", "npm=unset")
+    launch("--bundle", "smoke_bundle.sh=unset", "open=unset")
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "explicit"))
+    monkeypatch.setenv("BRINDLE_NO_ACTIVE_PING", "yes")
+    launch("", "brindle=yes", "npm=yes")
+    launch("--bundle", "smoke_bundle.sh=yes", "open=yes")

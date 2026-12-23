@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Optional, TextIO
+from typing import Annotated, Callable, Optional, TextIO
 
 import typer
 
@@ -1076,23 +1076,151 @@ def _stdout_is_terminal() -> bool:
     return _is_terminal(sys.stdout)
 
 
+def _stdin_is_terminal() -> bool:
+    return _is_terminal(sys.stdin)
+
+
 def _in_ci() -> bool:
     from brindle.active_ping import in_ci
 
     return in_ci()
 
 
-def _show_privacy_notice(notice: str) -> bool:
-    # Both output streams must be terminals to acknowledge the notice.
-    # Pagers, redirections and setup probes leave the first send waiting. Nor can
-    # a CI job, whose log may well be a terminal, or a coding agent or
-    # terminal wrapper that runs the command in a terminal of its own.
+def _in_foreground(fd: int) -> bool:
+    # Whether this command is the foreground job of ``fd``'s terminal: only
+    # that one can read from it (POSIX), and only its output is surely the
+    # person's to see.
+    if os.name != "posix":
+        return True
+    try:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def _person_can_see() -> bool:
+    # Both output streams must be terminals to acknowledge the notice, and
+    # the command their foreground job. Pagers, redirections, setup probes and
+    # background jobs leave the first send waiting. Nor can a CI job, whose
+    # log may well be a terminal, or a coding agent or terminal wrapper that
+    # runs the command in a terminal of its own.
     from brindle.active_ping import agent_terminal
 
-    if _in_ci() or not (_stdout_is_terminal() and _stderr_is_terminal()) or agent_terminal():
+    return (not _in_ci() and _stdout_is_terminal() and _stderr_is_terminal() and _in_foreground(2)
+            and not agent_terminal())
+
+
+def _show_privacy_notice(notice: str) -> bool:
+    if not _person_can_see():
         return False
     typer.echo(notice, err=True)
     return True
+
+
+def _terminal_line() -> str:
+    # The next line typed, as the terminal hands it over: with no newline when
+    # Ctrl-D ended it, which readline would go on to read past. A read alone
+    # can miss Ctrl-C until the next key: one that lands just before the read
+    # blocks doesn't wake it. Here the signal also writes a byte to a pipe this
+    # waits on, whenever it lands, and Python then raises its KeyboardInterrupt.
+    if os.name != "posix":
+        return sys.stdin.readline()
+    import select
+    import signal
+
+    keyboard = sys.stdin.fileno()
+    woken, wake = os.pipe()
+    try:
+        os.set_blocking(wake, False)
+        signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        while True:
+            # Blocks nothing: it raises for a signal from before the pipe was
+            # set (or this wait's), which Python may not have noticed yet.
+            signal.pthread_sigmask(signal.SIG_BLOCK, ())
+            ready = select.select([keyboard, woken], [], [])[0]
+            if keyboard in ready:
+                break
+            os.read(woken, 1)
+        return os.read(keyboard, 65536).decode(errors="replace")     # one line at most, longer than any can be
+    finally:
+        signal.set_wakeup_fd(-1)    # no command has one of its own here; clearing it can't fail
+        os.close(woken)
+        os.close(wake)
+
+
+def _read_answer() -> str:
+    """Read a terminal line, returning "\\n" for Enter or "" at EOF."""
+    try:
+        return _terminal_line()
+    except (EOFError, OSError, ValueError):
+        return ""
+
+
+def _person_at_keyboard() -> bool:
+    return _stdin_is_terminal() and _in_foreground(0)
+
+
+def _drop_typeahead() -> bool:
+    # What was typed before a prompt is no answer to it. False: the terminal went away.
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():  # type: ignore[attr-defined]
+            msvcrt.getwch()  # type: ignore[attr-defined]
+        return True
+    import termios
+
+    try:
+        termios.tcflush(0, termios.TCIFLUSH)
+    except termios.error:
+        return False
+    return True
+
+
+def _prompt_line(prompt: str) -> str | None:
+    # The line the person types after ``prompt``, in the terminal's normal
+    # mode; None at EOF. Ctrl-C aborts the command.
+    if not _drop_typeahead():
+        return None
+    try:
+        typer.echo(prompt, err=True, nl=False)
+        line = _read_answer()
+    except KeyboardInterrupt:
+        typer.echo("", err=True)
+        raise
+    if line.endswith("\n"):
+        return line
+    typer.echo("", err=True)    # Finish the prompt line at EOF.
+    return None
+
+
+def _ask_privacy_opt_in(notice: str, keep: Callable[[bool], bool]) -> None:
+    # Where the region requires an opt-in: any command asks for it, and only
+    # where the person can answer (never an agent that `brindle privacy on`
+    # would refuse). Unasked or unanswered, a later command asks.
+    from brindle.active_ping import OPT_IN_QUESTION
+
+    if not (_person_at_keyboard() and _person_can_see()) or _run_by_an_agent():
+        return
+    typer.echo(notice, err=True)
+    # Only a whole line that says so is an answer: ordinary typing never is.
+    while (line := _prompt_line(f"{OPT_IN_QUESTION} ")) is not None:
+        yes = {"y": True, "yes": True, "n": False, "no": False}.get(line.strip().lower())
+        if yes is None:
+            continue
+        if not keep(yes):
+            typer.echo(f"Your answer couldn't be saved. To save it, run: brindle privacy {'on' if yes else 'off'}",
+                       err=True)
+        return
+
+
+def _show_privacy_notice_and_wait(notice: str) -> bool:
+    # A command about to take the screen over (tmux attaching, a dashboard)
+    # would hide the notice the moment it's written: it is shown only where
+    # the person can answer at the keyboard, and seen only once they press
+    # Enter.
+    return (_person_at_keyboard() and _show_privacy_notice(notice)
+            and _prompt_line("Press Enter to continue.") is not None)
 
 
 def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,
@@ -1136,10 +1264,12 @@ def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = F
     from brindle.active_ping import cli_trigger
 
     # A command that takes the screen over at once (tmux attaching, a live
-    # dashboard) would hide the notice the moment it's written: it isn't
-    # shown or recorded then, and a later command's output shows it.
-    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice,
-                _launch_active_ping, count_activity=count_activity)
+    # dashboard) shows the notice before it does and waits for Enter
+    # (_show_privacy_notice_and_wait). Where the region requires an opt-in, any
+    # command asks for it and waits (_ask_privacy_opt_in). The state isn't
+    # locked while either waits.
+    cli_trigger(_show_privacy_notice_and_wait if takes_screen else _show_privacy_notice, _ask_privacy_opt_in,
+                _launch_active_ping, count_activity=count_activity, waits=takes_screen)
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not

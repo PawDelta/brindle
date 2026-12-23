@@ -10,7 +10,7 @@ from starlette.routing import Route
 from brindle.daemon import peer
 from brindle.daemon.auth import CALLER_UNCHECKED, TELEMETRY_CALLER_CHECK
 
-_UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version"}
+_UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version", "unless_consent_granted"}
 _APP_UNVERIFIED = "privacy_app_unverified"
 
 
@@ -46,7 +46,9 @@ async def _status(request: Request) -> dict:
 
     status = await run_in_threadpool(active_ping.status, app=True)
     in_terminal = await run_in_threadpool(_unnamed_wsl_caller, request)
-    return ActivePingStatusDTO.model_validate({**status, "notice_in_terminal": in_terminal}).to_json()
+    return ActivePingStatusDTO.model_validate({
+        **status, "notice_in_terminal": in_terminal, "supports_legacy_decline": True,
+    }).to_json()
 
 
 def _apply(data: dict) -> None:
@@ -56,6 +58,10 @@ def _apply(data: dict) -> None:
     enabled = data.get("enabled", data.get("active_ping"))
     if enabled is False:
         # The Settings switch off: purge, ask the server to forget this install, new id.
+        if data.get("unless_consent_granted") is True:
+            if active_ping.forget(turn_off=True, app=True, unless_consent_granted=True) == "busy":
+                raise HTTPException(503)
+            return
         active_ping.forget(turn_off=True, app=True)
         enabled = None
     # An explicit turn-on (the Settings switch) clears a kept environment
@@ -133,6 +139,8 @@ async def update(request: Request) -> JSONResponse:
             or ("notice_seen" in data and data["notice_seen"] is not True)
             or any(key in data and not isinstance(data[key], bool) for key in ("enabled", "active_ping", "usage_stats"))
             or ("enabled" in data and "active_ping" in data and data["enabled"] != data["active_ping"])
+            or ("unless_consent_granted" in data and not (
+                data["unless_consent_granted"] is True and data.get("enabled") is False and len(data) == 2))
             or ("policy_version" in data and not isinstance(data["policy_version"], str))):
         return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean "
                                       "enabled (or active_ping) or usage_stats"}, status_code=400)

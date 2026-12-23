@@ -27,6 +27,7 @@ def worker(rounds: int, settle: float) -> int:
     home = Path.cwd() / "probe-home" / server
     home.mkdir(parents=True, exist_ok=True)
     os.environ["BRINDLE_HOME"] = str(home)
+    os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
     sys.path.insert(0, str(Path.cwd() / "tests"))
     from types import SimpleNamespace
 
