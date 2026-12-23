@@ -156,7 +156,8 @@ def one_slot(monkeypatch):
 
 
 @pytest.mark.parametrize("before", [
-    pytest.param([], id="first run"),
+    pytest.param([], id="first run",
+                 marks=pytest.mark.variant("a gate queued for the slot doesn't want the warm run's tree lock")),
     pytest.param(["suite"], id="duration rerun",
                  marks=pytest.mark.variant("a rerun of over-limit tests waits for its slot and room in code of its own")),
 ])
@@ -224,6 +225,7 @@ def test_a_warm_duration_rerun_gives_its_tree_lock_to_a_milestone(db, session, o
     assert results == [True, True]
 
 
+@pytest.mark.variant("a gate, not only a review, must get the tree lock from a warm run")
 def test_a_warm_run_waiting_for_a_slot_gives_its_tree_lock_to_a_milestone(db, session, one_slot, monkeypatch):
     _, ws = session
     at_lock, kinds, results = threading.Event(), [], []
