@@ -153,16 +153,16 @@ def _holder_alive(path: Path) -> bool:
 
 
 def workers_for(selected: dict[str, int], width: int, history: dict[str, float], startup: float | None,
-                *, estimated: bool, limit: float | None) -> int:
+                *, estimated: bool) -> int:
     """The workers to start, at most ``width``, for a run of the ``selected``
     selectors (each with its test count): each holds a thread for the whole run
     and costs ``startup`` seconds (None: never measured) to start.
 
     With durations for them in ``history`` (test id -> seconds), one more is
-    added only while it saves more than that; with a ``limit`` (the check's
-    time limit, given while other checks wait for threads) it is the fewest
-    that finish within it. Without, one per ``TESTS_PER_UNTIMED_WORKER`` tests,
-    or all of ``width`` when the count is only ``estimated``."""
+    added only while it saves more than that. Without, one per
+    ``TESTS_PER_UNTIMED_WORKER`` tests, or all of ``width`` when the count is
+    only ``estimated``. The check's time limit has no say: it only guards
+    against a hang."""
     count = sum(selected.values())
     if not count:
         return width
@@ -175,8 +175,6 @@ def workers_for(selected: dict[str, int], width: int, history: dict[str, float],
     def wall(workers: int) -> float:
         return max(total / workers, longest)
 
-    if limit is not None:
-        return next((n for n in range(1, most) if startup + wall(n) <= limit), most)
     workers = 1
     while workers < most and wall(workers) - wall(workers + 1) > startup:
         workers += 1
@@ -199,23 +197,25 @@ def _times(selected: dict[str, int], history: dict[str, float]) -> list[float]:
     return times + [sum(times) / len(times)] * untimed if times else []
 
 
-def memory_size(width: int, recorded: tuple[int, int] | None) -> int:
+def memory_size(width: int, recorded: tuple[int, int] | None, *, scales: bool = True) -> int:
     """The bytes a run with ``width`` workers is taken to need. ``recorded``:
     its command's (moving average bytes, workers) at the end of its last run,
     None when never measured. Each worker more or fewer than then moves it by
-    one worker's share, never below what any run is taken to need."""
+    one worker's share, never below what any run is taken to need. A command
+    that doesn't take that width (not ``scales``) runs as it did: its average."""
     if recorded is None:
         return MEMORY_UNKNOWN_BASE + width * MEMORY_PER_WORKER
     average, workers = recorded
-    return max(MEMORY_LEAST, average + (width - workers) * MEMORY_PER_WORKER)
+    return max(MEMORY_LEAST, average + ((width - workers) * MEMORY_PER_WORKER if scales else 0))
 
 
 def choose_width(width: int, recorded: tuple[int, int] | None, available: int | None, total: int,
-                 tickets: list[RunningTicket], mine: RunningTicket, least: int = 1) -> tuple[int, int] | None:
-    """The most workers, from ``width`` down to ``least``, whose run fits in
-    memory (``memory_fits``), and its size; None when not even ``least``'s does."""
-    for workers in range(width, least - 1, -1):
-        size = memory_size(workers, recorded)
+                 tickets: list[RunningTicket], mine: RunningTicket, *, scales: bool = True) -> tuple[int, int] | None:
+    """The most workers, from ``width`` down to one, whose run fits in memory
+    (``memory_fits``), and its size; None when not even the fewest does. A
+    command that doesn't take the width (not ``scales``) isn't narrowed."""
+    for workers in range(width, 0 if scales else width - 1, -1):
+        size = memory_size(workers, recorded, scales=scales)
         if memory_fits(size, available, total, tickets, mine):
             return workers, size
     return None

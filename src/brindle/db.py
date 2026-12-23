@@ -657,7 +657,7 @@ CREATE TABLE IF NOT EXISTS task_requeues (
     original_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     replacement_id TEXT UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
 );
--- Only claims made under a launch lock are safe to recover. Older launchers
+-- A held launch lock proves a claim is still in progress. Older launchers
 -- can still share this database and leave unmarked starting rows. A token
 -- whose claim is over keeps its row, without the task, until its lock file
 -- is deleted: a launcher killed in between leaves the file to the next sweep.
@@ -1047,6 +1047,48 @@ CREATE TABLE IF NOT EXISTS session_sync (
     updated_at REAL NOT NULL,
     PRIMARY KEY (repo_root, branch)
 );
+-- The pending work from successful upstream syncs in a session checkout.
+-- A null old_sha leaves only the milestone handoff to finish.
+-- The milestone range advances independently when it is handed to autopilot.
+-- Released is 0 until use and 1 after release. The claim tracks the live helper independently.
+CREATE TABLE IF NOT EXISTS session_sync_checks (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    old_sha TEXT,
+    new_sha TEXT NOT NULL,
+    milestone_base TEXT,
+    released INTEGER NOT NULL DEFAULT 0,
+    claim TEXT,
+    PRIMARY KEY (workspace_id, branch)
+);
+-- Keep the attempt count separate from the shipped check table.
+CREATE TABLE IF NOT EXISTS session_sync_check_dispatch (
+    workspace_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, branch),
+    FOREIGN KEY (workspace_id, branch) REFERENCES session_sync_checks(workspace_id, branch) ON DELETE CASCADE
+);
+-- The Git ref and SQLite cannot commit together. Save the range before a merge
+-- moves HEAD so an interrupted sync can still publish its check obligation.
+-- A null attempt count means the session has yet to release the intent.
+CREATE TABLE IF NOT EXISTS session_sync_check_intents (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    old_sha TEXT NOT NULL,
+    upstream_sha TEXT NOT NULL,
+    checks INTEGER NOT NULL,
+    attempts INTEGER,
+    PRIMARY KEY (workspace_id, branch)
+);
+-- Completed failures awaiting the checkout's current supervisor.
+CREATE TABLE IF NOT EXISTS session_sync_check_notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    new_sha TEXT NOT NULL,
+    body TEXT NOT NULL
+);
 -- One automatic resolution attempt per conflicting origin commit, retained
 -- after failure so repeated syncs do not start another worker.
 CREATE TABLE IF NOT EXISTS session_sync_resolvers (
@@ -1364,6 +1406,19 @@ CREATE TABLE IF NOT EXISTS visual_input_state (
 CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS person_model_grants (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
+    words TEXT NOT NULL,
+    said_at REAL NOT NULL,
+    PRIMARY KEY (root_id, profile)
+);
+CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    PRIMARY KEY (root_id, title, profile)
 );
 -- What the person typed lately, for publish_visual's `asked` to be checked
 -- against. A row is spent by the one publication it allows; the rest go after
@@ -2587,6 +2642,10 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 # {token, ref, until}. Until ``until`` it holds the supervisor's queue (DB.pop_pending):
 # mail waits for the fresh session instead of waking the one about to stop.
 RESTART_HOLD = "supervisor-restart"
+CLAUDE_LAUNCH = "claude-launch"
+ARGV_PENDING = "pending:"
+ARGV_HOOK_SEEN = ARGV_PENDING + "hook:"
+ARGV_PROMPT_SUBMITTED = ARGV_HOOK_SEEN + "submit:"
 NATIVE_RECOVERY = "native-credential-recovery"
 NATIVE_STOP_EVENT = "native-stop-event"
 RESULT_EVENT_CHARS = 2000   # of a result carried in its "agent.result" event
@@ -3698,6 +3757,8 @@ class DB:
                 "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
             for root_id in roots:
                 self._close_root_plans(c, root_id)
+            for agent_id, in c.execute("SELECT id FROM agents WHERE workspace_id=?", (ws_id,)).fetchall():
+                self.cancel_unstarted_tasks(agent_id)
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
@@ -4068,10 +4129,13 @@ class DB:
                  a.tmux_server, a.config_home),
             )
             if task_id is not None:
+                if not self.task_owner_open(a.parent_id):
+                    raise ValueError("Task's session is closed or gone")
                 linked = c.execute(
                     "INSERT INTO task_launches (task_id, agent_id) "
-                    "SELECT id, ? FROM tasks WHERE id=? AND state='starting' AND agent_id IS NULL",
-                    (a.id, task_id),
+                    "SELECT id, ? FROM tasks WHERE id=? AND caller_id IS ? AND state='starting' AND agent_id IS NULL "
+                    "AND id NOT IN (SELECT task_id FROM task_interruptions)",
+                    (a.id, task_id, a.parent_id),
                 )
                 if not linked.rowcount:
                     raise ValueError("Task is no longer starting")
@@ -4631,6 +4695,15 @@ class DB:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
             self._close_root_plans(c, agent_id)
+            parent = c.execute("SELECT parent_id FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if parent and parent[0] and self.task_owner_open(parent[0]):
+                # A nested supervisor's session goes on, and so does the work queued for it.
+                # A launch under way registers no worker for another caller, so it starts over.
+                c.execute(f"{self._UNSTARTED_OWNERS} UPDATE tasks SET caller_id=?, "
+                          "state=CASE state WHEN 'starting' THEN 'pending' ELSE state END, started_at=NULL, forced=NULL "
+                          f"WHERE {self._UNSTARTED}", (agent_id, parent[0]))
+            else:
+                self.cancel_unstarted_tasks(agent_id)
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))
@@ -5064,8 +5137,14 @@ class DB:
         return _restart_holds(self.conn, agent_id)
 
     def queue_held(self, agent_id: str, now: float | None = None) -> bool:
-        """Whether queued mail must wait for a supervisor restart."""
-        return _restart_holds(self.conn, agent_id, now)
+        """Whether mail must wait for a restart or Claude's startup prompt."""
+        launch = self.conn.execute(
+            "SELECT 1 FROM agent_marks m JOIN agents a ON a.id=m.agent_id "
+            "WHERE m.agent_id=? AND m.kind=? AND m.value LIKE ? "
+            "AND a.provider='claude' AND COALESCE(a.headless,0)=0",
+            (agent_id, CLAUDE_LAUNCH, ARGV_PENDING + "%"),
+        ).fetchone()
+        return launch is not None or _restart_holds(self.conn, agent_id, now)
 
     def deliveries_in_flight(self, agent_id: str) -> bool:
         """Whether mail to ``agent_id`` is part way to it: a pane delivery
@@ -7491,6 +7570,37 @@ class DB:
         row = self.conn.execute(f"{_TASK_ROWS} WHERE t.id=?", (task_id,)).fetchone()
         return _load_task(row) if row else None
 
+    def task_owner_open(self, caller_id: str | None, *, include_dismissed: bool = False) -> bool:
+        """A standalone task has no caller. An owned task needs its caller and session."""
+        return caller_id is None or self.conn.execute(
+            "WITH RECURSIVE owners(id, parent_id, dismissed_at) AS ("
+            "SELECT id, parent_id, dismissed_at FROM agents WHERE id=? UNION "
+            "SELECT a.id, a.parent_id, a.dismissed_at FROM agents a JOIN owners o ON a.id=o.parent_id) "
+            "SELECT 1 FROM owners WHERE parent_id IS NULL AND (dismissed_at IS NULL OR ?)",
+            (caller_id, include_dismissed),
+        ).fetchone() is not None
+
+    # Tasks with no registered worker that an agent, or one below it, queued.
+    _UNSTARTED_OWNERS = ("WITH RECURSIVE owners(id) AS (SELECT id FROM agents WHERE id=? UNION "
+                         "SELECT a.id FROM agents a JOIN owners o ON a.parent_id=o.id)")
+    _UNSTARTED = ("caller_id IN (SELECT id FROM owners) "
+                  "AND state IN ('pending','held','unanswered','starting') AND agent_id IS NULL "
+                  "AND id NOT IN (SELECT task_id FROM task_launches) "
+                  "AND id NOT IN (SELECT task_id FROM task_launch_ends) "
+                  "AND id NOT IN (SELECT task_id FROM task_interruptions)")
+
+    def cancel_unstarted_tasks(self, agent_id: str, *, keep_plan_holds: bool = False) -> None:
+        """In the close/delete transaction, settle work that has no registered worker."""
+        cancelled = self.conn.execute(
+            f"{self._UNSTARTED_OWNERS} UPDATE tasks SET state='cancelled' WHERE {self._UNSTARTED} "
+            "AND (NOT ? OR id NOT IN (SELECT task_id FROM plan_cancel_holds)) RETURNING id, repo_root",
+            (agent_id, keep_plan_holds),
+        ).fetchall()
+        for task_id, repo_root in cancelled:
+            self.conn.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task_id,))
+            bus.publish(self, "task.cancelled", repo_root=repo_root, task_id=task_id,
+                        reason="its session was closed or removed")
+
     def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
         if repo_root:
@@ -7552,7 +7662,7 @@ class DB:
         with self.tx() as c:
             c.execute("DELETE FROM task_start_guards WHERE token=? AND task_id IS NULL", (token,))
 
-    def _interrupt(self, c: sqlite3.Connection, task_id: str) -> None:
+    def interrupt_start(self, c: sqlite3.Connection, task_id: str) -> None:
         """Under the write lock: ``task_id``'s launch is over, and a worker may be running."""
         c.execute("INSERT INTO task_interruptions (task_id, forced) SELECT id, forced FROM tasks WHERE id=?",
                   (task_id,))
@@ -7560,7 +7670,7 @@ class DB:
         c.execute("UPDATE task_start_guards SET task_id=NULL WHERE task_id=?", (task_id,))
 
     def _recover_start(self, token: str, forced: bool) -> Task | None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             row = c.execute(
                 "SELECT t.id, t.agent_id FROM tasks t JOIN task_start_guards g ON g.task_id=t.id "
                 "WHERE g.token=? AND t.state='starting' AND COALESCE(t.forced,0)=?", (token, forced)
@@ -7570,7 +7680,7 @@ class DB:
             if row["agent_id"] is not None:
                 c.execute("UPDATE tasks SET state='started' WHERE id=?", (row["id"],))
                 return None
-            self._interrupt(c, row["id"])
+            self.interrupt_start(c, row["id"])
             return self.get_task(row["id"])
 
     def recover_guarded_start(self, token: str) -> Task | None:
@@ -7620,7 +7730,7 @@ class DB:
             # A worker deleted meanwhile was stopped on purpose: its task is settled, not started again.
             if c.execute("SELECT 1 FROM task_launches WHERE task_id=? UNION ALL "
                          "SELECT 1 FROM task_launch_ends WHERE task_id=?", (task_id, task_id)).fetchone():
-                self._interrupt(c, task_id)
+                self.interrupt_start(c, task_id)
                 return "interrupted"
             c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
             return "pending"

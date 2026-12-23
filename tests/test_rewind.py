@@ -239,7 +239,7 @@ def test_removing_the_workspace_deletes_the_refs(db, repo, ws):
 
 
 def test_mcp_tools(db, repo, ws, spawned, monkeypatch):
-    from brindle import mcp_server
+    from brindle import mcp_server, visual_offers
 
     assert "No agent" in mcp_server.agent_turns("nobody")
     worker(db, ws)
@@ -258,12 +258,16 @@ def test_mcp_tools(db, repo, ws, spawned, monkeypatch):
         assert "isn't yours to rewind" in asyncio.run(mcp_server.rewind_agent("w1", 1))
     assert spawned == []
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
-    out = asyncio.run(mcp_server.rewind_agent("w1", 1, agent_profile="developer-heavy", note="try again"))
+    asked = "Use Opus for the next attempt"
+    visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
+    out = asyncio.run(mcp_server.rewind_agent("w1", 1, agent_profile="developer-heavy", note="try again", asked=asked))
     assert "Rewound w1 to turn 1" in out and "new1 (developer-heavy/claude)" in out
     assert "try again" in spawned[0]["prompt"]
 
 
-def test_cli(db, repo, ws, spawned):
+def test_cli(db, repo, ws, spawned, monkeypatch):
+    # This invocation represents the person's own terminal.
+    monkeypatch.setattr("brindle.cli._run_by_an_agent", lambda: None)
     worker(db, ws)
     res = CliRunner().invoke(app, ["agent", "turns", "w1"])
     assert res.exit_code == 0 and "no turn snapshots" in res.output

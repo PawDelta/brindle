@@ -400,7 +400,8 @@ _DEMO_LOCK = threading.Lock()
 
 
 def continue_session(db: DB, params: dict, body: Body) -> Any:
-    _, ws = _root(db, params["root"])
+    root, ws = _root(db, params["root"])
+    session_switch.check_ready_to_resume(db, root.id)
     blocked = _blocked([(a, db.get_workspace(a.workspace_id) or ws)
                         for a in agents.tree(db, params["root"]) if a.status != "done"])
     if blocked:
@@ -766,7 +767,17 @@ def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | 
 
 
 def message_agent(db: DB, params: dict, body: Body) -> Any:
-    return {"status": svc.send(db, _agent(db, params["id"]).id, _get(body, "text", required=True))}
+    from brindle import model_choice
+    from brindle.native.supervisor import is_native_supervisor
+
+    agent = _agent(db, params["id"])
+    text = _get(body, "text", required=True)
+    if _get(body, "typed", bool) and is_native_supervisor(agent) and agent.parent_id is None:
+        # The native loop can claim the message as soon as it is visible.
+        with db.tx() as c:
+            model_choice.note_person_words(c, agent.id, text, time.time())
+            return {"status": svc.send(db, agent.id, text)}
+    return {"status": svc.send(db, agent.id, text)}
 
 
 # -- chat-send owner: live CLI input; contract in brindle.chat ------------------
@@ -1569,7 +1580,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             "SELECT 1 FROM phase_prs WHERE root_id = ? AND phase = ? AND sha = ? AND state = 'pending'",
             (root.id, phase, sha)).fetchone():
         return {"landed": False}     # the session moved on (another branch, or a new goal) meanwhile
-    with contextlib.ExitStack() as held:
+    with contextlib.ExitStack() as release, contextlib.ExitStack() as held:
         try:
             held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
             held.enter_context(git.checkout_lock(ws.path, timeout=gates.LOCK_WAIT_S))
@@ -1597,6 +1608,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
                 reason = f"{sha[:12]} has no commits ahead of {base}"
                 _settle_phase_pr(db, root.id, phase, "refused", reason)
                 return {"landed": False, "refused": [reason]}
+            release.callback(session_sync.start_checks, db, ws)
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}

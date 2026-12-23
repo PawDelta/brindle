@@ -50,25 +50,28 @@ def test_hooks_run_brindle_itself_with_no_shell(db, ws, monkeypatch, capsys):
         assert hook["command"] == sys.executable
         assert hook["args"][:3] == ["-P", "-m", "brindle"]
 
-    # The PreToolUse hook as Claude Code starts it: it finds brindle's state and answers.
-    [group] = hooks["PreToolUse"]
-    args = group["hooks"][0]["args"][3:]
     monkeypatch.setenv("BRINDLE_HOME", os.path.join(ws.path, "another launch's"))
 
-    def run(payload):
+    def run(tool, payload):
+        group = next(group for group in hooks["PreToolUse"] if re.fullmatch(group["matcher"], tool))
+        args = group["hooks"][0]["args"][3:]
         monkeypatch.setattr(sys, "argv", ["brindle", *args])
         monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
         with pytest.raises(SystemExit) as done:
             entry.main()
         return done.value.code, capsys.readouterr().out
 
-    code, out = run(json.dumps({"tool_name": "PowerShell", "permission_mode": "bypassPermissions",
-                                "tool_input": {"command": "iex $x"}, "cwd": ws.path}))
+    code, out = run("PowerShell", json.dumps({
+        "tool_name": "PowerShell", "permission_mode": "bypassPermissions",
+        "tool_input": {"command": "iex $x"}, "cwd": ws.path,
+    }))
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert os.environ["BRINDLE_HOME"] == home
+    code, out = run("Workflow", json.dumps({"tool_name": "Workflow", "permission_mode": "bypassPermissions"}))
+    assert code == 0 and out == ""
     # A check that breaks refuses the call: nobody is asked in this mode.
     monkeypatch.setattr(agents, "hook_main", lambda *a: 1 / 0)
-    code, out = run("{}")
+    code, out = run("PowerShell", "{}")
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 

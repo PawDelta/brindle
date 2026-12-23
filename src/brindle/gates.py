@@ -543,11 +543,11 @@ def _open_locked(path, *, shared: bool = False):
 
 
 @contextmanager
-def marker(kind: str, ws_id: str):
+def marker(kind: str, ws_id: str, *, shared: bool = True):
     """Mark something of ``kind`` at work on workspace ``ws_id`` for as long
-    as this is held (``marked`` tells). Shared, so two holders don't wait on
-    each other, and the lock goes with a holder that dies."""
-    with _open_locked(_marker_file(kind, ws_id), shared=True) as f:
+    as this is held (``marked`` tells). The lock goes with a holder that dies.
+    With ``shared=False``, holders take turns."""
+    with _open_locked(_marker_file(kind, ws_id), shared=shared) as f:
         try:
             yield
         finally:
@@ -745,8 +745,10 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
             recorded = db.check_memory(ws.repo_root, cmd)
             # A number the command names is what it starts, whatever brindle says;
             # only "-n auto" takes a smaller one, sized by what a scoped run selects.
+            # Any other command runs as it did last, however many workers brindle
+            # counts for it: it is neither narrowed nor sized down.
             named = check_scope.named_workers(cmd)
-            least = max(1, named) if isinstance(named, int) else 1
+            scales = named == "auto"
             selected = getattr(cmd, "selected", None) if named == "auto" else None
             history = db.test_durations(ws.repo_root, sorted({s.partition("::")[0] for s in selected})) \
                 if selected else {}
@@ -780,13 +782,12 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                                                            loaded)
                     waited_out = now >= give_up
                     cpu_fits = width >= 1 or waited_out
-                    width = least if isinstance(named, int) else max(1, width)
+                    width = max(1, named if isinstance(named, int) else width)
                     if selected:
-                        width = check_share.workers_for(selected, width, history, startup, estimated=cmd.estimated,
-                                                        limit=timeout if waiting > 1 else None)
+                        width = check_share.workers_for(selected, width, history, startup, estimated=cmd.estimated)
                     # Fewer workers than the CPU allows rather than a wait for memory.
                     fit = (check_share.choose_width(width, recorded, spawn.available_memory(), total_memory,
-                                                    tickets, mine, least) if cpu_fits else None)
+                                                    tickets, mine, scales=scales) if cpu_fits else None)
                     if fit is not None:
                         width, memory = fit
                         publish(width, memory)
@@ -796,7 +797,7 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                         # Too little CPU only makes a run slow, so that wait ends here. Too
                         # little memory takes the machine down: go on waiting, but reserve
                         # what its fewest workers need so that no later run is let past this one.
-                        mine = publish(0, check_share.memory_size(least, recorded))
+                        mine = publish(0, check_share.memory_size(1 if scales else width, recorded, scales=scales))
                     idle_since = now if free > 0 else None
                 if not marked_wait:
                     budget_wait.enter_context(marker("checks-room", ws.id))
@@ -1112,6 +1113,9 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
     cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     keeps_up = session_sync.keeps_up(db, ws)
     with ExitStack() as held:
+        if keeps_up:
+            # Release deferred sync checks after the PR gate has used its milestone claim.
+            held.callback(session_sync.start_checks, db, ws)
         try:
             try:
                 held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
