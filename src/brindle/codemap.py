@@ -49,6 +49,7 @@ GRAPH =Path("graphify-out") / "graph.json"
 ALLOWED_TOOLS = ["Bash(graphify query:*)", "Bash(graphify explain:*)", "Bash(graphify path:*)",
                  "Bash(graphify affected:*)"]
 MAP_TOP = 10
+MAX_MAP_BYTES = 128 * 1024 * 1024
 STORE_RETENTION_DAYS = 30
 _QUERY_RE = re.compile(r"^\s*graphify\s+(?:query|explain|path|affected)\b")
 _map_cache: dict[Path, tuple[tuple[int, ...], str]] = {}   # graph path -> (revision, rendered map)
@@ -197,8 +198,15 @@ def supervisor_map_at(path: Path | None) -> str | None:
     cached = _map_cache.get(path)
     if cached is None or cached[0] != revision:
         try:
-            body = _render_map(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError, AttributeError):
+            # The prompt summary is optional. Bound the read even if the graph
+            # is replaced between the revision check and opening the file.
+            with path.open("rb") as graph:
+                size = os.fstat(graph.fileno()).st_size
+                if size > MAX_MAP_BYTES:
+                    return None
+                data = graph.read(min(size + 1, MAX_MAP_BYTES))
+            body = _render_map(json.loads(data.decode("utf-8")))
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError):
             return None
         cached = (revision, body)
         if graph_revision(path) == revision:    # replaced while it was read: use this map, but don't keep it

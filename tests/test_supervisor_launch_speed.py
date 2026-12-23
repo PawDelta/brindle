@@ -116,12 +116,31 @@ def test_recovery_resolves_graph_once_per_profile_and_reads_edits(db, repo, monk
     graph = repo / codemap.GRAPH
     graph.parent.mkdir()
 
-    def write_graph(hub):
-        graph.write_text(json.dumps({"nodes": [{"id": "n", "label": hub, "source_file": "src/a.py"}],
-                                     "links": [{"source": "n", "target": "n"}]}))
+    def write_graph(path, hub):
+        path.write_text(json.dumps({"nodes": [{"id": "n", "label": hub, "source_file": "src/a.py"}],
+                                    "links": [{"source": "n", "target": "n"}]}))
 
-    write_graph("InitialHub")
-    stamp = graph.stat().st_mtime
+    write_graph(graph, "InitialHub")
+    foreign_root = repo.parent / "foreign"
+    foreign_graph = foreign_root / codemap.GRAPH
+    foreign_graph.parent.mkdir(parents=True)
+    write_graph(foreign_graph, "ForeignHub")
+    foreign_ws = replace(ws, id="foreign", repo_root=str(foreign_root), path=str(foreign_root), base_branch=None)
+    db.add_workspace(foreign_ws)
+    foreign_chat = replace(chat, id="foreign-chat", workspace_id=foreign_ws.id)
+    db.add_agent(foreign_chat)
+    stamp = graph.stat().st_mtime_ns
+    render = codemap._render_map
+
+    def replace_during_render(data):
+        replacement = graph.with_suffix(".new")
+        write_graph(replacement, "UpdatedHub")
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(graph)
+        monkeypatch.setattr(codemap, "_render_map", render)
+        return render(data)
+
+    monkeypatch.setattr(codemap, "_render_map", replace_during_render)
     monkeypatch.setattr(codemap.shutil, "which", lambda cmd: "/bin/true")
     monkeypatch.setattr(agents, "_with_newest_model", lambda profile, *a, **kw: profile)
     monkeypatch.setattr(agents, "_with_default_model", lambda profile, *a: profile)
@@ -134,21 +153,51 @@ def test_recovery_resolves_graph_once_per_profile_and_reads_edits(db, repo, monk
     monkeypatch.setattr(git, "list_worktrees", list_worktrees)
     with agents.shared_launch_checks():
         first = agents._profile_for(db, chat, ws, m=None).prompt
-        write_graph("UpdatedHub")
-        os.utime(graph, (stamp + 5, stamp + 5))
         second = agents._profile_for(db, chat, ws, m=None).prompt
+        foreign = agents._profile_for(db, foreign_chat, foreign_ws, m=None).prompt
     assert "InitialHub src/a.py" in first and "UpdatedHub src/a.py" in second
     assert str(graph) in first and str(graph) in second
+    assert "ForeignHub src/a.py" in foreign and str(foreign_graph) in foreign
+    assert "UpdatedHub" not in foreign and "ForeignHub" not in second
     assert len(lookups) <= 2
+
+
+@pytest.mark.parametrize("case", [
+    "missing",
+    pytest.param("malformed-structure",
+                 marks=pytest.mark.variant("valid JSON with malformed graph data must not abort launch")),
+    pytest.param("oversized",
+                 marks=pytest.mark.variant("a graph above the read budget must not reach the renderer")),
+])
+def test_recovery_launches_even_without_a_usable_graph(db, supervisor_recovery, monkeypatch, case):
+    ws, panes, _, selected, _ = supervisor_recovery
+    graph = Path(ws.path) / codemap.GRAPH
+    if case != "missing":
+        graph.parent.mkdir()
+        graph.write_text({
+            "malformed-structure": '{"nodes": null}',
+            "oversized": "{}" + " " * 32,
+        }[case])
+    if case == "oversized":
+        monkeypatch.setattr(codemap, "MAX_MAP_BYTES", 32)
+        monkeypatch.setattr(codemap, "_render_map", lambda _: pytest.fail("oversized graph reached the renderer"))
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: "/bin/true")
+    with agents.shared_launch_checks():
+        for pane in panes[:2]:
+            agents._launch_resolved(db, pane, ws, prompt=None, resume="conversation",
+                                    watch_pane=False, model_checked=True)
+    assert len(selected) == 2
 
 
 def test_recovery_summary_skips_historical_rows_and_reads_live_state(db, supervisor_recovery, monkeypatch):
     ws, sessions, *_ = supervisor_recovery
-    chat, intent, tasked = sessions[:3]
+    chat, intent, tasked, old_claim = sessions[:4]
     db.update_agent(intent.id, status="idle", task="Current intent", tmux_window="%1")
+    db.update_agent(old_claim.id, status="idle", task="Stale pane claim", tmux_window="%1", created_at=0)
     db.update_agent(tasked.id, task="Current worker")
     key = knowledge.repo_key(ws.repo_root)
     knowledge.append(db, key, knowledge.INTENT, {"paths": ["src/intent.py"]}, session=intent.id)
+    knowledge.append(db, key, knowledge.INTENT, {}, session=old_claim.id)
     other_repo = str(Path(ws.repo_root) / "other")
     db.add_workspace(replace(ws, id="other-repo", repo_root=other_repo, path=other_repo))
     db.add_agent(replace(intent, id="foreign", workspace_id="other-repo", task="Different checkout",
@@ -184,6 +233,7 @@ def test_recovery_summary_skips_historical_rows_and_reads_live_state(db, supervi
         db.update_agent(worker.id, result="reported")
         third = agents._profile_for(db, chat, ws, m=None).prompt
     assert "Current intent" in first and "Current intent" not in second
+    assert all("Stale pane claim" not in prompt for prompt in (first, second, third))
     assert "Current worker" in first and "Current worker" in second
     assert "Different checkout" not in first and "Current worker" not in third
     assert history.id not in inspected and scans == []
