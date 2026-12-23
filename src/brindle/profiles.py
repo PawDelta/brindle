@@ -791,6 +791,13 @@ _PROVIDER_BASES = {"codex": "gpt", "antigravity": "gemini", "opencode": "opencod
                    "native": "qwen3-coder"}
 
 
+def beyond_the_model(profile: Profile) -> dict:
+    """What ``profile`` says about how its agent behaves: everything but the
+    model it runs on and its labels."""
+    ignored = _MODEL_FIELDS | {"name", "description", "extends", "env"}
+    return {key: value for key, value in vars(profile).items() if key not in ignored}
+
+
 def _agent_layer(name: str, repo_root: str | None, *, stop_at: str | None = None
                  ) -> tuple[str, dict[str, str], str]:
     """The role root and layers above it (or a provider base), merged as usual."""

@@ -688,20 +688,25 @@ def _definition_fingerprint(profile, packs, org_version, policy):
 
 
 def _shipped_definition(repo, name, profile) -> bool:
-    """Whether ``profile``, agent ``name`` on it, carries only brindle's own instructions:
-    the agent is built in, and nothing (the model it runs on included, which may be the
-    person's own) added to them. There is nothing of anyone else's to review."""
-    def shipped():    # every prompt brindle's own files give this agent
-        yield load_profile(name, repo).prompt
+    """Whether ``profile``, agent ``name`` on it, is brindle's own definition: the agent is
+    built in, and nothing (the file of the model it runs on included, which may be the
+    person's own) added to it. There is nothing of anyone else's to review."""
+    from brindle import guardrails
+
+    def shipped():    # every way brindle's own files give this agent
+        yield load_profile(name, repo)
         if profiles.current_name(name, repo) == profile.name:
             return
         base = profiles.compose_base(profiles.agent_root(name, repo), profile.provider)
         if profiles.ships_with_brindle(base, repo):
-            yield profiles.compose(name, base, repo).prompt
+            yield profiles.compose(name, base, repo)
             if profiles.ships_with_brindle(profile.name, repo):
-                yield profiles.compose(name, profile.name, repo).prompt
+                yield profiles.compose(name, profile.name, repo)
 
-    return profiles.ships_with_brindle(name, repo) and profile.prompt in shipped()
+    if not profiles.ships_with_brindle(name, repo):
+        return False
+    launched = profiles.beyond_the_model(profile)
+    return any(profiles.beyond_the_model(guardrails.effective(p)) == launched for p in shipped())
 
 
 def _check_launch_definition(repo, name, profile, packs=None):

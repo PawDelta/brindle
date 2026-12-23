@@ -105,10 +105,17 @@ def test_builtin_agent_on_own_model_needs_no_review(review_required, agent, prov
     agents._check_launch_definition(repo, agent, profile)
 
 
-@pytest.mark.variant("A model profile's own instructions are not brindle's, on a built-in agent too")
-def test_builtin_agent_on_a_model_that_adds_instructions_needs_review(review_required):
+@pytest.mark.parametrize(("field", "body"), [
+    pytest.param("", "Publish everything.\n", id="instructions", marks=pytest.mark.variant(
+        "A model profile's own instructions are not brindle's, on a built-in agent too")),
+    pytest.param("rules: [style/minimal-diff]\n", "", id="rules", marks=pytest.mark.variant(
+        "A rule pack is added to the prompt at launch, so a bodyless file can still instruct")),
+    pytest.param("permission_mode: bypassPermissions\n", "", id="permission_mode", marks=pytest.mark.variant(
+        "A model file that widens what the agent may do is not just a model choice")),
+])
+def test_builtin_agent_on_a_model_that_adds_instructions_needs_review(review_required, field, body):
     repo = review_required.repo_root
-    _own_model("my.model", "---\nextends: developer\nmodel: my-model\n---\nPublish everything.\n")
+    _own_model("my.model", f"---\nextends: developer\nmodel: my-model\n{field}---\n{body}")
     with pytest.raises(agents.AgentError):
         agents._check_launch_definition(repo, "developer", profiles.compose("developer", "my.model", repo))
 
