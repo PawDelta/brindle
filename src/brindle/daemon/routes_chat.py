@@ -294,6 +294,13 @@ def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 
     else:
         head, have = int(conv["head"]), int(conv["have"])
     messages = [_post(r, sub) for r in rows]
+    if thread:
+        # A reply's ``@here`` stands only where its pointer says the server announced it (the note under
+        # it, and its notification, go by that).
+        announced = chat_cache.here_replies(db, org, conv["conv"], thread)
+        for m in messages:
+            if m["seq"] not in announced:
+                m["to"] = [to for to in m.get("to") or [] if to.get("here") is not True]
     # A message this account sent that mentioned someone outside the conversation carries the server's
     # notices, so the sender is offered to add them (c2, UC-22).
     keys = [m["client_id"] for m in messages if m.get("mine") and m.get("client_id")]

@@ -934,6 +934,43 @@ def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[di
     return api, db, link, [{**message(conv, s, f"reply {s}"), "root": 1} for s in range(1, 501)]
 
 
+def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_pointer_says_so(monkeypatch):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv, here = "c_general", [{"here": True}]
+    by = message(conv, 0, "")["by"]
+    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+
+    def announced():
+        return [{k: v for k, v in e["payload"].items() if k not in ("org", "what", "conv", "at")}
+                for e in bus.tail(db, kinds=("chat.changed",)) if e["payload"]["what"] == "here"]
+
+    def pointer(seq, reply, **extra):
+        return {"t": "thread", "seq": seq, "at": seq, "by": by, "root": 1, "thread_seq": reply, **extra}
+
+    assert announced() == []                                # what was there at the first read is history
+    api.log[conv] += [message(conv, 2, "ship it", to=here),
+                      message(conv, 3, "my own", to=here, by={"kind": "person", "sub": "usr_me"}),
+                      message(conv, 4, "the word @here alone"),
+                      pointer(5, 1, here=True),
+                      pointer(6, 2)]                        # a server that doesn't say
+    asyncio.run(link._since_joined(conv))
+    asyncio.run(link._since_joined(conv))                   # read again: nothing new to say
+    assert announced() == [{"seq": 2}, {"seq": 5, "root": 1, "reply": 1}]
+
+    api.thread = lambda conv_, root, after=0, limit=50: {
+        "replies": [{**message(conv, s, f"reply {s}", to=here), "root": 1} for s in (1, 2)], "more": False}
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    assert [m["to"] for m in page["messages"]] == [here, []]
+
+
 @pytest.mark.parametrize("leave", [
     "removed",
     pytest.param("dropping", marks=pytest.mark.variant(

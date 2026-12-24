@@ -52,6 +52,26 @@ function fakeChat(messages: ChatPostDTO[]) {
 }
 
 describe("Chat", () => {
+  it("an @here you sent says how many it reached: the channel's people but you and @brindle", async () => {
+    const rows = [message(1, "first")];
+    const { client, emit } = fakeChat(rows);
+    const person = (sub: string, handle: string, extra = {}) => ({ kind: "person", sub, handle, member: true, ...extra });
+    const chatPeople = async () => ({ people: [person("usr_me", "me"), person("u_maya", "maya", { name: "Maya" }), person("u_jon", "jon"),
+      person("brindle", "brindle", { ai: true }), person("u_lena", "lena", { member: false })] });
+    const chatPost = vi.fn(async (_conv: string, body: { client_id: string; text: string }) =>
+      ({ client_id: body.client_id, conv: "c_general", text: body.text, state: "waiting" as const }));
+    render(<ChannelView client={{ ...client, chatPeople, chatPost } as unknown as DaemonClient} conv="c_general" navigate={vi.fn()} />);
+    await screen.findByText("Maya");                                    // the channel's people are read
+    const input = await screen.findByPlaceholderText("Message #general");
+    fireEvent.change(input, { target: { value: "@here ship it" } });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    await waitFor(() => expect(chatPost).toHaveBeenCalled());
+    rows.push(message(2, "@here ship it", { by: { kind: "person", sub: "usr_me" }, mine: true, to: [{ here: true }],
+      client_id: chatPost.mock.calls[0][1].client_id }));
+    await act(async () => { emit({ org: "org_a", what: "message", conv: "c_general", seq: 2 }); });
+    await waitFor(() => expect(document.querySelector('[data-note="here"]')?.getAttribute("data-count")).toBe("2"));
+  });
+
   it("c1 a message arriving by event shows in the open channel without a reload", async () => {
     const rows = [message(1, "first")];
     const { client, emit, reads } = fakeChat(rows);

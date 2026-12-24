@@ -394,6 +394,17 @@ export interface ChatState {
   opened: number;                            // windows opened so far: each new window's `opened`
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
   libraryDelivery: number;
+  here: readonly ChatHere[];                 // the newest @here messages heard live, for their notifications
+}
+
+/* A new message sent with @here, as the daemon said it (no Inbox row carries it). `seq` is the channel
+   log's; a reply also has its thread's `root` and its `reply` sequence there. `at`: when it was sent. */
+export interface ChatHere {
+  conv: string;
+  seq: number;
+  root?: number;
+  reply?: number;
+  at: number;
 }
 
 /* `chat_open` makes an empty window (or keeps the one already open, and the reads in flight for it);
@@ -422,7 +433,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -684,7 +695,8 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
-        open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
+        open: keep(state.open), threads: keep(state.threads), here: reset ? initialChat.here : state.here,
+        gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_conv": {
       const removed = new Map(state.removed);
@@ -771,6 +783,10 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
+  if (e.what === "here") {
+    if (!state.org || !e.conv || e.seq === undefined || e.at === undefined) return state;
+    return { ...state, here: [...state.here, { conv: e.conv, seq: e.seq, root: e.root, reply: e.reply, at: e.at }].slice(-50) };
+  }
   if (e.what === "pending" && e.conv === "library") return { ...state, libraryDelivery: state.libraryDelivery + 1 };
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
   if (e.what === "conv" && e.removed && e.conv && e.org) {

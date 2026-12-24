@@ -1702,6 +1702,18 @@ class ChatLink:
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
             self._publish(db, "message", conv=conv, seq=row.get("have"))
+            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. A first read
+            # (``have`` 0) is history.
+            for e in new if have else ():
+                by = e.get("by") if isinstance(e.get("by"), dict) else {}
+                if by.get("sub") == self.me.get("sub") or e.get("deleted"):
+                    continue
+                if e.get("t") == "thread" and e.get("here") is True and isinstance(e.get("thread_seq"), int):
+                    self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"),
+                                  root=e.get("root"), reply=e["thread_seq"])
+                elif e.get("t") == "message" and any(isinstance(to, dict) and to.get("here") is True
+                                                     for to in e.get("to") or []):
+                    self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"))
             # A request's card shows in its channel to everyone there, not only its two parties, whose
             # person log names it too: the conversation's own event is what tells everyone else's open card.
             for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):

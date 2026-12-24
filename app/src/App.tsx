@@ -385,7 +385,7 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
     void confirmLeave().then((leave) => { if (leave) go(to); });
   }, [go]);
   // A brindle:// link opens here, once the app is signed in: one that came first waits in the shell.
-  useDeepLinks(deepLinks, navigate, () => routeNow.current);
+  useDeepLinks(deepLinks, navigate, () => routeNow.current, () => store.getState().chat);
   const backFromSettings = useCallback(() => {
     restoreScroll.current = settingsFrom?.scroll ?? 0;
     navigate(settingsFrom?.route ?? HOME);

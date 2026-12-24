@@ -116,7 +116,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv));
   const [text, setText] = useDraftText(draftKey);
   const [linked, setLinked] = useDraftLink(draftKey);
-  const send = useChatSend(client, conv, undefined, () => linked?.id ?? null);
+  const send = useChatSend(client, conv, undefined, () => linked?.id ?? null, () => people?.notified);
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
   // The Library board opened from the sidebar shows this channel's order (UC-46): the last channel opened.
@@ -343,6 +343,9 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
   };
 }
 
+/* The most people one picker read returns (the server's CHAT_PEOPLE_MAX). */
+const PICKER_MAX = 50;
+
 /* The mention picker's rows for a conversation (c2, UC-20, UC-22): its members, and people in the
    organization outside it (a channel only: a direct conversation's members are fixed). Read once a
    conversation opens; until then the picker stays closed. */
@@ -366,8 +369,11 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
       const rows = (got.people ?? []).filter((p) => (p.kind ?? "person") === "person" && p.sub && p.handle && (!p.ai || (channel && brindle)));
+      // Who @here reaches: everyone here but the sender. A list the server cut short can't say.
+      const reached = channel && (got.people ?? []).length < PICKER_MAX
+        ? rows.filter((p) => p.member !== false && !p.ai && p.sub !== me).length : undefined;
       setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
-        notified: channel ? rows.filter((p) => p.member !== false && !p.ai).length : undefined,
+        notified: reached,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
             self: p.sub === me, group: p.member === false ? "outside" as const : "member" as const })) } });

@@ -441,6 +441,13 @@ def window(db: DB, org: str, conv: str, *, before: int | None = None, after: int
     return _opened(rows), more
 
 
+def here_replies(db: DB, org: str, conv: str, root: int) -> set[int]:
+    """The thread sequences of thread ``root``'s replies whose cached pointer says ``here``."""
+    rows = db.conn.execute("SELECT thread_seq, message FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
+                           "AND kind='thread' AND root=?", (org, conv, int(root)))
+    return {int(r[0]) for r in rows if r[1] and json.loads(r[1]).get("here") is True}
+
+
 def thread_head(db: DB, org: str, conv: str, root: int) -> int:
     """The newest reply of thread ``root`` the cache holds (its thread sequence), 0 for none."""
     row = db.conn.execute("SELECT MAX(seq) FROM chat_messages WHERE org=? AND conv=? AND thread=?",

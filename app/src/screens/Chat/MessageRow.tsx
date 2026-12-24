@@ -15,6 +15,7 @@ import type { ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { MessageAttachments } from "./MessageAttachments";   // l2
+import { hereCount } from "./Pending";
 import { AiBadge, byName, sessionHandle, useChatFeature, useChatPeople, usePerson } from "./people";
 import { PersonCard } from "./PersonCard";
 import { SourcesLink } from "./Sources";
@@ -200,6 +201,14 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     </ul>
   );
 
+  // Under your own @here: who it reached, with the count where this window knew it when sending.
+  const count = hereCount(message.client_id);
+  const announced = mine && !message.deleted && people?.channel && message.to?.some((t) => t.here) && (
+    <p data-note="here" data-count={count} className="text-[12.5px] text-ink-2">
+      @here · notified {count === undefined ? "everyone" : count === 1 ? "1 person" : `all ${count} people`} in # {people.channel}
+    </p>
+  );
+
   return (
     <div className={`group flex gap-3 px-4 ${compact ? "py-1" : "py-2"} hover:bg-[color-mix(in_srgb,var(--surface-2)_45%,transparent)]`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
@@ -212,6 +221,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
         {passed}
+        {announced}
         {notices}
         {footer}
         <div className={`h-5 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 ${confirming ? "" : "opacity-0"}`}>{actions}</div>

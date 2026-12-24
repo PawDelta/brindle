@@ -39,7 +39,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv, root));
   const [text, setText] = useDraftText(draftKey);
-  const send = useChatSend(client, conv, root);
+  const send = useChatSend(client, conv, root, undefined, () => people?.notified);
   const { requireAccount } = useAccountGuard(conv);
   const w = hold.window;
   // The thread's own marker (the root goes with it), kept apart from the channel's.

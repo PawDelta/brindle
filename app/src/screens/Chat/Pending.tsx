@@ -48,10 +48,15 @@ const attempts = new WeakMap<object, ComposerSend & {
   gen: number; membership: number | undefined; unresolvedPosts: number;
 }>();
 
+/* How many people each `@here` message of this window notified, by its client id, as counted when sent. */
+const hereCounts = new Map<string, number>();
+export const hereCount = (client_id?: string | null) => (client_id ? hereCounts.get(client_id) : undefined);
+
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
 /* l2: each file goes into the outbox first (its key names it in the message), and `library` (a Library doc id)
-   rides with the message; the daemon uploads the files before the message that names them. */
-export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null) {
+   rides with the message; the daemon uploads the files before the message that names them. `notified`: how
+   many people an `@here` reaches now. */
+export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null, notified?: () => number | undefined) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const account = verifiedChatAccount(chat);
@@ -87,6 +92,8 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
       attempt = { text, mentions: resolved, here, doc, files, keys: [], client_id: newClientId(),
         gen: account.gen, membership, unresolvedPosts: 0 };
       attempts.set(identity, attempt);
+      const count = here ? notified?.() : undefined;
+      if (count !== undefined) hereCounts.set(attempt.client_id, count);
     }
     const { keys, client_id, mentions } = attempt;
     for (const f of files.slice(keys.length)) {

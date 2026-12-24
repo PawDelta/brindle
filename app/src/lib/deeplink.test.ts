@@ -9,6 +9,7 @@ import type { Route } from "../routes";
 import type { ShareLinkDesignClient } from "../screens/Session/Visuals/client";
 import { LibraryDesign } from "../screens/Session/Visuals/LibraryDesign";
 import { SharedLinkReader } from "../screens/Session/Visuals/SharedLinkReader";
+import { initialChat, type ChatState } from "../store/chat";
 import { createAppStore } from "../store/store";
 import { StoreContext } from "../store/useStore";
 import { FakeDaemon } from "../test/fakeDaemon";
@@ -99,10 +100,28 @@ function shell(waiting: string[], listening: Promise<void> = Promise.resolve()) 
   return { inbox: new DeepLinkInbox(source), waiting, arrive: (raw: string) => act(async () => { waiting.push(raw); nudge(); }) };
 }
 
+const SIGNED_IN: ChatState = { ...initialChat, on: true, org: "o_acme", me: { sub: "u_me" }, convs: { c_general: { conv: "c_general" } } };
+
 function Opener({ inbox, onRoute }: { inbox: DeepLinkInbox; onRoute(r: Route): void }) {
-  useDeepLinks(inbox, onRoute, () => ({ screen: "inbox" }));
+  useDeepLinks(inbox, onRoute, () => ({ screen: "inbox" }), () => SIGNED_IN);
   return null;
 }
+
+it.each<[string, string, Route[]]>([
+  ["the message it names", "brindle://chat/o_acme/c_general?seq=4", [{ screen: "chat", conv: "c_general", at: 4 }]],
+  ["a reply in its thread", "brindle://chat/o_acme/c_general?seq=2&root=7", [{ screen: "chat", conv: "c_general", thread: 7, at: 2 }]],
+  ["nothing: malformed", "brindle://chat/o_acme/c_general?seq=4&next=x", []],
+  ["nothing: a path that climbs", "brindle://chat/o_acme/../v1", []],
+  ["nothing: another account", "brindle://chat/o_other/c_general?seq=4", []],
+  ["the Inbox: a conversation not held", "brindle://chat/o_acme/c_gone?seq=4", [{ screen: "inbox" }]],
+  ["the Inbox: a name every object has", "brindle://chat/o_acme/constructor", [{ screen: "inbox" }]],
+])("a chat link pushed by a notification's click opens %s", async (_what, raw, expected) => {
+  const routes: Route[] = [];
+  const { inbox } = shell([]);
+  await act(async () => { render(createElement(Opener, { inbox, onRoute: (r: Route) => routes.push(r) })); });
+  act(() => inbox.push(raw));
+  expect(routes).toEqual(expected);
+});
 
 it("a link waiting at start opens once, though React runs the effect twice", async () => {
   const routes: Route[] = [];

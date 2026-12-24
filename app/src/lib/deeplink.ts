@@ -12,6 +12,7 @@
      brindle://doc/<doc id>[?org=<org id>]       a Library design, with an explicit switch if needed
      brindle://inbox[?session=<root id>]         the Inbox, only that session's items with one (a
                                                  click on a Windows notification, src-tauri notifications.rs)
+     brindle://chat/<org>/<conv>[?seq=&root=]    a Team chat message (a click on its notification)
 
    As on the web, the token alone opens the plan: the other segments are slugs for people to read
    and are never sent anywhere. The plan is read through the link as the account signed in
@@ -21,6 +22,8 @@
 
 import { useEffect, useRef } from "react";
 import type { Route } from "../routes";
+import type { ChatState } from "../store/chat";
+import { verifiedChatAccount } from "../store/chatAccount";
 
 /* A plan a link names. `org`, `team` and `plan`: the link's slugs, for reading only. */
 export interface PlanLink {
@@ -109,6 +112,36 @@ function parseInboxLink(raw: unknown): { session: string | null } | null {
   return SESSION_ID.test(session) ? { session } : null;
 }
 
+/* A Team chat message. `root`: the thread it is in, and `seq` then numbers it in that thread. */
+export interface ChatTarget {
+  org: string;
+  conv: string;
+  seq?: number;
+  root?: number;
+}
+
+export const CHAT_PREFIX = "brindle://chat/";
+const CHAT_LINK = /^brindle:\/\/chat\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})(?:\?((?:seq|root)=[1-9]\d{0,14}(?:&(?:seq|root)=[1-9]\d{0,14})?))?(?![\s\S])/;
+
+export function chatLink({ org, conv, seq, root }: ChatTarget): string {
+  const query = [seq ? `seq=${seq}` : "", root ? `root=${root}` : ""].filter(Boolean).join("&");
+  return `${CHAT_PREFIX}${org}/${conv}${query ? `?${query}` : ""}`;
+}
+
+/* Where a chat link goes, or null to stay put: a malformed one, or one of an account not signed in.
+   A conversation this account doesn't hold (never joined, left, removed) goes to the Inbox. */
+export function chatRoute(raw: unknown, chat: ChatState): Route | null {
+  if (typeof raw !== "string" || raw.length > MAX_LENGTH) return null;
+  const match = CHAT_LINK.exec(raw);
+  if (!match) return null;
+  const [, org, conv, query = ""] = match;
+  if (verifiedChatAccount(chat)?.org !== org) return null;
+  if (!Object.hasOwn(chat.convs, conv)) return { screen: "inbox" };
+  const at = new URLSearchParams(query);
+  return { screen: "chat", conv, ...(at.has("root") ? { thread: Number(at.get("root")) } : {}),
+    ...(at.has("seq") ? { at: Number(at.get("seq")) } : {}) };
+}
+
 let orgLinks = 0;
 
 /* Where a link opens: an org link, Settings › Account, which switches to that team when it's safe
@@ -150,6 +183,12 @@ export class DeepLinkInbox {
 
   constructor(private readonly source: DeepLinkSource) {}
 
+  /* A link from the page itself (a click on one of its notifications), opened like the shell's. */
+  push(raw: string) {
+    this.waiting.push(raw);
+    this.flush();
+  }
+
   /* `open` gets every link waiting and each one after, until the returned function detaches it. */
   attach(open: (raw: string) => void): () => void {
     this.consumer = open;
@@ -182,11 +221,16 @@ export class DeepLinkInbox {
 
 /* Open every link the app is given, now and as they come: one from a cold start or from before a
    sign-in waits until this runs. */
-export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null) {
-  const latest = useRef({ navigate, current });
-  latest.current = { navigate, current };
+export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null, chat: () => ChatState) {
+  const latest = useRef({ navigate, current, chat });
+  latest.current = { navigate, current, chat };
   useEffect(() => inbox?.attach((raw) => {
     if (handleMediaConnectLink(raw)) return;
+    if (raw.startsWith(CHAT_PREFIX)) {
+      const to = chatRoute(raw, latest.current.chat());
+      if (to) latest.current.navigate(to);
+      return;
+    }
     // `brindle app` on Linux uses a bare URL to bring the app forward. Session visual links
     // belong to the session's chat. Only destinations handled here get a page of their own.
     if (!/^brindle:\/\/(?:plan|doc|org|inbox)(?:[/?#]|$)/.test(raw)) return;
