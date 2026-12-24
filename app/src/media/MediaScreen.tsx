@@ -4,7 +4,7 @@ import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
-import { accountIdentity, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
+import { accountIdentity, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -359,6 +359,8 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
     const confirmed = connect.confirmed.filter((c) => c.revision > (officialLoad.data?.revision ?? -1)).map((c) => c.account);
     return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed);
   }, [client, engineAccounts, officialLoad.data, connect.confirmed]);
+  const listedAt = officialLoad.data?.revision;
+  useEffect(() => { if (listedAt !== undefined) officialAccountsListed(listedAt); }, [listedAt]);
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;

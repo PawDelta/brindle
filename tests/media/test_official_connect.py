@@ -49,6 +49,7 @@ def network(monkeypatch, request):
         return status, "application/json"
 
     monkeypatch.setattr(server_client, "_request", request)
+    return client
 
 
 @pytest.mark.parametrize(("platform", "code"), [
@@ -64,6 +65,17 @@ def test_staff_can_finish_connect_and_read_the_server_account(api, network, plat
     result = api("POST", f"{CALL}/finish", json=payload)
     assert result.status_code == 200
     assert api("GET", f"{CALL}/accounts").json()["accounts"] == [result.json()["account"]]
+
+
+def test_a_login_started_in_a_replaced_server_session_is_not_finished(api, network):
+    grant = api("POST", f"{CALL}/x").json()
+    network._revision = "replaced"
+
+    payload = {"state": grant["state"], "code": "valid-code", "timezone": "UTC", "session": grant["session"]}
+    result = api("POST", f"{CALL}/finish", json=payload)
+    assert result.status_code == 403
+    assert result.json()["error"]["code"] == "signed_out"
+    assert api("GET", f"{CALL}/accounts").json()["accounts"] == []
 
 
 @pytest.mark.parametrize(("platform", "network"), [

@@ -72,6 +72,12 @@ function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   else show(phase, { target: attempt.target, account });
 }
 
+/* A list asked for at `revision` has answered: from here on it says what is connected, on every later visit too. */
+export function officialAccountsListed(revision: number) {
+  const confirmed = snapshot.confirmed.filter((c) => c.revision > revision);
+  if (confirmed.length !== snapshot.confirmed.length) show(snapshot.phase, { confirmed });
+}
+
 function expired() {
   if (!pending?.grant || snapshot.phase !== "waiting" || Date.now() < pending.grant.expires) return false;
   end(pending, "expired");

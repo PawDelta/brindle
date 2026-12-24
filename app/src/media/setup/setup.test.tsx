@@ -202,6 +202,15 @@ it("reopens on an unfinished Set up after a sign-in, and says when the account l
   fireEvent.click(within(warning.parentElement!).getByRole("button"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(screen.getAllByText("@acme.bsky.social")).toHaveLength(1);
+
+  // disconnected since, and Encore opened again while the list can't be read: the old login doesn't bring it back
+  cleanup();
+  daemon.mediaOfficial = [];
+  daemon.mediaOfficialUnavailable = true;
+  open(daemon);
+  await screen.findByRole("alert");
+  expect(screen.queryByText("@acme.bsky.social")).toBeNull();
+  expect((screen.getByRole("button", { name: /Start drafting/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("opens Set up when the server can't be asked, and finds an account whose confirmation was lost", async () => {
