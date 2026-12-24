@@ -51,15 +51,19 @@ def built_rev(db: DB, plan_id: str) -> int | None:
     return rev if type(rev) is int else None
 
 
-def claim_here(db: DB, plan_id: str, review: Any) -> int | None:
+def claim_here(db: DB, plan_id: str, review: Any, giving_up: bool = False) -> int | None:
     """``claim_of``, unless the claim is known to be for another version than the one this copy
     builds: an account's claim moves to the plan's next version (another copy built it, or this
-    one's Build hasn't reached the Library yet), and this copy's work is no progress of that."""
+    one's Build hasn't reached the Library yet), and this copy's work is no progress of that.
+    ``giving_up`` a build, a claim of an earlier version counts too: it is the one being released,
+    and its last report has to say the workers stopped."""
     claim = claim_of(review)
     if claim is None:
         return None
     claimed, ours = review["build"].get("rev"), built_rev(db, plan_id)
-    return None if type(claimed) is int and ours is not None and claimed != ours else claim
+    if type(claimed) is not int or ours is None or claimed == ours:
+        return claim
+    return claim if giving_up and claimed < ours else None
 
 
 def builder_of(review: Any) -> str | None:
@@ -176,14 +180,14 @@ def _send(db: DB, plan_id: str, doc_id: str, item: dict, *, client=None, store=N
     return False
 
 
-def publish_progress(db: DB, plan_id: str, *, client=None, store=None) -> bool:
+def publish_progress(db: DB, plan_id: str, *, giving_up: bool = False, client=None, store=None) -> bool:
     """PUT progress with ``plans._board``'s states, the claim they belong to (``build.at``,
     unchanged) and the supervisor's agent id as ``session``. True once the Library took it;
     False without a build claim, for a claim the Library refused for good, or when this
     attempt didn't land (recorded, and sent again at the next event). Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_here(db, plan_id, share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1], giving_up) if share else None
         if share is None or claim is None:
             return False
         row = _row(db, plan_id, claim)
@@ -205,7 +209,7 @@ def publish_stopped(db: DB, plan_id: str, *, client=None, store=None) -> bool:
     the Library took it; False when nothing was due or it didn't land (recorded). Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_here(db, plan_id, share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1], giving_up=True) if share else None    # only a release sends it
         row = _row(db, plan_id, claim) if share is not None and claim is not None else None
         if row is None or row["stopped"] or not row["sent"]:
             return False

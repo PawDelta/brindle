@@ -1317,12 +1317,17 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     last report it took shows a worker running) is a definite refusal, the stopped workers handed back.
     So that the last report it took doesn't keep a worker running for good, a refused body is followed
     by the smallest one it must take, the ids of that last report with their states now
-    (``plan_progress.publish_stopped``); one of those that doesn't land refuses the release as above."""
+    (``plan_progress.publish_stopped``); one of those that doesn't land refuses the release as above.
+    A claim of a newer version is another copy's build: nothing here is progress of it, and the
+    server answers the release by that copy's own report."""
     from brindle import plan_progress
 
     if not stopped and not _library_may_show_running(db, plan_id):
         return
-    if plan_progress.publish_progress(db, plan_id, client=client, store=store):
+    share = plan_progress._share(db, plan_id)
+    if share and plan_progress.claim_here(db, plan_id, share[1], giving_up=True) is None:
+        return
+    if plan_progress.publish_progress(db, plan_id, giving_up=True, client=client, store=store):
         return
     share = plan_progress._share(db, plan_id)
     claim = plan_progress.claim_of(share[1]) if share else None

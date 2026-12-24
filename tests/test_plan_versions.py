@@ -419,6 +419,8 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
 @pytest.mark.variant("a draft the person discarded must not count as their edits: the supervisor's next revision, "
                      "read from the plan as it stands, was refused as stale for good")
 def test_the_supervisor_can_revise_the_plan_after_a_sent_back_draft_is_discarded(db, plan, clock, tmp_path):
+    from brindle import plan_docs
+
     db.conn.execute("UPDATE workspaces SET repo_root=?", (str(tmp_path),))      # the revision's page is written there
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())
@@ -427,10 +429,13 @@ def test_the_supervisor_can_revise_the_plan_after_a_sent_back_draft_is_discarded
     plans.start_draft(db, plan, author="person", now=clock.tick())
     plans.decide(db, plan, 3, False, None, None, "Rework the goal.", approval=PERSON_IN_APP)
     sent_back = plans.to_dto(db, plans.get(db, plan))
-    plans.discard_draft(db, plan, approval=PERSON_IN_APP)
+    revised = sent_back["updated_at"] - 1       # taken before the Library was asked; the draft changed meanwhile
+    plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=revised)
     back = plans.to_dto(db, plans.get(db, plan))
-    # The reader takes the later of two replies by this: the discard goes back a revision, yet comes after.
-    assert (back["rev"], sent_back["rev"]) == (2, 3) and back["updated_at"] > sent_back["updated_at"]
+    # The reader takes the later of two replies by this: the discard goes back a revision, yet never in time.
+    assert (back["rev"], sent_back["rev"]) == (2, 3) and back["updated_at"] >= sent_back["updated_at"]
+    told = plan_docs.pending(db, plans.get(db, plan))[0]      # nor is the supervisor told of its edits
+    assert [rev for rev in ("(r2)", "(r3)") if any(rev in line for line in told)] == ["(r2)"]
 
     got = plans.propose(db, db.get_agent(ROOT), "# Org presets\n\n## Goal\n\nPresets per team.", plan_id=plan, base="r2")
 

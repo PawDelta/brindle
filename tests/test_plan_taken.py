@@ -471,6 +471,28 @@ def test_admin_release_persists_on_retained_build_without_an_inbox(db, session, 
     assert taken_events(db, pid) == 1
 
 
+@pytest.mark.parametrize("claimed,reports", [
+    pytest.param(1, 1, marks=pytest.mark.variant(
+        "the claim held is of an earlier version (this Build never reached the Library): its last report is still "
+        "corrected, or every release is refused once the workers are stopped")),
+    pytest.param(3, 0, marks=pytest.mark.variant(
+        "the claim is another copy's, of a newer version: nothing here is reported under it, and the Library answers"))])
+def test_a_release_under_another_versions_claim_is_not_stuck(db, session, library, checkout, claimed, reports):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    if reports:
+        assert plan_progress.publish_progress(db, pid)
+        library.clear()
+    with db.tx() as c:
+        c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.build.rev', ?) WHERE plan_id=?", (claimed, pid))
+
+    po.release(db, "doc", stop_workers=True, push=False)
+
+    assert [call[:2] for call in library] == [("PUT", "progress")] * reports + [("POST", "release")]
+
+
 @pytest.mark.variant("returning a taken plan has its own inbox write to the removed session")
 def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, library):
     boss, _ = session

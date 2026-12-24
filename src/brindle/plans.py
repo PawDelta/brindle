@@ -2695,7 +2695,8 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
         version = _next_version(c, plan_id)
         plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
         _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
-        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state='redirected'",
+        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=MAX(updated_at, ?)"
+                  " WHERE id=? AND state='redirected'",
                   (at, plan_id))
         return version, True
 
@@ -3269,7 +3270,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
             c.execute("UPDATE plan_shares SET reviewers_wanted=?, reviewers_at_draft=NULL WHERE plan_id=?",
                       (json.loads(at_draft["reviewers_at_draft"])["wanted"], p["id"]))
         # A "changes requested" verdict was on the draft discarded with it; an approval stays with its version.
-        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?, updated_at=?,"
+        # `at` is from before the Library was asked: a change since then must not read as later than this.
+        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?,"
+                  " updated_at=MAX(updated_at, ?),"
                   " decision=CASE WHEN json_extract(decision, '$.approved') THEN decision END WHERE id=?",
                   (latest["rev"], kept["markdown"], json.dumps(kept["decisions"]), json.dumps(kept["split"]),
                    kept["ask"], "approved" if built else "open", at, p["id"]))
