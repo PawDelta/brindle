@@ -269,7 +269,13 @@ def _dispatch(db: DB, doc_id: str, thread_id: int, owner: str, repo_root: str | 
         return _assignment(db, doc_id, thread_id, owner)
 
 
-def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor: bool, client, store) -> None:
+def _matching_replies(replies: list[dict], owner: str, text: str, supervisor: bool) -> set[int]:
+    return {r["id"] for r in replies if isinstance(r, dict) and isinstance(r.get("id"), int)
+            and r.get("author") == owner and r.get("text") == text
+            and bool(r.get("from_supervisor")) == supervisor}
+
+
+def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor: bool, client, store) -> int | None:
     # Check the signed-in identity again immediately before writing. An account
     # switch while a supervisor was answering must never post as the new person.
     if sd._require_team(store).sub != owner:
@@ -289,17 +295,21 @@ def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor
     keyed = "comment_idempotency" in (view.get("features") or ())
     if not keyed:
         # On an older Library, a visible reply can confirm a write whose
-        # response was lost. Only look at replies added since our first write.
+        # response was lost. Once settled, reply_after holds the credited ID.
         after = db.conn.execute("SELECT reply_after FROM doc_questions WHERE doc_id=? AND thread_id=? AND owner=?",
                                 key).fetchone()["reply_after"]
         replies = thread.get("replies") or []
-        if after is not None and any(r["id"] > after and r.get("author") == owner and r.get("text") == text
-                                     and bool(r.get("from_supervisor")) == supervisor for r in replies):
-            return
+        latest = max((r["id"] for r in replies), default=thread_id)
         if after is None:
-            after = max((r["id"] for r in replies), default=thread_id)
             db.conn.execute("UPDATE doc_questions SET reply_after=? WHERE doc_id=? AND thread_id=? AND owner=?",
-                            (max(after, thread_id), *key))
+                            (max(latest, thread_id), *key))
+        else:
+            claimed = {r["reply_after"] for r in db.conn.execute(
+                "SELECT reply_after FROM doc_questions WHERE doc_id=? AND owner=?"
+                " AND state IN ('answered','unavailable') AND reply_after>?", (doc_id, owner, after))}
+            matches = _matching_replies(replies, owner, text, supervisor) - claimed
+            if confirmed := min((i for i in matches if i > after), default=None):
+                return confirmed
     if sd._require_team(store).sub != owner:
         raise ServiceError("forbidden", "sign in as the person who asked this question", 403)
     body = {"rev": view["rev"], "parent": thread["id"], "text": text, "from_supervisor": supervisor}
@@ -307,13 +317,19 @@ def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor
                             keys={"idempotency_key": post_key} if keyed else None)
     if status != 200:
         raise ad.Refused.from_response(status, resp, body)
+    if not keyed:
+        saved = next((t for t in resp.get("threads") or [] if isinstance(t, dict) and t.get("id") == thread["id"]), {})
+        matches = _matching_replies(saved.get("replies") or [], owner, text, supervisor)
+        return min((i for i in matches if i > latest), default=None)
+    return None
 
 
 def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> str:
     key = (doc_id, thread_id, owner)
-    name = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+    name = hashlib.sha256(json.dumps((doc_id, owner)).encode()).hexdigest()
     # MCP and the daemon can both finish the durable claim. A process that
     # dies releases the lock, and no SQLite write lock spans Library I/O.
+    # Serialize sibling posts so a visible reply can only settle one question.
     with filelock.locked(brindle_home() / "locks" / f"doc-question-{name}", blocking=False):
         row = db.conn.execute("SELECT state, answer FROM doc_questions WHERE doc_id=? AND thread_id=? AND owner=?",
                               key).fetchone()
@@ -321,21 +337,22 @@ def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> s
             return row["state"]
         answered = row["state"] == "answering"
         try:
-            _post(db, *key, row["answer"] if answered else UNAVAILABLE, answered, client, store)
+            reply_id = _post(db, *key, row["answer"] if answered else UNAVAILABLE, answered, client, store)
         except ad.Refused as e:
             if e.status in (404, 410) and e.code in ("not_found", "gone"):
                 db.conn.execute("UPDATE doc_questions SET state='unavailable', answer=NULL, reply_after=NULL"
                                 " WHERE doc_id=? AND thread_id=? AND owner=?", key)
                 return "unavailable"
-            if answered and e.status in (400, 413, 422):
+            if answered and (e.status in (400, 413, 422)
+                             or (e.firewall_message is not None and e.request_bytes is not None)):
                 # A definite payload rejection saved nothing. The same
                 # supervisor can correct its answer before this turn ends.
                 db.conn.execute("UPDATE doc_questions SET state='reminded', answer=NULL, reply_after=NULL"
                                 " WHERE doc_id=? AND thread_id=? AND owner=?", key)
             raise
         state = "answered" if answered else "unavailable"
-        db.conn.execute("UPDATE doc_questions SET state=?, answer=NULL, reply_after=NULL"
-                        " WHERE doc_id=? AND thread_id=? AND owner=?", (state, *key))
+        db.conn.execute("UPDATE doc_questions SET state=?, answer=NULL, reply_after=?"
+                        " WHERE doc_id=? AND thread_id=? AND owner=?", (state, reply_id, *key))
     # A failed local-plan refresh must never cause a second Library reply.
     for row in db.conn.execute("SELECT plan_id FROM plan_shares WHERE doc_id=? AND owner=?", (doc_id, owner)):
         try:
@@ -384,12 +401,9 @@ def turn_ended(db: DB, agent: Agent, *, failed: bool = False, ended_at: float | 
     if background_running:
         db.set_mark(agent.id, BACKGROUND_WORK, _background_session(agent))
         return
-    with db.tx() as c:
-        if failed and dedicated:
-            c.execute("UPDATE doc_questions SET state='closing' WHERE agent_id=? AND state IN ('sent','reminded')",
-                      (agent.id,))
-        elif (not db.pending_count(agent.id) and not db.deliveries_in_flight(agent.id)
-              and db.mark(agent.id, BACKGROUND_WORK) != _background_session(agent)):
+    with db.tx():
+        if (failed and dedicated) or (not db.pending_count(agent.id) and not db.deliveries_in_flight(agent.id)
+                                     and db.mark(agent.id, BACKGROUND_WORK) != _background_session(agent)):
             _advance_turn(db, agent, ended_at, failed)
     if dedicated and not failed:
         db.set_status(agent.id, "idle", only_if=agent.status)
@@ -466,17 +480,21 @@ def _check_assignee(db: DB, agent_id: str | None, owner: str) -> None:
                 and (agent.status in ("processing", "waiting") or db.get_agent_wait(agent.id) is not None)
                 and agents.is_alive(agent)):
             return
-        db.conn.execute("UPDATE doc_questions SET state='closing' WHERE owner=? AND agent_id IS ?"
-                        " AND state IN ('sent','reminded')", (owner, agent_id))
+        _close_assigned(db, agent_id, owner)
     elif not agent.headless and (agent.mode == "doc_question" or
                                  (agent.mode == "interactive" and
                                   (agent.status == "idle" or
                                    (agent.provider == "codex" and agent.status == "processing")))):
         with agents.delivery_lock(agent.id):
-            _check_idle(db, agent)
+            _check_idle(db, agent, owner)
 
 
-def _check_idle(db: DB, agent: Agent) -> None:
+def _close_assigned(db: DB, agent_id: str | None, owner: str) -> None:
+    db.conn.execute("UPDATE doc_questions SET state='closing' WHERE owner=? AND agent_id IS ?"
+                    " AND state IN ('sent','reminded')", (owner, agent_id))
+
+
+def _check_idle(db: DB, agent: Agent, owner: str) -> None:
     before = db.mark(agent.id, PANE_OBSERVATION)
     observation = _observe_pane(db, agent)
     if observation is None or db.get_agent(agent.id) != agent:
@@ -494,14 +512,18 @@ def _check_idle(db: DB, agent: Agent) -> None:
     # another observation after its own delivery.
     db.clear_mark_if(agent.id, PANE_OBSERVATION, seen)
     if db.get_agent(agent.id) == agent and not db.deliveries_in_flight(agent.id):
-        turn_ended(db, agent, failed=failed, ended_at=ended_at)
+        if digest is None and agent.mode == "doc_question":
+            # The pane belongs to someone else, so queued mail cannot reach this helper either.
+            _close_assigned(db, agent.id, owner)
+        else:
+            turn_ended(db, agent, failed=failed, ended_at=ended_at)
 
 
-def _observe_pane(db: DB, agent: Agent) -> tuple[bool, float | None, str] | None:
+def _observe_pane(db: DB, agent: Agent) -> tuple[bool, float | None, str | None] | None:
     if db.deliveries_in_flight(agent.id) or db.mark(agent.id, BACKGROUND_WORK) == _background_session(agent):
         return None
     if not agents.owns_pane(db, agent):
-        return True, None, "pane changed owner"
+        return True, None, None
     provider = agents.get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=40, escapes=provider.styled_input_ready,
                           server=agents.server_of(agent))

@@ -262,6 +262,40 @@ def test_unposted_answer_leaves_background_work_alone_until_cancelled(db, lib, a
     assert not db.pending_count(helper.id) and len(question["replies"]) == 1
 
 
+@pytest.mark.parametrize("pane_reassigned", [
+    pytest.param(False, marks=pytest.mark.variant("a failed turn leaves a different question queued for delivery")),
+    pytest.param(True, marks=pytest.mark.variant("a helper whose pane was taken can no longer receive queued questions")),
+])
+def test_a_failed_helper_turn_leaves_queued_questions_for_the_next_turn(db, lib, assigned_helper, monkeypatch,
+                                                                     pane_reassigned):
+    helper, delivered = assigned_helper
+    lib.comment({"rev": 1, "anchor": SECTION, "text": "What's next?", "question": True}, {})
+    queued = lib.threads[-1]
+    assert doc_questions.dispatch(db, DOC, queued["id"])["agent_id"] == helper.id
+
+    if pane_reassigned:
+        monkeypatch.setattr(agents, "owns_pane", lambda *_: False)
+        shared_docs.sync_open(db)
+        assert not queued["replies"]
+    else:
+        doc_questions.turn_ended(db, helper, failed=True)
+    shared_docs.sync_open(db)
+    failure, = delivered["replies"]
+    assert not failure["from_supervisor"]
+    if pane_reassigned:
+        failure, = queued["replies"]
+        assert not failure["from_supervisor"]
+        return
+    assert not queued["replies"]
+
+    assert db.pop_pending(helper.id)
+    assert doc_questions.reply(db, helper, DOC, queued["id"], "Start with the diagram.")
+    shared_docs.sync_open(db)
+    answer, = queued["replies"]
+    assert answer["from_supervisor"]
+    assert len(delivered["replies"]) == 1
+
+
 @pytest.mark.parametrize("keyed", [
     pytest.param(True, marks=pytest.mark.variant("a late answer races the failure reply, and only one may post")),
     pytest.param(False, marks=pytest.mark.variant("an older Library confirms the lost write from its visible replies")),
@@ -287,21 +321,24 @@ def test_unposted_answer_recovers_a_lost_failure_response(db, lib, assigned_help
     assert doc_questions.dispatch(db, DOC, question["id"])["state"] == "unavailable"
 
 
-@pytest.mark.parametrize("outage", [
-    pytest.param(True, marks=pytest.mark.variant("an answer claimed before an outage survives the helper's exit")),
-    pytest.param(False, marks=pytest.mark.variant("a rejected answer payload gives way to a short failure reply")),
+@pytest.mark.parametrize("refusal", [
+    pytest.param(None, marks=pytest.mark.variant("an answer claimed before an outage survives the helper's exit")),
+    pytest.param((422, {"error": "invalid_request"}),
+                 marks=pytest.mark.variant("a rejected answer payload gives way to a short failure reply")),
+    pytest.param((403, {}), marks=pytest.mark.variant("an uncorrected markup refusal gives way to a short failure reply")),
 ])
-def test_a_claimed_answer_is_settled_even_if_the_helper_dies(db, lib, assigned_helper, monkeypatch, outage):
+def test_a_claimed_answer_is_settled_even_if_the_helper_dies(db, lib, assigned_helper, monkeypatch, refusal):
     helper, question = assigned_helper
     website = Website(lib)
+    outage = refusal is None
     if outage:
         website.lose, website.arrives = 1, False
     else:
         path = f"POST {shared_docs._path(DOC, '/comments')}"
         lib.calls.routes[path] = lambda form, headers: (
-            (422, {"error": "invalid_request"}) if form["from_supervisor"] else website.comment(form, headers))
+            refusal if form["from_supervisor"] else website.comment(form, headers))
     with pytest.raises(TransportError if outage else Refused):
-        doc_questions.reply(db, helper, DOC, question["id"], "The answer.")
+        doc_questions.reply(db, helper, DOC, question["id"], "<svg>The answer.</svg>")
     assert not question["replies"]
 
     monkeypatch.setattr(agents, "is_alive", lambda *_: False)
@@ -320,17 +357,64 @@ def test_a_deleted_question_is_removed_from_the_posting_queue(db, lib, assigned_
 
 
 @pytest.mark.variant("a refused answer must hand the question back so a shorter one can post")
-def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper):
+@pytest.mark.parametrize("status,response,replaceable", [
+    pytest.param(413, {"error": "too_large"}, True, id="size"),
+    pytest.param(403, {}, True, id="firewall",
+                 marks=pytest.mark.variant("a markup refusal lets the supervisor replace its answer")),
+    pytest.param(403, {"error": "policy_denied"}, False, id="library",
+                 marks=pytest.mark.variant("a Library policy denial keeps the existing answer claim")),
+])
+def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper, status, response, replaceable):
     helper, question = assigned_helper
     website = Website(lib)
     path = f"POST {shared_docs._path(DOC, '/comments')}"
+    original = "<svg>The diagram.</svg>"
     lib.calls.routes[path] = lambda form, headers: (
-        (413, {"error": "too_large"}) if form["text"] == "Too large." else website.comment(form, headers))
-    with pytest.raises(Refused):
-        doc_questions.reply(db, helper, DOC, question["id"], "Too large.")
+        (status, response) if form["text"] == original else website.comment(form, headers))
+    with pytest.raises(Refused) as refused:
+        doc_questions.reply(db, helper, DOC, question["id"], original)
+    if status == 403 and not response:
+        assert "markup" in str(refused.value)
+    if not replaceable:
+        with pytest.raises(ServiceError):
+            doc_questions.reply(db, helper, DOC, question["id"], "Short answer.")
+        assert not question["replies"]
+        return
     assert doc_questions.reply(db, helper, DOC, question["id"], "Short answer.")
     reply, = question["replies"]
     assert reply["text"] == "Short answer."
+
+
+@pytest.mark.parametrize("lost", [
+    pytest.param(True, marks=pytest.mark.variant("two uncertain sibling posts cannot claim the same visible reply")),
+    pytest.param(False, marks=pytest.mark.variant("a successful sibling post cannot confirm an earlier uncertain one")),
+])
+def test_legacy_failure_replies_settle_both_follow_ups(db, lib, assigned_helper, lost):
+    helper, thread = assigned_helper
+    website = Website(lib, keyed=False)
+    path = f"POST {shared_docs._path(DOC, '/comments')}"
+    questions = []
+    for prompt in ("What ships first?", "What ships next?"):
+        lib.comment({"rev": 1, "parent": thread["id"], "text": prompt}, {})
+        questions.append(thread["replies"][-1]["id"])
+        assert doc_questions.dispatch(db, DOC, questions[-1])["agent_id"] == helper.id
+        assert db.pop_pending(helper.id)
+    assert doc_questions.reply(db, helper, DOC, thread["id"], "The plan is in the summary.")
+    doc_questions.turn_ended(db, helper, failed=True)
+
+    responses = iter([(1, False), (int(lost), True)])
+
+    def write(form, headers):
+        website.lose, website.arrives = next(responses, (0, True))
+        return website.comment(form, headers)
+
+    lib.calls.routes[path] = write
+    shared_docs.sync_open(db)
+    assert sum(reply["text"] == doc_questions.UNAVAILABLE for reply in thread["replies"]) == 1
+    shared_docs.sync_open(db)
+    shared_docs.sync_open(db)
+    assert all(doc_questions.dispatch(db, DOC, q)["state"] == "unavailable" for q in questions)
+    assert sum(reply["text"] == doc_questions.UNAVAILABLE for reply in thread["replies"]) == 2
 
 
 def test_a_pane_listing_failure_does_not_break_shared_sync(db, lib, assigned_helper, monkeypatch):
