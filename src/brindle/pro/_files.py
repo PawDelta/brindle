@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import stat
+import uuid
 from pathlib import Path
 
 from brindle import private_file
@@ -47,8 +48,11 @@ def read_private(path: Path, limit: int) -> bytes | None:
 
 def write_private(path: Path, data: bytes) -> None:
     """Atomically replace ``path`` with ``data``, created 0600. Each write has a temp
-    file of its own beside ``path``: the daemon's threads write the same file at once."""
-    fd, tmp = private_file.create_temp(path.parent, f".{path.name}.")
+    file of its own beside ``path``: the daemon's threads write the same file at once.
+    Its name ends in the writer's pid, so what a dead writer left can be removed
+    (credentials._remove_entitlements)."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.{os.getpid()}.tmp")
+    fd = private_file.create(tmp)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
