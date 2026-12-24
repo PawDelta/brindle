@@ -32,7 +32,9 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
     else:
         ws = workspaces.create(db, str(repo), BRANCH, apply_prefix=False).workspace
         if commit:
-            git.run(["commit", "-q", "--allow-empty", "-m", "session work"], ws.path)
+            (Path(ws.path) / "session-work.txt").write_text("unmerged session work\n")
+            git.run(["add", "session-work.txt"], ws.path)
+            git.run(["commit", "-qm", "session work"], ws.path)
     (Path(ws.path) / ".brindle").mkdir(exist_ok=True)   # the checkout's own config: its goal file sits in it
     _supervisor(db, ws, "c497329d")
     pilot.set_goal(db, "c497329d", "Keep goals when sessions close", MILESTONES, "the detail")
@@ -47,11 +49,12 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
 
 @pytest.mark.slow("real git reflog and cleanup work per row; over 10s under heavy load on main too")
 @pytest.mark.parametrize("case", [
-    pytest.param("retention", marks=pytest.mark.variant("expiry of a closed session must preserve its goal")),
+    pytest.param("retention", marks=pytest.mark.variant("retention must leave a closed worktree for the hourly sweep")),
     pytest.param("sweep", marks=pytest.mark.variant("the hourly sweep is the close path that lost session 18's goal")),
     pytest.param("kill", marks=pytest.mark.variant("killing a supervisor is a separate close path that must archive too")),
     pytest.param("sweep-no-commits", marks=pytest.mark.variant("a branch with no commits of its own must still be told apart on reopen")),
-    pytest.param("reflog-expired", marks=pytest.mark.variant("restoring must not depend on the branch's reflog")),
+    pytest.param("sweep-claimed", marks=pytest.mark.variant("rebinding a pooled worktree can advance the branch before the session commits")),
+    pytest.param("reflog-expired", marks=pytest.mark.variant("keep a merged branch and restore its goal when the reflog is gone")),
     pytest.param("main", marks=pytest.mark.variant("the hourly pass clears a closed chat in the person's checkout without changing their work")),
     "config-locked",
 ])
@@ -65,9 +68,18 @@ def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo,
     config locked) keeps the session for a later one."""
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
-    ws = _session_with_goal(db, repo, on_main=case == "main", commit=case != "sweep-no-commits")
+    if case == "sweep-claimed":
+        entry = pool.fill_one(db, str(repo))
+        assert entry is not None
+        git.run(["commit", "-q", "--allow-empty", "-m", "Advance the base"], repo)
+    ws = _session_with_goal(db, repo, on_main=case == "main", commit=case not in ("sweep-no-commits", "sweep-claimed"))
+    if case == "sweep-claimed":
+        assert ws.path == entry.path and git.head(ws.path) == git.head(str(repo)) != entry.base_sha
     agents.pause(db, "c497329d", stop_procs=False, stop_local_models=False)
     service.close_session(db, "c497329d")
+    if case == "reflog-expired":
+        git.run(["merge", "-q", "--no-edit", BRANCH], repo)
+        git.run(["reflog", "expire", "--expire=all", f"refs/heads/{BRANCH}"], repo)
     now = time.time()
     sweep_time = now + 2 * disk.FRESH
     if case == "config-locked":
@@ -94,13 +106,11 @@ def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo,
         assert goal_file.read_text() == goal_text
     else:
         if case == "retention":
-            assert sessions.enforce(db, ws.repo_root, now=now + 8 * disk.DAY) == 1
-        else:
-            worktree_cleanup.sweep_workspaces(db, sweep_time)
+            assert sessions.enforce(db, ws.repo_root, now=now + 8 * disk.DAY) == 0
+            assert db.get_agent("c497329d") is not None and Path(ws.path).is_dir()
+        worktree_cleanup.sweep_workspaces(db, sweep_time)
         assert db.get_workspace(ws.id) is None and not Path(ws.path).exists()
     assert db.get_agent("c497329d") is None and git.branch_exists(str(repo), ws.branch)
-    if case == "reflog-expired":
-        git.run(["reflog", "expire", "--expire=all", f"refs/heads/{BRANCH}"], repo)
 
     reopened = workspaces.checkout_for(db, str(repo), branch=ws.branch)
     _supervisor(db, reopened, "7760dd04")

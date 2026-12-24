@@ -15,7 +15,8 @@ import type { DaemonClient, DebugLevel, DebugState } from "./client";
 let sink: DaemonClient | null = null;
 let enabled = false;
 let hasStreamState = false;
-let optedOut = false;
+let pendingOffRequests = 0;
+let awaitingStreamOff = false;
 let appVersion: string | undefined = isTauri() ? undefined : version;
 
 /* GET /debug still supplies the state for older daemons. */
@@ -29,21 +30,22 @@ export function debugRecording(client: DaemonClient, recording: boolean): void {
   hasStreamState = true;
   sink = client;
   enabled = recording;
+  if (!recording) awaitingStreamOff = false;
 }
 
 export async function setDebugLogging(client: DaemonClient, on: boolean): Promise<DebugState> {
-  const previousOptOut = optedOut;
-  // Stop immediately, including while a snapshot taken before the PUT is in flight.
-  if (!on) optedOut = true;
+  // Keep the request gate closed even if liveness changes while saving.
+  if (!on) pendingOffRequests++;
   try {
     const state = await client.setDebug(on);
-    optedOut = !on;
+    // A false frame can confirm off before the PUT reply. A newer true frame
+    // leaves confirmation pending, as does an earlier unconfirmed off PUT.
+    awaitingStreamOff = !on && (awaitingStreamOff || !hasStreamState || enabled);
     sink = client;
     enabled = state.staff && state.enabled;
     return state;
-  } catch (error) {
-    optedOut = previousOptOut;
-    throw error;
+  } finally {
+    if (!on) pendingOffRequests--;
   }
 }
 
@@ -60,7 +62,7 @@ export function watchDebug(client: DaemonClient): void {
 }
 
 export function logDebug(source: string, level: DebugLevel, message: string, detail?: Record<string, unknown>): void {
-  if (!sink || !enabled || optedOut) return;
+  if (!sink || !enabled || pendingOffRequests || awaitingStreamOff) return;
   try {
     void sink.debugLog({ source, level, message, detail, app_version: appVersion }).catch(() => {});
   } catch {
