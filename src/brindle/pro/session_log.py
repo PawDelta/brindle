@@ -360,9 +360,12 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
         raise ValueError("the session has no repository address")
     branch = ws.branch or address.rsplit("/", 1)[-1]
     tag = found.get("tag") or default_tag(branch, address, root_id)
-    # The server's bounds (StatusIn): branch 255, goal 500, milestone 200, blocked_on 500.
+    # Only facts leave the machine: an autopilot goal, never the session's first prompt or a question it asks.
+    ap = db.get_autopilot(root_id)
+    goal = sessions.goal_line(db, root) if ap is not None and ap.goal else ""
+    # The server's bounds (StatusIn): branch 255, goal 500, milestone 200.
     body: dict[str, Any] = {"repo": address, "branch": branch[:255], "tag": tag,
-                            "goal": (sessions.goal_line(db, root) or "")[:500], "conv": found.get("conv") or "",
+                            "goal": goal[:500], "conv": found.get("conv") or "",
                             "event": event}
     if event == "finish":
         body["state"] = "finished"
@@ -370,9 +373,6 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
     body["state"] = state_of(db, root_id)
     if milestone := _milestone(db, root_id):
         body["milestone"] = milestone[:200]
-    ap = db.get_autopilot(root_id)
-    if ap is not None and ap.question:
-        body["blocked_on"] = " ".join(ap.question.split())[:200]
     if plan := plan_of(db, root_id):
         body["plan"] = plan
     return body
@@ -624,9 +624,9 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
     if tail == "/status":
         # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
         key = body.get("idempotency_key")
-        body = {k: v for k, v in body.items() if k != "idempotency_key"}
+        body = {k: v for k, v in body.items() if k not in ("idempotency_key", "blocked_on")}   # an old row's
         # deliver_chat snapshots waiting rows: the person's switch to private may have dropped this one since
-        # (its body would republish the goal and a blocked question). A finish it queued is a row of its own
+        # (its body would republish the goal). A finish it queued is a row of its own
         # and is still there, so it is sent.
         # The check and each call (the suggested-tag one too) are held under the switch's lock, so the switch
         # cannot land between them.
