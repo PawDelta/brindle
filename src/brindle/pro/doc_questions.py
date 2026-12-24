@@ -14,7 +14,7 @@ import threading
 import time
 from uuid import NAMESPACE_URL, uuid5
 
-from brindle import agents, filelock, identity_lock, paths, plan_docs, plans, spawn, tmux
+from brindle import agents, filelock, identity_lock, paths, plan_docs, plans, prompt_answer, spawn, tmux
 from brindle.config import brindle_home
 from brindle.db import Agent, DB, Workspace
 from brindle.pro import analysis_docs as ad
@@ -25,6 +25,7 @@ from brindle.service.errors import ServiceError
 log = logging.getLogger(__name__)
 
 UNAVAILABLE = "Your supervisor couldn't answer this question. Check your provider and sign-in, then ask again."
+PANE_OBSERVATION = "doc-question-pane-observation"
 
 
 def remember_session(db: DB, agent: Agent, *, owner: str | None = None) -> None:
@@ -273,7 +274,15 @@ def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor
     if sd._require_team(store).sub != owner:
         raise ServiceError("forbidden", "sign in as the person who asked this question", 403)
     view = _view(doc_id, client, store)
-    thread, _ = _question_item(view, thread_id, owner)
+    try:
+        thread, _ = _question_item(view, thread_id, owner)
+    except ServiceError:
+        if isinstance(view.get("threads"), list) and not any(
+            item.get("id") == thread_id for thread in view["threads"] if isinstance(thread, dict)
+            for item in (thread, *(thread.get("replies") or ())) if isinstance(item, dict)
+        ):
+            raise ad.Refused("This question is gone.", 404, "not_found") from None
+        raise
     key = (doc_id, thread_id, owner)
     post_key = str(uuid5(NAMESPACE_URL, json.dumps(("brindle-doc-question", *key))))
     keyed = "comment_idempotency" in (view.get("features") or ())
@@ -299,7 +308,7 @@ def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor
         raise ad.Refused.from_response(status, resp, body)
 
 
-def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> None:
+def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> str:
     key = (doc_id, thread_id, owner)
     name = hashlib.sha256(json.dumps(key).encode()).hexdigest()
     # MCP and the daemon can both finish the durable claim. A process that
@@ -308,29 +317,34 @@ def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> N
         row = db.conn.execute("SELECT state, answer FROM doc_questions WHERE doc_id=? AND thread_id=? AND owner=?",
                               key).fetchone()
         if row["state"] not in ("answering", "closing"):
-            return
+            return row["state"]
         answered = row["state"] == "answering"
         try:
             _post(db, *key, row["answer"] if answered else UNAVAILABLE, answered, client, store)
         except ad.Refused as e:
+            if e.status in (404, 410) and e.code in ("not_found", "gone"):
+                db.conn.execute("UPDATE doc_questions SET state='unavailable', answer=NULL, reply_after=NULL"
+                                " WHERE doc_id=? AND thread_id=? AND owner=?", key)
+                return "unavailable"
             if answered and e.status in (400, 413, 422):
-                # The Library rejected the answer payload. Keep the claim,
-                # but let the sweep post the short fallback in its place.
-                db.conn.execute("UPDATE doc_questions SET state='closing', answer=NULL, reply_after=NULL"
+                # A definite payload rejection saved nothing. The same
+                # supervisor can correct its answer before this turn ends.
+                db.conn.execute("UPDATE doc_questions SET state='reminded', answer=NULL, reply_after=NULL"
                                 " WHERE doc_id=? AND thread_id=? AND owner=?", key)
             raise
+        state = "answered" if answered else "unavailable"
         db.conn.execute("UPDATE doc_questions SET state=?, answer=NULL, reply_after=NULL"
-                        " WHERE doc_id=? AND thread_id=? AND owner=?",
-                        ("answered" if answered else "unavailable", *key))
+                        " WHERE doc_id=? AND thread_id=? AND owner=?", (state, *key))
     # A failed local-plan refresh must never cause a second Library reply.
     for row in db.conn.execute("SELECT plan_id FROM plan_shares WHERE doc_id=? AND owner=?", (doc_id, owner)):
         try:
             sd.sync(db, row["plan_id"], client=client, store=store)
         except Exception:
             log.debug("Shared plan refresh after a question reply did not finish")
+    return state
 
 
-def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, *, client=None, store=None) -> None:
+def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, *, client=None, store=None) -> bool:
     client, store = ad._session(client, store)
     owner = sd._require_team(store).sub
     if not caller or not owner:
@@ -341,7 +355,14 @@ def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, 
                               " AND state IN ('sent','reminded')", (mask(text), doc_id, thread_id, owner, caller.id))
     if not claimed.rowcount:
         raise ServiceError("forbidden", "this question is not assigned to this supervisor", 403)
-    _finish(db, doc_id, thread_id, owner, client, store)
+    try:
+        state = _finish(db, doc_id, thread_id, owner, client, store)
+    except BlockingIOError:
+        # The daemon can take the posting lock once the answer is saved.
+        return False
+    if state != "answered":
+        raise ServiceError("unavailable", "the answer could not be posted", 409)
+    return True
 
 
 def turn_ended(db: DB, agent: Agent, *, failed: bool = False, ended_at: float | None = None) -> None:
@@ -403,25 +424,12 @@ def sweep(db: DB, owner: str, client, store) -> None:
                            " AND state IN ('sent','reminded')", (owner,)).fetchall()
     for row in rows:
         agent_id = row["agent_id"]
-        agent = db.get_agent(agent_id) if agent_id else None
-        if agent is None or agent.dismissed_at is not None or _unreachable(agent):
-            if agent is not None and db.get_agent(agent.id) != agent:
-                continue
-            if (agent is not None and agent.mode == "interactive" and agent.dismissed_at is None
-                    and agent.status not in ("failed", "done", "paused")
-                    and (agent.status in ("processing", "waiting") or db.get_agent_wait(agent.id) is not None)
-                    and agents.is_alive(agent)):
-                continue
-            db.conn.execute("UPDATE doc_questions SET state='closing' WHERE owner=? AND agent_id IS ?"
-                            " AND state IN ('sent','reminded')", (owner, agent_id))
-        elif not agent.headless and (agent.mode == "doc_question" or
-                                     (agent.mode == "interactive" and
-                                      (agent.status == "idle" or
-                                       (agent.provider == "codex" and agent.status == "processing")))):
-            # The pane is evidence even when a missed hook left 'processing'
-            # behind. Do not inspect it mid-delivery or act on a stale read.
-            with agents.delivery_lock(agent.id):
-                _check_idle(db, agent)
+        try:
+            _check_assignee(db, agent_id, owner)
+        except (tmux.TmuxError, OSError) as e:
+            if agent_id is not None:
+                db.set_mark(agent_id, PANE_OBSERVATION, None)
+            log.debug("Could not check a design question supervisor (%s)", type(e).__name__)
     pending = db.conn.execute("SELECT doc_id, thread_id FROM doc_questions WHERE owner=?"
                               " AND state IN ('answering','closing')", (owner,)).fetchall()
     for row in pending:
@@ -431,36 +439,76 @@ def sweep(db: DB, owner: str, client, store) -> None:
             log.debug("Design question reply is still pending (%s)", type(e).__name__)
 
 
+def _check_assignee(db: DB, agent_id: str | None, owner: str) -> None:
+    agent = db.get_agent(agent_id) if agent_id else None
+    if agent is None or agent.dismissed_at is not None or _unreachable(agent):
+        if agent is not None and db.get_agent(agent.id) != agent:
+            return
+        if (agent is not None and agent.mode == "interactive" and agent.dismissed_at is None
+                and agent.status not in ("failed", "done", "paused")
+                and (agent.status in ("processing", "waiting") or db.get_agent_wait(agent.id) is not None)
+                and agents.is_alive(agent)):
+            return
+        db.conn.execute("UPDATE doc_questions SET state='closing' WHERE owner=? AND agent_id IS ?"
+                        " AND state IN ('sent','reminded')", (owner, agent_id))
+    elif not agent.headless and (agent.mode == "doc_question" or
+                                 (agent.mode == "interactive" and
+                                  (agent.status == "idle" or
+                                   (agent.provider == "codex" and agent.status == "processing")))):
+        with agents.delivery_lock(agent.id):
+            _check_idle(db, agent)
+
+
 def _check_idle(db: DB, agent: Agent) -> None:
+    before = db.mark(agent.id, PANE_OBSERVATION)
+    observation = _observe_pane(db, agent)
+    if observation is None or db.get_agent(agent.id) != agent:
+        if before is not None:
+            db.clear_mark_if(agent.id, PANE_OBSERVATION, before)
+        return
+    failed, ended_at, digest = observation
+    delivery = db.conn.execute("SELECT MAX(delivered_at) FROM inbox WHERE agent_id=?", (agent.id,)).fetchone()[0]
+    seen = json.dumps([agent.tmux_window, agent.tmux_server, agent.session_ref, agent.reopened_at, agent.status_since,
+                       delivery, failed, ended_at, digest])
+    if seen != before:
+        db.set_mark(agent.id, PANE_OBSERVATION, seen)
+        return
+    # Two passes saw the same pane, turn and mail. A second reminder needs
+    # another observation after its own delivery.
+    db.clear_mark_if(agent.id, PANE_OBSERVATION, seen)
+    if db.get_agent(agent.id) == agent and not db.deliveries_in_flight(agent.id):
+        turn_ended(db, agent, failed=failed, ended_at=ended_at)
+
+
+def _observe_pane(db: DB, agent: Agent) -> tuple[bool, float | None, str] | None:
     if db.deliveries_in_flight(agent.id):
-        return
+        return None
     if not agents.owns_pane(db, agent):
-        turn_ended(db, agent, failed=True)
-        return
+        return True, None, "pane changed owner"
     provider = agents.get_provider(agent.provider)
-    try:
-        screen = tmux.capture(agent.tmux_window, lines=40, escapes=provider.styled_input_ready,
-                              server=agents.server_of(agent))
-    except tmux.TmuxError:
-        return
-    state = provider.screen_state(screen)
-    if db.get_agent(agent.id) != agent:
-        return
+    screen = tmux.capture(agent.tmux_window, lines=40, escapes=provider.styled_input_ready,
+                          server=agents.server_of(agent))
+    plain = prompt_answer.plain(screen)
+    if prompt_answer.pane_busy(plain):
+        return None
+    state = provider.screen_state(plain)
+    ready = provider.input_ready(screen)
+    digest = hashlib.sha256(plain.encode()).hexdigest()
     if state == "waiting":
-        if agent.mode == "doc_question":
-            turn_ended(db, agent, failed=True)
-    elif provider.input_ready(screen) and (state == "idle" or (state is None and agent.provider == "codex")):
+        if agent.mode == "doc_question" and not ready and prompt_answer.blocking_prompt(plain, agent.provider):
+            return True, None, digest
+    elif ready and not db.pending_count(agent.id) and (state == "idle" or (state is None and agent.provider == "codex")):
         if agent.mode == "interactive" and agent.provider == "codex":
             error = agents.codex_turn_error(db, agent)
             if error:
-                turn_ended(db, agent, failed=True, ended_at=error[0])
-                return
+                return True, error[0], digest
         # For someone's chat the last idle transition must be after delivery.
         # A prompt can still be visible while a just-delivered turn starts.
         if agent.mode == "doc_question":
-            turn_ended(db, agent)
-        elif agent.status == "idle" and agent.status_since:
-            turn_ended(db, agent, ended_at=agent.status_since)
+            return False, None, digest
+        if agent.status == "idle" and agent.status_since:
+            return False, agent.status_since, digest
+    return None
 
 
 def _record_delivery_failure(db: DB, plan_id: str, thread_id: int, reply_id: int | None, text: str) -> bool:

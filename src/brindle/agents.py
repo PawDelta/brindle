@@ -8467,6 +8467,9 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if agent.mode == "doc_question":
         from brindle.pro import doc_questions
 
+        if not payload.get("stop_hook_active") and (message := db.pop_pending(agent.id)):
+            db.set_status(agent.id, "processing")
+            return {"decision": "block", "reason": message.body}
         doc_questions.turn_ended(db, agent, ended_at=ended_at)
         return None
     raw_bg = payload.get("background_tasks")

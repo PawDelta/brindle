@@ -126,7 +126,11 @@ def assigned_helper(db, lib, asker, monkeypatch, request):
     repo = db.get_workspace(helper.workspace_id).repo_root
     assignment = doc_questions.dispatch(db, DOC, thread, repo_root=repo)
     assert assignment == {"agent_id": helper.id, "state": "sent"}
-    assert db.pop_pending(helper.id)
+    if getattr(request, "param", None) == "doc_question":
+        first = agents._stop_decision(db, helper, {})
+        assert first and first["decision"] == "block" and DOC in first["reason"]
+    else:
+        assert db.pop_pending(helper.id)
     return helper, question
 
 
@@ -171,20 +175,37 @@ def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_
     assert len(question["replies"]) == 1
 
 
-@pytest.mark.variant("the daemon must leave a live working helper alone and recover a missed Stop")
-def test_unposted_answer_with_a_missed_hook(db, lib, assigned_helper, monkeypatch):
+@pytest.mark.parametrize("provider,busy,idle", [
+    ("opencode", "ctrl+p commands    esc interrupt", "ctrl+p commands"),
+    pytest.param("claude", "Enter to confirm\n\n✳ Thinking…", "❯ \n? for shortcuts",
+                 marks=pytest.mark.variant("a live spinner wins over quoted dialog text")),
+    pytest.param("codex", "› \n90% context left · esc to \x1b[1minterrupt\x1b[0m", "› \n90% context left",
+                 marks=pytest.mark.variant("terminal styling can split the Codex busy indicator")),
+])
+def test_unposted_answer_with_a_missed_hook(db, lib, assigned_helper, monkeypatch, provider, busy, idle):
     helper, question = assigned_helper
-    db.update_agent(helper.id, headless=0, provider="opencode", status="processing")
-    screen = "ctrl+p commands    esc interrupt"
+    db.update_agent(helper.id, headless=0, provider=provider, status="processing")
+    screen = busy
     monkeypatch.setattr(agents, "owns_pane", lambda *_: True)
     monkeypatch.setattr(tmux, "capture", lambda *a, **kw: screen)
     shared_docs.sync_open(db)
     assert not question["replies"] and not db.pending_count(helper.id)
+    shared_docs.sync_open(db)
+    assert not question["replies"] and not db.pending_count(helper.id)
 
-    screen = "ctrl+p commands"
+    screen = idle
+    shared_docs.sync_open(db)
+    assert not db.pending_count(helper.id)
+    screen = busy
+    shared_docs.sync_open(db)
+    screen = idle
+    shared_docs.sync_open(db)
+    assert not db.pending_count(helper.id)
     shared_docs.sync_open(db)
     assert db.pop_pending(helper.id)
     # The second turn ends without a hook either.
+    shared_docs.sync_open(db)
+    assert not question["replies"]
     shared_docs.sync_open(db)
     assert len(question["replies"]) == 1
     assert doc_questions.dispatch(db, DOC, question["id"])["state"] == "unavailable"
@@ -237,3 +258,51 @@ def test_a_claimed_answer_is_settled_even_if_the_helper_dies(db, lib, assigned_h
     reply, = question["replies"]
     assert reply["from_supervisor"] is outage
     assert doc_questions.dispatch(db, DOC, question["id"])["state"] == ("answered" if outage else "unavailable")
+
+
+def test_a_deleted_question_is_removed_from_the_posting_queue(db, lib, assigned_helper, monkeypatch):
+    _, question = assigned_helper
+    lib.threads.remove(question)
+    monkeypatch.setattr(agents, "is_alive", lambda *_: False)
+    shared_docs.sync_open(db)
+    assert doc_questions._assignment(db, DOC, question["id"], "user_1")["state"] == "unavailable"
+
+
+def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper):
+    helper, question = assigned_helper
+    website = Website(lib)
+    path = f"POST {shared_docs._path(DOC, '/comments')}"
+    lib.calls.routes[path] = lambda form, headers: (
+        (413, {"error": "too_large"}) if form["text"] == "Too large." else website.comment(form, headers))
+    with pytest.raises(Refused):
+        doc_questions.reply(db, helper, DOC, question["id"], "Too large.")
+    assert doc_questions.reply(db, helper, DOC, question["id"], "Short answer.")
+    reply, = question["replies"]
+    assert reply["text"] == "Short answer."
+
+
+def test_a_pane_listing_failure_does_not_break_shared_sync(db, lib, assigned_helper, monkeypatch):
+    helper, question = assigned_helper
+    db.update_agent(helper.id, headless=0)
+
+    def unavailable(*args, **kwargs):
+        raise tmux.TmuxTimeout("could not list the test pane")
+
+    monkeypatch.setattr(agents, "owns_pane", unavailable)
+    shared_docs.sync_open(db)
+    assert doc_questions._assignment(db, DOC, question["id"], "user_1")["state"] == "sent"
+
+
+def test_an_answer_stays_queued_when_the_posting_lock_is_held(db, lib, assigned_helper, monkeypatch):
+    helper, question = assigned_helper
+
+    def busy(*args, **kwargs):
+        raise BlockingIOError
+
+    with monkeypatch.context() as fault:
+        fault.setattr(doc_questions.filelock, "locked", busy)
+        assert doc_questions.reply(db, helper, DOC, question["id"], "The answer.") is False
+    assert not question["replies"]
+    shared_docs.sync_open(db)
+    reply, = question["replies"]
+    assert reply["from_supervisor"]
