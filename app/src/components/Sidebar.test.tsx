@@ -187,9 +187,13 @@ describe("Sidebar", () => {
     const line = await screen.findByTestId("session-pr");
     expect(line.textContent).toBe(text);
     expect(line.className).toContain(tone!);
+    // Only the PR's number leaves the app; the rest of the line is the supervisor's row.
     fireEvent.click(line);
-    expect(openUrl).toHaveBeenCalledWith(url);
-    expect(navigate).not.toHaveBeenCalled();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    fireEvent.click(within(line).getByRole("button"));
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
+    expect(navigate).toHaveBeenCalledTimes(1);
   });
 
   it.each([
