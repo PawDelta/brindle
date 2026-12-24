@@ -12,6 +12,7 @@ from brindle.pro import chat_link
 
 OPEN = "a" * 32
 PRIVATE = "b" * 32
+ARCHIVED = "c" * 32
 CHANNELS = "/v1/chat/conversations"
 
 
@@ -22,6 +23,7 @@ class ChannelApi(FakeApi):
         self.convs = {
             OPEN: {"visibility": "open", "name": "Engineering", "topic": "Builds", "head": 1},
             PRIVATE: {"visibility": "private", "name": "Private"},
+            ARCHIVED: {"visibility": "open", "name": "Archived", "topic": "Old builds", "state": "archived"},
         }
 
     def open_channels(self):

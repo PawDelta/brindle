@@ -553,8 +553,8 @@ def chat_open_channels(db: DB, params: Params, body: Body) -> dict:
     _org, sub, link = _expected_account(db, params)
     with _cache_read(db, sub, link):
         rows = _server(link.api.open_channels).get("conversations") or []
-        return {"conversations": [ChatOpenChannelDTO.model_validate(row).to_json()
-                                  for row in rows if isinstance(row, dict) and _is_open_channel(row)]}
+        return {"conversations": [ChatOpenChannelDTO.model_validate(row).to_json() for row in rows
+                                  if isinstance(row, dict) and _is_open_channel(row) and row.get("state") != "archived"]}
 
 
 def chat_join_channel(db: DB, params: Params, body: Body) -> dict:
@@ -573,7 +573,9 @@ def chat_join_channel(db: DB, params: Params, body: Body) -> dict:
             raise ServiceError("chat_connecting", "the server gave no matching conversation", 502)
         if not _is_open_channel(row):
             raise ServiceError("not_found", "no such open channel", 404)
-    return _remember_membership(db, org, sub, link, row, read_at, unchanged)
+    joined = _remember_membership(db, org, sub, link, row, read_at, unchanged)
+    link.forget_directory()
+    return joined
 
 
 def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
