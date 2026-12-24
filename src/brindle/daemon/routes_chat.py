@@ -39,6 +39,7 @@ from brindle.service.dto import (
     ChatLinksDTO,
     ChatMeDTO,
     ChatMemberDTO,
+    ChatOpenChannelDTO,
     ChatPageDTO,
     ChatPatchAgentDTO,
     ChatPatchConvDTO,
@@ -522,6 +523,11 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
     read_at = chat_cache.removals(db, org)
     unchanged = link.unchanged_epoch()
     conv = _server(link.api.create_conv, request).get("conversation") or {}
+    return _remember_membership(db, org, sub, link, conv, read_at, unchanged)
+
+
+def _remember_membership(db: DB, org: str, sub: str, link: Any, conv: dict, read_at: int,
+                         unchanged: Callable[[str], bool]) -> dict:
     ident = conv.get("conv") or ""
     with _cache_write(db, sub, link):
         with db.tx():
@@ -537,6 +543,37 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
                 raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
         _keep_version(db, org, conv)
         return _conv_dto(chat_cache.conv_row(db, org, ident), conv)
+
+
+def _is_open_channel(row: dict) -> bool:
+    return row.get("type") == "channel" and row.get("visibility") == "open"
+
+
+def chat_open_channels(db: DB, params: Params, body: Body) -> dict:
+    _org, sub, link = _expected_account(db, params)
+    with _cache_read(db, sub, link):
+        rows = _server(link.api.open_channels).get("conversations") or []
+        return {"conversations": [ChatOpenChannelDTO.model_validate(row).to_json()
+                                  for row in rows if isinstance(row, dict) and _is_open_channel(row)]}
+
+
+def chat_join_channel(db: DB, params: Params, body: Body) -> dict:
+    org, sub, link = _expected_account(db, params)
+    conv = params["conv"]
+    if not re.fullmatch(r"[0-9a-f]{32}", conv):
+        raise ServiceError("not_found", "no such conversation", 404)
+    read_at = chat_cache.removals(db, org)
+    unchanged = link.unchanged_epoch()
+    with _cache_read(db, sub, link):
+        _server(link.api.add_member, conv, [{"kind": "person", "id": sub}])
+    # Membership changes return only added/already. The detail read also confirms we can open it.
+    with _cache_read(db, sub, link):
+        row = _server(link.api.conversation, conv).get("conversation") or {}
+        if row.get("conv") != conv:
+            raise ServiceError("chat_connecting", "the server gave no matching conversation", 502)
+        if not _is_open_channel(row):
+            raise ServiceError("not_found", "no such open channel", 404)
+    return _remember_membership(db, org, sub, link, row, read_at, unchanged)
 
 
 def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
@@ -2188,8 +2225,8 @@ def chat_slack_unlink_user(db: DB, params: Params, body: Body) -> dict:
     return {"unlinked": bool(_server(link.api.slack_unlink_user).get("unlinked"))}
 
 
-def _r(path: str, fn, method: str) -> Route:
-    return Route(f"/v1/chat{path}", _endpoint(fn), methods=[method])
+def _r(path: str, fn, method: str, *, body_limit: Callable[[], int] | None = None) -> Route:
+    return Route(f"/v1/chat{path}", _endpoint(fn, body_limit=body_limit), methods=[method])
 
 
 CONV = "/conversations/{conv}"
@@ -2204,6 +2241,8 @@ CHAT_ROUTES = [
     _r(f"{CONV}/messages/{{seq}}", chat_edit, "PATCH"),
     _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE"),
     _r("/conversations", chat_create_conv, "POST"),
+    _r("/conversations/open", chat_open_channels, "GET", body_limit=lambda: 8192),
+    _r(f"{CONV}/join", chat_join_channel, "POST", body_limit=lambda: 8192),
     _r(CONV, chat_patch_conv, "PATCH"),
     _r(f"{CONV}/members", chat_members, "GET"),
     _r(f"{CONV}/members", chat_add_member, "POST"),

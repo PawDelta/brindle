@@ -816,14 +816,14 @@ def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
 
 
 def keep_created(db: DB, org: str, conv: dict) -> bool:
-    """A conversation the person just created, from the server's ``Conv`` in the create reply: cached at
-    once, so its creator can send to it or link it before the server's member event arrives. A row already
-    there (the event came first) is left as the bootstrap wrote it; the event's refresh then replaces this one."""
+    """Cache a newly created or joined conversation from the server's ``Conv`` before its member event.
+    If the event arrived first, keep the row the bootstrap wrote."""
     if not isinstance(conv.get("conv"), str):
         return False
-    return db.conn.execute("INSERT INTO chat_convs (org, conv, type, row) VALUES (?, ?, ?, ?) "
+    return db.conn.execute("INSERT INTO chat_convs (org, conv, type, row, head, floor) VALUES (?, ?, ?, ?, ?, ?) "
                            "ON CONFLICT (org, conv) DO NOTHING",
-                           (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv))).rowcount > 0
+                           (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv),
+                            int(conv.get("head") or 0), int(conv.get("floor") or 0))).rowcount > 0
 
 
 def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:
