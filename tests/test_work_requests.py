@@ -166,20 +166,27 @@ def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_st
     def hand_over(method, tail, body=None):
         if unreadable:
             raise unreadable.pop()
-        real(method, tail, body)
+        real(method, tail, body)              # a settled request is refused request_settled, as the server does
         api.requests["req_1"]["state"] = "completed"
+        if lost:
+            raise chat_link.ChatError(lost.pop(), "unavailable", "the answer was lost")
         return {"request": dict(api.requests["req_1"])}
 
+    lost = [503]
     monkeypatch.setattr(api, "_call", hand_over)
     body = {"action": "accept", "expect": "submitted"}
     refused = client.post("/v1/chat/requests/req_1/act", json=body)
     assert refused.status_code == 404 and "plan" in refused.text
 
-    for _ in ("accept", "again, its answer lost"):
-        accepted = client.post("/v1/chat/requests/req_1/act", json=body)
-        assert accepted.status_code == 200, accepted.text
-        assert accepted.json()["request"]["state"] == "completed" and accepted.json().get("session") is None
-    assert launched == [] and api.acts == [("req_1", body)]
+    assert client.post("/v1/chat/requests/req_1/act", json=body).status_code == 202   # queued: answer lost
+    db = DB()
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert plan_outbox.chat_row(db, api.sub, f"{api.org}/", "act-accept-req_1")["state"] == "sent"
+
+    accepted = client.post("/v1/chat/requests/req_1/act", json=body)   # accepted again
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["request"]["state"] == "completed" and accepted.json().get("session") is None
+    assert launched == [] and api.acts == [("req_1", body), ("req_1", body)]
 
 
 @pytest.mark.variant("A request @brindle passed on that names a plan is answered as an ask to take the plan, starting nothing")

@@ -76,13 +76,17 @@ class ChatError(RuntimeError):
 
 
 def accepted_here(view: dict, request: str, device: str) -> bool:
-    """Whether the working request was accepted by its assignee on ``device``. The server records who
-    acted in the request's exchange, from the authenticated caller; another person's or another
+    """Whether the request was accepted by its assignee on ``device``, and is being worked on or was
+    settled by that accept (a plan taken: ``completed``, its exchange ending there). The server records
+    who acted in the request's exchange, from the authenticated caller; another person's or another
     device's accept is theirs, and is never claimed."""
-    if view.get("request") != request or view.get("state") != "working":
+    exchange = [e for e in view.get("exchange") or [] if isinstance(e, dict)]
+    accepted = [e for e in exchange if e.get("type") == "accepted"]
+    if view.get("request") != request or not accepted:
         return False
-    accepted = [e for e in view.get("exchange") or [] if isinstance(e, dict) and e.get("type") == "accepted"]
-    by = accepted[-1].get("by") if accepted else None
+    if view.get("state") != "working" and not (view.get("state") == "completed" and exchange[-1] is accepted[-1]):
+        return False
+    by = accepted[-1].get("by")
     return (isinstance(by, dict) and by.get("kind") == "person" and bool(by.get("sub"))
             and by.get("sub") == (view.get("to") or {}).get("sub") and by.get("device") == device)
 
