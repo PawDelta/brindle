@@ -68,10 +68,15 @@ describe("Chat", () => {
     const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
     });
-    const { client } = fakeChat([message(1, "## the [question](https://example.org) is about **cached** reads", { replies: 1 }), answer, message(2, "another post")]);
+    const rows = [message(1, "## the [question](https://example.org) is about **cached** reads", { replies: 1 }), answer, message(2, "another post")];
+    const { client, emit } = fakeChat(rows);
     render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
-    fireEvent.click(await screen.findByTestId("reply-box"));
+    const opener = await screen.findByTestId("reply-box");
+    expect(screen.getByTestId("plans-panel")).toBeTruthy();
+    fireEvent.click(opener);
     const panel = await screen.findByTestId("thread-panel");
+    expect(screen.queryByTestId("plans-panel")).toBeNull();
+    expect(document.activeElement).toBe(within(panel).getByRole("textbox"));
     expect(panel.textContent).toContain("the answer");
     expect(panel.querySelector('[data-notice="not_member"]')).toBeTruthy();
     expect(within(panel).queryByTestId("notice-add")).toBeNull();
@@ -84,6 +89,51 @@ describe("Chat", () => {
     expect([...panel.querySelectorAll("time")].map((time) => time.textContent)).toEqual([
       expect.stringMatching(/.+ \d{2}:\d{2}$/), expect.stringMatching(/.+ \d{2}:\d{2}$/),
     ]);
+    fireEvent.click(within(panel).getByRole("button", { name: "Close thread" }));
+    expect(screen.queryByTestId("thread-panel")).toBeNull();
+    expect(screen.getByTestId("plans-panel")).toBeTruthy();
+    expect(document.activeElement).toBe(opener);
+
+    const reply = screen.getByRole("button", { name: "Reply" });
+    fireEvent.click(reply);
+    rows[2] = { ...rows[2], replies: 1 };
+    await act(async () => { emit({ org: "org_a", what: "message", conv: "c_general", seq: 2 }); });
+    const replaced = screen.getAllByTestId("reply-box")[1];
+    expect(reply.isConnected).toBe(false);
+    fireEvent.click(within(screen.getByTestId("thread-panel")).getByRole("button", { name: "Close thread" }));
+    expect(document.activeElement).toBe(replaced);
+  });
+
+  it("replaces the conversation with either rail in a narrow window", async () => {
+    vi.stubGlobal("innerWidth", 959);
+    try {
+      const { client } = fakeChat([message(1, "a question", { replies: 1 })]);
+      render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+      const opener = await screen.findByTestId("reply-box");
+      const plans = screen.getByRole("button", { name: "Plans" });
+      const conversation = screen.getByRole("region", { name: "#general" });
+      expect(screen.queryByTestId("plans-panel")).toBeNull();
+
+      fireEvent.click(plans);
+      const panel = screen.getByTestId("plans-panel");
+      expect(conversation.hidden).toBe(true);
+      expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Back to conversation" }));
+      fireEvent.click(document.activeElement!);
+      expect(screen.queryByTestId("plans-panel")).toBeNull();
+      expect(conversation.hidden).toBe(false);
+      expect(document.activeElement).toBe(plans);
+
+      fireEvent.click(opener);
+      const thread = screen.getByTestId("thread-panel");
+      expect(conversation.hidden).toBe(true);
+      expect(document.activeElement).toBe(within(thread).getByRole("textbox"));
+      fireEvent.click(within(thread).getByRole("button", { name: "Back to conversation" }));
+      expect(screen.queryByTestId("thread-panel")).toBeNull();
+      expect(conversation.hidden).toBe(false);
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("says why a channel's messages may be missing, and does not call it empty while it is unfilled", async () => {
@@ -333,10 +383,11 @@ describe("Chat draft_isolation", () => {
   it("picker_account a mounted channel cannot list the next person's Library", async () => {
     const { store, chat, daemon, client } = sender();
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
-    const link = await screen.findByRole("button", { name: "Link a Library document" });
+    const add = await screen.findByRole("button", { name: "Add to message" });
     chat.state = as("usr_b");
     daemon.data.libraryDocs = [{ doc_id: "doc_b", title: "Private B" }];
-    await act(async () => { fireEvent.click(link); });
+    fireEvent.click(add);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Link a Library document" })); });
     const picker = screen.getByRole("combobox", { name: "Library document to link" });
     expect(within(picker).queryByRole("option", { name: "Private B" })).toBeNull();
     expect((picker as HTMLSelectElement).disabled).toBe(true);
@@ -821,6 +872,7 @@ describe("Chat screens", () => {
       throw new TypeError("connection lost");
     });
     if (kind === "document") {
+      fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
       fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
       const pick = await screen.findByRole("combobox", { name: "Library document to link" });
       await waitFor(() => expect(pick.querySelector('option[value="doc_plan"]')).toBeTruthy());
@@ -828,7 +880,15 @@ describe("Chat screens", () => {
     }
     const text = kind === "mention" ? "@maya see attached" : "see attached";
     fireEvent.change(box, { target: { value: text } });
-    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [new File(["a"], "a.txt")] } });
+    const file = new File(["a"], "a.txt");
+    if (kind === "mention") {
+      const input = screen.getByTestId("chat-file-picker");
+      input.addEventListener("click", () => fireEvent.change(input, { target: { files: [file] } }), { once: true });
+      fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    } else {
+      fireEvent.paste(box, { clipboardData: { getData: () => "", files: [file] } });
+    }
     await screen.findByTestId("attachment-chip");
     await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
     expect(box.value).toBe(text);
@@ -1366,6 +1426,7 @@ describe("Chat screens", () => {
     fireEvent.change(box, { target: { value: "First message" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
     const pick = await screen.findByRole("combobox", { name: "Library document to link" });
     await waitFor(() => expect(within(pick).queryByRole("option", { name: "Cache plan" })).toBeTruthy());

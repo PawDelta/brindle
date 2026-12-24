@@ -4431,6 +4431,30 @@
       "title": "ChatMessageDTO",
       "type": "object"
     },
+    "ChatOpenChannelDTO": {
+      "description": "The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp.",
+      "properties": {
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "topic": {
+          "title": "Topic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conv",
+        "name",
+        "topic"
+      ],
+      "title": "ChatOpenChannelDTO",
+      "type": "object"
+    },
     "ChatOrderColumnsDTO": {
       "properties": {
         "approved": {
@@ -29845,6 +29869,10 @@
       "path": "/v1/chat/conversations"
     },
     {
+      "method": "GET",
+      "path": "/v1/chat/conversations/open"
+    },
+    {
       "method": "PATCH",
       "path": "/v1/chat/conversations/{conv}"
     },
@@ -29855,6 +29883,10 @@
     {
       "method": "POST",
       "path": "/v1/chat/conversations/{conv}/files"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/conversations/{conv}/join"
     },
     {
       "method": "PUT",

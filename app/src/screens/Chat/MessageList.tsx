@@ -9,6 +9,7 @@ import type { ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
 
 export interface MessageListProps {
+  visible?: boolean;
   messages: ChatPostDTO[];
   pending: ChatPendingDTO[];
   more: boolean;
@@ -41,7 +42,7 @@ const dayOf =(at?: number) => (at ? new Date(at * 1000).toDateString() : "");
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label, thread = false }: MessageListProps): ReactElement {
+export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label, thread = false, visible = true }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
@@ -56,13 +57,14 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
   const check = () => {
     const el = host.current;
     // Scroll events can arrive while older pages are still loading for a search hit.
-    if (!el || (at && shownAt.current !== at)) return;
+    if (!visible || !el || (at && shownAt.current !== at)) return;
     atFoot.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR;
     if (!atFoot.current) onEnd(null);
     else if (foot > readSeq) onEnd(foot);
   };
 
   useLayoutEffect(() => {
+    if (!visible) return onEnd(null);
     const el = host.current;
     if (!el) return;
     if (at && shownAt.current !== at) {
@@ -77,7 +79,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, foot, oldest, pending.length, at, atLoaded]);
+  }, [newest, foot, oldest, pending.length, at, atLoaded, visible]);
 
   let lastDay = "";
   let gapAt = 0;                                     // the next of `gaps` to show

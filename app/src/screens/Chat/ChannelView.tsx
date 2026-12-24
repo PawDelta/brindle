@@ -1,9 +1,9 @@
 /* A channel or direct conversation: header, messages, composer and the thread panel
    (Team chat card c1; docs/design/team-chat/spec.md, section 5.8; UC-10, UC-13, UC-15, UC-35).
    Its messages come from the daemon's cache and update by event (useChat.ts): a message that arrives
-   shows without a reload, once. A thread opens in the rail beside it (or under it, in a narrow window). */
+   shows without a reload, once. Plans and threads share a rail that replaces the conversation in narrow windows. */
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
@@ -20,6 +20,7 @@ import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
+import { PlansPanel } from "./PlansPanel";
 import { ReplyBox, threadTitle } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
@@ -43,7 +44,7 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   const whyOff = useAppState((s) => s.chat.whyOff);
   // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
   const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
-  const { setHost, folded } = useRailWidth();
+  const { folded } = useRailWidth(960, "window");
 
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
 
@@ -56,7 +57,7 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
     );
   }
   return (
-    <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
+    <div className="flex min-h-0 min-w-0 flex-1" data-testid="channel-view" data-state="open">
       <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
     </div>
   );
@@ -95,7 +96,7 @@ export function LinkNotice({ conv, thread = false }: { conv: string; thread?: bo
 }
 
 /* A thread's cached tail can have a newer reply than the channel's summary. */
-function Replies({ conv, message, count, onOpen }: { conv: string; message: ChatPostDTO; count: number; onOpen(): void }) {
+function Replies({ conv, message, count, onOpen }: { conv: string; message: ChatPostDTO; count: number; onOpen(trigger: HTMLButtonElement): void }) {
   const newest = useAppState((s) => chatWindow(s.chat, conv, message.seq)?.messages.at(-1));
   const knownAt = newest && newest.seq >= count && !newest.deleted ? newest.at : undefined;
   return <ReplyBox title={threadTitle(message)} count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
@@ -124,6 +125,27 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
   // `at` names a row of the log the route opens: the thread's (a reply, numbered by thread_seq, which can
   // equal a channel message's seq) when a thread is open, else the channel's.
   const [root, setRoot] = useState(thread);
+  const [plans, setPlans] = useState({ folded, open: !folded });
+  if (plans.folded !== folded) setPlans({ folded, open: !folded });
+  const plansVisible = row.type === "channel" && plans.open && root === undefined;
+  const conversationHidden = folded && (root !== undefined || plansVisible);
+  const conversation = useRef<HTMLElement>(null);
+  const threadTrigger = useRef<{ seq: number; button: HTMLButtonElement }>(null);
+  const plansTrigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (root !== undefined || conversationHidden) return;
+    const opener = threadTrigger.current;
+    if (opener) {
+      // A first reply replaces the row's Reply action with the reply summary.
+      const button = opener.button.isConnected ? opener.button
+        : conversation.current?.querySelector<HTMLButtonElement>(`[data-seq="${opener.seq}"] [data-thread-trigger]`);
+      (button ?? conversation.current)?.focus();
+    } else if (!plansVisible) {
+      plansTrigger.current?.focus();
+    }
+    threadTrigger.current = null;
+    if (!plansVisible) plansTrigger.current = null;
+  }, [root, conversationHidden, plansVisible]);
   // Each pick (a route, a hit) is a new object: picking the same row again scrolls to it again.
   const picked = (seq: number | undefined): Chosen | undefined => (seq === undefined ? undefined : { seq });
   const [target, setTarget] = useState(() => picked(thread ? undefined : at));
@@ -145,7 +167,8 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root, loaded, conv]);
 
-  const openThread = (seq: number) => {
+  const openThread = (seq: number, trigger: HTMLButtonElement) => {
+    threadTrigger.current = { seq, button: trigger };
     setRoot(seq);
     setReplyAt(undefined);
     navigate({ screen: "chat", conv, thread: seq });
@@ -155,6 +178,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
     setReplyAt(undefined);
     navigate({ screen: "chat", conv });
   };
+  const closePlans = () => setPlans({ folded, open: false });
   const applyRename = (next: ChatConvDTO) => {
     const latest = current();
     if (!latest || next.conv !== conv || (latest.version ?? 0) > (next.version ?? row.version ?? 0)) return false;
@@ -183,13 +207,14 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
       throw e;
     }
   };
-  const openHit = (hit: ChatHitDTO) => {
+  const openHit = (hit: ChatHitDTO, trigger: HTMLButtonElement) => {
     if (!hit.conv || hit.conv !== conv) {
       if (hit.conv) navigate({ screen: "chat", conv: hit.conv, ...(hit.root ? { thread: hit.root } : {}), ...(hit.seq ? { at: hit.seq } : {}) });
       return;
     }
     if (hit.root) {
       // A reply: its thread opens on it (the reply's seq is the thread's, not the channel's).
+      threadTrigger.current = { seq: hit.root, button: trigger };
       setRoot(hit.root);
       setTarget(undefined);
       setReplyAt(picked(hit.seq));
@@ -212,15 +237,25 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
 
   return (
     <ChatPeopleProvider client={client} conv={conv} channel={row.type === "channel" ? title : undefined}>
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
+      <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
+        aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onRename={row.type === "channel" ? rename : undefined}
-          onMute={mute} onLibrary={() => navigate({ screen: "knowledge", view: "docs", conv })} />
+          onMute={mute} plansOpen={plansVisible} onPlans={(e) => {
+            if (folded) plansTrigger.current = e.currentTarget;
+            else e.currentTarget.focus();
+            if (root !== undefined) {
+              threadTrigger.current = null;
+              closeThread();
+            }
+            setPlans({ folded, open: !plansVisible });
+          }} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         <LinkNotice conv={conv} />
         {hold.failed && <p role="alert" data-state="failed" className="px-7 py-1.5 text-xs text-sap">Couldn't read this conversation just now.</p>}
         <MessageList
           label="Messages"
+          visible={!conversationHidden}
           messages={w?.messages ?? []}
           pending={w?.pending ?? []}
           more={w?.more ?? false}
@@ -233,22 +268,23 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           at={scrollTarget}
           renderRow={(m) => (
             <MessageRow message={m} me={me} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
-              onReply={() => openThread(m.seq)}
+              onReply={(trigger) => openThread(m.seq, trigger)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
               onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
-              footer={m.replies ? <Replies conv={conv} message={m} count={m.replies} onOpen={() => openThread(m.seq)} /> : null} />
+              footer={m.replies ? <Replies conv={conv} message={m} count={m.replies} onOpen={(trigger) => openThread(m.seq, trigger)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
           empty={w && !w.stale && !row.behind && <p className="py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
         />
         <div className="w-full max-w-[816px] shrink-0 px-7 pb-5 pt-2">
-          <Composer value={text} onText={setText} onSend={send}
+          <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}${brindle && row.type === "channel" ? " · type @ for a person or @brindle" : ""}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}
-            addSlot={<LibraryLink client={client} conv={conv} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
+            addSlot={(visible, onClose) => <LibraryLink client={client} conv={conv} visible={visible} onClose={onClose} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
+      {plansVisible && <PlansPanel folded={folded} onClose={closePlans} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {
           if (!current()) return;

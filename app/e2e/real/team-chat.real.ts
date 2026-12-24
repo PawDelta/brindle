@@ -251,11 +251,24 @@ step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document
   const doc = await drive<{ doc: string; title: string }>("decision", { topic: "cache plan" });
   for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
   await expect(pick.locator(`option[value="${doc.doc}"]`)).toHaveCount(1);
   await pick.selectOption(doc.doc);
   await expect(owner.getByTestId("library-linked")).toHaveAttribute("data-doc", doc.doc);
+  const composer = owner.getByTestId("composer");
+  const draft = composer.getByRole("textbox");
+  await expect(draft).toHaveValue("");
+  await composer.getByTestId("chat-file-picker").setInputFiles({ name: "cache-notes.txt", mimeType: "text/plain", buffer: Buffer.from("Cache notes") });
+  const removeFile = composer.getByRole("button", { name: "Remove cache-notes.txt" });
+  const removeLink = composer.getByRole("button", { name: "Remove the Library link" });
+  await expect(removeFile).toBeInViewport({ ratio: 1 });
+  await expect(removeLink).toBeInViewport({ ratio: 1 });
+  await draft.fill("Notes for the cache plan\n".repeat(40));
+  await expect(removeFile).toBeInViewport({ ratio: 1 });
+  await expect(removeLink).toBeInViewport({ ratio: 1 });
+  await removeFile.click();
   const said = `the plan for the cache ${tag()}`;
   await send(owner, said);
 

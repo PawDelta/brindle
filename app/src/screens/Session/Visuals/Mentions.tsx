@@ -8,6 +8,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect,useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PlanReplyDTO, PlanThreadDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
+import { PersonAvatar } from "../../../components/PersonAvatar";
 import { Avatar } from "./PlanCards";
 
 export interface MentionPerson {
@@ -369,7 +370,6 @@ export function useChatMentions({ scope, value, onText, box }: {
     ...found.filter((p) => p.group === "outside").map(row("outside")),
     ...(everyone ? [{ key: "@here", name: "here", group: "here" as const }] : []),
   ] : [];
-  // With @brindle listed, each row says what it is.
   const agents = !!people?.some((p) => p.ai);
   const open = rows.length > 0;
   const someone = rows.findIndex((r) => r.group !== "here" && !r.self);
@@ -416,32 +416,36 @@ export function useChatMentions({ scope, value, onText, box }: {
     return false;
   };
 
-  const box_ = "absolute bottom-full left-3 z-20 m-0 mb-1 rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]";
+  const panel = "absolute inset-x-0 bottom-full z-20 mb-1 max-w-[560px] rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg";
   const hereLine = scope?.channel && scope.notified
     ? ` · notifies ${scope.notified === 1 ? "1 person" : `all ${scope.notified} people`} in #${scope.channel}` : "";
   const list = none ? (
-    <div role="status" data-testid="mention-none" data-none={none} className={`${box_} w-[340px] px-[9px] py-1.5 text-ink-3`}>
+    <div role="status" data-testid="mention-none" data-none={none} className={`${panel} px-2 py-1.5 text-xs text-ink-2`}>
       {none === "direct" ? "Nobody else can be mentioned in a direct message. To ask @brindle, write in a channel."
         : `No member matches “@${token!.query}”. Try a name${agents ? ", or @brindle" : ""}.`}
     </div>
   ) : open && (
     <ul role="listbox" aria-label="Mention" data-testid="mention-list"
-      className={`${box_} grid max-h-72 w-[340px] list-none overflow-y-auto`}
+      className={`${panel} max-h-[min(430px,70vh)] list-none overflow-y-auto`}
       onMouseDown={(e) => e.preventDefault()}>
       {rows.map((row, i) => {
         const group = row.group === "here" ? "here" : "people";
         const heading = i === 0 || (row.group === "here") !== (rows[i - 1].group === "here");
         return [
-          heading && <li key={`h:${group}`} role="presentation" className="px-[7px] pb-0.5 pt-1.5 text-[11px] font-medium text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : "People"}</li>,
+          heading && <li key={`h:${group}`} role="presentation" className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase leading-[1.4] tracking-[0.08em] text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : "People"}</li>,
           <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
-            className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""}`}
+            className="grid cursor-pointer grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 aria-selected:bg-surface-2 aria-selected:shadow-[inset_2px_0_0_var(--branch)]"
             onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
-            {row.group === "here" ? <span className="inline-flex size-[18px] items-center justify-center font-mono text-ink-3">@</span>
-              : row.ai ? <BrindleAvatar small /> : <Avatar who={row.name} small />}
-            <span className="min-w-0 flex-1 truncate font-medium">{row.ai ? "brindle · @brindle" : row.full ? `${row.full} · @${row.name}` : `@${row.name}`}{row.group === "here" && <span className="font-normal text-ink-3">{hereLine}</span>}</span>
-            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">people only</span>}
-            {row.group === "outside" && <span className="shrink-0 text-[11px] text-ink-3">won't be notified</span>}
-            {row.group === "member" && agents && <span className="shrink-0 text-[11px] text-ink-3">{row.ai ? "AI agent" : row.self ? "you" : "person"}</span>}
+            {row.group === "here" ? <span className="inline-grid size-5 place-items-center rounded-full bg-surface-2 font-mono text-ink-3">@</span>
+              : row.ai ? <BrindleAvatar /> : <PersonAvatar name={row.full || row.name} size="sm" quiet you={row.self} />}
+            <span className="truncate">
+              {(row.ai || row.full) && <><span className="font-semibold">{row.ai ? "brindle" : row.full}</span><span className="text-ink-2"> · </span></>}
+              <span className="font-mono font-medium">@{row.name}</span>
+              {row.group === "here" && <span className="text-ink-2">{hereLine}</span>}
+            </span>
+            <span className="font-mono text-[11px] text-ink-3">
+              {row.group === "here" ? "people only" : row.group === "outside" ? "won't be notified" : row.ai ? "AI" : row.self ? "you" : "person"}
+            </span>
           </li>,
         ];
       })}
