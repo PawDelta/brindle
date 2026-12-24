@@ -520,7 +520,9 @@ def test_a_release_under_another_versions_claim(db, session, library, checkout, 
 
 
 @pytest.mark.parametrize("action,answer,code", [
-    ("release", 3, po.BUILT_ELSEWHERE),
+    pytest.param("release", 3, po.BUILT_ELSEWHERE, marks=pytest.mark.variant(
+        "only the Library knows another copy builds a newer version: judged by the stored claim, the worker was "
+        "stopped and the release then refused")),
     pytest.param("assign", 3, po.BUILT_ELSEWHERE, marks=pytest.mark.variant("an assignment gives the build up too")),
     pytest.param("release", "claimed again", po.CONFLICT, marks=pytest.mark.variant(
         "released and built again on another computer at the same version: only the claim's time differs")),
@@ -565,6 +567,8 @@ def test_a_build_moved_since_the_last_sync_stops_no_worker(db, session, library,
     assert db.get_workspace(worker.id) and [w["state"] for w in po._work(db, plans._row(db, pid))] == ["working"]
 
 
+@pytest.mark.variant("the last report went out under the stored claim, so the Library went on showing the worker "
+                     "running and refused the release; the lines run either way, only the claim sent differs")
 def test_a_release_reports_under_the_claim_just_read(db, session, library, checkout, monkeypatch):
     """This copy's Build of the next version landed with its reply lost: the stopped worker's last report must go
     out under that claim, or the Library still holds one that shows it running and refuses the release."""
