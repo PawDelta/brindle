@@ -15,12 +15,11 @@ from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi
 from test_routes_chat import ME, link_repo, signed_in, synced
 
-from brindle import agents, bus, chat_cache, chat_verbs, permission_grants, plan_outbox
+from brindle import bus, chat_cache, chat_verbs, permissions, plan_outbox
 from brindle.daemon import events, holds
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import analysis_docs, chat_link, session_log
-from brindle.pro.team_policy import OrgControl
 from brindle.service import inbox
 
 CONV = "c" * 32
@@ -54,12 +53,6 @@ class LibraryApi(FakeApi):
     def send(self, conv: str, send: dict) -> dict:
         self.sent.append(send)
         return {"seq": len(self.sent)}
-
-
-def _attach_tool(worktree: Path, path: str) -> str:
-    """The permission request a supervisor's attachment of ``path`` makes: channel, name, repository, path."""
-    where = json.dumps({"path": path, "repo": os.path.realpath(worktree)}, sort_keys=True)
-    return f"chat/attach-file:{CONV}:{Path(path).name}:{where}"
 
 
 def _refused(method, path, body=None, **kw):
@@ -219,6 +212,7 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     deliver()
     (sent,) = api.sent
     assert sent["files"] == list(api.uploads)      # both uploaded in the same pass, ahead of the message
+    assert all(SECRET not in data.decode() for data in api.uploads.values())     # masked before upload
     assert sent["text"].startswith("the env")
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
 
@@ -240,18 +234,18 @@ def test_staged_attachment_changed_before_delivery_refuses_the_post(db, monkeypa
     assert all(plan_outbox.chat_row_in_doc(db, "usr_me", doc, item)["state"] == "refused" for item in (key, post))
 
 
-def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_and_posts_once_allowed(
+def test_a_supervisors_read_ask_is_held_by_the_daemon_outlives_its_turn_and_reads_once_allowed(
         db, tmp_path, monkeypatch):
-    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
-    synced(db, CONV, [])
-    worktree = tmp_path / "wt"
-    worktree.mkdir()
-    (worktree / "plan.md").write_text("the plan\n")
-    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    said = [{"t": "message", "seq": s, "id": f"{CONV}:{s}", "at": s, "by": ME, "text": f"line {s}"} for s in (1, 2)]
+    signed_in(monkeypatch, LibraryApi(convs={CONV: said}))
+    synced(db, CONV, said)
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
+    session_log.record_request(db, "boss", "wr_1", CONV, ORG, "restricted", seq=1, sub=ME["sub"])
+    permissions.set_session_preset("boss", "restricted")
     started, cards = [], []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
     monkeypatch.setattr(events, "connected", 1)
@@ -269,14 +263,14 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
         assert holds.HOLDS.deliver(agent_id, card.dto.request_id, card.dto.digest, "allow_once")
 
     monkeypatch.setattr(bus, "publish_agent", owner_answers)
-    chat_verbs.run(db, "boss", "team_post_message",
-                   {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
+    beyond = {"id": f"chat:{CONV}:2"}
+    assert "line 2" not in chat_verbs.run(db, "boss", "team_read", beyond)
     started[0]()
-    assert [(c.tool, c.terminal_prompt_visible) for c in cards] == [(_attach_tool(worktree, "plan.md"), False)]
-    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
+    assert [(c.tool.startswith(permissions.CHAT_READ), c.terminal_prompt_visible) for c in cards] == [(True, False)]
+    assert "line 2" in chat_verbs.run(db, "boss", "team_read", beyond)
 
 
-def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_only_in_its_linked_channel(
+def test_linked_channel_an_offered_lead_reads_searches_lists_and_writes_only_in_its_linked_channel(
         db, tmp_path, monkeypatch):
     other, dm = "d" * 32, "e" * 32
 
@@ -288,10 +282,7 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
     signed_in(monkeypatch, api)
     for conv in (CONV, other, dm):
         synced(db, conv, [said(conv)])
-    worktree = tmp_path / "wt"
-    worktree.mkdir()
-    (worktree / "plan.md").write_text("the plan\n")
-    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     link_repo(db, monkeypatch, CONV)
@@ -299,7 +290,7 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
     started = []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
 
-    found = chat_verbs.run(db, "boss", "team_search", {"query": "billing"})
+    found =chat_verbs.run(db, "boss", "team_search", {"query": "billing"})
     assert f"chat:{CONV}:1" in found and other not in found and dm not in found
     listed = chat_verbs.run(db, "boss", "team_list", {})
     assert CONV in listed and other not in listed and dm not in listed
@@ -308,9 +299,7 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
         for verb, args in (("team_search", {"query": "billing", "channel": conv}),
                            ("team_read", {"id": f"chat:{conv}:1"}),
                            ("team_list", {"channel": conv}),
-                           ("team_post_message", {"channel": conv, "kind": "update", "text": "hi"}),
-                           ("team_post_message", {"channel": conv, "kind": "update", "text": "hi",
-                                                  "files": ["plan.md"]})):
+                           ("team_send_work_request", {"channel": conv, "to": "maya", "title": "t", "text": "hi"})):
             with pytest.raises(chat_verbs.VerbError):
                 chat_verbs.run(db, "boss", verb, args)
     # A request of another channel, though it names this session: neither read nor acted on.
@@ -325,8 +314,8 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
     assert "secret" in chat_verbs.run(db, "boss", "team_request_status", {"id": "request:wr_here"})
     assert started == [] and plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{other}") == []
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
-    chat_verbs.run(db, "boss", "team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})
-    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["chat"]
+    chat_verbs.run(db, "boss", "team_request_status", {"id": "request:wr_here", "action": "complete", "summary": "x"})
+    assert [r["tail"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["/act/wr_here"]
 
 
 @pytest.mark.variant("the archived check in session_log.offered and chat_verbs._linked, not repo sharing: a stale "
@@ -358,7 +347,7 @@ def test_archived_link_a_stale_offer_gives_its_lead_no_team_chat_and_an_unlinked
 
     assert chat_verbs.verbs(db, "boss") == ()
     for verb, args in (("team_list", {}), ("team_read", {"id": f"chat:{CONV}:1"}),
-                       ("team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})):
+                       ("team_send_work_request", {"channel": CONV, "to": "maya", "title": "t", "text": "hi"})):
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, "boss", verb, args)
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
@@ -393,8 +382,7 @@ def test_teammates_text_cannot_close_the_data_wrapper_of_a_library_search_reques
         assert text.rstrip().endswith(chat_verbs.DATA_CLOSE), verb
 
 
-def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy(
-        db, tmp_path, monkeypatch):
+def test_l2_a_member_without_access_gets_title_and_kind_only(db, monkeypatch):
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "the plan",
             "library": {"doc": "doc_plan", "title": "Billing plan", "kind": "plan"}}
     api = LibraryApi(convs={CONV: [plan]})
@@ -408,62 +396,6 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     assert shown["access"] is False
     assert (shown["title"], shown["kind"]) == ("Billing plan", "plan")       # from the message's snapshot
     assert set(shown) <= {"doc", "title", "kind", "stage", "access"}          # title and kind, no content
-
-    # A supervisor's attachment: asked through the one permission decision, nothing queued before an allow.
-    worktree = tmp_path / "wt"
-    worktree.mkdir()
-    (worktree / "plan.md").write_text(f"token {SECRET}\n")
-    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0, headless=1))
-    link_repo(db, monkeypatch, CONV)
-    session_log.note_offered(db, "boss", ORG, CONV)
-    started, asked = [], []
-    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
-    monkeypatch.setattr(chat_verbs, "_background", started.append)
-    answers = iter(["deny", "allow_once"])
-    monkeypatch.setattr(agents, "_hold_for_app", lambda db, agent, req, *a, **kw: asked.append(req) or next(answers))
-    post = {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]}
-    chat_verbs.run(db, "boss", "team_post_message", post)
-    chat_verbs.run(db, "boss", "team_post_message", post)        # a second call joins the open ask
-    for change in ({"text": "changed"}, {"thread": f"chat:{CONV}:1"}, {"idempotency_key": "another-key"}):
-        with pytest.raises(chat_verbs.VerbError):
-            chat_verbs.run(db, "boss", "team_post_message", {**post, **change})
-    assert len(started) == 1
-    started.pop()()                                              # denied once for both callers
-    assert db.pending_count("boss") == 1
-    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
-    asked.clear()
-    chat_verbs.run(db, "boss", "team_post_message", post)
-    chat_verbs.run(db, "boss", "team_post_message", post)
-    assert len(started) == 1
-    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []      # not uploaded, not queued
-    started[0]()                                                 # the owner allows it once
-    assert db.pending_count("boss") == 1
-    assert [(r.kind, r.tool) for r in asked] == [("other", _attach_tool(worktree, "plan.md"))]
-    rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
-    assert [r["kind"] for r in rows] == ["file", "chat"]          # the file before the message that names it
-    assert rows[1]["body"]["files"] == [rows[0]["client_id"]]
-    plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
-    (uploaded,) = api.uploads.values()
-    assert SECRET not in uploaded.decode()                        # masked before upload
-    assert api.sent[0]["files"] == list(api.uploads)              # the message names the server's id
-
-    # Allow always saves brindle's rule: the next post of that file goes without asking.
-    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: asked.append(a[2]) or "allow_always")
-    chat_verbs.run(db, "boss", "team_post_message", {**post, "text": "v2"})
-    started[1]()
-    chat_verbs.run(db, "boss", "team_post_message", {**post, "text": "v3"})
-    assert len(started) == 2 and len(asked) == 2
-    assert [r["body"]["text"].split("\n")[0] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
-            if r["kind"] == "chat"] == ["v2", "v3"]
-
-    # An organization control of deny refuses at once, with no ask.
-    monkeypatch.setattr(permission_grants, "org_limits", lambda root: permission_grants.OrgLimits(
-        False, controls=(OrgControl("deny", "no files from sessions", group="chat/attach-file"),)))
-    with pytest.raises(chat_verbs.VerbError, match="no files from sessions"):
-        chat_verbs.run(db, "boss", "team_post_message", {**post, "text": "again"})
-    assert len(started) == 2
 
 
 def test_team_rules_cache_is_for_viewing_only(monkeypatch):

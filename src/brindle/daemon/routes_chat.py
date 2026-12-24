@@ -8,16 +8,13 @@ Request and reply bodies are the ``Chat*DTO`` classes each card adds to ``servic
 
 from __future__ import annotations
 
-import hashlib
 import json
-import logging
 import os
 import re
 import threading
-import time
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -61,9 +58,6 @@ from brindle.service.dto import (  # s2
     ChatLogDTO,
     ChatPrivateDTO,
     ChatSessionDTO,
-    ChatTagDTO,
-    ChatTellDTO,
-    ChatWorkDTO,
 )
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
@@ -357,6 +351,7 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
             addresses = sorted({a for r in rows for a in (json.loads(r["row"]).get("links") or []) if isinstance(a, str)})
             roots = _repo_roots(db, addresses)
             settings = chat_cache.person(db, org, "settings")
+            features = chat_cache.person(db, org, "features") or []
             conversations = [_conv_dto(r, roots=roots) for r in rows]
     except ServiceError as e:
         if e.code != "chat_connecting":
@@ -364,7 +359,8 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
         return ChatStateDTO(on=True, org=org, link="connecting").to_json()      # the owner changed mid-read
     running = link._task is not None and not link._task.done()
     return ChatStateDTO(on=True, org=org, link="live" if link.live else ("connecting" if running else "offline"),
-                        me=ChatMeDTO.model_validate(me), settings=settings, conversations=conversations).to_json()
+                        me=ChatMeDTO.model_validate(me), settings=settings, features=features,
+                        conversations=conversations).to_json()
 
 
 def chat_messages(db: DB, params: Params, body: Body) -> dict:
@@ -420,16 +416,14 @@ def _send_payload(send: ChatSendDTO) -> dict:
     payload: dict[str, Any] = {"text": send.text}
     if send.root:
         payload["root"] = send.root
-    if send.mentions:
-        payload["mentions"] = [m.model_dump(exclude_none=True) for m in send.mentions]
+    if send.mentions:     # people only: a session is never mentioned
+        payload["mentions"] = [m.model_dump(exclude_none=True, exclude={"session", "tag"}) for m in send.mentions]
     if send.here:
         payload["here"] = True
     if send.files:
         payload["files"] = send.files
     if send.library:
         payload["library"] = send.library
-    if send.as_session:
-        payload["as"] = {"session": send.as_session, "kind": send.kind or "update"}
     if send.expects_answer:
         payload["expects_answer"] = True
     return payload
@@ -557,7 +551,8 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
 def _members(link: Any, sub: str, conv: str) -> dict:
     rows = _server(link.directory, sub, conv, "members").get("members") or []
     return {"members": [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
-                                      member=not m.get("former")).to_json()
+                                      member=not m.get("former"), ai=bool(m.get("ai")),
+                                      presence=m.get("presence")).to_json()
                         for m in rows if isinstance(m, dict)]}
 
 
@@ -620,22 +615,19 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
-    """The picker's rows: people, the organization's teams (UC-12: any
-    member may add one), then supervisor sessions."""
+    """The picker's rows: people (@brindle among them when the server offers it), then the organization's
+    teams (UC-12: any member may add one). Supervisor sessions are never offered."""
     org, sub, link = _expected_account(db, params)
     conv = params.get("conv") or None
     q = params.get("q")
     got = _server(link.api.people, q, conv) if q else _server(link.directory, sub, conv, "people")
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
-                               member=p.get("member")).to_json()
+                               member=p.get("member"), ai=bool(p.get("ai")), presence=p.get("presence")).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
     teams = [ChatPrincipalDTO(kind="team", sub=t["id"], name=t.get("name"),
                               size=t["members"] if isinstance(t.get("members"), int) else None).to_json()
              for t in got.get("teams") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
-    sessions = [ChatPrincipalDTO(kind="session", sub=s.get("session"), handle=s.get("handle"), tag=s.get("tag"),
-                                 goal=s.get("goal"), owner=s.get("handle")).to_json()
-                for s in got.get("sessions") or [] if isinstance(s, dict)]
-    return {"people": people + teams + sessions}
+    return {"people": people + teams}
 
 
 def chat_repos(db: DB, params: Params, body: Body) -> dict:
@@ -794,76 +786,21 @@ def _session_dto(db: DB, root_id: str, org: str, sub: str) -> dict:
     from brindle.pro import session_log
 
     row = session_log.row(db, root_id) or {}
-    return ChatSessionDTO(root_id=root_id, tag=row.get("tag") or None, private=bool(row.get("private")),
+    return ChatSessionDTO(root_id=root_id, private=bool(row.get("private")),
                           offered=session_log.offered(db, root_id), log_delete=session_log.log_delete_state(db, root_id),
                           conv=row.get("conv") or None, state=session_log.state_of(db, root_id),
                           **session_log.request_fields(db, root_id, org, sub)).to_json()
 
 
-def chat_work(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
-    got = _server(link.api.work, conv)
-    device = _server(link.api.device_id) if hasattr(link.api, "device_id") else None
-
-    def row(work: Any) -> dict | None:
-        if not isinstance(work, dict) or not isinstance(work.get("session"), str):
-            return None
-        mine = work.get("sub") == sub and (device is None or work.get("device") in (None, device))
-        local = mine and db.get_agent(work["session"]) is not None
-        return {**work, "mine": mine, "root_id": work["session"] if local else None}
-
-    people = [{**p, "sessions": [r for r in map(row, p.get("sessions") or []) if r]}
-              for p in got.get("people") or [] if isinstance(p, dict) and isinstance(p.get("sub"), str)]
-    finished = [r for r in map(row, got.get("finished") or []) if r]
-    rows = (*(s for p in people for s in p["sessions"]), *finished)
-    with _cache_read(db, sub, link):
-        docs = {r["plan"] for r in rows if isinstance(r.get("plan"), str)}
-        titles = {doc: _plan_title(db, doc, sub, link) for doc in docs}
-        for r in rows:
-            r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
-        return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
-
-
-PLAN_TITLE_TTL = 300.0      # seconds a teammate's plan title read from the Library is reused
-_plan_titles: dict[tuple[str, str, str], tuple[str | None, float]] = {}
-_plan_titles_lock = threading.Lock()
-
-
-def _plan_title(db: DB, doc: str, sub: str, link: Any) -> str | None:
-    """Reuse a Library title for this reader only (UC-17). A local plan share can belong to
-    another account and says nothing about the reader's access to the document."""
-    from brindle.pro import analysis_docs
-
-    now, key = time.monotonic(), (link.org, sub, doc)
-    with _plan_titles_lock:
-        kept = _plan_titles.get(key)
-    if kept and now - kept[1] < PLAN_TITLE_TTL:
-        return kept[0]
-    try:
-        got = analysis_docs.api("GET", analysis_docs._doc_path(doc), **link.api.library_pin())
-    except analysis_docs.Refused as e:
-        if e.status not in (403, 404):
-            return None
-        got = {}
-    except Exception:  # noqa: BLE001 - Active work still answers; the row names no title this time
-        logging.getLogger(__name__).debug("brindle: couldn't read the title of plan %s", doc, exc_info=True)
-        return None
-    title = str(got.get("title") or "").strip() or None
-    with _cache_write(db, sub, link), _plan_titles_lock:
-        _plan_titles[key] = (title, now)
-    return title
-
-
 def chat_session_get(db: DB, params: Params, body: Body) -> dict:
-    """The person's own session as Team chat holds it: its tag, private switch and state (``ChatSessionDTO``)."""
+    """The person's own session as Team chat holds it: its private switch and state (``ChatSessionDTO``)."""
     org, sub, _ = _expected_account(db, params)
     return _session_dto(db, _local_root(db, params), org, sub)
 
 
 def chat_session_private(db: DB, params: Params, body: Body) -> dict:
-    """The person's switch: private stops status and log at once, queues ``finish``, and deletes the
-    uploaded log (waits on the server for that); the verbs go with it. Not private: offered again at the
+    """The person's switch: private stops status at once, queues ``finish``, and deletes any log an earlier
+    version uploaded (waits on the server for that); the verbs go with it. Not private: offered again at the
     uploader's next pass."""
     from brindle.pro import session_log
 
@@ -871,11 +808,7 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     root_id = _local_root(db, params)
     private = ChatPrivateDTO.model_validate(body).private
     with _cache_write(db, sub, link):
-        try:
-            done = session_log.set_private(db, root_id, private, **({} if private else {"org": org}))
-        except OSError as e:     # the transcript could not be read to mark where sharing starts: stays private
-            raise ServiceError("transcript_unreadable", "the session's transcript can't be read now; "
-                                                        "it stays private, try again", 503) from e
+        done = session_log.set_private(db, root_id, private, **({} if private else {"org": org}))
     if done["delete_log"]:
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
@@ -901,164 +834,16 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
         return _session_dto(db, root_id, org, sub)
 
 
-def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
-    """A new tag: on the server at once when the session has a status there (409 ``tag_taken`` with the
-    server's ``suggest``), else kept for its first status. Messages already sent keep theirs."""
-    from brindle.pro import session_log
-
-    org, sub, link = _expected_account(db, params)
-    root_id = _local_root(db, params)
-    tag = ChatTagDTO.model_validate(body).tag
-    # Keep the server rename and local commit together with respect to status delivery.
-    with plan_outbox.chat_delivery_lock(db, sub, session_log.doc(org, root_id)):
-        # Match delivery's lock order. A close or withdrawal must observe the confirmed
-        # tag. Release the session lock before taking cache_lock (privacy takes it first).
-        with session_log._lock(root_id):
-            if _account(db) != (org, sub, link):
-                raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-            row = session_log.row(db, root_id) or {}
-            offered = row.get("org") == org and row.get("status_at") and session_log.offered(db, root_id)
-            if offered:
-                tag = str(_server(link.api.rename_tag, root_id, tag).get("tag") or tag)
-                if _account(db) != (org, sub, link) or not session_log.confirm_tag(
-                        db, root_id, tag, org, sub, row["conv"]):
-                    raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-        with _cache_write(db, sub, link):
-            if offered:
-                _publish(db, org, "session", root_id=root_id, session=root_id)
-            else:
-                session_log.set_tag(db, root_id, tag)
-            return _session_dto(db, root_id, org, sub)
-
-
-PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: a pass by account, message, mode and session
-
-
-def _pass_once(db: DB, root_id: str, mark: str, text: str, remote: dict | None,
-               dispatch: Callable[[], AbstractContextManager]) -> None:
-    """A message to ``root_id``, delivered at most once per ``mark`` (its account, mode, message and
-    session): the app sends a pass again when a reply is lost or a later write failed. Returns once it is
-    delivered, now or by an earlier attempt. 409 ``pass_unsettled`` while another attempt is delivering it,
-    or when one was cut off part way through a paste: it may have reached the session, so it is never
-    delivered a second time."""
-    from brindle import agents, gates
-    from brindle.native import supervisor
-
-    token = uuid.uuid4().hex
-    claim = f"sending:{token}"
-    with dispatch():
-        if remote is None and supervisor.is_native_supervisor(db.get_agent(root_id)):
-            # Only queued: the message and its mark are one write, both or neither (db.enqueue joins it).
-            if db.mark(root_id, mark) is None:
-                supervisor.queue_person_message(db, root_id, text)
-                db.set_mark(root_id, mark, "sent")
-            claimed = False
-        else:
-            claimed = db.add_mark(root_id, mark, claim)
-    if claimed:
-        # Perhaps typed into a pane, so outside any transaction. The claim stands for nothing dispatched yet:
-        # send_message's receipt settles it with the inbox row that queues or records the message, or marks
-        # it unknown just before a paste, so only a failure that reached nobody releases it here: one before
-        # that, or the pane refusing that paste's first write (noted here, as a write could fail too).
-        held = [claim]
-
-        def receipt(state: str) -> None:
-            if state == "unwritten":
-                held[0] = f"pasting:{token}"
-            else:
-                db.set_mark(root_id, mark, "sent" if state == "sent" else f"{state}:{token}")
-
-        try:
-            if remote is None:
-                agents.send_message(db, root_id, text, person=True, receipt=receipt, dispatch=dispatch)
-            else:
-                gates.tell_remote(db, root_id, text, **remote, receipt=receipt, dispatch=dispatch)
-        except BaseException:
-            db.clear_mark_if(root_id, mark, held[0])
-            raise
-    if db.mark(root_id, mark) != "sent":
-        raise ServiceError("pass_unsettled", "that message is being passed on already, or brindle can't tell "
-                                             "whether it reached the session; check the session first", 409)
-
-
-def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
-    """The person passes a message to their own supervisor: as a teammate's information (the default), or
-    as an instruction, their own word."""
-    from brindle.pro import session_log
-
-    org, sub, link = _expected_account(db, params)
-
-    def destination() -> tuple[str, dict]:
-        root_id = _local_root(db, params)
-        row = session_log.row(db, root_id) or {}
-        request = session_log.request_of(db, root_id)
-        # Local sessions can be unoffered or have only a tag. A work request also binds
-        # the session to the person who accepted it, even without an offer.
-        if (row.get("org") and row["org"] != org) or (
-                request is not None and (request.get("org"), request.get("sub")) != (org, sub)):
-            raise ServiceError("not_found", "no session of yours on this machine has that id", 404)
-        return root_id, row
-
-    destination()
-    tell = ChatTellDTO.model_validate(body)
-    live = link.still_member(tell.conv, cached=True)
-
-    def source() -> dict:
-        found, _ = chat_cache.window(db, org, tell.conv, thread=tell.root or 0, after=tell.seq - 1, limit=1)
-        return (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
-
-    with _cache_read(db, sub, link):
-        cached = _conv(db, org, {"conv": tell.conv})
-        message = source()
-        root_id, session = destination()
-    text = str(message.get("text") or "")
-    if not text:
-        raise ServiceError("not_found", "that message isn't on this machine", 404)
-    # Preserve existing instruction receipts. Information is a separate delivery of the same source.
-    mark = f"{PASS_ON_MARK}{org}:{sub}:{cached['conv']}:{tell.root or 0}:{tell.seq}"
-    remote = None
-    if tell.as_ == "instruction":
-        if tell.expected_text != text:
-            raise ServiceError("message_changed", "Review the current message before passing it as an instruction.", 409)
-    else:
-        by = message.get("by") if isinstance(message.get("by"), dict) else {}
-        kind, handle, tag = session_log._who(by)
-        name = json.loads(cached.get("row") or "{}").get("name") or None
-        ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
-        mark += ":information"
-        remote = dict(kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
-
-    @contextmanager
-    def dispatch():
-        # Pin the original membership across preparation, including a leave and rejoin.
-        with conversation_write(db, sub, link, tell.conv, live):
-            current = source()
-            destination()
-            if current.get("text") != text or current.get("by") != message.get("by"):
-                raise ServiceError("message_changed", "Review the current message before passing it on.", 409)
-            yield
-            # drop() advances the epoch without waiting for the database purge.
-            if not live():
-                raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
-
-    _pass_once(db, root_id, mark, text, remote, dispatch)
-    key = hashlib.sha256(f"{root_id}\0{mark}".encode()).hexdigest()[:32]
-    # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
-    with conversation_write(db, sub, link, cached["conv"], live):
-        _queue_quiet(db, org, sub, cached["conv"], f"/messages/{tell.seq}/passed",
-                     {"session": root_id, "tag": session.get("tag"), "as": tell.as_,
-                      **({"root": tell.root} if tell.root else {})}, client_id=key)
-    link.wake(cached["conv"])
-    return {"queued": True}
-
-
 def chat_session_log(db: DB, params: Params, body: Body) -> dict:
-    """A teammate's session log, read through the channel ``via``: the server's page, unchanged, read-only."""
-    _org, _sub, link = _expected_account(db, params)
+    """The person's own session log (one an earlier version uploaded), read through the channel ``via``:
+    the server's page, unchanged, read-only. A teammate's is never read."""
+    _org, sub, link = _expected_account(db, params)
+    if params.get("owner", "") != sub:
+        raise ServiceError("forbidden", "only the session's owner can read its log", 403)
     via = params.get("via", "")
     if not via:
         raise ServiceError("invalid", "via names the channel the session shows in")
-    page = _server(link.api.log_read, params.get("owner", ""), params.get("device", ""), params.get("session", ""),
+    page = _server(link.api.log_read, sub, params.get("device", ""), params.get("session", ""),
                    via, _int(params, "after", 0) or 0)
     return ChatLogDTO.model_validate({k: page.get(k) for k in ("events", "head", "more") if k in page}).to_json()
 
@@ -1068,8 +853,6 @@ def chat_session_log_delete(db: DB, params: Params, body: Body) -> dict:
 
     org, sub, link = _expected_account(db, params)
     root_id = _local_root(db, params)
-    # Wait for any append in flight. A batch already selected by deliver_chat
-    # rechecks its waiting row under this same lock before it can append.
     with session_log._lock(root_id):
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
@@ -1880,6 +1663,12 @@ def _check_branch_free(repo: str, branch: str) -> None:
                            "it starts only on a new branch of its own", 409, branch=branch)
 
 
+def _takes_plan(view: dict) -> bool:
+    """A teammate's ask to take a Library plan: its answer starts nothing. A work request made via
+    @brindle names a plan too, and Accept starts a session for it."""
+    return bool((view.get("about") or {}).get("plan")) and view.get("via") != "brindle"
+
+
 def _about_repo(view: dict) -> str | None:
     """The repository address the request is about, or None for a request about no repository."""
     address = (view.get("about") or {}).get("repo")
@@ -2160,7 +1949,7 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
 
     if _account(db) != (org, sub, link):
         raise ServiceError("chat_connecting", "Team chat account changed", 503)
-    if view.get("state") != "working" or (view.get("about") or {}).get("plan"):
+    if view.get("state") != "working" or _takes_plan(view):
         clear()
         raise ServiceError("request_settled", f"the request is {view.get('state')}", 409)
     provider = launch["provider"]
@@ -2224,7 +2013,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                               {"action": act.action, "expect": act.expect, "reason": act.reason}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
-        if (view.get("about") or {}).get("plan"):
+        if _takes_plan(view):
             # A teammate's request to take a Library plan (UC-48, UC-49, D-88): the answer only. Accepting
             # starts no session and needs no checkout; the plan's owner does not change in this build.
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect}, live=live)
@@ -2410,12 +2199,9 @@ CHAT_ROUTES = [
     _r(f"{CONV}/prefs", chat_prefs, "PUT"),
     _r("/me", chat_me, "PUT"),
     # s2
-    _r(f"{CONV}/work", chat_work, "GET"),
     _r("/sessions/{owner}/{device}/{session}/log", chat_session_log, "GET"),
     _r(SESSION, chat_session_get, "GET"),
     _r(f"{SESSION}/private", chat_session_private, "PUT"),
-    _r(f"{SESSION}/tag", chat_session_tag, "PATCH"),
-    _r(f"{SESSION}/tell", chat_session_tell, "POST"),
     _r(f"{SESSION}/log", chat_session_log_delete, "DELETE"),
     # l2
     _r(f"{CONV}/files", chat_upload, "POST"),

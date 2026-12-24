@@ -121,7 +121,7 @@ CARDS: dict[str, dict] = {
         "test": "tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_"
                 "and_a_private_session_uploads_nothing",
         "also": ["tests/test_mcp_server.py::test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list",
-                 "tests/test_session_log.py::test_s2_permission_request_is_published_and_the_answer_path_is_reserved",
+                 "tests/test_team_chat_l1_daemon.py::test_l1_no_log_or_permission_text_leaves_the_machine",
                  "tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame"],
     },
     "s3": {
@@ -155,8 +155,7 @@ CARDS: dict[str, dict] = {
                   "src/brindle/daemon/routes_chat.py", "src/brindle/service/dto.py", "src/brindle/chat_verbs.py",
                   "src/brindle/pro/chat_link.py", "tests/test_redact.py", "tests/test_knowledge.py",
                   "tests/test_chat_library.py", E2E],
-        "test": "tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only_and_a_"
-                "supervisors_attachment_waits_for_its_owner_or_the_policy",
+        "test": "tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only",
         "also": ["tests/test_knowledge.py::test_l2_a_recorded_decision_is_queued_for_the_library",
                  "tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload",
                  f"{E2E} --card l2"],

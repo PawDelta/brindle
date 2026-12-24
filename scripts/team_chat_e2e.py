@@ -2071,9 +2071,8 @@ POSTED = f"{ROUTES}test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_
 NOTICE = ("tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_"
           "private_session_uploads_nothing")
 WORK = "tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason"
-PERMISSION = "tests/test_session_log.py::test_s2_permission_request_is_published_and_the_answer_path_is_reserved"
-CHAT_LIBRARY = ("tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_"
-                "attachment_waits_for_its_owner_or_the_policy")
+PERMISSION = "tests/test_team_chat_l1_daemon.py::test_l1_no_log_or_permission_text_leaves_the_machine"
+CHAT_LIBRARY = "tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only"
 
 # Tests outside the journey that cover a use case (section 7's tests and the cards' own), run with it and
 # reported beside its steps. A use case in neither this table nor a journey step's name is a gap.

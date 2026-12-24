@@ -146,7 +146,7 @@ def test_withdrawn_write_during_channel_selection(db, monkeypatch, rejoin):
     monkeypatch.setattr(chat_cache, "convs", old_rows)
     with pytest.raises(ServiceError):
         row = chat_verbs._channel(ctx, conv)
-        chat_verbs._attach(ctx, row, K1, {"text": "hello"}, [(Path("note.txt"), b"hello")])
+        chat_verbs._queue(ctx, row, K1, "/requests", {"title": "t", "text": "hello"}, "request")
     assert not plan_outbox.chat_rows(db, ctx.sub, f"{ORG}/{conv}")
 
 
@@ -161,7 +161,6 @@ def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_pat
     ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    session_log.set_tag(db, "boss", "original")
     doc = f"{ORG}/c_general"
     plan_outbox.queue_chat(db, api.sub, doc, (K1, "/messages", {"text": "pending"}))
     plan_outbox.refuse_chat(db.conn, doc)
@@ -180,7 +179,6 @@ def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_pat
         ("DELETE", f"{channel}/members/usr_jon", None),
         ("PATCH", f"{channel}/messages/1", {"text": "changed"}),
         ("DELETE", f"{channel}/messages/1", None),
-        ("PATCH", "/sessions/boss/tag", {"tag": "changed"}),
         ("DELETE", "/sessions/boss/log", None),
         ("POST", "/requests/r1/act", {"action": "reject"}),
         ("POST", f"/outbox/{K1}/send", {}),
@@ -190,7 +188,6 @@ def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_pat
         assert reply.status_code == 409 and reply.json()["error"]["code"] == "account_changed", path
     assert chat_cache.conv_row(db, ORG, "c_general") == before
     assert chat_cache.person(db, ORG, "me") == profile
-    assert session_log.row(db, "boss")["tag"] == "original"
     assert plan_outbox.chat_rows(db, api.sub, doc) == pending
 
     for path in (f"{channel}/members", f"{channel}/messages", f"{channel}/threads/1", "/people",
@@ -250,13 +247,11 @@ def test_board_account_rejects_stale_reads_and_writes(monkeypatch):
     from brindle.service.errors import ServiceError
 
     api = ThreadApi(convs={"c_general": []})
-    monkeypatch.setattr(api, "work", lambda conv: {"people": [], "finished": []}, raising=False)
     signed_in(monkeypatch, api)
     db = DB()
     stale = {"expected_org": api.org, "expected_sub": "usr_previous"}
     channel = {**stale, "conv": "c_general"}
     for route, params, body in (
-        (routes_chat.chat_work, channel, {}),
         (routes_chat.chat_proposals, channel, {}),
         (routes_chat.chat_order, channel, {}),
         (routes_chat.chat_put_order, channel, {"columns": {}, "version": 1}),
@@ -981,311 +976,6 @@ def test_bootstrap_me_preserves_a_preference_confirmed_during_the_read(monkeypat
     assert client.get("/v1/chat").json()["me"]["notify"] == "all"
 
 
-class PassApi(FakeApi):
-    """The server's pass-on route, reached through the real outbox dispatch and path."""
-
-    outbox_send = chat_link.ChatApi.outbox_send
-    passed = chat_link.ChatApi.passed
-
-    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
-        self.calls.append(("call", method, path, body))
-        return {}
-
-
-def test_uc23_a_message_passed_to_a_session_is_recorded_for_the_channel(db, tmp_path, monkeypatch):
-    """F-inbox-supervisors-2: passing a note on only queued it locally, so nobody else could see where it went."""
-    from brindle import plan_outbox
-    from brindle.db import Agent, Workspace
-    from brindle.pro import session_log
-
-    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    passed = [{"handle": "me", "tag": "cache2", "session": "boss", "as": "information", "at": 5}]
-    api = PassApi(convs={"c_general": []})
-    link = signed_in(monkeypatch, api)
-    session_log.set_tag(db, "boss", "cache2")
-    synced(db, "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 1,
-                              "by": {"kind": "person", "sub": "usr_jon"}, "text": "keep the ids", "passed": passed}])
-    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
-
-    def tell():
-        return client.post("/v1/chat/sessions/boss/tell", json={"conv": "c_general", "seq": 1, "as": "information"})
-
-    # Session delivery succeeded but its channel record could not be written.
-    with monkeypatch.context() as patch:
-        patch.setattr(plan_outbox, "queue_chat", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
-        assert tell().status_code == 500
-    assert tell().status_code == 200
-    assert tell().status_code == 200
-    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
-    asyncio.run(link.deliver("c_general"))
-
-    assert [c[1:] for c in api.calls if c[0] == "call"] == [
-        ("POST", "/conversations/c_general/messages/1/passed",
-         {"session": "boss", "tag": "cache2", "as": "information"})]
-    # What the server records comes back to the app with the message.
-    assert client.get("/v1/chat/conversations/c_general/messages").json()["messages"][0]["passed"] == passed
-
-
-@pytest.mark.parametrize("native", [True, False], ids=["native", "pane"])
-def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_and_failed_writes(
-        db, tmp_path, monkeypatch, native):
-    """Passing a message on as an instruction is the person's own word: sending it again after a lost reply,
-    or after the channel's record of it failed to write, must not deliver it to the session a second time,
-    while a dispatch that failed is delivered by the next attempt. Each message and session is its own."""
-    from brindle import plan_outbox, tmux
-    from brindle.db import Agent, Workspace
-
-    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    for root in ("boss", "lead"):
-        db.add_agent(Agent(root, ws.id, "supervisor", "native" if native else "claude", None, "interactive", "idle",
-                           "w", None, 0, headless=1))
-    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: True)
-    api = PassApi(convs={"c_general": []})
-    link = signed_in(monkeypatch, api)
-    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s,
-                              "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
-    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
-    tell = lambda root, seq: client.post(f"/v1/chat/sessions/{root}/tell",  # noqa: E731
-                                         json={"conv": "c_general", "seq": seq, "as": "instruction",
-                                               "expected_text": f"ship it {seq}"})
-    inbox = lambda root: [r[0] for r in db.conn.execute(  # noqa: E731
-        "SELECT body FROM inbox WHERE agent_id=? ORDER BY id", (root,))]
-
-    # The channel's record fails to write after the session has the message: sent again, it is recorded only.
-    queue_chat = plan_outbox.queue_chat
-    monkeypatch.setattr(plan_outbox, "queue_chat", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
-    assert tell("boss", 1).status_code == 500
-    monkeypatch.setattr(plan_outbox, "queue_chat", queue_chat)
-    assert tell("boss", 1).status_code == 200
-    assert tell("boss", 1).status_code == 200            # the reply was lost: the app sends it again
-    assert len(inbox("boss")) == 1 and "ship it 1" in inbox("boss")[0]
-
-    # The dispatch itself fails: nothing reached the session, so the next attempt delivers it.
-    enqueue = DB.enqueue
-    monkeypatch.setattr(DB, "enqueue", lambda self, *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
-    assert tell("boss", 2).status_code == 500
-    monkeypatch.setattr(DB, "enqueue", enqueue)
-    # Settling the delivery fails: the message is taken back with it, so the next attempt delivers it.
-    set_mark = DB.set_mark
-    monkeypatch.setattr(DB, "set_mark", lambda self, agent, kind, value: (_ for _ in ()).throw(OSError("disk full"))
-                        if kind.startswith("pass-on:") else set_mark(self, agent, kind, value))
-    assert tell("boss", 2).status_code == 500
-    monkeypatch.setattr(DB, "set_mark", set_mark)
-    assert tell("boss", 2).status_code == 200
-    assert tell("lead", 1).status_code == 200            # another session is another delivery
-    assert [("ship it 1" in b, "ship it 2" in b) for b in inbox("boss")] == [(True, False), (False, True)]
-    assert len(inbox("lead")) == 1
-
-    asyncio.run(link.deliver("c_general"))
-    assert sorted((c[2], c[3]["session"]) for c in api.calls if c[0] == "call") == [
-        ("/conversations/c_general/messages/1/passed", "boss"), ("/conversations/c_general/messages/1/passed", "lead"),
-        ("/conversations/c_general/messages/2/passed", "boss")]
-
-    # Another account signed in on this machine, same message and session ids: its own pass.
-    other = PassApi(convs={"c_general": []})
-    other.sub = "usr_other"
-    signed_in(monkeypatch, other)
-    assert tell("boss", 1).status_code == 200
-    assert len(inbox("boss")) == 3
-
-
-def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: list[str]):
-    """A session ``boss`` in a pane, reached through the real paste path down to tmux, whose commands are
-    faked: each one is authorized as tmux's own runner does, and the first named in ``failing`` then fails
-    once. Returns the Pass On request for a message's seq, the commands run, the link and the server."""
-    import subprocess
-
-    from brindle import tmux
-    from brindle.db import Agent, Workspace
-
-    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", provider, None, "interactive", "idle", "w", None, 0))
-    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: True)
-    ran: list[str] = []
-
-    def run(*args, input=None, check=True, server=None, authorize=None):
-        if authorize is not None:
-            authorize()
-        if args[0] in failing:
-            failing.remove(args[0])
-            raise tmux.TmuxError(f"tmux {args[0]}: no space left on device")
-        ran.append(args[0])
-        return subprocess.CompletedProcess(args, 0, "", "")
-
-    monkeypatch.setattr(tmux, "_tmux", run)
-    api = PassApi(convs={"c_general": []})
-    link = signed_in(monkeypatch, api)
-    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s,
-                              "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
-    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
-    tell = lambda seq: client.post("/v1/chat/sessions/boss/tell",  # noqa: E731
-                                   json={"conv": "c_general", "seq": seq, "as": "instruction",
-                                         "expected_text": f"ship it {seq}"})
-    return tell, ran, link, api
-
-
-def test_uc23_instruction_text_must_match_the_cached_message(db, tmp_path, monkeypatch):
-    _, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell", failing=[])
-    client = TestClient(Starlette(routes=CHAT_ROUTES))
-    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
-    for request in ({**body, "expected_text": "ship it 1 "}, body):
-        response = client.post("/v1/chat/sessions/boss/tell", json=request)
-        assert response.status_code == 409
-    assert "paste-buffer" not in ran
-    assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
-    asyncio.run(link.deliver("c_general"))
-    assert not [c for c in api.calls if c[0] == "call"]
-
-
-def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp_path, monkeypatch):
-    from brindle import visual_offers
-    from brindle.daemon.routes_chat import chat_session_tell
-    from brindle.pro import session_log
-    from brindle.service.errors import ServiceError
-
-    tell, _, link, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
-    mine = {"root": "boss", "expected_org": api.org, "expected_sub": api.sub}
-    body = {"conv": "c_general", "seq": 1, "as": "instruction", "expected_text": "ship it 1"}
-    with pytest.raises(ServiceError) as stale:
-        chat_session_tell(db, {**mine, "expected_sub": "usr_other"}, body)
-    assert stale.value.code == "account_changed"
-
-    assert session_log.note_offered(db, "boss", "org_other", "c_general")
-    with pytest.raises(ServiceError):
-        chat_session_tell(db, mine, {**body, "as": "information"})
-
-    session_log.note_offered(db, "boss", api.org, "c_general")
-    window = chat_cache.window
-
-    def reassign(*args, **kwargs):
-        page = window(*args, **kwargs)
-        session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub="usr_other")
-        return page
-
-    with monkeypatch.context() as patch:
-        patch.setattr(chat_cache, "window", reassign)
-        with pytest.raises(ServiceError):
-            chat_session_tell(db, mine, body)
-    assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
-    session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub=api.sub)
-    assert chat_session_tell(db, mine, body)["queued"]
-
-    def edit_during_dispatch(*args, **kwargs):
-        db.conn.execute("UPDATE chat_messages SET message=json_set(message, '$.text', 'edited') "
-                        "WHERE conv='c_general' AND seq=2")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(visual_offers, "person_spoke", edit_during_dispatch)
-        assert tell(2).status_code == 409
-    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
-    link._moved_on("c_general")  # removal is live while the old message is still cached
-    with pytest.raises(ServiceError) as removed:
-        chat_session_tell(db, mine, {**body, "seq": 2, "expected_text": "edited"})
-    assert removed.value.code == "not_a_member"
-    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
-
-
-@pytest.mark.parametrize("cut", [
-    pytest.param("buffer", marks=pytest.mark.variant(
-        "A failed buffer load must release the delivery claim before any pane write is attempted")),
-    "pane moved",
-    pytest.param("removed", marks=pytest.mark.variant(
-        "Membership can end after the paste claim while the pane itself remains valid")),
-])
-def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch, cut):
-    """Preparation failed, membership ended or the pane moved while final authorization waited for
-    the chat transaction. The message reached nobody, so passing it again types it once, and every later pass
-    of it is answered as delivered."""
-    from brindle.daemon import routes_chat
-
-    tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell",
-                                        failing=["load-buffer"] if cut == "buffer" else [])
-    if cut in ("pane moved", "removed"):
-        set_mark = DB.set_mark
-        write = routes_chat.conversation_write
-
-        def move_before_lock(*args, **kwargs):
-            db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id='boss'")
-            return write(*args, **kwargs)
-
-        def moving(self, agent, kind, value):
-            if value.startswith("pasting:"):
-                if cut == "removed":
-                    link._moved_on("c_general")
-                else:
-                    monkeypatch.setattr(routes_chat, "conversation_write", move_before_lock)
-            elif value.startswith("sending:"):     # recording that the refused paste wrote nothing fails too
-                raise sqlite3.OperationalError("disk I/O error")
-            set_mark(self, agent, kind, value)
-
-        monkeypatch.setattr(DB, "set_mark", moving)
-
-    status = tell(1).status_code
-    assert status == 403 if cut == "removed" else status >= 500
-    assert "paste-buffer" not in ran
-    if cut in ("pane moved", "removed"):
-        monkeypatch.setattr(DB, "set_mark", set_mark)
-        monkeypatch.setattr(routes_chat, "conversation_write", write)
-    if cut == "removed":
-        asyncio.run(link.refresh())
-    assert [tell(1).status_code, tell(1).status_code] == [200, 200]
-    assert ran.count("paste-buffer") == 1
-    asyncio.run(link.deliver("c_general"))
-    assert [c[2] for c in api.calls if c[0] == "call"] == ["/conversations/c_general/messages/1/passed"]
-
-
-@pytest.mark.parametrize("provider", ["claude", "shell"])
-def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_delivers_twice(
-        db, tmp_path, monkeypatch, provider):
-    """A session in a pane: a failure after the message was queued (a hook provider) or typed (``shell``)
-    reached it all the same, so passing it again delivers nothing more. A pass still being delivered by an
-    overlapping attempt is answered unsettled, and one whose dispatch reached nobody is delivered next time."""
-
-    from brindle import agents, visual_offers
-    from brindle.daemon import routes_chat
-    from brindle.service.errors import ServiceError
-
-    tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, provider, failing=[])
-    pasted = lambda: ran.count("paste-buffer")  # noqa: E731
-    monkeypatch.setattr(agents, "_hand_over", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
-    monkeypatch.setattr(DB, "enqueue_held", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
-    body = {"conv": "c_general", "seq": 2, "as": "instruction", "expected_text": "ship it 2"}
-    queued = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0]  # noqa: E731
-
-    # Before anything is dispatched, an overlapping attempt finds this one still delivering, and this one fails.
-    overlapping: list[str] = []
-
-    def spoke(*a, **kw):
-        try:
-            routes_chat.chat_session_tell(DB(), {"root": "boss"}, body)
-        except ServiceError as e:
-            overlapping.append(e.code)
-        raise OSError("disk full")
-
-    monkeypatch.setattr(visual_offers, "person_spoke", spoke)
-    assert tell(2).status_code == 500
-    assert overlapping == ["pass_unsettled"] and (pasted(), queued()) == (0, 0)
-    monkeypatch.setattr(visual_offers, "person_spoke", lambda *a, **kw: None)
-
-    assert tell(1).status_code == 500                    # queued or typed, then a write failed
-    again = tell(1)
-    if provider == "shell":
-        # Typed, and its record lost: brindle can't confirm it, so it says so and never types it again.
-        assert (again.status_code, again.json()["error"]["code"]) == (409, "pass_unsettled")
-        assert pasted() == 1
-    else:
-        assert again.status_code == 200 and queued() == 1
-    tell(2)                                              # the overlapped pass reached nobody: dispatched now
-    assert (pasted() if provider == "shell" else queued()) == 2
-    asyncio.run(link.deliver("c_general"))
-    assert [c[2] for c in api.calls if c[0] == "call"] == ([] if provider == "shell" else
-                                                           ["/conversations/c_general/messages/1/passed"])
-
-
 class SlackApi(FakeApi):
     """The server's Slack routes (server.md, "Settle 8"): a link answers the channel's ``Conv``."""
 
@@ -1364,81 +1054,6 @@ def test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals
         assert [p["proposal"] for p in got.json()["proposals"]] == ["req_fuzz"]
 
 
-def _title_reader(monkeypatch, sub):
-    api = FakeApi(convs={"c_general": []})
-    api.sub = sub
-    monkeypatch.setattr(api, "library_pin", lambda: {"store": sub})
-    monkeypatch.setattr(api, "work", lambda conv: {"finished": [{"session": "s", "plan": "doc_secret"}]},
-                        raising=False)
-    signed_in(monkeypatch, api)
-    return api
-
-
-def test_title_identity_foreign_local_share_needs_library_access(db, tmp_path, monkeypatch):
-    from brindle.daemon import routes_chat
-    from brindle.db import Agent, Workspace
-    from brindle.pro import analysis_docs
-
-    monkeypatch.setattr(routes_chat, "_plan_titles", {})
-
-    def library(method, path, *, store=None):
-        if store in (None, "usr_a"):
-            return {"title": "Acquire Initech"}
-        raise analysis_docs.Refused("not found", 404)
-
-    monkeypatch.setattr(analysis_docs, "api", library)
-    _title_reader(monkeypatch, "usr_a")
-    params = {"conv": "c_general"}
-    assert routes_chat.chat_work(db, params, {})["finished"][0]["plan_title"] == "Acquire Initech"
-    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    db.conn.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
-                    " VALUES ('p', 'boss', 1, '# Private draft', '[]', '[]', 'open', 1, 1)")
-    db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES ('p', 'doc_secret', 'usr_a', ?)",
-                    (ORG,))
-    _title_reader(monkeypatch, "usr_b")
-    assert routes_chat.chat_work(db, params, {})["finished"][0].get("plan_title") is None
-
-
-def test_title_identity_switch_during_library_read_discards_result(db, monkeypatch):
-    from brindle.daemon import routes_chat
-    from brindle.pro import analysis_docs
-    from brindle.service.errors import ServiceError
-
-    monkeypatch.setattr(routes_chat, "_plan_titles", {})
-    _title_reader(monkeypatch, "usr_a")
-
-    def library(method, path, **kw):
-        _title_reader(monkeypatch, "usr_b")
-        return {"title": "Private draft"}
-
-    monkeypatch.setattr(analysis_docs, "api", library)
-    with pytest.raises(ServiceError):
-        routes_chat.chat_work(db, {"conv": "c_general"}, {})
-    assert not routes_chat._plan_titles
-
-
-@pytest.mark.variant("A cached title skips the Library read and its cache-write ownership check")
-def test_title_identity_switch_before_cache_hit_discards_work(db, monkeypatch):
-    import time
-
-    from brindle.daemon import routes_chat
-    from brindle.service.errors import ServiceError
-
-    api = _title_reader(monkeypatch, "usr_a")
-    monkeypatch.setattr(routes_chat, "_plan_titles", {(ORG, api.sub, "doc_secret"): ("Private draft", time.monotonic())})
-    work = api.work
-
-    def switch(conv):
-        _title_reader(monkeypatch, "usr_b")
-        return work(conv)
-
-    monkeypatch.setattr(api, "work", switch)
-    with pytest.raises(ServiceError):
-        routes_chat.chat_work(db, {"conv": "c_general"}, {})
-
-
 def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, tmp_path, monkeypatch):
     import hashlib
     import json
@@ -1506,7 +1121,7 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
 
 def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):
     """Spec 5.15 and UC-92: once the server says Team chat is off, every chat route refuses with
-    chat_off (the state route says it is off), and an offered session's seven verbs are gone."""
+    chat_off (the state route says it is off), and an offered session's verbs are gone."""
     import re
 
     from brindle import chat_verbs
@@ -1556,8 +1171,8 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
         "An account switch during channel enumeration must discard the list even without a channel argument")),
     pytest.param("team_search", {"area": "chat", "query": "secret"}, "search", marks=pytest.mark.variant(
         "search must discard matches from the previous account even when both accounts share the channel")),
-    pytest.param("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs",
-                 marks=pytest.mark.variant("switching accounts during channel lookup must prevent the outbound post")),
+    pytest.param("team_send_work_request", {"to": "maya", "channel": "shared", "title": "t", "text": "x"}, "convs",
+                 marks=pytest.mark.variant("switching accounts during channel lookup must prevent the outbound write")),
     pytest.param("team_list", {"area": "chat"}, "allowed", marks=pytest.mark.variant(
         "a switch immediately after checking the offer must invalidate permission to enumerate channels")),
 ])
@@ -1618,35 +1233,32 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
         assert plan_outbox.chat_rows(db, sub, f"{ORG}/{conv}") == []
 
 
-@pytest.mark.parametrize("during, withdraw", [
-    pytest.param("people", "private", marks=pytest.mark.variant("made private while the people search is out")),
-    pytest.param("work", "unlinked", marks=pytest.mark.variant("its repository unlinked while Active work is read")),
-    pytest.param("file", "private", marks=pytest.mark.variant(
-        "made private after the approval was checked again, before the message naming the file is queued")),
-    pytest.param("recheck", "private", marks=pytest.mark.variant(
-        "made private after the approval was checked again, before the file itself is staged")),
-    pytest.param("approval", "request", marks=pytest.mark.variant(
-        "its work request goes while the owner decides on a file: the offer still stands, so only the mark tells")),
-    pytest.param("people", "request", marks=pytest.mark.variant(
+@pytest.mark.parametrize("verb, withdraw", [
+    pytest.param("team_send_work_request", "private", marks=pytest.mark.variant(
+        "made private while the people search is out")),
+    pytest.param("team_send_work_request", "unlinked", marks=pytest.mark.variant(
+        "its repository unlinked while the people search is out")),
+    pytest.param("team_request_status", "private", marks=pytest.mark.variant(
+        "an act on a request: made private while the request is read")),
+    pytest.param("team_request_status", "request", marks=pytest.mark.variant(
         "a session kept to its work request loses that request, though it is still offered")),
 ])
-def test_verb_ownership_post_authority_withdrawn_while_the_verb_waits_queues_no_message(
-        db, tmp_path, monkeypatch, during, withdraw):
-    """The authority a post started with is checked again in the transaction that queues it: whatever the verb
-    waited on in between (a server call, the owner's approval of a file), nothing goes out without it."""
-    from brindle import agents, chat_verbs, permissions
-    from brindle.daemon import routes_chat
+def test_verb_ownership_authority_withdrawn_while_the_verb_waits_queues_nothing(
+        db, tmp_path, monkeypatch, verb, withdraw):
+    """The authority a write started with is checked again in the transaction that queues it: whatever the verb
+    waited on in between, nothing goes out without it."""
+    from brindle import chat_verbs, permissions
     from brindle.pro import session_log
 
     conv = _verb_session(db, tmp_path, monkeypatch, [{"t": "message", "seq": 1, "id": "c:1", "at": 1, "by": ME,
                                                       "text": "a work request"}])
-    (tmp_path / "plan.md").write_text("the plan\n")
-    args = {"channel": conv, "kind": "update", "text": "hi", "thread": f"chat:{conv}:1"}
     if withdraw == "request":
         session_log.record_request(db, "boss", "req1", conv, ORG, "restricted", seq=1, sub="usr_me")
         permissions.set_session_preset("boss", "restricted")
+    waited = []
 
     def withdrawn() -> None:
+        waited.append(1)
         if withdraw == "private":
             session_log.set_private(db, "boss", True)
         elif withdraw == "unlinked":
@@ -1654,301 +1266,25 @@ def test_verb_ownership_post_authority_withdrawn_while_the_verb_waits_queues_no_
         else:
             db.set_mark("boss", session_log.REQUEST_MARK, None)
 
-    api = chat_link.active().api
-
     def people(name, where):
-        if during == "people":
-            withdrawn()
+        withdrawn()
         return {"people": [{"handle": "bea", "sub": "usr_bea"}]}
 
-    def work(where):
+    def request(ident):
         withdrawn()
-        return {"people": [{"sub": "usr_bea", "sessions": [{"session": "s1", "tag": "cache"}]}]}
+        return {"request": {"request": ident, "kind": "task", "state": "working", "conv": conv, "session": "boss",
+                            "to": {"sub": "usr_me"}}}
 
+    api = chat_link.active().api
     monkeypatch.setattr(api, "people", people, raising=False)
-    monkeypatch.setattr(api, "work", work, raising=False)
-    started = []
-    monkeypatch.setattr(chat_verbs, "_background", started.append)
-    monkeypatch.setattr(agents, "_hold_for_app",
-                        lambda *a, **kw: (withdrawn() if during == "approval" else None) or "allow_once")
-    note, recheck = routes_chat.masked_note, chat_verbs._still_allowed
+    monkeypatch.setattr(api, "request", request, raising=False)
+    args = ({"channel": conv, "to": "bea", "title": "t", "text": "x"} if verb == "team_send_work_request"
+            else {"id": "request:req1", "action": "complete", "summary": "done"})
 
-    def staged_then_withdrawn(text, names):
-        withdrawn()
-        return note(text, names)
-
-    def rechecked_then_withdrawn(*a):
-        fresh = recheck(*a)
-        withdrawn()
-        return fresh
-
-    if during in ("file", "recheck", "approval"):
-        if during == "file":
-            monkeypatch.setattr(routes_chat, "masked_note", staged_then_withdrawn)
-        elif during == "recheck":
-            monkeypatch.setattr(chat_verbs, "_still_allowed", rechecked_then_withdrawn)
-        chat_verbs.run(db, "boss", "team_post_message", {**args, "files": ["plan.md"]})
-        if during == "approval":        # the recheck itself refuses: the lead is told, nothing raises
-            started[0]()
-        else:
-            with pytest.raises(chat_verbs.VerbError):
-                started[0]()
-    else:
-        with pytest.raises(chat_verbs.VerbError):
-            chat_verbs.run(db, "boss", "team_post_message", {**args, "to": ["bea.cache" if during == "work" else "bea"]})
-    # A file staged before the withdrawal stays here, unsent: no message names it.
-    tails = [r["tail"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}")]
-    assert tails == (["/files"] if during == "file" else [])
-
-
-@pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
-def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
-    """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
-    from brindle.db import Agent, Workspace
-    from brindle.pro import session_log
-
-    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    signed_in(monkeypatch, FakeApi(convs={}))
-    session_log.set_tag(db, "boss", "cache2")
-
-    client = TestClient(Starlette(routes=CHAT_ROUTES))
-    assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"
-
-
-@pytest.mark.parametrize("during_hold", [
-    pytest.param("file_symlinked", marks=pytest.mark.variant("the file itself is replaced by a symlink")),
-    pytest.param("parent_symlinked", marks=pytest.mark.variant("a parent folder is replaced by a symlink")),
-    "session_private",
-    pytest.param("org_denies", marks=pytest.mark.variant(
-        "the session stays offered but a new organization deny overrides the owner's approval"))])
-def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before_dispatch(
-        db, tmp_path, monkeypatch, during_hold):
-    """Spec 5.16: the owner allows the file that was validated, not whatever the path names after the
-    asynchronous wait; and the session and policy are checked again before anything is queued."""
-    from test_chat_library import CONV, LibraryApi
-
-    from brindle import agents, chat_verbs, permission_grants, plan_outbox
-    from brindle.db import Agent, Workspace
-    from brindle.pro import session_log
-    from brindle.pro.team_policy import OrgControl
-
-    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
-    synced(db, CONV, [])
-    worktree, outside = tmp_path / "wt", tmp_path / "outside"
-    for folder in (worktree / "docs", outside):
-        folder.mkdir(parents=True)
-    (worktree / "docs" / "plan.md").write_bytes(b"the plan\n")
-    (outside / "plan.md").write_bytes(b"not the plan\n")
-    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    link_repo(db, monkeypatch, CONV)
-    session_log.note_offered(db, "boss", ORG, CONV)
-    started = []
-    monkeypatch.setattr(chat_verbs, "_background", started.append)
-
-    def owner_allows(*_a, **_kw):
-        if during_hold == "file_symlinked":
-            (worktree / "docs" / "plan.md").unlink()
-            (worktree / "docs" / "plan.md").symlink_to(outside / "plan.md")
-        elif during_hold == "parent_symlinked":
-            (worktree / "docs").rename(worktree / "docs-old")
-            (worktree / "docs").symlink_to(outside, target_is_directory=True)
-        elif during_hold == "session_private":
-            session_log.set_private(db, "boss", True)
-        else:
-            monkeypatch.setattr(permission_grants, "org_limits", lambda root: permission_grants.OrgLimits(
-                False, controls=(OrgControl("deny", "no files from sessions", group="chat/attach-file"),)))
-        return "allow_once"
-
-    monkeypatch.setattr(agents, "_hold_for_app", owner_allows)
-    chat_verbs.run(db, "boss", "team_post_message",
-                   {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"]})
-    started[0]()
-    rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
-    staged = [Path(r["body"]["path"]).read_bytes() for r in rows if r["kind"] == "file"]
-    if during_hold in ("session_private", "org_denies"):
-        assert rows == []
-        assert db.pending_count("boss") == 1  # keep the failure for the lead even without a live pane
-    else:
-        assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
-
-
-@pytest.mark.parametrize("case", [
-    pytest.param("restricted", marks=pytest.mark.variant("a restricted session asks once per use")),
-    pytest.param("preset_gone", marks=pytest.mark.variant("the mandatory preset entry is gone from the store")),
-    pytest.param("preset_removed_during_ask",
-                 marks=pytest.mark.variant("the mandatory preset is removed while the owner decides"))])
-def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monkeypatch, case):
-    """A saved exact Allow for this channel and file, written from an ordinary session, never uploads for a
-    session under the restricted preset unasked: it is held, the owner's answer posts that once (an Allow
-    always learns no rule) and the next use asks again. A mandatory preset gone, at the call or during the
-    ask, posts nothing."""
-    from test_chat_library import CONV, LibraryApi
-
-    from brindle import agents, chat_verbs, permissions, plan_outbox
-    from brindle.db import Agent, Workspace
-    from brindle.pro import session_log
-
-    request = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "a work request"}
-    signed_in(monkeypatch, LibraryApi(convs={CONV: [request]}))
-    synced(db, CONV, [request])
-    worktree = tmp_path / "wt"
-    (worktree / "docs").mkdir(parents=True)
-    (worktree / "docs" / "plan.md").write_text("the plan\n")
-    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    link_repo(db, monkeypatch, CONV)
-    session_log.note_offered(db, "boss", ORG, CONV)
-    session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
-    if case != "preset_gone":
-        permissions.set_session_preset("boss", "restricted")
-    where = json.dumps({"path": "docs/plan.md", "repo": os.path.realpath(worktree)}, sort_keys=True)
-    permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md:{where}", "allow")   # "Allow always" before
-    rules = len(permissions.load_store().rules)
-    started, held = [], []
-    monkeypatch.setattr(chat_verbs, "_background", started.append)
-
-    def owner_answers(*_a, **_kw):
-        held.append(1)
-        if case == "preset_removed_during_ask":
-            with permissions.editing() as store:
-                store.session_presets.pop("boss")
-        return "allow_always"
-
-    def staged() -> int:
-        return len([r for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") if r["kind"] == "file"])
-
-    monkeypatch.setattr(agents, "_hold_for_app", owner_answers)
-    args = {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"],
-            "thread": f"chat:{CONV}:1"}              # the one thread a restricted lead may post in
-    if case == "preset_gone":
-        with pytest.raises(chat_verbs.VerbError):
-            chat_verbs.run(db, "boss", "team_post_message", args)
-        assert started == [] and staged() == 0
-        return
-    chat_verbs.run(db, "boss", "team_post_message", args)
-    assert len(started) == 1 and staged() == 0       # asked, nothing uploaded yet
-    started.pop()()
-    assert held == [1] and staged() == (0 if case == "preset_removed_during_ask" else 1)
-    assert db.pending_count("boss") == int(case == "preset_removed_during_ask")
-    assert len(permissions.load_store().rules) == rules        # the once-only approval learned nothing
-    if case == "restricted":
-        chat_verbs.run(db, "boss", "team_post_message", args)  # the saved Allow still doesn't settle the next use
-        assert len(started) == 1 and staged() == 1
-
-
-@pytest.mark.parametrize("case", [
-    pytest.param("other_path", marks=pytest.mark.variant("a file of that name at another path in the repository")),
-    pytest.param("other_repo", marks=pytest.mark.variant("the same path in another repository")),
-    pytest.param("name_rule", marks=pytest.mark.variant("an earlier Allow always spelled by channel and name")),
-    pytest.param("name_deny", marks=pytest.mark.variant("a deny spelled by channel and name still refuses")),
-    "saved_glob"])
-def test_attachment_allow_always_binds_to_the_repository_and_path(db, tmp_path, monkeypatch, case):
-    """P2-16: an "Allow always" for a file covers that channel, repository and path only. A file of the
-    same name at another path or in another repository is asked again, an earlier rule that named only
-    the channel and file name, or a saved action covering every file of the channel, settles nothing
-    unasked, and a deny spelled by name still refuses."""
-    from test_chat_library import CONV, LibraryApi
-
-    from brindle import agents, chat_verbs, permissions, plan_outbox
-    from brindle.db import Agent, Workspace
-    from brindle.pro import session_log
-
-    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
-    synced(db, CONV, [])
-    link_repo(db, monkeypatch, CONV)
-    for lead, repo in (("boss", "repo"), ("boss2", "other-repo")):
-        worktree = tmp_path / f"wt-{lead}"
-        for folder in ("docs", "notes"):
-            (worktree / folder).mkdir(parents=True)
-            (worktree / folder / "plan.md").write_text(f"{folder} plan\n")
-        (tmp_path / repo).mkdir()
-        db.add_workspace(Workspace(f"ws-{lead}", str(tmp_path / repo), "work", "main", "main", None, str(worktree),
-                                   None, "", 0))
-        db.add_agent(Agent(lead, f"ws-{lead}", "supervisor", "native", None, "interactive", "idle", "", None, 0))
-        session_log.note_offered(db, lead, ORG, CONV)
-    started, asked = [], []
-    monkeypatch.setattr(chat_verbs, "_background", started.append)
-    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: asked.append(a[2]) or "allow_always")
-
-    def post(lead: str, path: str) -> None:
-        chat_verbs.run(db, lead, "team_post_message",
-                       {"channel": CONV, "kind": "update", "text": path, "files": [path]})
-
-    def staged() -> int:
-        return len([r for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") if r["kind"] == "file"])
-
-    name_pattern = f"{permissions.ATTACH_FILE}:{CONV}:plan.md"
-    if case == "name_deny":
-        permissions.add_rule("other", name_pattern, "deny")
-        with pytest.raises(chat_verbs.VerbError):
-            post("boss", "docs/plan.md")
-        assert started == [] and staged() == 0
-        return
-    seeded = case in ("name_rule", "saved_glob")
-    if case == "name_rule":
-        permissions.add_rule("other", name_pattern, "allow")
-    elif case == "saved_glob":
-        with permissions.editing() as store:
-            store.saved.append(permissions.SavedAction("sa-glob", "other", f"{permissions.ATTACH_FILE}:{CONV}:*",
-                                                       "allow", scope="general"))
-    else:
-        post("boss", "docs/plan.md")
-        started.pop()()                         # the owner allows docs/plan.md always
-        assert staged() == 1
-        post("boss", "docs/plan.md")            # that same file now goes unasked
-        assert started == [] and staged() == 2
-    post(*{"other_path": ("boss", "notes/plan.md"), "other_repo": ("boss2", "docs/plan.md")}.get(
-        case, ("boss", "docs/plan.md")))
-    assert len(started) == 1                    # asked again: nothing uploaded unasked
-    assert staged() == (0 if seeded else 2)
-
-
-@pytest.mark.parametrize("target", [
-    pytest.param(".git", marks=pytest.mark.variant("a target inside the worktree that validation refuses")),
-    pytest.param("../outside", marks=pytest.mark.variant("a folder outside the worktree"))])
-def test_attachment_approval_refuses_a_parent_swapped_for_a_symlink_just_before_the_file_is_opened(
-        db, tmp_path, monkeypatch, target):
-    """The reviewer's case: validation passed, then a parent becomes a link to a protected or outside
-    folder. The open walks folder by folder and refuses; nothing is asked, uploaded or queued."""
-    from test_chat_library import CONV, LibraryApi
-
-    from brindle import agents, attachments, chat_verbs, plan_outbox
-    from brindle.db import Agent, Workspace
-    from brindle.pro import session_log
-
-    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
-    synced(db, CONV, [])
-    worktree = tmp_path / "wt"
-    for folder in (worktree / "docs", worktree / ".git", tmp_path / "outside"):
-        folder.mkdir(parents=True)
-    for folder in (worktree / "docs", worktree / ".git", tmp_path / "outside"):
-        (folder / "config").write_text(f"{folder.name} config\n")
-    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    link_repo(db, monkeypatch, CONV)
-    session_log.note_offered(db, "boss", ORG, CONV)
-    started, asked = [], []
-    monkeypatch.setattr(chat_verbs, "_background", started.append)
-    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: asked.append(a) or "allow_once")
-    opener = attachments._open_file
-
-    def swapped_then_open(path):
-        (worktree / "docs").rename(worktree / "docs-old")
-        (worktree / "docs").symlink_to((worktree / target).resolve(), target_is_directory=True)
-        return opener(path)
-
-    monkeypatch.setattr(attachments, "_open_file", swapped_then_open)
     with pytest.raises(chat_verbs.VerbError):
-        chat_verbs.run(db, "boss", "team_post_message",
-                       {"channel": CONV, "kind": "update", "text": "cfg", "files": ["docs/config"]})
-    assert started == [] and asked == []
-    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+        chat_verbs.run(db, "boss", verb, args)
+    assert waited == [1]
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}") == []
 
 
 def _verb_session(db, tmp_path, monkeypatch, events, thread=(), cached=None):

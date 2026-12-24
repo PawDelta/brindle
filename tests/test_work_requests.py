@@ -163,6 +163,17 @@ def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_st
     assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
 
 
+def test_l1_a_work_request_via_brindle_that_names_a_plan_starts_a_session(accepting):
+    """``via: "brindle"`` is a work request about a plan, not an ask to take it: Accept starts the work."""
+    api, launched, client, repo = accepting
+    api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, via="brindle",
+                                 **{"from": {"kind": "person", "sub": "usr_maya"}})
+    accepted = client.post("/v1/chat/requests/req_1/act",
+                           json={"action": "accept", "expect": "submitted", "repo": repo})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["session"] and len(launched) == 1
+
+
 def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_the_assignee_cannot(accepting):
     """UC-53: the owner's supervisor sent a teammate a work request; its sender (the owner) can delete it
     while it waits, and the server withdraws it. The assignee has Accept and Reject, never Delete."""
@@ -1261,39 +1272,19 @@ def test_session_association_is_visible_only_to_the_accepting_account(accepting,
         assert associations() == [(None, None)] * 2
 
 
-def _message_rows(db, api) -> list[dict]:
-    return [r for conv in (CONV, OTHER) for r in plan_outbox.chat_rows(db, api.sub, f"{api.org}/{conv}")
-            if r["tail"] == "/messages"]
-
-
-def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_thread(accepting, monkeypatch):
-    """Spec 5.12: another channel, a top-level message and another thread are refused before anything is
-    queued; the request's own thread (its root message, or a reply in it) is queued under that root."""
+def test_request_authority_a_restricted_lead_without_its_mark_is_still_bound(accepting, monkeypatch):
+    """A stop between the CLI's start and the mark leaves the preset entry without a mark: still bound."""
     from brindle import chat_verbs
 
     api, root = _accepted_lead(accepting, monkeypatch)
+    api.people = lambda name, conv: {"people": [{"handle": name, "sub": "usr_maya"}]}
     db = DB()
-    asked = {"text": "progress", "kind": "update"}
-    refusals = {}
-    for post in ({"channel": OTHER, "thread": f"chat:{OTHER}:3"}, {"channel": "e" * 32, "thread": f"chat:{'e' * 32}:3"},
-                 {"channel": CONV}, {"channel": CONV, "thread": f"chat:{CONV}:9"},
-                 {"channel": CONV, "thread": f"chat:{CONV}:9:12"}):
-        with pytest.raises(chat_verbs.VerbError) as refused:
-            chat_verbs.run(db, root, "team_post_message", {**asked, **post})
-        refusals[post["channel"]] = str(refused.value)
-    assert _message_rows(db, api) == []
-    # A channel the owner is in and one that doesn't exist are refused alike: no membership is disclosed.
-    assert refusals[OTHER] == refusals["e" * 32]
-    chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3"})
-    chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3:7"})
-    assert [r["body"]["root"] for r in _message_rows(db, api)] == [3, 3]
-
-    # A stop between the CLI's start and the mark leaves the preset entry without a mark: still bound.
     db.set_mark(root, session_log.REQUEST_MARK, None)
     assert session_log.request_of(db, root) is None and permissions.session_preset(root) is not None
+    queued = db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0]
     with pytest.raises(chat_verbs.VerbError):
-        chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3"})
-    assert len(_message_rows(db, api)) == 2
+        chat_verbs.run(db, root, "team_send_work_request", {"to": "maya", "channel": CONV, "title": "t", "text": "x"})
+    assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued
 
 
 @pytest.mark.variant("An answered question must disappear even when an earlier question remains in the exchange")
@@ -1327,7 +1318,7 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "complete", "summary": "done"})
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert api.requests["req_1"]["state"] == "completed"
-    assert api.acts[-1][1]["summary"] == "done" and api.acts[-1][1]["as"] == {"session": root}
+    assert api.acts[-1][1]["summary"] == "done" and "as" not in api.acts[-1][1]     # the owner acts, not the session
 
     # Another request, and a mark of another org, owner or channel, are not this session's work: each
     # mutation starts from the original mark, and nothing is queued for any of them.
@@ -1373,17 +1364,11 @@ def test_unlinked_request_a_lead_in_a_checkout_no_channel_links_still_reports_on
     chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "complete", "summary": "done"})
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert api.requests["req_1"]["state"] == "completed" and api.acts[-1][1]["summary"] == "done"
-    chat_verbs.run(db, root, "team_post_message", {"channel": CONV, "thread": f"chat:{CONV}:3", "text": "done",
-                                                   "kind": "update"})
-    assert [r["body"]["root"] for r in _message_rows(db, api)] == [3]
 
-    # Still the request's scope only, enforced at dispatch: no other channel or verb, and no session upload.
+    # Still the request's scope only, enforced at dispatch: no other verb, and no session upload.
     api.people = lambda name, conv: {"people": [{"handle": name, "sub": "usr_maya"}]}
-    for verb, args in (("team_post_message", {"channel": OTHER, "text": "x", "kind": "update"}),
-                       ("team_send_work_request", {"to": "maya", "channel": CONV, "title": "t", "text": "x"})):
-        with pytest.raises(chat_verbs.VerbError):
-            chat_verbs.run(db, root, verb, args)
-    assert len(_message_rows(db, api)) == 1
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, root, "team_send_work_request", {"to": "maya", "channel": CONV, "title": "t", "text": "x"})
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'session'").fetchone()[0] == 0
 
     original = session_log.request_of(db, root)

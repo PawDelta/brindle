@@ -114,7 +114,7 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
-        offered = _chat_verbs(agent)        # the seven verbs: an offered session's lead, a request's lead its own
+        offered = _chat_verbs(agent)        # the chat verbs: an offered session's lead, a request's lead its own
         tools = [t for t in await super().list_tools()
                  if coordinator.refusal(agent, t.name) is None and t.name not in hidden
                  and doc_questions.tool_allowed(agent, t.name)
@@ -3094,7 +3094,7 @@ def _wants_reload(reloaded: bool) -> bool:
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
 
 
-# -- Team chat: the seven verbs (card s2; docs/design/team-chat/spec.md, 5.10) -----------------------
+# -- Team chat: the verbs (card s2; docs/design/team-chat/spec.md, 5.10) -----------------------------
 #
 # Each is chat_verbs' function, registered once here and once in native/tools.py (chat_tools). Only an
 # offered session's lead sees or may call them (_chat_refusal, in list_tools and call_tool).
@@ -3117,7 +3117,7 @@ def _chat_refusal(agent: Agent | None, name: str, offered: tuple[str, ...] | Non
                 "isn't linked to a channel you are in, or Team chat is off.")
     if name not in offered:
         return ("This session was started for a work request: in Team chat it reports on that request "
-                "(team_request_status, and team_post_message in its thread) and reads it, nothing else.")
+                "(team_request_status) and reads it, nothing else.")
     return None
 
 
@@ -3155,13 +3155,6 @@ def team_list(area: str, channel: str | None = None, what: str | None = None, re
 @mcp.tool(description=_VERB_HELP["team_propose"])
 def team_propose(area: str, body: dict, idempotency_key: str | None = None) -> str:
     return _verb("team_propose", locals())
-
-
-@mcp.tool(description=_VERB_HELP["team_post_message"])
-def team_post_message(channel: str, text: str, kind: str, thread: str | None = None,
-                      expects_answer: bool | None = None, to: list[str] | None = None,
-                      idempotency_key: str | None = None, files: list[str] | None = None) -> str:
-    return _verb("team_post_message", locals())
 
 
 @mcp.tool(description=_VERB_HELP["team_send_work_request"])

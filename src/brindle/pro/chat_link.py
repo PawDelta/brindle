@@ -230,6 +230,9 @@ class ChatApi:
     def bootstrap(self) -> dict:
         return self._call("GET", "")
 
+    def presence(self) -> None:
+        self._call("PUT", "/presence", {})
+
     def register_device(self) -> None:
         """The device record's public key: the install's Ed25519 key, the one the device id is made from."""
         import base64
@@ -256,22 +259,25 @@ class ChatApi:
 
     def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
         """One outbox row's server call, by its tail below the conversation (section 5.5). Each card
-        that writes a kind of row adds its tails here."""
+        that writes a kind of row adds its tails here. Nothing is sent as a session: a message an earlier
+        version queued as one is refused (never re-attributed to the person), and a request or an act goes
+        as the person."""
         if tail == "/messages":
+            if "as" in body:
+                raise ChatError(400, "session_posting_removed", "sessions no longer post in Team chat")
             return self.send(conv, body)
+        body = {k: v for k, v in body.items() if k != "as"}
         if tail.startswith("/messages/"):
-            # Older daemons queued nonpositive sequences. Refuse just that row so delivery continues.
             target = tail[len("/messages/"):]
-            digits = target.removesuffix("/passed")
+            if target.endswith("/passed"):
+                return {}       # Pass-on was removed: a row queued before is dropped unsent.
+            # Older daemons queued nonpositive sequences. Refuse just that row so delivery continues.
             try:
-                seq = int(digits) if digits.isdecimal() else 0
+                seq = int(target) if target.isdecimal() else 0
             except ValueError:
                 seq = 0
             if seq < 1:
                 raise ChatError(400, "invalid", "invalid message sequence")
-            if target.endswith("/passed"):
-                # s3: a repeat replaces that session's entry. The route takes no key.
-                return self.passed(conv, seq, {k: v for k, v in body.items() if k != "idempotency_key"})
             # c1: an edit ({"text", "root"?}) or a delete ({"delete": true, "root"?}) of the author's
             # message. Neither route takes a key: a repeat of either changes nothing more.
             root = body.get("root")
@@ -289,7 +295,7 @@ class ChatApi:
         if tail.startswith("/requests/") and tail.endswith("/act"):
             return self.act(tail[len("/requests/"):-len("/act")], body)
         # s2: a supervisor's work request (team_send_work_request), and its act on one (team_request_status,
-        # through card a3's ``act``), both sent as the session. The act route takes no key (it refuses fields
+        # through card a3's ``act``), both sent as the person. The act route takes no key (it refuses fields
         # it does not know) and its ``expect`` makes a repeat change nothing more.
         if tail == "/requests":
             return self.send_request(conv, body)
@@ -302,9 +308,6 @@ class ChatApi:
         if tail == "/library":
             return self.share_decision(body)
         raise ValueError(f"the chat outbox has no route for {tail!r}")
-
-    def passed(self, conv: str, seq: int, body: dict) -> dict:
-        return self._call("POST", f"/conversations/{conv}/messages/{int(seq)}/passed", body)
 
     def send_file(self, conv: str, body: dict) -> dict:
         """A ``file`` row's upload: ``{"id": the server's file id}``, which the row keeps and the message
@@ -425,19 +428,8 @@ class ChatApi:
         "session_conv"}``; 409 ``tag_taken`` with ``suggest`` when another live session holds the tag."""
         return self._call("PUT", f"/sessions/{urllib.parse.quote(session, safe='')}", body)
 
-    def rename_tag(self, session: str, tag: str) -> dict:
-        return self._call("PATCH", f"/sessions/{urllib.parse.quote(session, safe='')}/tag", {"tag": tag})
-
-    def work(self, conv: str) -> dict:
-        """A channel's Active work: ``{"people": [{"sub", "handle", "name", "sessions"}], "finished"}``."""
-        return self._call("GET", f"/conversations/{conv}/work")
-
-    def log_append(self, session: str, body: dict) -> dict:
-        """A batch of the session's masked events (``{"first", "events", "idempotency_key"}``): ``{"head"}``."""
-        return self._call("POST", f"/sessions/{urllib.parse.quote(session, safe='')}/log", body)
-
     def log_read(self, owner: str, device: str, session: str, via: str, after: int = 0) -> dict:
-        """Another member's session log, read through channel ``via``: ``{"events", "head", "more"}``."""
+        """The person's own session log, read through channel ``via``: ``{"events", "head", "more"}``."""
         path = "/".join(urllib.parse.quote(part, safe="") for part in (owner, device, session))
         query = urllib.parse.urlencode({"via": via, "after": int(after), "limit": PAGE})
         return self._call("GET", f"/sessions/{path}/log?{query}")
@@ -735,6 +727,7 @@ RECHECK = 300.0             # seconds before a refused, switched-off or signed-o
 AT_ONCE = 4                 # conversations catching up at once (section 5.3)
 DAY = 86400.0               # the retention sweep runs at start and once a day
 UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
+PRESENCE_EVERY = 60.0       # seconds between presence heartbeats; the server forgets a person after 180
 _REMOVED = object()         # a fetched page says the person left the conversation
 SIGNIN = "signin"           # chat_person: the sign-in generation the cache was read under (signin_key)
 
@@ -1016,13 +1009,11 @@ class ChatLink:
             for row in rows:        # the newest event first: the others wait their turn in that order
                 if row["conv"] in self.members and int(row["head"]) > int(row["have"]):
                     self._kick(row["conv"])
-            for row in rows:        # replies whose thread could not be read before (or before a restart)
-                if row["conv"] in self.members:
-                    await self._db(self._mail_owed, row["conv"])
             await self.read_person_log()
             await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
                 self._spawn(self.upload_sessions())
+                self._spawn(self.keep_presence())
             quiet = getattr(conn, "quiet", None)
             while True:
                 try:
@@ -1604,18 +1595,12 @@ class ChatLink:
         def put(db: DB) -> bool:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            replaced = False
             if found:
-                replaced = chat_cache.replace_message(db, self.org, conv, found[0])
-                if replaced:
+                if chat_cache.replace_message(db, self.org, conv, found[0]):
                     self._publish(db, "message", conv=conv, seq=seq)
             elif any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1)):
                 return False        # an answer without the message the cache still holds: read again later
             chat_cache.settle_reread(db, self.org, conv, 0, seq)
-            if replaced and not found[0].get("deleted"):
-                state = chat_cache.owed_state(db, self.org, conv, seq)
-                if state is not None and not state[0]:
-                    self._mail(db, conv, [{**found[0], "t": "message"}], owed=True)
             return True
 
         return await self._db(put)
@@ -1686,68 +1671,7 @@ class ChatLink:
             for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):
                 if isinstance(request, str):
                     self._publish(db, "request", request=request, conv=conv)
-            self._mail(db, conv, new)
         return got
-
-    def _mail_owed(self, db: DB, conv: str) -> None:
-        """Resume undelivered mentions and thread replies after a failed read or interrupted delivery."""
-        from brindle.pro import session_log
-
-        owed = chat_cache.owed_mail(db, self.org, conv)
-        if owed and session_log.has_channel_session(db, self.org, conv):
-            self._mail(db, conv, owed, owed=True)
-
-    def _mail(self, db: DB, conv: str, events: list[dict], *, owed: bool = False) -> None:
-        """s2: newly applied messages that mention one of this person's sessions go to its lead (5.11), on a
-        thread of their own: delivering to an agent can wait on its pane, and the cache's thread never waits.
-        With ``owed``, ``events`` are still owed (``_mail_owed``)."""
-        from brindle.pro import session_log
-
-        me = self.me.get("sub")
-
-        if not me:
-            return
-        if not owed and not any(chat_cache.mentions_session(e, me) for e in events):
-            # Pointers omit mentions, even for sessions new to the thread.
-            pointers = any(e.get("t") == "thread" and isinstance(e.get("root"), int) for e in events)
-            if not pointers or not session_log.has_channel_session(db, self.org, conv):
-                return
-        live = self.still_member(conv)      # the membership these events were applied for
-
-        def deliver() -> None:
-            if not live():
-                return          # left, or removed, since: their messages are not delivered for it
-            mail_db = self._db_factory()
-
-            def fill(root: int, through: int) -> None:
-                # The channel's log holds only the reply's pointer: the thread is read, through the reply,
-                # for its mentions and the question before it. Offline, use the cached replies.
-                def keep(page: dict, asked: int) -> int | None:
-                    with cache_lock:
-                        if self._stopping or self.off or not live():
-                            return None
-                        got = chat_cache.apply_thread(mail_db, self.org, conv, root, page, asked=asked)
-                        if any(r == root for r, _ in chat_cache.pending_rereads(mail_db, self.org, conv)):
-                            self.reread_soon(conv)
-                        return got
-
-                try:
-                    # The channel cursor already passed this pointer. Allow even one reply per
-                    # page until its target is reached, stopping on lost membership or no progress.
-                    fill_thread(mail_db, self.org, conv, root, lambda after, limit: self.api.thread(
-                        conv, root, after, limit), keep, live=live, through=through, max_pages=through)
-                except Exception:  # noqa: BLE001 - the server could not be asked: the reply stays owed
-                    log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
-
-            try:
-                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill, live=live, owed=owed)
-            except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
-                log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
-            finally:
-                if self._db_factory is DB:
-                    mail_db.conn.close()
-
-        threading.Thread(target=deliver, name="brindle-chat-mail", daemon=True).start()
 
     def _conversation_removed(self, db: DB, conv: str) -> None:
         from brindle import inbox_team
@@ -2046,10 +1970,25 @@ class ChatLink:
             if not await self._busy_wait(result["busy"]):
                 return
 
+    # L1: the person's presence
+    async def keep_presence(self) -> None:
+        """While this connection lasts and the server offers it (``l1`` in the bootstrap's features): say
+        every ``PRESENCE_EVERY`` seconds that the person is here. A person's only, never a session's."""
+        while True:
+            try:
+                if "l1" in (await self._db(chat_cache.person, self.org, "features") or []):
+                    await self._server(self.api.presence)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next beat says it again
+                log.debug("brindle: the presence heartbeat failed", exc_info=True)
+            if not await self._busy_wait(PRESENCE_EVERY):
+                return
+
     # s2: the local sessions (section 5.11)
     async def upload_sessions(self) -> None:
-        """While the link is live: every ``UPLOAD_EVERY`` seconds one uploader pass (status, renewal, log,
-        settled permission requests), then every session's waiting rows and any chat row still waiting."""
+        """While the link is live: every ``UPLOAD_EVERY`` seconds one uploader pass (status and renewal),
+        then every session's waiting rows and any chat row still waiting."""
         from brindle.pro import session_log
 
         session_log.on_queued = self.wake_session

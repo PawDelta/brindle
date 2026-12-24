@@ -555,10 +555,10 @@ DEPLOY_COMMANDS: dict[str, tuple[str, ...] | None] = {
 NETWORK_PROGRAMS = ("curl", "wget", "http", "https", "xh", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "ftp",
                     "telnet")
 GIT_NETWORK = ("fetch", "pull", "clone", "ls-remote")
-# brindle's own tools a restricted session may call: the read-only ones and the two it reports
-# through (the request's status, and a message in the request's own thread).
+# brindle's own tools a restricted session may call: the read-only ones and the one it reports
+# through (the request's status).
 RESTRICTED_MCP_TOOLS = ("team_search", "team_read", "team_list", "kb_search", "decisions", "read_messages",
-                        "team_request_status", "team_post_message")
+                        "team_request_status")
 # The rule every ask under a session preset carries: the person's own, once at a time.
 RESTRICTED_ASK = Rule("other", "*", "glob", "ask", "preset", 0.0, "d-restricted-ask", limits={"life": "once"},
                       person_only=True)
@@ -863,10 +863,9 @@ def restricted_decision(req: Request, *, checks: list[str] | None, write_files: 
         return denied
     if req.kind == "mcp":
         return Decision("allow", "one of brindle's own read-only tools, which the restricted preset allows")
-    # A Team chat attachment (attach_file) and a Team chat read beyond the request (chat_read) are the
-    # "other" requests the restricted lead may ask the owner for, once: no capability group's deny applies
-    # to them, so the preset's unmatched ask does. Its rules (denies) and every other request keep the
-    # preset's groups.
+    # A Team chat read beyond the request (chat_read) is the "other" request the restricted lead may ask
+    # the owner for, once: no capability group's deny applies to it, so the preset's unmatched ask does.
+    # Its rules (denies) and every other request keep the preset's groups.
     groups = {} if _team_chat_ask(req) else permission_groups.preset_groups(RESTRICTED)
     answer = _decide(req, checks=checks, rules=restricted_rules(write_files), unmatched="ask", session=None,
                      saved=[], spend=False, groups=groups)
@@ -879,9 +878,8 @@ def restricted_decision(req: Request, *, checks: list[str] | None, write_files: 
 
 
 def _team_chat_ask(req: Request) -> bool:
-    """Whether ``req`` is a request :func:`attach_file` or :func:`chat_read` builds."""
-    return req.provider == "team-chat" and req.kind == "other" and req.tool.startswith((ATTACH_FILE + ":",
-                                                                                       CHAT_READ + ":"))
+    """Whether ``req`` is a request :func:`chat_read` builds."""
+    return req.provider == "team-chat" and req.kind == "other" and req.tool.startswith(CHAT_READ + ":")
 
 
 def _once_only(answer: Decision) -> Decision:
@@ -925,13 +923,6 @@ CLAUDE_KINDS = {
 }
 # An MCP tool's name (mcp__<server>__<tool>), as a Claude Code hook matcher regex.
 MCP_TOOL_PATTERN = "mcp__.*"
-
-
-def attach_file(conv: str, name: str, path: str, worktree: str, repo_root: str, agent: str) -> Request:
-    """The request a supervisor's attachment asks (spec.md 5.16): kind ``other``, its tool the pattern
-    ``chat/attach-file:<conv>:<name>``, decided by :func:`decide` like every other request."""
-    return Request("team-chat", "other", f"{ATTACH_FILE}:{conv}:{name}", cwd=worktree, worktree=worktree,
-                   repo_root=repo_root, path=path, agent=agent)
 
 
 def chat_read(verb: str, args: dict, worktree: str, repo_root: str, agent: str) -> Request:
