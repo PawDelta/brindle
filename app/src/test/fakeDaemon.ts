@@ -4127,6 +4127,8 @@ export class FakeDaemon {
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
   chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
+  /* What each rule suggestion's card reads as, by "suggestion conv". */
+  chatRuled = new Map<string, { decision: string; rule: string | null; committed: string | null }>();
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
   private chatJoining = new Set<string>();
   chatOpen: ChatConvDTO[] = [];   // open channels the person is not in
@@ -4380,15 +4382,33 @@ export class FakeDaemon {
       Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
       return { name, version: rules.version };
     };
-    // r2: a rule suggestion's decision (Add, with a scope, or Not now), or an outside agent's proposal's (Add
+    // r2: what a channel decided on a rule suggestion's card, as the server keeps it.
+    const card = path.match(/^\/chat\/suggestions\/([^/]+)$/);
+    if (card && method === "GET") {
+      if (!inConv(query.conv ?? "")) return notMember();
+      const made = this.chatRuled.get(`${decodeURIComponent(card[1])} ${query.conv}`);
+      const rule = chat.rules?.rules.find((r) => r.name === made?.rule);
+      return json({ decision: made?.decision ?? null, rule: rule ?? null, waiting: !made, committed: made?.committed ?? null });
+    }
+    // r2: a rule suggestion's decision (Add, with a scope, Not now, or undo), or an outside agent's proposal's (Add
     // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.
     const decide = path.match(/^\/chat\/suggestions\/([^/]+)\/decide$/);
     if (decide && method === "POST") {
       const id = decodeURIComponent(decide[1]);
       const where = String(body.conv ?? "");
       if (!inConv(where)) return notMember();
+      const key = `${id} ${where}`;
+      const made = this.chatRuled.get(key);
+      if (body.action === "undo") {
+        if (made && made.decision !== body.expect) return error("already_decided", "already decided", 409);
+        if (made?.rule && chat.rules?.rules.some((r) => r.name === made.rule)) return error("rule_stands", "the team rule still stands", 409);
+        this.chatRuled.delete(key);
+        this.chatDecisions.push({ suggestion: id, action: "undo", conv: where });
+        return json({ decided: null });
+      }
       const action = body.action === "not_now" ? "not_now" : body.action === "add" ? "add" : null;
-      if (!action) return error("invalid", "action is add or not_now", 422);
+      if (!action) return error("invalid", "action is add, not_now or undo", 422);
+      if (made && body.expect_undecided) return error("already_decided", "already decided", 409);
       const rows = chat.messages[where] ?? [];
       const proposal = rows.find((x) => x.rule?.proposal === id)?.rule;
       const suggestion = proposal ? undefined : rows.find((x) => x.rule?.suggestion === id)?.rule;
@@ -4405,6 +4425,10 @@ export class FakeDaemon {
       const rule = action === "add" && !inRepo && (proposal ? proposal.area === "rules" : true)
         ? putRule(`team/${id}-${where}`.toLowerCase(), text, { kind: "org" }) : null;     // one per channel's Add
       const library = proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null;
+      if (suggestion) {
+        this.chatRuled.set(key, { decision: action === "add" ? `add:${scope}` : "not_now", rule: rule?.name ?? null,
+          committed: root ? `${root}/.brindle/rules/learned.md` : null });
+      }
       return json({ decided: proposal ? (action === "add" ? "accepted" : "rejected") : action === "add" ? "added" : "not_now",
         rule, committed: root ? `${root}/.brindle/rules/learned.md` : null, library, publication: library ? "queued" : null });
     }

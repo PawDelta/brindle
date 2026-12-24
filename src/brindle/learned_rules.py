@@ -1042,10 +1042,18 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
     with _pack_writer(repo_root) as path:
-        if not (path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8")):
+        if not written_team_rule(repo_root, suggestion):
             _write_rule(path, r)
     push_index_quietly(db, repo_root)
     return path
+
+
+def written_team_rule(repo_root: str, suggestion: str) -> Path | None:
+    """The learned pack of this checkout, if it holds the suggestion's rule."""
+    from brindle.profiles import learned_pack_path
+
+    path = learned_pack_path(repo_root)
+    return path if path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8") else None
 
 
 def push_index_quietly(db: DB, repo_root: str, api=None) -> bool:

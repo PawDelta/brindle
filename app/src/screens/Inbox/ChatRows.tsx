@@ -13,7 +13,7 @@ import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../s
 import { useAppState, useStore } from "../../store/useStore";
 import type { ChatPostDTO } from "../../store/chat";
 import { PendingRow } from "../Chat/Pending";
-import { RuleSuggestion, type RuleState } from "../Chat/RuleSuggestion";
+import { RuleSuggestion } from "../Chat/RuleSuggestion";
 import { AiBadge, useChatFeature } from "../Chat/people";
 import { seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
@@ -23,8 +23,6 @@ export interface ChatRowsProps {
   client: DaemonClient;
   navigate(route: Route): void;
   onRead(keys: string[]): void;
-  /* A rule suggestion row's decision, held by the queue so that a row that moves keeps it. */
-  decision?: { state?: RuleState; set(state: RuleState): void };
 }
 
 /* Who sent it, as the row names them: @handle, a teammate's session (an earlier message), or brindle. */
@@ -103,7 +101,7 @@ export function ChatRows(props: ChatRowsProps): ReactElement {
   return props.row.items[0].kind === "chat_unsent" ? <Unsent {...props} /> : <MessageRow {...props} />;
 }
 
-function MessageRow({ row, client, navigate, onRead, decision }: ChatRowsProps): ReactElement {
+function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
   const [open, setOpen] = useState(false);
@@ -153,10 +151,10 @@ function MessageRow({ row, client, navigate, onRead, decision }: ChatRowsProps):
         </div>
       </div>
       {open && item.excerpt && <p className="iq-body whitespace-pre-wrap px-[46px] pb-2 text-[13.5px] text-ink" data-field="body">{item.excerpt}</p>}
-      {rule && (waiting || decision?.state) && decision && chat.suggestion && (
+      {rule && chat.suggestion && (
         <div className="iq-body">
           <RuleSuggestion message={{ seq: chat.seq, rule: { suggestion: chat.suggestion } } as ChatPostDTO} conv={chat.conv} client={client}
-            navigate={navigate} inbox={{ decided: read, state: decision.state, set: decision.set }} />
+            navigate={navigate} inbox={{ decided: read }} />
         </div>
       )}
     </div>

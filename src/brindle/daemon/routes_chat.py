@@ -63,6 +63,7 @@ from brindle.service.dto import (  # s2
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.dto import ChatDecidedDTO, ChatDecideDTO, ChatOrderDTO, ChatTeamRuleDTO, ChatTeamRulesDTO  # r2
+from brindle.service.dto import ChatSuggestionDTO  # r2
 from brindle.service.dto import ChatProposalDTO, ChatProposalsDTO  # UC-84
 from brindle.service.errors import ServiceError
 
@@ -1458,8 +1459,26 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
     return ChatProposalsDTO(proposals=found, next_cursor=next_cursor).to_json()
 
 
+def chat_suggestion(db: DB, params: Params, body: Body) -> dict:
+    """What was decided on a rule suggestion's card in a channel: the server's answer, which every card
+    shows, with ``committed`` where this machine's checkout holds the rule of a repository add."""
+    from brindle import learned_rules
+
+    org, sub, link = _expected_account(db, params)
+    conv = _conv(db, org, {"conv": params.get("conv", "")})["conv"]
+    suggestion = params.get("suggestion", "")
+    got = _server(link.api.suggestion, suggestion, conv)
+    written = None
+    if got.get("decision") == "add:repo":
+        address = _suggestion_rule(db, org, conv, suggestion).get("repo")
+        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+        written = learned_rules.written_team_rule(root, suggestion) if root else None
+    return ChatSuggestionDTO(decision=got.get("decision"), rule=got.get("rule"), waiting=bool(got.get("waiting")),
+                             committed=str(written) if written else None).to_json()
+
+
 def chat_decide(db: DB, params: Params, body: Body) -> dict:
-    """Add as a team rule (scope repo, channel or org) or Not now. Scope ``repo`` is answered with the
+    """Add as a team rule (scope repo, channel or org), Not now, or undo. Scope ``repo`` is answered with the
     rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
     for them to commit (spec.md 5.17); it never commits or pushes. An outside agent's proposal card is
     decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
@@ -1481,53 +1500,29 @@ def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
 
 
 def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, suggestion: str) -> dict:
-    from brindle.pro.chat_link import ChatError
+    from brindle import learned_rules
 
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
     if card:
+        if want.action == "undo":
+            raise ServiceError("invalid", "an outside agent's proposal has no undo")
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
-    if not (want.action == "add" and want.scope == "repo"):
-        got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
-        # Decided another way in this channel: the mark of its repo add goes (another channel's stays).
-        db.drop_unconfirmed_chat_intent(org, sub, suggestion, conv=conv)
-        if got.get("rule"):
-            _refetch_library(org)
-        return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
-    address = _suggestion_rule(db, org, conv, suggestion).get("repo")
-    if not isinstance(address, str) or _repo_roots(db, [address]).get(address) is None:
-        raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
-                                          "or choose the channel or org scope", 409)
-    # As for a proposal (_decide_proposal): that a repo add was tried is written down before the server is
-    # asked, and kept when the answer is unknown (a lost reply, a server error, or a 409, which is a busy
-    # server and settles nothing). The server's add can be repeated and answers each time with the rule's
-    # text, so the work is finished by adding again, from that answer: what was written down before it is
-    # only a mark, never what is written in the checkout.
-    reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
-    shape = {"repo": address, "text": want.text or "", "reviews": reviews if isinstance(reviews, int) else 0}
-    attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape, "conv": conv})
-    sent = want.model_dump(exclude_none=True)
-    try:
-        try:
-            got = link.api.decide(suggestion, sent)
-        except ChatError as e:
-            # Decided as this repo add, with this channel's mark from an earlier try still here: that may be
-            # this machine's own add whose answer was lost, so it is added again for the text.
-            if (attempt or e.code != "already_decided" or e.reply.get("decision") != "add:repo"
-                    or (db.chat_intent(org, sub, suggestion) or {}).get("conv") != conv):
-                raise
-            got = link.api.decide(suggestion, {k: v for k, v in sent.items() if k != "expect_undecided"})
-    except ChatError as e:
-        if e.code == "already_decided":
-            db.drop_unconfirmed_chat_intent(org, sub, suggestion, conv=conv)    # nothing is owed here
-        elif e.status != 409:
-            _abandon_intent(db, org, sub, suggestion, attempt, e)
-        raise _refusal(e) from None
+    rule = _suggestion_rule(db, org, conv, suggestion)
+    address, root = rule.get("repo"), None
+    if want.action == "add" and want.scope == "repo":
+        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+        if root is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
+                                              "or choose the channel or org scope", 409)
+    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
+    committed = None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    intent = {"rule": {**shape, "text": str(apply.get("text") or want.text or "")}} if apply else {}
-    _confirm_intent(db, org, sub, suggestion, intent)
-    committed, _library = _apply_intent(db, org, sub, link, suggestion, intent)
+    if apply and root:
+        reviews = rule.get("branches")
+        committed = str(learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
+                                                      reviews if isinstance(reviews, int) else 0))
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()
@@ -2352,6 +2347,7 @@ CHAT_ROUTES = [
     # r2
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
+    _r("/suggestions/{suggestion}", chat_suggestion, "GET"),
     _r("/suggestions/{suggestion}/decide", chat_decide, "POST"),
     _r("/proposals", chat_proposals, "GET"),
     _r("/rules", chat_rules, "GET"),

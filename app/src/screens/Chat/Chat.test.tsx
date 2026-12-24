@@ -307,12 +307,16 @@ describe("Chat draft_isolation", () => {
 
   const suggested = async (client: DaemonClient, store: ReturnType<typeof createAppStore>) => {
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
-    return screen.findAllByTestId("rule-suggestion");
+    const cards = await screen.findAllByTestId("rule-suggestion");
+    await waitFor(() => expect(cards.map((card) => card.dataset.state)).not.toContain("checking"));   // each read
+    return cards;
   };
   const press = (card: HTMLElement, name: string) => act(async () => { fireEvent.click(within(card).getByRole("button", { name })); });
 
-  it("starts a suggestion at its repository, and Undo takes the team rule it added out again", async () => {
+  it.each([["a server that says what was decided", false], ["an older server", true]])(
+    "starts a suggestion at its repository, and Undo takes the team rule it added out again (%s)", async (_, older) => {
     const { store, chat, client } = sender();
+    if (older) client.chatSuggestion = async () => { throw new DaemonError("not_found", "no such route", 404); };
     chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1", repo: "github.com/acme/api" } }));
     const [card] = await suggested(client, store);
     const scopes = within(card).getAllByRole("radio") as HTMLInputElement[];
@@ -353,27 +357,28 @@ describe("Chat draft_isolation", () => {
     await press(declined, "Not now");
     await press(declined, "Undo");
     await press(declined, "Add as a team rule");
-    // A first decision asks the server to refuse it if someone got there first; a change of one's own does not.
+    // Undo opens the card again on the server, so the next decision is a first one.
     expect(daemon.chatDecisions.filter((d) => d.suggestion === "sg_2").map((d) => [d.action, d.expect_undecided]))
-      .toEqual([["not_now", true], ["add", undefined]]);
+      .toEqual([["not_now", true], ["undo", undefined], ["add", true]]);
     expect((await client.chatRules()).rules).toHaveLength(2);
   });
 
-  it("a suggestion already decided reads as decided, and is changed only on purpose", async () => {
-    const { store, chat, client } = sender();
-    const sent: (boolean | undefined)[] = [];
-    client.chatDecide = async (_id, body) => {
-      sent.push(body.expect_undecided);
-      if (body.expect_undecided) throw new DaemonError("already_decided", "already decided", 409);
-      return { decided: body.action };
-    };
+  it("a card shows what was decided elsewhere, and only Undo changes it", async () => {
+    const { store, chat, daemon, client } = sender();
+    await client.chatPutRule("team/theirs", { text: "Validate every input", scope: { kind: "org" } });
+    daemon.chatRuled.set("sg_1 c_general", { decision: "add:org", rule: "team/theirs", committed: null });
     chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
     const [card] = await suggested(client, store);
+    expect([card.dataset.state, card.querySelector("[data-remote=rule-text]")?.textContent]).toEqual(["added", "Validate every input"]);
+    await press(card, "Undo");
+    await waitFor(() => expect(card.dataset.state).toBe("open"));
+    expect((await client.chatRules()).rules).toEqual([]);
+    // A teammate gets there first: this press changes nothing, and what they chose is shown.
+    daemon.chatRuled.set("sg_1 c_general", { decision: "not_now", rule: null, committed: null });
     await press(card, "Add as a team rule");
-    expect(card.dataset.state).toBe("decided");
-    await press(card, "Change it");
-    await press(card, "Not now");
-    expect([card.dataset.state, sent]).toEqual(["not_now", [true, undefined]]);
+    await waitFor(() => expect(card.dataset.state).toBe("not_now"));
+    expect(within(card).getByRole("alert")).toBeTruthy();
+    expect((await client.chatRules()).rules).toEqual([]);
   });
 
   it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {
@@ -384,6 +389,7 @@ describe("Chat draft_isolation", () => {
     );
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const cards = await screen.findAllByTestId("rule-suggestion");
+    await waitFor(() => expect(cards.map((card) => card.dataset.state)).not.toContain("checking"));
     const ordinary = cards.find((card) => !card.dataset.proposal)!;
     const outside = cards.find((card) => card.dataset.proposal)!;
     chat.state = as("usr_b");

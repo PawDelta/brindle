@@ -867,6 +867,7 @@ def _accepted(client, repo):
 
 
 @pytest.mark.usefixtures("existing_checkout")
+@pytest.mark.variant("The online Stop: the fail is sent at once, where the offline cases only queue it")
 def test_a3_the_owner_stops_an_outside_requests_session_which_keeps_its_work_and_tells_the_sender(accepting):
     api, _launched, client, repo = accepting
     db, root, ws = _accepted(client, repo)
@@ -1697,6 +1698,9 @@ def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it
     board = client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"]
     assert [(p["proposal"], p["proposed_by"], p["title"]) for p in board] == [("wr_doc", "planner-bot", "Nightly fuzzing")]
 
+    # A proposal has no undo: asked for one, nothing is accepted.
+    undone = client.post("/v1/chat/suggestions/wr_doc/decide", json={"action": "undo", "expect": "add:org", "conv": CONV})
+    assert undone.status_code == 400 and api.acts == []
     refused = client.post("/v1/chat/suggestions/wr_learn/decide", json={"action": "add", "conv": CONV})
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "no_checkout"
     assert api.acts == []                                                   # the server decided nothing
@@ -1735,54 +1739,69 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     assert "Pin the parser." in committed.read_text()
 
 
-def test_a_first_decision_says_so_to_the_server_and_still_finishes_its_own_lost_add(db, tmp_path, monkeypatch):
-    """A first decision carries ``expect_undecided``: a server without the field is asked again without it,
-    a colleague's decision is reported as it is, and this machine's own repo add whose answer was lost
-    (which the server then reads as decided) is still written in the checkout."""
+def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monkeypatch):
+    """A card shows what the server says was decided. A first decision never replaces a colleague's (a server
+    without ``expect_undecided`` is asked without it), this machine's file is named once the rule is in it,
+    and a repo add whose answer was lost is finished by undoing it and adding again."""
     from brindle import chat_cache
 
     api = ProposalsApi()
-    api.log[OTHER], api.members[OTHER] = [], True
     signed_in(monkeypatch, api)
-    server = {"knows": False, "decided": {}, "lose": False}      # decided per channel, as the server keeps it
+    server = {"knows": False, "decided": None, "lose": False}
 
-    def decide(method, tail, body=None):
+    def call(method, tail, body=None):
+        if method == "GET":
+            return {"decision": server["decided"], "rule": None, "waiting": not server["decided"]}
+        if body["action"] == "undo":
+            if server["decided"] not in (None, body["expect"]):
+                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+            server["decided"] = None
+            return {"decided": None}
         if "expect_undecided" in body:
             if not server["knows"]:
                 raise chat_link.ChatError(422, "invalid_request", "expect_undecided")
-            if server["decided"].get(body["conv"]):
-                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"][body["conv"]]})
-        if body["action"] == "add":
-            server["decided"][body["conv"]] = f"add:{body['scope']}"
+            if server["decided"]:
+                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+        server["decided"] = "not_now" if body["action"] == "not_now" else f"add:{body['scope']}"
         if server["lose"]:
             server["lose"] = False
             raise chat_link.ChatError(503, "unavailable")
         return {"decided": body["action"], **({"apply_in_repo": {"text": body["text"]}} if body.get("text") else {})}
 
-    monkeypatch.setattr(api, "_call", decide, raising=False)
+    monkeypatch.setattr(api, "_call", call, raising=False)
     monkeypatch.setattr(api, "decide", functools.partial(chat_link.ChatApi.decide, api))
-    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": n, "id": f"{CONV}:{n}", "at": 1, "kind": "suggestion",
+    monkeypatch.setattr(api, "suggestion", functools.partial(chat_link.ChatApi.suggestion, api), raising=False)
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
                                              "text": "Pin the parser.", "by": {"kind": "brindle"},
-                                             "rule": {"suggestion": f"sg_{n}", "repo": "github.com/acme/search"}}
-                                            for n in (1, 2)])
+                                             "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
     checkout = _checkout(db, tmp_path)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
-    first = {"conv": CONV, "expect_undecided": True}
-    add = {"action": "add", "scope": "repo", "text": "Pin the parser.", **first}
 
-    older = client.post("/v1/chat/suggestions/sg_1/decide", json={"action": "not_now", **first})
+    def read() -> tuple:
+        got = client.get("/v1/chat/suggestions/sg_1", params={"conv": CONV})
+        assert got.status_code == 200, got.text
+        return got.json()["decision"], got.json()["committed"]
+
+    def press(**body):
+        return client.post("/v1/chat/suggestions/sg_1/decide", json={"conv": CONV, **body})
+
+    add = {"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True}
+    older = press(action="not_now", expect_undecided=True)
     assert older.status_code == 200, older.text
+    assert read() == ("not_now", None)
 
-    server.update(knows=True, lose=True)
-    assert client.post("/v1/chat/suggestions/sg_2/decide", json=add).status_code == 503
-    # The same suggestion answered in another channel: this channel's lost add is still this machine's to finish.
-    elsewhere = client.post("/v1/chat/suggestions/sg_2/decide",
-                            json={"action": "not_now", "conv": OTHER, "expect_undecided": True})
-    assert elsewhere.status_code == 200, elsewhere.text
-    again = client.post("/v1/chat/suggestions/sg_2/decide", json=add)
-    assert again.status_code == 200, again.text
-    assert Path(again.json()["committed"]).resolve().is_relative_to(checkout.resolve())
-
-    theirs = client.post("/v1/chat/suggestions/sg_1/decide", json=add)
+    server["knows"] = True
+    theirs = press(**add)
     assert (theirs.status_code, theirs.json()["error"]["code"]) == (409, "already_decided")
-    assert db.chat_intent(ORG, api.sub, "sg_1") is None
+    assert press(action="undo", expect="add:org").status_code == 409       # decided otherwise since
+    assert press(action="undo", expect="not_now").status_code == 200
+    assert read() == (None, None)
+
+    server["lose"] = True
+    assert press(**add).status_code == 503
+    assert read() == ("add:repo", None)                                    # decided, and not written here
+    assert press(action="undo", expect="add:repo").status_code == 200
+    added = press(**add)
+    assert added.status_code == 200, added.text
+    assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
+    assert read() == ("add:repo", added.json()["committed"])

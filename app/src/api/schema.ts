@@ -77,6 +77,7 @@ export interface ApiSchema {
   ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatSourceDTO: ChatSourceDTO;
   ChatStateDTO: ChatStateDTO;
+  ChatSuggestionDTO: ChatSuggestionDTO;
   ChatTeamRuleDTO: ChatTeamRuleDTO;
   ChatTeamRulesDTO: ChatTeamRulesDTO;
   ChatThreadsDTO: ChatThreadsDTO;
@@ -801,14 +802,16 @@ export interface ChatCreateConvDTO {
   visibility?: ("open" | "private") | null;
 }
 /**
- * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now.
+ * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
+ * undo the channel's decision.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatDecideDTO".
  */
 export interface ChatDecideDTO {
-  action: "add" | "not_now";
+  action: "add" | "not_now" | "undo";
   conv: string;
+  expect?: string | null;
   expect_undecided?: boolean | null;
   scope?: ("repo" | "channel" | "org") | null;
   text?: string | null;
@@ -1364,6 +1367,20 @@ export interface ChatStateDTO {
     [k: string]: unknown;
   } | null;
   why_off?: string | null;
+}
+/**
+ * ``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
+ * as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
+ * is this machine's: the file a repository add was written to.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSuggestionDTO".
+ */
+export interface ChatSuggestionDTO {
+  committed?: string | null;
+  decision?: string | null;
+  rule?: ChatTeamRuleDTO | null;
+  waiting?: boolean;
 }
 /**
  * A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",

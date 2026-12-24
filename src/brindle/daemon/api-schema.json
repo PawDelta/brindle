@@ -3345,12 +3345,13 @@
       "type": "object"
     },
     "ChatDecideDTO": {
-      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now.",
+      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or\nundo the channel's decision.",
       "properties": {
         "action": {
           "enum": [
             "add",
-            "not_now"
+            "not_now",
+            "undo"
           ],
           "title": "Action",
           "type": "string"
@@ -3358,6 +3359,18 @@
         "conv": {
           "title": "Conv",
           "type": "string"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expect"
         },
         "expect_undecided": {
           "anyOf": [
@@ -8260,6 +8273,83 @@
         "on"
       ],
       "title": "ChatStateDTO",
+      "type": "object"
+    },
+    "ChatSuggestionDTO": {
+      "$defs": {
+        "ChatTeamRuleDTO": {
+          "description": "A team rule in the org library: ``scope`` is ``{\"kind\": \"org\"}`` or ``{\"kind\": \"repos\",\n\"repos\": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.",
+          "properties": {
+            "name": {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$",
+              "title": "Name",
+              "type": "string"
+            },
+            "scope": {
+              "additionalProperties": true,
+              "title": "Scope",
+              "type": "object"
+            },
+            "text": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "text",
+            "scope"
+          ],
+          "title": "ChatTeamRuleDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,\nas the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``\nis this machine's: the file a repository add was written to.",
+      "properties": {
+        "committed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Committed"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decision"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatTeamRuleDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "waiting": {
+          "default": false,
+          "title": "Waiting",
+          "type": "boolean"
+        }
+      },
+      "title": "ChatSuggestionDTO",
       "type": "object"
     },
     "ChatTeamRuleDTO": {
@@ -30259,6 +30349,10 @@
     {
       "method": "DELETE",
       "path": "/v1/chat/slack/users/me"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/suggestions/{suggestion}"
     },
     {
       "method": "POST",

@@ -550,10 +550,16 @@ class ChatApi:
         """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
         return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
+    def suggestion(self, suggestion: str, conv: str) -> dict:
+        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``. A server from
+        before this route answers 404 or 405."""
+        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}"
+        return self._call("GET", f"{path}?{urllib.parse.urlencode({'conv': conv})}")
+
     def decide(self, suggestion: str, body: dict) -> dict:
         """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
         path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
-        fields = ("action", "scope", "text", "conv", "expect_undecided")
+        fields = ("action", "scope", "text", "conv", "expect_undecided", "expect")
         sent = {k: body[k] for k in fields if body.get(k) is not None}
         try:
             return self._call("POST", path, sent)

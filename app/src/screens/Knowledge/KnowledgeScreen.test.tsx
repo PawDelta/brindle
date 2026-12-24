@@ -198,19 +198,22 @@ describe("team rules", () => {
   }
 
   it("r2 a suggestion card adds a team rule with a scope", async () => {
-    // The daemon's two routes, as the server answers them: deciding adds the rule to the org library.
+    // The daemon's routes, as the server answers them: deciding adds the rule to the org library.
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], decisions: [], kbSources: [] });
     const rules: { name: string; text: string; scope: { kind: "org" } | { kind: "repos"; repos: string[] } }[] = [];
+    let decision: string | null = null;
     const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/chat/rules") return answer({ rules, version: rules.length, updated_by: "Maya" });
+      if (/^\/v1\/chat\/suggestions\/[0-9a-f]+$/.test(path)) return answer({ decision, rule: decision ? rules.at(-1) : null, waiting: !decision });
       const decide = path.match(/^\/v1\/chat\/suggestions\/([0-9a-f]+)\/decide$/);
       if (decide) {
         const body = JSON.parse(String(init?.body));
         if (body.action !== "add") return answer({ decided: "not_now" });
         const scope = body.scope === "org" ? { kind: "org" as const } : { kind: "repos" as const, repos: ["github.com/acme/search"] };
         rules.push({ name: `suggested-${decide[1].slice(0, 12)}`, text: body.text, scope });
+        decision = `add:${body.scope}`;
         return answer({ decided: "added", rule: { name: rules.at(-1)!.name, version: rules.length } });
       }
       return daemon.fetch(input, init);
@@ -221,6 +224,7 @@ describe("team rules", () => {
       rule: { suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: 2 } };
     render(<StoreContext.Provider value={store}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
 
+    await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("open"));   // read
     const card = within(screen.getByTestId("rule-suggestion"));
     fireEvent.change(card.getByLabelText("Rule text"), { target: { value: "Set a timeout on every outbound HTTP call." } });
     fireEvent.click(card.getByRole("radio", { name: /Every repository the team works in/ }));

@@ -50,6 +50,9 @@ import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";             
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
 export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
+/* The channel's decision on a rule suggestion ("add:repo" | "add:channel" | "add:org" | "not_now"), the team
+   rule it wrote, and, on this machine, the file a repository add was written to. */
+export interface ChatSuggestion { decision: string | null; rule: TeamRuleDTO | null; waiting?: boolean; committed?: string | null }
 export interface TeamRulesDTO {
   rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null;
   stale?: boolean;    // the Library couldn't be reached: this is the machine's copy
@@ -2454,7 +2457,12 @@ export class DaemonClient {
 
   /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
      (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
-  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string; expect_undecided?: boolean }, account?: ChatAccount) {
+  /* What was decided on a rule suggestion's card; 404 or 405 from a server without the read. */
+  chatSuggestion(suggestion: string, conv: string, account?: ChatAccount) {
+    return this.get<ChatSuggestion>(`/chat/suggestions/${encodeURIComponent(suggestion)}`, { conv, ...expectedAccount(account) });
+  }
+
+  chatDecide(suggestion: string, body: { action: "add" | "not_now" | "undo"; scope?: TeamRuleScopeKind; text?: string; conv: string; expect_undecided?: boolean; expect?: string }, account?: ChatAccount) {
     return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null; publication?: "queued" | "published" | null }>(
       `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body, expectedAccount(account));
   }

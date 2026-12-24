@@ -2409,13 +2409,15 @@ class ChatOrderDTO(_DTO):
 
 
 class ChatDecideDTO(_DTO):
-    """``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now."""
-    action: Literal["add", "not_now"]
+    """``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
+    undo the channel's decision."""
+    action: Literal["add", "not_now", "undo"]
     scope: Literal["repo", "channel", "org"] | None = None
     text: Annotated[str, Field(max_length=2000)] | None = None
     conv: str
     # A first decision: refused as ``already_decided`` when someone got there first.
     expect_undecided: bool | None = None
+    expect: str | None = None   # undo: the decision it takes back
 
 
 class ChatDecidedDTO(_DTO):
@@ -2468,3 +2470,13 @@ class ChatTeamRulesDTO(_DTO):
     updated_by: str | None = None
     updated_at: float | None = None
     stale: bool = False
+
+
+class ChatSuggestionDTO(_DTO):
+    """``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
+    as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
+    is this machine's: the file a repository add was written to."""
+    decision: str | None = None   # "add:repo" | "add:channel" | "add:org" | "not_now"
+    rule: ChatTeamRuleDTO | None = None
+    waiting: bool = False
+    committed: str | None = None
