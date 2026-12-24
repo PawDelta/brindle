@@ -594,7 +594,7 @@ step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the 
   const title = `Add a changelog entry ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title, to: "owner" });
   const owner = await toConv("owner", conv);
-  await messageRow(owner, title).getByRole("button", { name: "Open" }).click();
+  await requestCard(owner, request).getByRole("button", { name: title, exact: true }).click();
   const accept = owner.getByTestId("work-request-page").getByTestId("work-request").getByRole("button", { name: "Accept" });
   await expect(accept).toBeEnabled();
   // Accept starts the session from origin/main as just fetched. The checkout's origin is
