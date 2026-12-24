@@ -474,15 +474,13 @@ body {
 /* The Inbox as a queue you clear (screens/Inbox/InboxQueue.tsx; design inbox-redesign.html). Two parts
    (Waiting on you, From the team), each a list of two-line rows: an unread dot, who, the thing itself over
    who-did-what, then age and one action. One row is open at a time: it holds the answer box, the thread or
-   a preview, and the screen's one green action; a purple rule marks it. Done today folds the day's away. */
+   a preview, and the screen's one green action. Done today folds the day's away. */
 .iq { display: flex; flex-direction: column; gap: 22px; max-width: 920px; }
 .iq-sec-h { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 10px 7px; font: 600 10.5px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .iq-sec-h .n { font: 500 11px/1 var(--mono); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
 .iq-sec-h .aside { margin-left: auto; font: 400 11.5px/1.4 var(--sans); letter-spacing: 0; text-transform: none; }
 .iq-sec-h button.aside { color: var(--ink-2); cursor: pointer; background: none; border: 0; padding: 0; }
 .iq-sec-h button.aside:hover { color: var(--ink); }
-.iq-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
-.iq-dot.wait { background: var(--sap); }
 .iq-item { position: relative; display: block; }
 .iq-item + .iq-item::before { content: ""; position: absolute; top: 0; left: 70px; right: 10px; height: 1px; background: var(--line); }
 .iq-item.open::before, .iq-item.open + .iq-item::before { display: none; }
@@ -524,7 +522,6 @@ body {
 .iq-ib:hover, .iq-ib.on { background: var(--surface-2); color: var(--ink); }
 .iq-ib svg { width: 15px; height: 15px; }
 .iq-item.open { margin: 4px 0; border-radius: 6px; background: color-mix(in srgb, var(--surface-2) 74%, transparent); }
-.iq-item.open::after { content: ""; position: absolute; left: 0; top: 11px; bottom: 11px; width: 2px; border-radius: 1px; background: var(--branch); }
 .iq-item.open > .iq-r { align-items: start; padding-top: 12px; padding-bottom: 8px; }
 .iq-item.open > .iq-r .iq-u { margin-top: 11px; }
 .iq-item.open > .iq-r .iq-t { white-space: normal; font-size: 14.5px; line-height: 1.45; }

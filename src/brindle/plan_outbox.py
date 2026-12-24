@@ -748,9 +748,15 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if (view.get("state") != "working" or view.get("request") != json.loads(launch)["request"]
                         or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):
                     launch = None
-            conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
-                         "WHERE seq=? AND client_id=? AND state='waiting'",
-                         (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
+            saved = conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
+                                 "WHERE seq=? AND client_id=? AND state='waiting'",
+                                 (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
+            if saved.rowcount and row["kind"] == "request" and not row["launch"] and (act := _ACT_TAIL.fullmatch(row["tail"])):
+                request = act[1] or act[2]
+                if row["client_id"] in (f"act-accept-{request}", f"act-reject-{request}", f"act-delete-{request}"):
+                    from brindle import inbox_team
+
+                    bus.publish(db, inbox_team.CHANGED)
             if row["kind"] == "chat" and body.get("delete") and row["tail"].startswith("/messages/"):
                 from brindle import inbox_team
 

@@ -9,6 +9,7 @@ import type { AppStore } from "../../store/store";
 import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, question, root, worker } from "../../test/fixtures";
+import { WorkRequestCard } from "../Chat/WorkRequest";
 import { InboxScreen } from "./InboxScreen";
 import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
@@ -257,6 +258,7 @@ describe("the Inbox queue", () => {
     expect([pips.dataset.signed, pips.dataset.required]).toEqual(["2", "3"]);
     expect(pips.querySelectorAll("i.on")).toHaveLength(2);
     await waitFor(() => expect(row("signoff_progress").textContent).toContain("Chen Wei"));
+    expect(row("signoff_progress").querySelector('[data-av="person"]')?.textContent).toBe("CW");
     expect(row("signoff_progress").textContent).toContain("sam@example.test");
     expect(row("signoff_progress").textContent).toContain("A teammate");
     expect(row("shared_doc_comment").textContent).toContain("Chen Wei");
@@ -592,7 +594,7 @@ describe("the Inbox queue", () => {
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
     });
     const items = [
-      chat("chat_mention", "chat:c_general:4"),
+      { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" },
       chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
       chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
@@ -602,7 +604,8 @@ describe("the Inbox queue", () => {
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
-    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    const people = [{ sub: "u_jon", handle: "jon", name: "Jon Park", kind: "person" as const }];
+    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people } });
     act(() => store.dispatch({ type: "chat_state", state }));
     await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
@@ -612,20 +615,23 @@ describe("the Inbox queue", () => {
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
       ["chat_question", "waiting"], ["chat_work_request", "waiting"], ["permission", "waiting"]]);
     expect(chatRow("chat_mention").dataset.state).toBe("unread");
+    await waitFor(() => expect(chatRow("chat_mention").querySelector("[data-avatar]")?.textContent).toBe("JP"));
+    expect(within(chatRow("chat_mention")).getByText(people[0].name)).toBeTruthy();
+    expect([...chatRow("chat_mention").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
 
     // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
     fireEvent.click(within(chatRow("chat_mention")).getByTestId("row-go"));
     fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
+    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("chat-row-show"));
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
       { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2 }]);
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
 
-    // One line until Show; the filter by who it is from, remembered.
-    expect(within(chatRow("chat_answer")).queryByText("the cache is warm", { selector: "[data-field=body]" })).toBeNull();
-    fireEvent.click(within(chatRow("chat_answer")).getByTestId("chat-row-show"));
+    expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(items[3].excerpt);
+    expect(within(chatRow("chat_answer")).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-go"));
     expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
-    expect(within(chatRow("chat_answer")).getByText("the cache is warm", { selector: "[data-field=body]" })).toBeTruthy();
 
     // Offline retention removes even an expanded excerpt while outstanding requests remain.
     await act(async () => sync.idle());
@@ -680,6 +686,7 @@ describe("the Inbox queue", () => {
       chat: { key, org: state.org, conv: "c_general", root: 2 },
     }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { ...state.me } } }));
+    fireEvent.click(await screen.findByTestId("chat-row-show"));
     const unfollow = await screen.findByTestId("row-unfollow");
     return { daemon, store, sync, state, unfollow };
   }
@@ -715,6 +722,7 @@ describe("the Inbox queue", () => {
       await sync.idle();
     });
     expect(daemon.chatFollows).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("chat-row-show"));
     expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
     expect(daemon.data.inbox[0].read).toBe(false);
   });
@@ -764,7 +772,7 @@ describe("the Inbox queue", () => {
     expect(pressed()).toBe("all");
   });
 
-  it("a3 a work request's row opens it with Accept and Reject, and Reject sends the reason", async () => {
+  it.each(["accept", "reject", "failed", "withdrawn"] as const)("a3 handles a work request in both surfaces (%s)", async (answer) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",
       chat: { key: "chat-req:wr_1", org: "o_acme", conv: "c_general", conv_name: "general", seq: 3, request: "wr_1", waiting: true,
@@ -773,25 +781,72 @@ describe("the Inbox queue", () => {
     const request = { request: "wr_1", kind: "work" as const, state: "submitted", from: { kind: "agent" as const, agent: "ag_1" }, to: { sub: "u_me" },
       title: "Add a changelog entry", text: "Please add an entry for 0.7.", mine: "assignee" as const, actions: ["accept", "reject"] };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const signed = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
+    const addedSession = { ...session, id: "req-wr_1" };
+    let finish!: () => void;
+    const reply = new Promise<void>((resolve) => { finish = resolve; });
+    const signed = mount([asked, item], { sessions: [session, addedSession], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } }, (daemon, client) => {
+      const actRequest = client.chatAct.bind(client);
+      client.chatAct = async (...args) => {
+        if (answer === "failed") {
+          daemon.data.inbox = [];
+          daemon.publish("inbox.changed");
+          await reply;
+          throw new Error("Session could not start");
+        }
+        const result = await actRequest(...args);
+        if (answer === "accept") await reply;
+        return result;
+      };
+      return client;
+    });
     // The request is read for the person signed in to Team chat.
-    const { store, onNavigate } = signed;
+    const { client, daemon, store, sync, onNavigate } = signed;
     act(() => { store.dispatch({ type: "chat_state", state }); });
+    const channelView = render(inTestContext(<WorkRequestCard client={client} request={request.request} title={request.title} navigate={onNavigate} />, { client, store }));
+    const channel = await within(channelView.container).findByTestId("work-request");
     const line = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-kind="chat_work_request"]');
       expect(found?.dataset.state).toBe("waiting");
       return found!;
     });
-    fireEvent.click(within(line).getByTestId("chat-row-show"));
     const card = await within(line).findByTestId("work-request");
     expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
-    fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
-    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(request).toMatchObject({ state: "rejected", exchange: [{ type: "rejected", text: "Not this sprint" }] }));
-    fireEvent.click(within(line).getByTestId("row-go"));
-    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "chat-request", request: "wr_1" });
+    if (answer === "withdrawn") {
+      await act(async () => {
+        request.state = "canceled";
+        daemon.publish("chat.changed", { payload: { org: state.org, what: "request", request: request.request } });
+      });
+      expect(card.querySelector('[data-request-state="canceled"]')).toBeTruthy();
+      expect(within(card).queryByRole("button", { name: "Accept" })).toBeNull();
+      return;
+    }
+    if (answer === "accept" || answer === "failed") {
+      await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Accept" })); });
+      await waitFor(() => expect(store.getState().inbox.some((row) => row.kind === item.kind)).toBe(false));
+      await act(async () => sync.idle());
+      expect(line.isConnected).toBe(true);
+      await act(async () => finish());
+      if (answer === "failed") {
+        expect(within(card).getByRole("alert").textContent).toContain("Session could not start");
+        expect(onNavigate).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ screen: "session", root: addedSession.id, repo: REPO }));
+    } else {
+      fireEvent.click(within(card).getByRole("button", { name: "Decline" }));
+      fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
+      fireEvent.click(within(card).getByRole("button", { name: "Decline" }));
+      await waitFor(() => expect(request).toMatchObject({ state: "rejected", exchange: [{ type: "rejected", text: "Not this sprint" }] }));
+    }
+    await waitFor(() => expect(channel.dataset.state).toBe(answer === "accept" ? "working" : "rejected"));
+    expect(within(channel).queryByRole("button", { name: "Accept" })).toBeNull();
+    await waitFor(() => expect(line.isConnected).toBe(false));
+    if (answer === "accept") {
+      onNavigate.mockClear();
+      fireEvent.click(within(channel).getByRole("button", { name: "Open the session" }));
+      await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ screen: "session", root: addedSession.id, repo: REPO }));
+    }
   });
 
 });

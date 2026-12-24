@@ -30,7 +30,7 @@ it("UC-49 a teammate's request to take a plan is accepted with no checkout, or r
   cleanup();
 
   const rejecting = mount(request);
-  fireEvent.click(within(rejecting.card).getByRole("button", { name: "Reject" }));
+  fireEvent.click(within(rejecting.card).getByRole("button", { name: "Decline" }));
   const form = rejecting.card.querySelector<HTMLElement>("[data-field=request-reject-form]")!;
   const confirm = form.querySelector<HTMLButtonElement>("[data-action=request-reject-confirm]")!;
   expect(confirm.disabled).toBe(true);                                         // a reason is required
@@ -183,7 +183,7 @@ it("UC-43 the open card follows its sender's withdrawal, with nothing left to do
   change({ ...waiting, state: "canceled", actions: [], exchange: [{ at: 2, by: agent!, type: "deleted", text: "" }] });
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("canceled"));
   expect(card.querySelector('[data-request-state="canceled"]')).toBeTruthy();
-  expect(within(screen.getByTestId("work-request")).queryByRole("button", { name: /^(Accept|Reject)$/ })).toBeNull();
+  expect(within(screen.getByTestId("work-request")).queryByRole("button", { name: /^(Accept|Decline)$/ })).toBeNull();
 });
 
 it("UC-44 the open request page shows the sender's answer once it arrives (F-inbox-supervisors-11)", async () => {

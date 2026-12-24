@@ -25,6 +25,7 @@ import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "..
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
+import { initials } from "../../components/PersonAvatar";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
@@ -39,7 +40,7 @@ import { menuQuestion, QuestionMenu } from "./QuestionMenu";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
-import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
@@ -112,7 +113,6 @@ interface Line {
 }
 
 const personName = (p: PersonDTO | null | undefined) => p?.name || "A teammate";
-const initial = (name: string) => (name.trim()[0] ?? "?").toUpperCase();
 const people = (row: Row) => [...new Map(row.items.filter((i) => i.from_person).map((i) => [i.from_person!.sub, personName(i.from_person)])).values()];
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
@@ -178,8 +178,8 @@ function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
   if (row.kind === "credentials" || row.kind === "login") return <span className="iq-av sq"><LockIcon /></span>;
   if (row.kind === "setup") return <span className="iq-av sq"><GearIcon /></span>;
-  if (who.length >= 2) return <span className="iq-av pair" data-av="pair"><b>{initial(who[0])}</b><b>{initial(who[1])}</b></span>;
-  if (who.length === 1) return <span className="iq-av" data-av="person">{initial(who[0])}</span>;
+  if (who.length >= 2) return <span className="iq-av pair" data-av="pair"><b>{initials(who[0])}</b><b>{initials(who[1])}</b></span>;
+  if (who.length === 1) return <span className="iq-av" data-av="person">{initials(who[0])}</span>;
   if (row.kind === "doc" || REVIEW_KINDS.includes(row.kind)) return <span className="iq-av sq"><FileIcon /></span>;
   return <span className="iq-av sq"><Braid /></span>;
 }
@@ -228,9 +228,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "waiting":
       return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "review_requested":
-      return [kindLabel(item), ...(row.items.length > 1
-        ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>)
-        : [personName(item.from_person), "plan", decisionCount(item)])];
+      return [<><b>{personName(item.from_person)}</b> needs your approval</>, ...(row.items.length > 1
+        ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [decisionCount(item)])];
     case "shared_with_you":
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
@@ -277,27 +276,54 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
 }
 
 export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
+  const store = useStore();
+  const chat = useAppState((s) => s.chat);
+  const { org, me, gen, on } = chat;
+  const account = useMemo(() => verifiedChatAccount({ org, me, gen, on }), [org, me, gen, on]);
   const [members, setMembers] = useState<{ client: DaemonClient; people: LibraryPerson[] } | null>(null);
   useEffect(() => {
     let active = true;
     client.libraryPeople().then((got) => { if (active) setMembers({ client, people: got.people }); }, () => {});
     return () => { active = false; };
   }, [client]);
+  const [chatNames, setChatNames] = useState<{ client: DaemonClient; account: ChatAccount; names: Map<string, string> } | null>(null);
+  const hasChatSenders = items.some((item) => item.chat?.org === org && !!item.chat?.sender?.sub);
+  useEffect(() => {
+    if (!account || !hasChatSenders) return;
+    let active = true;
+    client.chatPeople("", undefined, account).then(({ people }) => {
+      if (!active || !chatAccountFresh(store.getState().chat, account)) return;
+      const names = new Map<string, string>();
+      for (const person of people) {
+        if (person.kind === "person" && person.sub && person.name?.trim()) names.set(person.sub, person.name.trim());
+      }
+      setChatNames({ client, account, names });
+    }, () => {});
+    return () => { active = false; };
+  }, [account, client, hasChatSenders, store]);
+  const knownNames = chatNames?.client === client && chatAccountFresh(chat, chatNames.account) ? chatNames.names : undefined;
   const directory = members?.client === client ? members.people : [];
   const namedPerson = (person: PersonDTO | null | undefined) => {
     if (!person) return person;
     const member = directory.find((p) => p.sub === person.sub);
     return { ...person, name: displayName(member && { ...member, email: null }) || (person.name !== "A teammate" && person.name) || member?.email || null };
   };
+  const sender = (item: InboxItemDTO) => {
+    const sub = item.chat?.sender?.sub;
+    if (!item.chat || !sub) return namedPerson(item.from_person);
+    const member = directory.find((p) => p.sub === sub);
+    const name = (item.chat.org === org && knownNames?.get(sub)) || displayName(member && { ...member, email: null }) || item.from_person?.name;
+    return { sub, name: name === "A teammate" ? null : name };
+  };
   const withNames = (row: Row): Row => ({
     ...row,
-    items: row.items.map((item) => ({ ...item, from_person: namedPerson(item.from_person), to_person: namedPerson(item.to_person),
+    items: row.items.map((item) => ({ ...item, from_person: sender(item), to_person: namedPerson(item.to_person),
       signoff: item.signoff && { ...item.signoff, waiting: item.signoff.waiting?.map((person) => namedPerson(person)!) } })),
   });
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onTriage(redraw), []);
   const [tab, setTab] = useState("all");
-  /* undefined: not chosen yet (the first waiting row opens once the inbox is read). */
+  /* Until the person chooses a row, show a waiting work request or the first waiting row. */
   const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
   // Opening a PR can remove its row before the person has followed the link.
   const [reviewRoot, setReviewRoot] = useState<string | null>(null);
@@ -327,16 +353,20 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
   const prefs = useAppState(chatPrefs);
   // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
-  const store = useStore();
-  const chat = useAppState((s) => s.chat);
-  const person = chat.me?.sub ?? null;
-  const account = verifiedChatAccount(chat);
+  const person = me?.sub ?? null;
+  // A feed update can remove the open request before its act response arrives.
+  const [heldWork, setHeldWork] = useState<{ client: DaemonClient; account: ChatAccount; row: Row; rejoins: typeof chat.rejoins } | null>(null);
+  const heldConv = heldWork?.row.items[0].chat?.conv;
+  const heldItem = heldWork && heldWork.client === client && heldWork.row.key === openKey && heldConv
+    && chatAccountFresh(chat, heldWork.account) && chatCreationFresh(chat, heldWork.rejoins, heldConv)
+    ? heldWork.row.items[0] : null;
+  const queueItems = heldItem ? [...items.filter((item) => itemKey(item) !== openKey), heldItem] : items;
   const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
   const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
   const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
-  const allWait = activeRows(items, "wait", settledRows, prefs).filter(byKind);
-  const allTeam = activeRows(items, "team", settledRows, prefs).filter(byKind);
+  const allWait = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind);
+  const allTeam = activeRows(queueItems, "team", settledRows, prefs).filter(byKind);
   const anyChat = [...allWait, ...allTeam].some((r) => r.items.some((i) => i.chat));
   const shown = (row: Row) => !anyChat || from === "all" || fromOf(row.items[0]) === from;
   const waitRows = allWait.filter(shown).map(withNames);
@@ -352,7 +382,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const drawnLines = lines.filter((l) => !rowKeys.has(l.key));
 
   useEffect(() => {
-    if (synced && openKey === undefined) setOpenKey(waitRows[0]?.key ?? null);
+    if (!synced || openKey !== undefined) return;
+    const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
+    setOpenKey((request ?? waitRows[0])?.key ?? null);
   }, [synced, openKey, waitRows]);
 
   /* Read for this person in the Library; false, with the reason on the row, when the Library didn't take it. */
@@ -444,6 +476,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   const toggle = (row: Row) => {
     const opening = openKey !== row.key;
+    setHeldWork(null);
     setOpenKey(opening ? row.key : null);
     setMenu(null);
     if (opening && row.part === "team" && unread(row)) void markRead(row);
@@ -507,7 +540,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     }
     return out.map((x) => ("row" in x
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
-        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
+          navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
+          hold={(hold) => {
+            if (hold && account) setHeldWork({ client, account, row: x.row, rejoins: chat.rejoins });
+            else if (!hold) setHeldWork((current) => current?.row.key === x.row.key ? null : current);
+          }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
@@ -528,7 +566,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       <div className="iq" aria-busy="true" data-testid="inbox-loading">
         {(["Waiting on you", "From the team"] as const).map((name, s) => (
           <section key={name} aria-label={name}>
-            <h2 className="iq-sec-h"><i className="iq-dot" />{name}</h2>
+            <h2 className={`iq-sec-h${s === 0 ? " text-ink!" : ""}`}>{name}</h2>
             {[[62, 38], [34, 46]].map(([a, b], i) => (
               <div key={i} className="iq-item"><div className="iq-r"><span className="iq-u" /><span className="iq-sk av" />
                 <div className="iq-sk-tx"><span className="iq-sk" style={{ width: `${a - s * 8 + i * 6}%` }} /><span className="iq-sk" style={{ width: `${b + s * 6}%` }} /></div>
@@ -582,7 +620,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         ) : (
           <>
             <section aria-label="Waiting on you" data-testid="inbox-waiting">
-              <h2 className="iq-sec-h"><i className={`iq-dot ${waitCount > 0 ? "wait" : ""}`} />Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span>
+              <h2 className="iq-sec-h text-ink!">Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span>
                 {waitCount > 0 && <span className="aside">what's stopped comes first</span>}</h2>
               {extraHere && waitingExtra}
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
@@ -592,7 +630,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             </section>
             {(teamRows.length > 0 || teamLines) && (
               <section aria-label="From the team" data-testid="inbox-team">
-                <h2 className="iq-sec-h"><i className="iq-dot" />From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
+                <h2 className="iq-sec-h">From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
                   {unreadTeam.length > 0 && waitCount === 0
                     ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
                     : <span className="aside">nothing here is waiting on you</span>}</h2>
@@ -1062,7 +1100,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
 function Msg({ who, at, text, brindle = false }: { who: string; at: number | null; text: string; brindle?: boolean }) {
   return (
     <div className="iq-msg" data-testid="thread-msg" data-author={brindle ? "brindle" : undefined}>
-      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initial(who)}</span>}
+      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initials(who)}</span>}
       <div><div className="who"><b>{brindle ? "brindle" : who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
     </div>
   );
