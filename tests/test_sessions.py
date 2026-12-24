@@ -1800,6 +1800,7 @@ def test_retention_keeps_paused_chat_when_workspace_is_missing(db, root, monkeyp
 def test_retention_spares_restore_and_signin_holds(db, root, monkeypatch):
     from brindle import debuglog, pool
 
+    monkeypatch.delenv("PGPASSWORD", raising=False)
     now = 2_000_000.0
     old = now - 8 * 86_400
     restoring = [f"restoring{i}" for i in range(6)]
@@ -1883,7 +1884,7 @@ def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
 
 
 @pytest.mark.parametrize("failure", [
-    None,
+    pytest.param(None, marks=pytest.mark.variant("Retention can run while a sign-in pause is in progress")),
     pytest.param("save", marks=pytest.mark.variant("A failed hold write must leave the worker running")),
     pytest.param("pause", marks=pytest.mark.variant("A failed pause must remove the hold that preceded it")),
 ])
