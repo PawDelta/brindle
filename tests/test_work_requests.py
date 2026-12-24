@@ -80,6 +80,9 @@ def accepting(monkeypatch, repo):
     launched: list[str] = []
     monkeypatch.setattr(sessions, "usable_providers", lambda repo_root: ["codex", "claude"])
     monkeypatch.setattr(sessions, "_launch_checks", lambda db, ws, provider, model, profile: (provider, {}))
+    # Each start's cleanup is a detached `brindle _cull`: a whole Python process that outlives the test
+    # and takes the CPU from the ones after it.
+    monkeypatch.setattr(sessions, "cull_detached", lambda repo_root=None: None)
     monkeypatch.setattr(agents, "_launch",
                         lambda db_, a, ws, **kw: launched.append(a.id) or db_.set_status(a.id, "idle"))
     return api, launched, TestClient(Starlette(routes=CHAT_ROUTES)), str(repo)
