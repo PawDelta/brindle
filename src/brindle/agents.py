@@ -8475,11 +8475,14 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
                   if isinstance(t, dict) and t.get("status", "running") in ("running", "pending")]
-    if waiting_state_enabled(db, agent) and isinstance(raw_bg, list):
+    tracks_waits = waiting_state_enabled(db, agent)
+    reports_background = isinstance(raw_bg, list) and all(
+        isinstance(task, dict) and isinstance(task.get("status"), str) and task["status"].strip() for task in raw_bg
+    )
+    if tracks_waits and isinstance(raw_bg, list):
         if running_bg:
             _record_background_wait_from_stop(db, agent, running_bg)
-        elif all(isinstance(t, dict) and isinstance(t.get("status"), str) and t["status"].strip()
-                 for t in raw_bg):
+        elif reports_background:
             cleared = db.clear_agent_wait(agent.id, kind="background")
             if cleared is not None:
                 db.update_agent(agent.id, status_since=time.time())
@@ -8489,10 +8492,17 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
 
         pilot.wait_ended(db, agent)
     if agent.mode == "interactive":
-        if not running_bg and not permission_pending:
+        try:
             from brindle.pro import doc_questions
 
-            doc_questions.turn_ended(db, agent, ended_at=ended_at)
+            if running_bg and not tracks_waits:
+                doc_questions.turn_ended(db, agent, ended_at=ended_at, background_running=True)
+            elif not running_bg and not permission_pending:
+                doc_questions.turn_ended(db, agent, ended_at=ended_at,
+                                         failed=payload.get(TURN_ABORTED) is True,
+                                         background_running=False if reports_background else None)
+        except Exception:  # noqa: BLE001 -- must never break the Stop hook
+            log.exception("brindle: couldn't advance a design question")
         # Every supervisor turn ends here: start any queued task a cut-off or
         # manual merge left waiting (its "Started" note is delivered below).
         try:

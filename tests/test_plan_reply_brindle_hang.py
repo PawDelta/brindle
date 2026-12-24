@@ -112,13 +112,13 @@ def test_library_plan_follow_up_finishes_in_the_same_thread(db, lib, session, mo
 @pytest.fixture
 def assigned_helper(db, lib, asker, monkeypatch, request):
     mode = getattr(request, "param", "doc_question")
-    db.update_agent(asker.id, mode=mode, headless=int(mode == "doc_question"))
+    db.update_agent(asker.id, mode=mode, headless=0)
     helper = db.get_agent(asker.id)
+    monkeypatch.setattr(agents, "hand_over_system_message", lambda *_: None)
     if mode == "doc_question":
         monkeypatch.setattr(doc_questions, "_start", lambda *_: helper)
     else:
         monkeypatch.setattr(agents, "pulls_messages", lambda *_: True)
-        monkeypatch.setattr(agents, "hand_over_system_message", lambda *_: None)
     lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
     question = lib.threads[-1]
     thread = question["id"]
@@ -209,6 +209,56 @@ def test_unposted_answer_with_a_missed_hook(db, lib, assigned_helper, monkeypatc
     shared_docs.sync_open(db)
     assert len(question["replies"]) == 1
     assert doc_questions.dispatch(db, DOC, question["id"])["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("legacy", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("an older assignment must find the unresolved message without its ID")),
+])
+def test_unposted_answer_after_unresolved_interactive_delivery(db, lib, asker, monkeypatch, legacy):
+    db.update_agent(asker.id, headless=0, provider="antigravity")
+    monkeypatch.setattr(agents, "pulls_messages", lambda *_: False)
+    monkeypatch.setattr(agents, "hand_over_system_message", lambda *_: None)
+    monkeypatch.setattr(agents, "owns_pane", lambda *_: True)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "? for shortcuts")
+    lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
+    question = lib.threads[-1]
+    repo = db.get_workspace(asker.workspace_id).repo_root
+    assert doc_questions.dispatch(db, DOC, question["id"], repo_root=repo)["agent_id"] == asker.id
+    message = db.pop_pending(asker.id)
+    assert message
+    db.retain_unresolved(message.id, asker.id)
+    if legacy:
+        db.conn.execute("UPDATE doc_questions SET message_id=NULL")
+    db.set_status(asker.id, "processing")
+    db.set_status(asker.id, "idle")
+    shared_docs.sync_open(db)
+    shared_docs.sync_open(db)
+    assert db.pop_pending(asker.id)
+    db.set_status(asker.id, "processing")
+    db.set_status(asker.id, "idle")
+    shared_docs.sync_open(db)
+    shared_docs.sync_open(db)
+    assert len(question["replies"]) == 1
+
+
+@pytest.mark.parametrize("assigned_helper", ["interactive"], indirect=True)
+def test_unposted_answer_leaves_background_work_alone_until_cancelled(db, lib, assigned_helper, monkeypatch):
+    helper, question = assigned_helper
+    assert db.read_held(helper.id)
+    monkeypatch.setattr(agents, "waiting_state_enabled", lambda *_: False)
+    monkeypatch.setattr(agents, "owns_pane", lambda *_: True)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
+    db.set_status(helper.id, "processing")
+    agents._stop_decision(db, db.get_agent(helper.id), {"background_tasks": [{"id": "bg", "status": "running"}]})
+    shared_docs.sync_open(db)
+    shared_docs.sync_open(db)
+    assert not db.pending_count(helper.id) and not question["replies"]
+
+    db.set_status(helper.id, "processing")
+    agents._stop_decision(db, db.get_agent(helper.id), {"background_tasks": [], agents.TURN_ABORTED: True})
+    shared_docs.sync_open(db)
+    assert not db.pending_count(helper.id) and len(question["replies"]) == 1
 
 
 @pytest.mark.parametrize("keyed", [

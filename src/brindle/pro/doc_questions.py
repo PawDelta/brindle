@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 UNAVAILABLE = "Your supervisor couldn't answer this question. Check your provider and sign-in, then ask again."
 PANE_OBSERVATION = "doc-question-pane-observation"
+BACKGROUND_WORK = "doc-question-background-work"
 
 
 def remember_session(db: DB, agent: Agent, *, owner: str | None = None) -> None:
@@ -365,19 +366,30 @@ def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, 
     return True
 
 
-def turn_ended(db: DB, agent: Agent, *, failed: bool = False, ended_at: float | None = None) -> None:
+def _background_session(agent: Agent) -> str:
+    return json.dumps([agent.provider, agent.session_ref, agent.tmux_window, agent.tmux_server, agent.reopened_at])
+
+
+def turn_ended(db: DB, agent: Agent, *, failed: bool = False, ended_at: float | None = None,
+               background_running: bool | None = None) -> None:
     """Advance the questions this turn had in hand, without contacting the Library."""
     ended_at = time.time() if ended_at is None else ended_at
     dedicated = agent.mode == "doc_question"
+    if background_running is False and db.mark(agent.id, BACKGROUND_WORK):
+        db.set_mark(agent.id, BACKGROUND_WORK, None)
     if not dedicated and not db.conn.execute(
         "SELECT 1 FROM doc_questions WHERE agent_id=? AND state IN ('sent','reminded') LIMIT 1", (agent.id,)
     ).fetchone():
+        return
+    if background_running:
+        db.set_mark(agent.id, BACKGROUND_WORK, _background_session(agent))
         return
     with db.tx() as c:
         if failed and dedicated:
             c.execute("UPDATE doc_questions SET state='closing' WHERE agent_id=? AND state IN ('sent','reminded')",
                       (agent.id,))
-        elif not db.pending_count(agent.id) and not db.deliveries_in_flight(agent.id):
+        elif (not db.pending_count(agent.id) and not db.deliveries_in_flight(agent.id)
+              and db.mark(agent.id, BACKGROUND_WORK) != _background_session(agent)):
             _advance_turn(db, agent, ended_at, failed)
     if dedicated and not failed:
         db.set_status(agent.id, "idle", only_if=agent.status)
@@ -390,7 +402,10 @@ def _advance_turn(db: DB, agent: Agent, ended_at: float, failed: bool) -> None:
                 or (current.status == "processing" and (current.status_since or 0) > ended_at)
                 or db.get_agent_wait(agent.id) is not None or db.hook_permission_request(agent.id) is not None):
             return
-    rows = db.conn.execute("SELECT q.doc_id, q.thread_id, q.owner, q.state, q.message_id, m.delivered_at"
+    # held=2 records retired pane delivery: it will never return to the
+    # queue. Advance it only at turn end, under the same in-flight guards.
+    rows = db.conn.execute("SELECT q.doc_id, q.thread_id, q.owner, q.state, q.message_id,"
+                           " COALESCE(m.delivered_at, CASE WHEN m.held=2 THEN m.created_at END) AS settled_at"
                            " FROM doc_questions q"
                            " LEFT JOIN inbox m ON m.id=q.message_id AND m.agent_id=q.agent_id"
                            " WHERE q.agent_id=? AND q.state IN ('sent','reminded')", (agent.id,)).fetchall()
@@ -398,11 +413,13 @@ def _advance_turn(db: DB, agent: Agent, ended_at: float, failed: bool) -> None:
     for row in rows:
         call = _reply_call(row["doc_id"], row["thread_id"])
         if row["message_id"] is not None:
-            if row["delivered_at"] is None or row["delivered_at"] > ended_at:
+            if row["settled_at"] is None or row["settled_at"] > ended_at:
                 continue
-        elif db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND instr(body, ?) > 0"
-                             " AND (delivered_at IS NULL OR delivered_at>?) LIMIT 1",
-                             (agent.id, call, ended_at)).fetchone():
+        elif db.conn.execute(
+            "SELECT 1 FROM (SELECT COALESCE(delivered_at, CASE WHEN held=2 THEN created_at END) AS settled_at"
+            " FROM inbox WHERE agent_id=? AND instr(body, ?) > 0) WHERE settled_at IS NULL OR settled_at>? LIMIT 1",
+            (agent.id, call, ended_at)
+        ).fetchone():
             # Older assignments predate the link to the actual inbox message.
             continue
         key = (row["doc_id"], row["thread_id"], row["owner"])
@@ -481,7 +498,7 @@ def _check_idle(db: DB, agent: Agent) -> None:
 
 
 def _observe_pane(db: DB, agent: Agent) -> tuple[bool, float | None, str] | None:
-    if db.deliveries_in_flight(agent.id):
+    if db.deliveries_in_flight(agent.id) or db.mark(agent.id, BACKGROUND_WORK) == _background_session(agent):
         return None
     if not agents.owns_pane(db, agent):
         return True, None, "pane changed owner"
