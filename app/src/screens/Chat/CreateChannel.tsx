@@ -104,7 +104,7 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
       </div>}>
       <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         {!direct && (
-          <label className="grid gap-1 text-[13px] text-ink-2">
+          <label className="grid gap-1 text-sm text-ink-2">
             Name
             <input className={field} value={name} autoFocus placeholder="e.g. search" onChange={(e) => setName(e.target.value)} />
             {name && clean !== name.trim() && <span className="font-mono text-[12px] text-ink-3">#{clean}</span>}
@@ -112,24 +112,24 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
         )}
         {!direct && (
           <fieldset className="grid gap-1.5">
-            <legend className="mb-1 text-[13px] text-ink-2">Who can read it</legend>
-            <label className="flex items-center gap-2 text-[13px] text-ink">
+            <legend className="mb-1 text-sm text-ink-2">Who can read it</legend>
+            <label className="flex items-center gap-2 text-sm text-ink">
               <input type="radio" name="visibility" checked={visibility === "open"} onChange={() => setVisibility("open")} />
               Open: everyone in the organization can find and join it
             </label>
             {canPrivate && (
-              <label className="flex items-center gap-2 text-[13px] text-ink">
+              <label className="flex items-center gap-2 text-sm text-ink">
                 <input type="radio" name="visibility" checked={visibility === "private"} onChange={() => setVisibility("private")} />
                 Private: only its members
               </label>
             )}
           </fieldset>
         )}
-        {suggested && <p className="text-[12.5px] text-ink-3">Links {suggested.address} to the channel once it exists.</p>}
-        <PrincipalPicker label={direct ? "People" : "Members"} value={members} onChange={setMembers} load={load} kinds={direct ? ["person"] : ["person", "team"]} />
-        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {suggested && <p className="text-xs text-ink-3">Links {suggested.address} to the channel once it exists.</p>}
+        <PrincipalPicker label={direct ? "People" : "Members"} value={members} onChange={setMembers} load={load} kinds={direct ? ["person"] : ["person", "team"]} quietAvatars />
+        {error && <p role="alert" className="text-xs text-sap">{error}</p>}
         {unlinked && suggested && (
-          <p role="alert" data-state="unlinked" className="text-[12.5px] text-sap">
+          <p role="alert" data-state="unlinked" className="text-xs text-sap">
             #{unlinked.row.name} was created, but {suggested.address} couldn't be linked: {unlinked.why}. Link it from Members.
           </p>
         )}
