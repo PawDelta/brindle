@@ -418,10 +418,9 @@ def active_tasks(db: DB, repo_root: str) -> list[Task]:
 
 
 def _active(db: DB, repo_root: str) -> list[tuple[Task, Agent]]:
-    """active_tasks with their workers, read in one query: a repo keeps
-    every started task whose worker reported, and one lookup each made a
-    supervisor's launch (its other-sessions block) 0.3 s slower on a busy start."""
-    started = [t for t in db.list_tasks(repo_root, state="started") if t.agent_id]
+    """Active tasks with their workers. Leave reported history in SQLite,
+    then check the current result as workers may report between the reads."""
+    started = db.list_tasks(repo_root, state="started", unreported_worker=True)
     workers = db.get_agents(t.agent_id for t in started)
     return [(t, workers[t.agent_id]) for t in started
             if t.agent_id in workers and workers[t.agent_id].result is None]

@@ -13,7 +13,7 @@ import type { PlanSectionDTO } from "../../../api/schema";
 import type { PlanAnchor } from "../../../api/client";
 import { useEscapeOwner } from "../../../escape";
 import { BackButton } from "./chrome";
-import { PinLayer, nodeAt, useDrawing, useDrawingGeometry, type DiagramPin } from "./DocDiagram";
+import { PinLayer, nodeAt, useDrawing, useDrawingGeometry, viewBoxOf, type DiagramPin } from "./DocDiagram";
 import { ZoomControls, useZoom, zoomKey, zoomWheel } from "./frame";
 
 /* A press that moves further than this is a pan, not a click. */
@@ -114,10 +114,12 @@ export function DiagramViewer({ section, figure, pins, onClose, onComment, activ
     const part = section.kind === "mermaid" ? nodeAt(e.target, svg) : null;
     if (part) return onComment({ kind: "diagram", section: section.id, node: part });
     const rect = svg.getBoundingClientRect();
-    if (!box || rect.width <= 0 || rect.height <= 0) return;
+    // The SVG can receive a click before the geometry observer updates React.
+    const viewBox = viewBoxOf(svg);
+    if (!viewBox || rect.width <= 0 || rect.height <= 0) return;
     onComment({ kind: "diagram", section: section.id, point: {
-      x: round(box.x + ((e.clientX - rect.left) / rect.width) * box.w),
-      y: round(box.y + ((e.clientY - rect.top) / rect.height) * box.h),
+      x: round(viewBox.x + ((e.clientX - rect.left) / rect.width) * viewBox.w),
+      y: round(viewBox.y + ((e.clientY - rect.top) / rect.height) * viewBox.h),
     } });
   };
 

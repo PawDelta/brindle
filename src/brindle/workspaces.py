@@ -35,6 +35,8 @@ from brindle import build_caches, disk, git, history, paths, rewind, services, s
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
+    PR_FOOTER as PR_FOOTER,
+    PR_LOGO as PR_LOGO,
     RepoConfig,
     brindle_home,
     load_repo_config,
@@ -842,11 +844,15 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     the checks force skips are made at the last moments."""
     from brindle import agents, plan_ownership
 
+    expected_agents = {a.id for a in db.list_agents(ws.id)}
+
     def stop_them():
         for a in stop or ():
             agents._stop(db, a)
 
     def guarded() -> None:
+        if any(a.id not in expected_agents for a in db.list_agents(ws.id)):
+            raise WorkspaceError(f"{ws.name} is kept: an agent joined its workspace")
         why_kept = guard() if guard is not None else None
         if why_kept:
             raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
@@ -878,7 +884,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         guarded()
         pipeline.on_workspace_cleanup(db, ws)
         guarded()
-        db.delete_workspace(ws.id)
+        _delete_record(db, ws, expected_agents)
         return Removed(False, "existing checkout left untouched", None)
 
     sharing = db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id)
@@ -894,13 +900,16 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             )
         if not live:
             # Only stale rows share the folder: drop this row, keep the worktree.
+            guarded()
             stop_them()
             if not keep_session:
                 _rescue_sidebar(db, ws)
+                guarded()
                 tmux.kill_session(ws.tmux_session)
             settle_landed(db, ws)
+            guarded()
             return _forget(db, ws, Removed(
-                False, f"worktree kept (shared with {sharing[0].id})", None))
+                False, f"worktree kept (shared with {sharing[0].id})", None), expected_agents, guarded)
 
     if stop is None:   # its agents as they are now, right before the check and the stop
         stop = [] if keep_session else [a for a in db.list_agents(ws.id) if agents.is_alive(a)]
@@ -946,6 +955,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     in_use()
     if not keep_session:
         _rescue_sidebar(db, ws)
+        guarded()
+        in_use()
         tmux.kill_session(ws.tmux_session)
     entry = None
     if exists:
@@ -969,7 +980,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         if tip and cfg.delete_merged_branches and _landed(db, ws):
             try:
                 disk.drop_branch(ws.repo_root, ws.branch, tip)   # restorable from refs/brindle-archive/
-                return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry))
+                return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry),
+                               expected_agents)
             except git.GitError:
                 pass  # checked out in another worktree, or it moved on since
         note = f"branch {ws.branch} kept"
@@ -977,7 +989,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         deleted, note = _drop_if_merged(ws, force)
     else:
         note = f"branch {ws.branch} kept"
-    return _forget(db, ws, Removed(deleted, note, teardown, entry))
+    return _forget(db, ws, Removed(deleted, note, teardown, entry), expected_agents)
 
 
 def settle_landed(db: DB, ws: Workspace) -> None:
@@ -1026,16 +1038,28 @@ def _drop_if_merged(ws, force: bool) -> tuple[bool, str | None]:
         return False, f"kept branch {ws.branch}: {e} (use --force to delete anyway)"
 
 
-def _forget(db: DB, ws: Workspace, removed: Removed) -> Removed:
+def _delete_record(db: DB, ws: Workspace, expected_agents: set[str]) -> None:
+    if not db.delete_workspace(ws.id, expected_agents=expected_agents):
+        raise WorkspaceError(f"{ws.name}'s workspace record is kept: an agent joined its workspace")
+
+
+def _forget(db: DB, ws: Workspace, removed: Removed, expected_agents: set[str] | None = None,
+            guard=None) -> Removed:
     from brindle import pipeline
 
+    if expected_agents is None:
+        expected_agents = {a.id for a in db.list_agents(ws.id)}
     git.run(["update-ref", "-d", f"refs/brindle/review-base/{ws.id}"], ws.repo_root, check=False)
     if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
         note = "; ".join(n for n in (removed.branch_note, _UNARCHIVED) if n)
         return replace(removed, branch_note=note)
+    if guard is not None:
+        guard()
     rewind.forget_workspace(db, ws)  # its workers' turn snapshots (before the agents go)
     pipeline.on_workspace_cleanup(db, ws)
-    db.delete_workspace(ws.id)
+    if guard is not None:
+        guard()
+    _delete_record(db, ws, expected_agents)
     return removed
 
 
@@ -1088,11 +1112,10 @@ def sync_with_base(ws: Workspace) -> SyncResult:
     return SyncResult("synced", new_sha=new_sha, old_sha=before)
 
 
-PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
-PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
-           'width="18" height="13" alt="">')
 _LOGO_TAG = re.compile(r'<img src="[^"]*brindle-mark\.png"[^>]*>')   # any size brindle ever wrote
+_PR_FOOTER_LINE = re.compile(rf"(?:{_LOGO_TAG.pattern} )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
+_CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 
 
 def _plural(n: int, noun: str) -> str:
@@ -1134,32 +1157,39 @@ def footer_summary(db: DB, ws: Workspace, sha: str) -> list[str]:
     return parts
 
 
-def _has_full_footer(body: str) -> bool:
-    """Whether a line of ``body`` is brindle's own footer: the logo and the text."""
-    return any(PR_LOGO in line and _PR_FOOTER_LINK.search(line) for line in body.split("\n"))
-
-
 def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str | None = None) -> str:
-    """``body`` ending with brindle's footer (logo, "Built with brindle" and,
-    given ``ws``, what its DB records say), added once (a body that already
-    has the old or new one is left alone), unless the repo turned it off
-    (``"pr_footer": false``)."""
-    if not load_repo_config(repo_root).pr_footer or _has_full_footer(body):
+    """``body`` ending with one brindle footer: logo, "Built with brindle" and,
+    given ``ws``, what its DB records say. It takes the place of every closing
+    attribution line, Claude Code's included, in any order; the same words above
+    those are the person's. When the footer is off for the repo, the body is left alone."""
+    if not load_repo_config(repo_root).pr_footer:
         return body
-    lines = body.rstrip().split("\n")
-    if any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
-        # brindle's footer with an older logo size: resize it, don't add a second.
-        return "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines)
-    if lines and _PR_FOOTER_LINK.fullmatch(lines[-1].strip()):
-        body = "\n".join(lines[:-1])   # a bare text-only footer at the end: the full one replaces it
-    parts = []
-    if ws is not None:
-        try:
-            parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
-        except Exception:
-            parts = []  # unknown: say nothing rather than guess
-    footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
-    return f"{body.rstrip()}\n\n{footer}" if body.strip() else footer
+    lines = body.split("\n")
+    end = len(lines)
+    # Only the end is stripped: an indented line is a Markdown code block, so the person's own example.
+    while end and (not (line := lines[end - 1].rstrip()) or line == _CLAUDE_PR_FOOTER or _PR_FOOTER_LINE.fullmatch(line)):
+        end -= 1
+    text = "\n".join(lines[:end]).rstrip()
+    closing = [line.rstrip() for line in lines[end:] if line.strip()]
+    ours = [line for line in closing if line != _CLAUDE_PR_FOOTER]
+    if not ours and any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines[:end]):
+        # The person wrote below brindle's footer: leave it there, at today's logo size.
+        text = "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines[:end])
+        return text.rstrip() if closing else "\n".join([text, *lines[end:]])
+    counted = next((line for line in reversed(ours) if " · " in line), None)
+    if counted:
+        footer = f"{PR_LOGO} {counted[counted.index('Built with'):]}"
+    else:
+        parts = []
+        if ws is not None:
+            try:
+                parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
+            except Exception:
+                parts = []  # unknown: say nothing rather than guess
+        footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
+    if closing == [footer]:
+        return body
+    return f"{text}\n\n{footer}" if text else footer
 
 
 def pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
@@ -1336,8 +1366,9 @@ def ensure_pr_footer(pr: dict, sha: str, cwd: str) -> None:
     if not isinstance(info, dict) or info.get("state") != "OPEN" or not isinstance(info.get("body"), str):
         return
     body = info["body"]
-    if not _has_full_footer(body):
-        edit = spawn.action(["gh", "pr", "edit", url, "--body", with_footer(body, ws.repo_root, ws, sha)], cwd=cwd)
+    wanted = with_footer(body, ws.repo_root, ws, sha)
+    if wanted != body:
+        edit = spawn.action(["gh", "pr", "edit", url, "--body", wanted], cwd=cwd)
         if edit.returncode != 0:
             return
     with db.conn:

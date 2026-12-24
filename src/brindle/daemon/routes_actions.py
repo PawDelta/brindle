@@ -68,9 +68,11 @@ def _spawn(target: Callable[[], None]) -> None:
     threading.Thread(target=target, daemon=True).start()
 
 
-def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None, **fields) -> Job:
+def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
+              then: Callable[[], None] | None = None, **fields) -> Job:
     """Run ``work`` on its own thread (with its own DB connection) and
-    publish how it ended. ``fields``: the event's ids (workspace_id, root_id ...)."""
+    publish how it ended. ``then``: follow-up work once ``job.done`` is out, which
+    nobody waits for. ``fields``: the event's ids (workspace_id, root_id ...)."""
     job = job or Job(secrets.token_hex(8), kind)
 
     def run() -> None:
@@ -85,6 +87,11 @@ def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
                         **fields)
         else:
             bus.publish(db, "job.done", job=job.id, job_kind=kind, result=result, **fields)
+            if then is not None:
+                try:
+                    then()
+                except Exception:  # noqa: BLE001 - the job itself is done
+                    log.exception("after daemon job %s (%s)", job.id, kind)
         finally:
             db.conn.close()
 
@@ -125,15 +132,20 @@ def _call(fn: Action, params: dict[str, str], body: Body) -> Any:
         db.conn.close()
 
 
-def _endpoint(fn: Action):
+def _endpoint(fn: Action, body_limit: Callable[[], int] | None = None):
+    """``body_limit``: the most bytes this route reads; a bigger request is refused (413) as it streams in,
+    before any of it is buffered whole or parsed."""
     async def endpoint(request: Request) -> JSONResponse:
-        if fn is attach_agent:
-            from brindle.attachments import request_limit
+        if fn is attach_agent or body_limit is not None:
+            if fn is attach_agent:
+                from brindle.attachments import request_limit as limit
+            else:
+                limit = body_limit
 
             raw = bytearray()
             async for chunk in request.stream():
-                if len(raw) + len(chunk) > request_limit():
-                    return _error(ServiceError("too_large", "attachment request exceeds the size limit", 413))
+                if len(raw) + len(chunk) > limit():
+                    return _error(ServiceError("too_large", "the request exceeds the size limit", 413))
                 raw.extend(chunk)
         else:
             raw = await request.body()
@@ -601,8 +613,10 @@ def inbox_read(db: DB, params: dict, body: Body) -> Any:
 
 
 def inbox_action(db: DB, params: dict, body: Body) -> Any:
-    """``id`` is the item's agent (an org notice's ``notice_id`` for "read")."""
+    """``id`` identifies the item's agent, org notice or Media batch."""
     item, action = params["id"], params["action"]
+    if action in ("media-approve", "media-edit", "media-skip"):
+        return _media_inbox_action(item, action, body)
     if action == "provider-update":
         from brindle import provider_updates
 
@@ -663,6 +677,31 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "merge":
         return merge_workspace(db, {"id": a.workspace_id}, body)
     raise ServiceError("invalid", f"unknown inbox action {action!r}")
+
+
+def _media_inbox_action(batch_id: str, action: str, body: Body) -> dict:
+    from contextlib import closing
+
+    from brindle.media import batch
+    from brindle.media.clock import SystemClock
+    from brindle.media.store import MediaStore
+
+    draft_id = _get(body, "draft_id", str, required=True)
+    revision = _get(body, "revision", int, required=True)
+    clock = SystemClock()
+    try:
+        with closing(MediaStore()) as store:
+            if action == "media-edit":
+                text = _get(body, "text", str, required=True)
+                revision = batch.edit(store, draft_id, text, clock, revision=revision, batch_id=batch_id)
+            elif action == "media-approve":
+                batch.approve(store, draft_id, revision, clock, batch_id=batch_id,
+                              privacy=_get(body, "privacy", str))
+            else:
+                batch.skip(store, draft_id, clock, revision=revision, batch_id=batch_id)
+    except batch.DraftConflict as exc:
+        raise ServiceError("conflict", str(exc), 409) from exc
+    return {"revision": revision}
 
 
 # -- agents ----------------------------------------------------------------------
@@ -1934,7 +1973,7 @@ PERMISSION_MODES = ("default", "auto")
 def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
     """``visuals`` ("on" or "off", offers only), ``claude_permission_mode`` ("default" or "auto"),
     ``opencode_permission_mode`` ("ask", "auto" or "autonomous"), ``quota_switch``
-    ("ask" or "auto") and/or ``login_shell_env``
+    ("ask" or "auto"), ``paused_session_retention`` ("7", "30" or "forever") and/or ``login_shell_env``
     ("on" or "off": the login shell's proxy and certificate settings for launched CLIs;
     "off" applies to the next launch, "on" from the next daemon start) into
     ~/.brindle/config.json; its other keys are kept."""
@@ -1943,6 +1982,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
 
     allowed = {"visuals": ("on", "off"), "visuals_enabled": ("on", "off"), "login_shell_env": ("on", "off"),
                "quota_switch": ("ask", "auto"),
+               "paused_session_retention": config.PAUSED_SESSION_RETENTION,
                "claude_permission_mode": PERMISSION_MODES,
                "opencode_permission_mode": config.OPENCODE_PERMISSION_MODES,
                provider_updates.SETTING: provider_updates.MODES}
@@ -1969,6 +2009,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
 
@@ -2619,6 +2660,7 @@ class _SignIn:
         self.server = None          # its loopback.CallbackServer, once listening
         self.ended = False          # its job finished
         self.replaced = False       # a newer sign-in took its place
+        self.committed = False      # it has its tokens: nothing replaces it any more
 
     def live(self) -> bool:
         return not (self.ended or self.replaced)
@@ -2646,6 +2688,14 @@ class _SignIn:
         with _SIGN_IN_LOCK:
             return self.replaced
 
+    def commit(self) -> bool:
+        with _SIGN_IN_LOCK:
+            if self.replaced:
+                return False
+            self.committed = True
+            self.told = []          # nothing left for the person to do: a joiner opens no browser
+            return True
+
     def end(self) -> None:
         """Replaced by a new sign-in: its listener stops waiting, and it stops at its
         next step (auth.login checks ``cancelled``), its job failing as restarted."""
@@ -2670,12 +2720,14 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
     """Start a sign-in, or answer the one already waiting on the browser: a
     second click, a remounted sign-in screen or another screen's button gets
     its job (and what it said to do, again), not a second flow. ``restart``
-    (Try again) ends the one waiting and starts a fresh one."""
+    (Try again) ends the one waiting and starts a fresh one, unless the person
+    already did their part: then the daemon is only finishing, and a second
+    sign-in would throw away one that works."""
     device = _get(body, "device", bool, False)
     restart = _get(body, "restart", bool, False)
     with _SIGN_IN_LOCK:
         cur = _SIGN_IN[0] if _SIGN_IN and _SIGN_IN[0].live() else None
-        if cur is not None and not restart and cur.by_device == device:
+        if cur is not None and (cur.committed or (not restart and cur.by_device == device)):
             for payload in cur.told:   # the caller follows events from its request on: say it again
                 bus.publish(db, "job.progress", job=cur.job.id, **payload)
             return cur.job
@@ -2704,12 +2756,14 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
                 flow.ended = True
                 if _SIGN_IN and _SIGN_IN[0] is flow:
                     _SIGN_IN.clear()
+        return {"signed_in": True}
+
+    def then() -> None:
         from brindle.daemon import lifecycle
 
         lifecycle._poll_review_queue()
-        return {"signed_in": True}
 
-    return start_job("account.login", work, job=flow.job)
+    return start_job("account.login", work, job=flow.job, then=then)
 
 
 def account_logout(db: DB, params: dict, body: Body) -> Any:

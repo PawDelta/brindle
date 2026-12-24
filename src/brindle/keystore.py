@@ -44,6 +44,8 @@ STORE_WRITE_LIMIT = 30.0   # seconds a write may take once it has started (a bri
 
 ACCOUNT = "default"
 MAX_BLOB = 64 * 1024
+MAX_SECURITY_LINE = 4096   # bytes `security -i` reads as one command, its newline included
+ROOM = 1024 * 1024         # bytes check_room writes: more than a store's own write needs
 FORCE_ENV = "BRINDLE_PRO_CREDENTIAL_STORE"
 KEYCHAIN_READ_TTL = 30.0  # seconds before another process's changes become visible
 # brindle's items are written by `security`, so reading them with `security`
@@ -215,8 +217,38 @@ class CredentialError(Exception):
     """The store couldn't be used safely. Never contains a secret."""
 
 
+class TooLong(CredentialError):
+    """The record is longer than the store takes; nothing was written."""
+
+
 class KeychainReadBlocked(CredentialError):
     """An unanswered or refused keychain dialog has blocked credential reads."""
+
+
+@contextlib.contextmanager
+def _writing(what: str) -> Iterator[None]:
+    """A write to a store: however it fails, CredentialError says so (never the secret)."""
+    try:
+        yield
+    except subprocess.TimeoutExpired:
+        raise CredentialError(f"{what} write took too long") from None
+    except OSError as e:
+        raise CredentialError(f"{what} write failed ({e.strerror or type(e).__name__})") from None
+
+
+def check_room(directory: Path) -> None:
+    """CredentialError unless a file can be written in ``directory`` now (a full disk, a
+    folder made read-only), found out with ROOM zero bytes that are removed again."""
+    with _writing("credentials"):
+        private_file.make_dir(directory)
+        fd, tmp = private_file.create_temp(directory, ".room.")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(bytes(ROOM))
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            os.unlink(tmp)
 
 
 def _encode(creds: dict) -> str:
@@ -348,6 +380,9 @@ class KeychainStore:
         # account, service and label are brindle's own fixed strings and variable names.
         line = (f'add-generic-password -U -a "{self.account}" -s "{self.service}" '
                 f'-l "{self.label}" -w "{_encode(creds)}"\n')
+        if len(line) > MAX_SECURITY_LINE:
+            # `security` would run the part that fits, putting half a secret over the stored one.
+            raise TooLong("the credentials are too long for the keychain")
         listing = _listing()
         with self._read.lock, listing.lock:
             # Invalidate even on failure: a command may have changed the store
@@ -355,7 +390,8 @@ class KeychainStore:
             # The listing's lock is held throughout, so no listing sees the store mid-write.
             self._read.invalidate()
             listing.invalidate()
-            r = self._run(["-i"], stdin=line)
+            with _writing("keychain"):
+                r = self._run(["-i"], stdin=line)
             if r.returncode != 0 or "error" in (r.stderr or "").lower():
                 raise CredentialError(f"keychain write failed (security exit {r.returncode})")
             forget_refused()
@@ -398,7 +434,8 @@ class SecretServiceStore:
         return _decode(r.stdout)
 
     def save(self, creds: dict) -> None:
-        r = self._run(["store", f"--label={self.label}", *self.attrs], stdin=_encode(creds))
+        with _writing("Secret Service"):
+            r = self._run(["store", f"--label={self.label}", *self.attrs], stdin=_encode(creds))
         if r.returncode != 0:
             raise CredentialError(f"secret-tool store failed (exit {r.returncode})")
 
@@ -458,6 +495,10 @@ class FileStore:
             return _decode(fh.read(MAX_BLOB + 1))
 
     def save(self, creds: dict) -> None:
+        with _writing("credentials file"):
+            self._save(creds)
+
+    def _save(self, creds: dict) -> None:
         private_file.make_dir(self.dir)
         self._check_dir()
         # A name of this write's own (0600, made new): one per process would have two of the

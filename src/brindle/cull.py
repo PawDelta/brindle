@@ -1388,15 +1388,10 @@ API_ERROR_GRACE = 60.0
 
 
 def note_api_errors(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
-    """A Claude Code worker whose pane shows its last turn ended on an API
-    error (529 Overloaded, a 5xx, ...) and has printed nothing since for
-    API_ERROR_GRACE, and whose supervisor hasn't been told about this stop:
-    its StopFailure hook never ran, so it would sit there forever. It may
-    still say 'processing', or a screen read (agents.reconcile, which the
-    dashboard runs) may have moved it to 'idle' already. Mark it idle (the
-    screen shows its prompt) and tell its supervisor once per stop
-    (agents.tell_parent_api_error). A model the account refuses is
-    note_model_refused's."""
+    """Mark a worker idle and tell its supervisor once when a turn ends on
+    a provider error without a hook. Codex records the end in its rollout.
+    Claude Code shows the API error on its pane, which must stay quiet for
+    API_ERROR_GRACE. Model refusals are handled by note_model_refused."""
     from brindle import model_access
     from brindle.providers import ClaudeCode
 
@@ -1404,36 +1399,51 @@ def note_api_errors(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     owners = agents.pane_owners(db, panes)
     for a in db.list_agents():
         if (a.mode not in agents.FORWARDING_MODES or not a.parent_id or a.result is not None
-                or a.dismissed_at is not None or a.provider != "claude" or a.headless
+                or a.dismissed_at is not None or a.provider not in ("claude", "codex") or a.headless
                 or a.status not in ("processing", "idle")
-                or (a.status == "idle" and db.mark(a.id, agents.API_ERROR_MARK) == agents.api_error_stop(a))
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
                 or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
             continue
-        # The window's last output from the sweep's pane listing; asked of tmux only when it lacks it.
-        activity = getattr(panes, "activity", {}).get(a.tmux_window)
-        if activity is None:
-            activity = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
-        if activity is None or now - activity < API_ERROR_GRACE:
-            continue
-        key = _screen_key(a, panes)
-        if _screen_unchanged(db, a, "api", key):
-            continue
-        try:
-            screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
-        except tmux.TmuxError:
-            continue
-        error = ClaudeCode.api_error(screen)
-        if not error or model_access.classify(error):
-            _screen_read(db, a, "api", key)
-            continue
-        if a.status == "processing":
-            db.set_status(a.id, "idle", only_if="processing")
+        is_codex = a.provider == "codex"
+        told_stop = a.status == "idle" and db.mark(a.id, agents.API_ERROR_MARK) == agents.api_error_stop(a)
+        if is_codex:
+            failed = agents.codex_turn_error(db, a)
+            if failed is None:
+                continue
+            ended_at, error = failed
+            if a.status != "idle" or a.status_since != ended_at:
+                if not db.record_errored_turn(a, ended_at):
+                    continue
+            elif told_stop:
+                continue
+        else:
+            if told_stop:
+                continue
+            # Ask tmux for the window's last output only if the listing lacks it.
+            activity = getattr(panes, "activity", {}).get(a.tmux_window)
+            if activity is None:
+                activity = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
+            if activity is None or now - activity < API_ERROR_GRACE:
+                continue
+            key = _screen_key(a, panes)
+            if _screen_unchanged(db, a, "api", key):
+                continue
+            try:
+                screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
+            except tmux.TmuxError:
+                continue
+            error = ClaudeCode.api_error(screen)
+            if not error or model_access.classify(error):
+                _screen_read(db, a, "api", key)
+                continue
+            if a.status == "processing":
+                db.set_status(a.id, "idle", only_if="processing")
         current = db.get_agent(a.id)
-        if current is None or current.status != "idle":
+        if current is None or current.status != "idle" or (is_codex and current.status_since != ended_at):
             continue   # a hook moved it first
-        if agents.tell_parent_api_error(db, current, error):
-            done.append(f"told {a.parent_id} that worker {a.id} stopped on an API error")
+        if agents.tell_parent_api_error(db, current, error, provider_message=is_codex):
+            reason = "a provider error" if is_codex else "an API error"
+            done.append(f"told {a.parent_id} that worker {a.id} stopped on {reason}")
     return done
 
 
@@ -1629,7 +1639,7 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
     ``history.archive``). ``cautious`` (the automatic sweep): a missing
     folder is only forgotten once nothing runs there and it's past
     ``view.UNUSED_WORKTREE_GRACE``, so one being created isn't."""
-    from brindle import history, pipeline, view, workspaces
+    from brindle import history, pipeline, sessions, view, workspaces
 
     now = time.time() if now is None else now
     alive = view.live_agents(db, tmux.list_panes())
@@ -1639,8 +1649,11 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
         cwd = ""  # run from a folder since deleted: it's in no worktree
     done = []
     for ws in db.find_workspaces():
+        everyone = db.list_agents(ws.id)
+        if (any(sessions.subject_to_retention(a) for a in everyone)
+                or (cautious and sessions._closed_owners(db, everyone))):
+            continue  # the session retention pass owns these rows and their branches
         if not os.path.isdir(ws.path):
-            everyone = db.list_agents(ws.id)
             if cautious and (now - ws.created_at <= view.UNUSED_WORKTREE_GRACE
                              or any(a.id in alive for a in everyone)):
                 continue
@@ -1652,12 +1665,14 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
             if not history.archive(db, ws, everyone, "worktree missing"):
                 done.append(f"kept the records of missing workspace {ws.id}: couldn't archive them")
                 continue
+            if os.path.isdir(ws.path) or sessions.worktree_retention_guard(db, ws.id, defer_closed=cautious):
+                continue
             workspaces.settle_landed(db, ws)
             pipeline.on_workspace_cleanup(db, ws)
             db.delete_workspace(ws.id)
             done.append(f"forgot missing workspace {ws.id} ({ws.path})")
             continue
-        if not view.retired(db, ws, alive, now):
+        if not view.retired(db, ws, alive, now, everyone=everyone):
             continue
         path = os.path.realpath(ws.path)
         if cwd and (cwd == path or cwd.startswith(path + os.sep)):
@@ -1670,10 +1685,13 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
         if dirty:
             done.append(f"kept {ws.branch}: merged, but {len(dirty)} uncommitted file(s) in {ws.path}")
             continue
+        if sessions.worktree_retention_guard(db, ws.id, defer_closed=cautious):
+            continue
         try:
             # Chosen from an earlier look: stop nothing, so a worker that is back
             # at work since keeps it (its CLI is then in use there).
-            removed = workspaces.remove(db, ws, stop=())
+            removed = workspaces.remove(db, ws, stop=(), guard=lambda: sessions.worktree_retention_guard(
+                db, ws.id, defer_closed=cautious))
         except (workspaces.WorkspaceError, git.GitError) as e:
             done.append(f"kept {ws.branch}: {e}")
             continue
@@ -1687,11 +1705,10 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
 def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
     """Close old stopped agents when their worktree is already merged or gone.
 
-    Paused sessions remain resumable while they still have useful work. Once
-    their workspace is merged or missing, keeping them visible serves no
-    purpose; use the workspace's configured stale_after retention period.
+    Workers use the workspace's stale_after period. Paused chats in a merged
+    or missing workspace use the same retention as other paused sessions.
     """
-    from brindle import plans
+    from brindle import plans, sessions
 
     now = time.time() if now is None else now
     limits: dict[str, float] = {}
@@ -1702,9 +1719,10 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
         # process has exited. An idle agent with a live pane is just waiting
         # at its prompt (a supervisor between requests) and stays. Whether a
         # process has exited is only this server's panes' to say.
+        paused_chat = sessions.subject_to_retention(a)
         if a.dismissed_at is not None:
             continue
-        stopped = a.status == "paused" or (
+        stopped = paused_chat or a.status == "paused" or (
             a.status in ("idle", "starting", "processing", "waiting", "unknown")
             and agents.same_server(a, panes) and not agents.is_alive(a, panes)
         )
@@ -1713,10 +1731,14 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
         ws = db.get_workspace(a.workspace_id)
         if ws is None:
             continue
-        since = max(a.created_at, a.status_since or 0)
-        limit = _stale_after(db, a, limits)
-        if limit <= 0 or now - since <= limit:
-            continue
+        if paused_chat:
+            if now - (a.status_since or a.created_at) <= sessions.retention_seconds():
+                continue
+        else:
+            since = max(a.created_at, a.status_since or 0)
+            limit = _stale_after(db, a, limits)
+            if limit <= 0 or now - since <= limit:
+                continue
         # A repo deleted outright leaves records whose git commands can't even start.
         missing = not os.path.isdir(ws.path) or not os.path.isdir(ws.repo_root)
         merged = not missing and ws.kind == "worktree" and workspaces_merged(ws)
@@ -1724,6 +1746,13 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
             continue
         if a.parent_id is None and plans.open_plan(db, a.id) is not None:
             continue    # its draft plan is work it still has: closing the session would close the plan
+        if paused_chat:
+            if sessions.drop_expired(db, a, ws, now):
+                db.prune_usage_marks()
+                done.append(f"dropped expired paused session {a.id}")
+            continue
+        if db.get_agent(a.id) is None:
+            continue  # an expired session can have taken its workers with it
         agents.close(db, a.id)
         state = "paused" if a.status == "paused" else "exited"
         workspace_state = "gone" if missing else "merged"

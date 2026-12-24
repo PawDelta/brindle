@@ -261,7 +261,8 @@ def _rollout_start(path: Path) -> tuple[float | None, str | None] | None:
 
 
 def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
-                       home: Path | None = None, now: float | None = None) -> Path | None:
+                       home: Path | None = None, now: float | None = None, *,
+                       start_slack: float = CODEX_START_SLACK) -> Path | None:
     """The rollout of the Codex session ``session_ref``, else the first one
     started in ``cwd`` at or after ``since``. Only ``sessions/`` is read."""
     sessions = _codex_sessions(home)
@@ -293,7 +294,7 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
             if start is None:
                 continue
             started, started_in = start
-            if started is None or started < since - CODEX_START_SLACK or started_in != want:
+            if started is None or started < since - start_slack or started_in != want:
                 continue
             if best is None or started < best[0]:
                 best = (started, f)

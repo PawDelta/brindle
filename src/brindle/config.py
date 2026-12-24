@@ -29,6 +29,9 @@ from brindle.worker_models import TIER_PREFERENCES
 CONFIG_DIR = ".brindle"
 CONFIG_FILE = "config.json"
 LOCAL_CONFIG_FILE = "config.local.json"
+PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
+PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
+           'width="18" height="13" alt="">')
 
 PORT_RANGE_START = 20000
 PORT_BLOCK_SIZE = 10
@@ -701,6 +704,23 @@ def user_settings() -> dict:
     for key in opted_out_keys():
         data[key] = False
     return data
+
+
+PAUSED_SESSION_RETENTION = ("7", "30", "forever")
+
+
+def paused_session_retention() -> str:
+    """Read the saved choice. Only a missing file or key gets the default."""
+    path = user_config_path()
+    try:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "forever" if path.is_symlink() else "7"
+        value = _read_json(path, text).get("paused_session_retention", "7")
+    except (OSError, ValueError, RecursionError):
+        return "forever"
+    return value if value in PAUSED_SESSION_RETENTION else "forever"
 
 
 def check_utilization() -> float:

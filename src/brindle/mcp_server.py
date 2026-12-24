@@ -90,7 +90,19 @@ class _Server(MCPServer):
 
     async def _handle_list_tools(self, ctx, params):
         self.client_session = ctx.session   # what tools/list_changed goes out on (notify_tools_changed)
-        return await super()._handle_list_tools(ctx, params)
+        result = await super()._handle_list_tools(ctx, params)
+        # The dedicated helper's list contains only its reply tool.
+        if (len(result.tools) == 1 and result.tools[0].name == "reply_doc_question"
+                and (agent := _calling_agent()) is not None and agent.mode == "doc_question"
+                and not _migrated_under_us()):
+            from brindle.pro import doc_questions
+
+            def settle(written: bool) -> None:
+                if written:
+                    mcp_stdio.spawn_settlement(doc_questions.reply_tool_listed, agent, name="brindle-doc-question")
+
+            mcp_stdio.after_reply(ctx.request_id, settle)
+        return result
 
     async def notify_tools_changed(self) -> bool:
         """Tell the client its tool list changed (the visuals setting flipped):
@@ -167,6 +179,29 @@ def _root_id(db: DB, caller: Agent | None) -> str | None:
 
 def _choice_caller(caller: Agent | None) -> str | None:
     return caller.id if caller else os.environ.get("BRINDLE_AGENT_ID")
+
+
+@mcp.tool()
+async def launch_with_media(
+    name: str, day: str, notes: str, page_url: str | None = None, idempotency_key: str | None = None,
+) -> str:
+    """Launch with Media when the person asks to hand off a launch.
+
+    Pass the launch name, day (YYYY-MM-DD), a few lines of notes, and an
+    optional page URL. The same brief uses the same idempotency key by
+    default. Show the returned launch link to the person in this session.
+    """
+    from brindle.media import launch_handoff
+    from brindle.service.errors import ServiceError
+
+    caller = _calling_agent()
+    if caller is None or caller.parent_id or caller.mode != "interactive":
+        raise ToolError("Only a session supervisor can hand off a launch to Media.")
+    try:
+        link = await asyncio.to_thread(launch_handoff.launch, name, day, notes, page_url, idempotency_key)
+    except ServiceError as e:
+        raise ToolError(str(e)) from None
+    return link if link is not None else "Connect Media in Settings"
 
 
 @mcp.tool()
@@ -496,13 +531,17 @@ def reply_doc_question(doc_id: str, thread_id: int, text: str) -> str:
     """Answer your person's assigned Library design question in its thread.
     Use the document and thread IDs delivered with the question."""
     from brindle.pro import doc_questions
+    from brindle.pro.analysis_docs import Refused
 
     db = DB()
     try:
         caller, _ = _caller(db)
-        doc_questions.reply(db, caller, doc_id, thread_id, text)
-        return "Your answer is on the design's question thread."
-    except Exception:  # provider and transport errors must not expose credentials
+        if doc_questions.reply(db, caller, doc_id, thread_id, text):
+            return "Your answer is on the design's question thread."
+        return "Your reply was recorded. Check the design's question thread for delivery."
+    except Exception as e:  # provider and transport errors must not expose credentials
+        if isinstance(e, Refused) and e.status in (400, 413, 422):
+            return "The Library refused the answer. Try a shorter plain-text reply in the same thread."
         return "The answer could not be posted. Check the question and your account sign-in."
     finally:
         db.conn.close()

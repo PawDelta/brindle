@@ -1,10 +1,11 @@
 """Leftover worktrees, cleaned up on their own (the hourly sweep, see
 ``disk.now_and_then``), conservatively:
 
-1. A brindle workspace kept at merge or report (a process or pane was in it
-   then, or it had uncommitted changes) is looked at again: once its branch
-   is merged, or its workers are all closed, nothing runs in it and it has
-   been quiet for ``disk.FRESH``, it goes.
+1. A brindle workspace kept at merge or report is looked at again. Once it
+   is idle and quiet for ``disk.FRESH``, it can go if its branch is merged or
+   its workers are all closed. A workspace used only by closed sessions can
+   go as soon as it is idle. Its local branch is archived and deleted if merged
+   and its reflog shows it advanced from its starting commit.
 2. ``git worktree prune`` forgets worktrees whose folder is gone.
 3. A worktree an agent made by hand (``git worktree add``) in its Claude
    Code session's scratchpad goes once that session has ended. So does a
@@ -13,8 +14,8 @@
 
 Uncommitted changes are saved first, as a patch under
 ``brindle_home()/worktree-patches/<date>/`` (``git apply`` takes it), and
-the folder itself goes to brindle's trash (``git.remove_worktree``). No
-branch is ever deleted. A worktree anywhere else (the person's own
+the folder itself goes to brindle's trash (``git.remove_worktree``).
+Unmerged branches stay. A worktree anywhere else (the person's own
 checkouts) is never touched. Everything that made a worktree removable is
 read again right before it goes, and nothing goes on a doubt."""
 
@@ -24,6 +25,7 @@ import logging
 import os
 import re
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,9 +48,9 @@ def _alive(db, agents_list) -> bool:
 
 
 def _all_finished(agents_list) -> bool:
-    from brindle import view
+    from brindle import sessions, view
 
-    return all(view._finished(a) for a in agents_list)
+    return all(view._finished(a) and not sessions.subject_to_retention(a) for a in agents_list)
 
 
 def _tip(root: str, ref: str) -> str:
@@ -162,34 +164,39 @@ class _Judged:
     path: str
     branch: str
     tip: str
+    closed_chats: tuple[tuple[str, float], ...]
+    delete_branch: bool
 
 
 def _workspace_done(db, ws, now: float) -> _Judged | None:
     """``ws`` if it can go now: one of brindle's worktrees (its row, under
     brindle's worktree roots) that nothing of anyone's is running in or may
-    resume in, finished (its branch merged into its base, or every worker
-    of it closed), and quiet for ``disk.FRESH``."""
-    from brindle import repos, view, workspaces
+    resume in. Worktrees used only by closed sessions qualify immediately.
+    Other finished worktrees must be quiet for ``disk.FRESH``."""
+    from brindle import repos, sessions, view, workspaces
 
     if ws.kind != "worktree" or not os.path.isdir(ws.path) or not disk._owned(ws.repo_root, ws.path):
         return None
     if repos.is_session_branch(db, ws.repo_root, ws.branch):
         return None
     everyone = db.list_agents(ws.id)
-    if not _all_finished(everyone) or _alive(db, everyone):
+    closed_owners = sessions._closed_owners(db, everyone)
+    others = [a for a in everyone if a.id not in closed_owners]
+    only_closed = bool(closed_owners) and not others
+    if not _all_finished(others) or _alive(db, everyone):
         return None
     tip = _tip(ws.repo_root, f"refs/heads/{ws.branch}")
     if not tip:
         return None
     merged = db.merged_sha(ws.id) == tip or workspaces._merged_into_base(ws, db)
-    closed = bool(everyone) and all(a.dismissed_at is not None for a in everyone)
-    if not (merged or closed):
+    if not merged and (not everyone or any(a.dismissed_at is None for a in others)):
         return None
     if not everyone and now - ws.created_at <= view.UNUSED_WORKTREE_GRACE:
         return None
-    if now - disk._last_activity(ws.repo_root, ws.path, ws.branch, [ws]) < disk.FRESH:
+    if not only_closed and now - disk._last_activity(ws.repo_root, ws.path, ws.branch, [ws]) < disk.FRESH:
         return None
-    return _Judged(ws.id, ws.path, ws.branch, tip)
+    closed = {(a.id, a.dismissed_at) for a in closed_owners.values()}
+    return _Judged(ws.id, ws.path, ws.branch, tip, tuple(sorted(closed)), only_closed and merged)
 
 
 def _sharing_live(db, ws) -> bool:
@@ -204,10 +211,23 @@ def _workspace_changed(db, judged: _Judged, now: float, saved: str | None = None
     branch tip, workers or quiet changed, something is in it (a process, a
     pane, a live worker sharing its folder), or its files no longer match
     the ``saved`` snapshot. None when it still can."""
+    from brindle import agents, sessions
+
     ws = db.get_workspace(judged.ws_id)
     try:
         if ws is None or _workspace_done(db, ws, now) != judged:
             return "it changed since it was judged finished"
+        if judged.closed_chats:
+            holds = sessions._recovery_holds()
+            if holds is None:
+                return "session recovery state is unreadable"
+            members = [a for root_id, _ in judged.closed_chats for a in agents.tree(db, root_id)]
+            if not holds.isdisjoint(a.id for a in members) or sessions._session_running(db, members):
+                return "a closed session is still running or held for recovery"
+            descendants = {child.workspace_id for a in members if a.workspace_id == ws.id
+                           for child in agents.tree(db, a.id) if child.workspace_id != ws.id}
+            if next(sessions._exclusive_worktrees(db, members, workspace_ids=descendants), None):
+                return "a closed session still has a worker's worktree to clear"
         if _sharing_live(db, ws) or _in_use(db, ws.path, own=ws):
             return "something is in it"
         if saved is not None and snapshot(ws.path) != saved:
@@ -217,33 +237,65 @@ def _workspace_changed(db, judged: _Judged, now: float, saved: str | None = None
     return None
 
 
+def _branch_advanced(ws, tip: str) -> bool:
+    """Whether the reflog shows the branch moved from where the workspace started."""
+    reflog = git.run(["log", "-g", "--format=%H%x09%gs", f"refs/heads/{ws.branch}"],
+                     ws.repo_root, check=False)
+    if reflog.returncode:
+        return False
+    for entry in reflog.stdout.splitlines():
+        start, _, action = entry.partition("\t")
+        # A pool claim resets the placeholder to the base before renaming it.
+        if action.startswith(("branch: Created from ", "Branch: renamed ")):
+            return start != tip
+    return False
+
+
 def sweep_workspaces(db, now: float) -> list[str]:
-    from brindle import workspaces
+    from brindle import agents, repos, workspaces
 
     done = []
-    for ws in db.find_workspaces():
+    # Workers usually get their worktrees after their caller. Visit the newer
+    # ones first so an exclusive session can be cleared in this pass.
+    for ws in reversed(db.find_workspaces()):
         try:
             judged = _workspace_done(db, ws, now)
         except git.GitError:
             continue
         if judged is None:
             continue
-        if _workspace_changed(db, judged, now):
-            continue
-        ws = db.get_workspace(judged.ws_id)
         patch, saved = None, None
         try:
-            patch, saved = save_patch(ws.path, ws.branch, now)
-            # Forced past the changes just saved: so before anything is torn
-            # down, and again right before the worktree goes, everything that
-            # made it removable is read again, the saved state included.
-            workspaces.remove(db, ws, force=True, delete_branch=False, stop=(),
-                              guard=lambda: _workspace_changed(db, judged, now, saved))
+            with ExitStack() as locks:
+                try:
+                    for root_id, _ in judged.closed_chats:
+                        locks.enter_context(agents.resume_lock(root_id, wait=False))
+                except BlockingIOError:
+                    continue
+                if _workspace_changed(db, judged, now):
+                    continue
+                ws = db.get_workspace(judged.ws_id)
+                patch, saved = save_patch(ws.path, ws.branch, now)
+                # Forced past the changes just saved: read them and every
+                # other condition again before teardown and removal.
+                workspaces.remove(db, ws, force=True, delete_branch=False, stop=(),
+                                  guard=lambda: _workspace_changed(db, judged, now, saved))
+                if os.path.lexists(ws.path):
+                    continue   # a stale workspace sharing the folder can leave it in place
+                branch_note = f"branch {ws.branch} kept"
+                if (judged.delete_branch and db.get_workspace(ws.id) is None
+                        and not repos.is_session_branch(db, ws.repo_root, ws.branch)):
+                    try:
+                        if _branch_advanced(ws, judged.tip):
+                            disk.drop_branch(ws.repo_root, ws.branch, judged.tip)
+                            branch_note = f"merged branch {ws.branch} archived and deleted"
+                    except git.GitError as e:
+                        log.info("brindle: kept branch %s: %s", ws.branch, e)
         except (workspaces.WorkspaceError, git.GitError, OSError) as e:
             _discard(patch, judged.path, saved)
             log.info("brindle: kept worktree %s: %s", judged.path, e)
             continue
-        done.append(f"removed finished worktree {ws.path} (branch {ws.branch} kept"
+        done.append(f"removed finished worktree {ws.path} ({branch_note}"
                     + (f"; uncommitted changes saved to {patch})" if patch else ")"))
     return done
 
@@ -433,12 +485,17 @@ def sweep_loose(db, root: str, now: float) -> list[str]:
 
 
 def sweep(db, now: float | None = None) -> list[str]:
-    """All of the above, for every repo brindle knows. Never raises: a step
-    that fails is logged and the others still run."""
+    """Worktree cleanup and paused-session retention for every known repo.
+
+    Never raises: a step that fails is logged and the others still run.
+    """
+    from brindle import sessions
+
     now = time.time() if now is None else now
     done: list[str] = []
     try:
         roots = disk._repos(db, None)
+        session_roots = {paths.key(ws.repo_root): ws.repo_root for ws in db.find_workspaces()}
     except Exception:  # noqa: BLE001
         log.exception("brindle: couldn't list the repos to sweep for leftover worktrees")
         return done
@@ -451,6 +508,11 @@ def sweep(db, now: float | None = None) -> list[str]:
         done += sweep_workspaces(db, now)
     except Exception:  # noqa: BLE001
         log.exception("brindle: the finished-worktree sweep failed")
+    for root in session_roots.values():
+        try:
+            sessions._drop_expired_in_repo(db, root, now)
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: the session cleanup of %s failed", root)
     for root in roots:
         try:
             done += sweep_loose(db, root, now)

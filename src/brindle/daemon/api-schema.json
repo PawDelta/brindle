@@ -181,7 +181,7 @@
       "type": "object"
     },
     "ActivePingStatusDTO": {
-      "description": "GET and POST /v1/active-ping: the privacy notice and the activity\nping's and usage counts' state (brindle.active_ping.status).\n``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``\nand ``usage_stats_setting`` the person's own switches, and\n``off_reason`` why the sends are off while their switch is on (one of\nbrindle.active_ping.OFF_REASONS). ``forget_pending``: a request to\nforget an old id is still waiting to be sent; ``forget_blocked``, why\nit can't be sent from here (brindle.active_ping.FORGET_BLOCKS): \"ci\",\n\"airgap\", a repo whose air gap is unknown because it doesn't answer or\nits settings can't be read or parsed (\"repo_unreadable\"), settings that can't be read (\"unreadable\"),\nor the daemon's read of the login profile failed\n(\"login_profile_unread\") or is turned off (\"login_profile_off\"), so\nthe person runs `brindle privacy forget` in a terminal; else None.\n``notice_due``: the app\nshows the notice (unseen, and only the region's opt-in, if anything,\nholds the sends). ``consent_required``:\nthis machine's region sends nothing without an explicit opt-in (then\n``active_ping`` is on only once given); ``consent``: \"granted\" once the\nperson turned it on (``consent_at``, the local day), else None.\n``notice_in_terminal``: this daemon can't take the notice's record from\nthe caller (the Windows app, over TCP into WSL), so the notice is shown\nin the WSL terminal only, and the app shows none. ``notice_held``: the\nsign-in kept changing while its account was asked whether its person saw\nthe notice elsewhere: the app shows none until a later status says.",
+      "description": "GET and POST /v1/active-ping: the privacy notice and the activity\nping's and usage counts' state (brindle.active_ping.status).\n``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``\nand ``usage_stats_setting`` the person's own switches, and\n``off_reason`` why the sends are off while their switch is on (one of\nbrindle.active_ping.OFF_REASONS). ``forget_pending``: a request to\nforget an old id is still waiting to be sent; ``forget_blocked``, why\nit can't be sent from here (brindle.active_ping.FORGET_BLOCKS): \"ci\",\n\"airgap\", a repo whose air gap is unknown because it doesn't answer or\nits settings can't be read or parsed (\"repo_unreadable\"), settings that can't be read (\"unreadable\"),\nor the daemon's read of the login profile failed\n(\"login_profile_unread\") or is turned off (\"login_profile_off\"), so\nthe person runs `brindle privacy forget` in a terminal; else None.\n``notice_due``: the app\nshows the notice (unseen, or seen without the opt-in this region needs,\nand only that opt-in, if anything, holds the sends). ``consent_required``:\nthis machine's region sends nothing without an explicit opt-in (then\n``active_ping`` is on only once given); ``consent``: \"granted\" once the\nperson turned it on (``consent_at``, the local day), else None.\n``notice_in_terminal``: this daemon can't take the notice's record from\nthe caller (the Windows app, over TCP into WSL), so the notice is shown\nin the WSL terminal only, and the app shows none. ``notice_held``: the\nsign-in kept changing while its account was asked whether its person saw\nthe notice elsewhere: the app shows none until a later status says.",
       "properties": {
         "active_ping": {
           "title": "Active Ping",
@@ -3409,6 +3409,173 @@
           "title": "InboxChoiceDTO",
           "type": "object"
         },
+        "MediaDraftDTO": {
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "revision": {
+              "title": "Revision",
+              "type": "integer"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "platform",
+            "text",
+            "revision"
+          ],
+          "title": "MediaDraftDTO",
+          "type": "object"
+        },
+        "MediaOfferDTO": {
+          "description": "An offer to stop asking about one kind of Media message: what was approved as written so far, what would go\nout by itself and what would still ask. Accepting it adds ``rule_name`` to the account's automation rules.",
+          "properties": {
+            "asks": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Asks",
+              "type": "array"
+            },
+            "examples": {
+              "items": {
+                "$ref": "#/$defs/MediaOfferExampleDTO"
+              },
+              "title": "Examples",
+              "type": "array"
+            },
+            "handle": {
+              "title": "Handle",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "more": {
+              "title": "More",
+              "type": "integer"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "rule_applies": {
+              "title": "Rule Applies",
+              "type": "string"
+            },
+            "rule_group": {
+              "title": "Rule Group",
+              "type": "string"
+            },
+            "rule_name": {
+              "title": "Rule Name",
+              "type": "string"
+            },
+            "sends": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Sends",
+              "type": "array"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "when": {
+              "title": "When",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "platform",
+            "handle",
+            "when",
+            "examples",
+            "more",
+            "sends",
+            "asks",
+            "rule_group",
+            "rule_name",
+            "rule_applies"
+          ],
+          "title": "MediaOfferDTO",
+          "type": "object"
+        },
+        "MediaOfferExampleDTO": {
+          "properties": {
+            "handle": {
+              "title": "Handle",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tone"
+            },
+            "when": {
+              "title": "When",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "text",
+            "when"
+          ],
+          "title": "MediaOfferExampleDTO",
+          "type": "object"
+        },
+        "MediaStoryDTO": {
+          "properties": {
+            "drafts": {
+              "items": {
+                "$ref": "#/$defs/MediaDraftDTO"
+              },
+              "title": "Drafts",
+              "type": "array"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "drafts"
+          ],
+          "title": "MediaStoryDTO",
+          "type": "object"
+        },
         "PermissionChoiceDTO": {
           "properties": {
             "choice": {
@@ -4011,6 +4178,32 @@
           "title": "Kind",
           "type": "string"
         },
+        "media_offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaOfferDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "media_stories": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MediaStoryDTO"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Media Stories"
+        },
         "merged": {
           "anyOf": [
             {
@@ -4130,6 +4323,19 @@
             }
           ],
           "default": null
+        },
+        "product": {
+          "anyOf": [
+            {
+              "const": "media",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Product"
         },
         "read": {
           "anyOf": [
@@ -4476,6 +4682,1760 @@
         "name"
       ],
       "title": "LibraryFolderDTO",
+      "type": "object"
+    },
+    "MediaBestTimeDTO": {
+      "properties": {
+        "days": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Days",
+          "type": "array"
+        },
+        "hour": {
+          "title": "Hour",
+          "type": "integer"
+        },
+        "nextWeekday": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Nextweekday"
+        },
+        "posts": {
+          "title": "Posts",
+          "type": "integer"
+        },
+        "ratio": {
+          "title": "Ratio",
+          "type": "number"
+        },
+        "sure": {
+          "enum": [
+            "very sure",
+            "fairly sure",
+            "early sign",
+            "too early to say"
+          ],
+          "title": "Sure",
+          "type": "string"
+        },
+        "weekday": {
+          "title": "Weekday",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "weekday",
+        "hour",
+        "ratio",
+        "days",
+        "nextWeekday",
+        "sure",
+        "posts"
+      ],
+      "title": "MediaBestTimeDTO",
+      "type": "object"
+    },
+    "MediaCustomerInsightsDTO": {
+      "$defs": {
+        "MediaBestTimeDTO": {
+          "properties": {
+            "days": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": "Days",
+              "type": "array"
+            },
+            "hour": {
+              "title": "Hour",
+              "type": "integer"
+            },
+            "nextWeekday": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Nextweekday"
+            },
+            "posts": {
+              "title": "Posts",
+              "type": "integer"
+            },
+            "ratio": {
+              "title": "Ratio",
+              "type": "number"
+            },
+            "sure": {
+              "enum": [
+                "very sure",
+                "fairly sure",
+                "early sign",
+                "too early to say"
+              ],
+              "title": "Sure",
+              "type": "string"
+            },
+            "weekday": {
+              "title": "Weekday",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "weekday",
+            "hour",
+            "ratio",
+            "days",
+            "nextWeekday",
+            "sure",
+            "posts"
+          ],
+          "title": "MediaBestTimeDTO",
+          "type": "object"
+        },
+        "MediaFindingDTO": {
+          "description": "A claim about the posts sharing one choice: how far from usual they land, and how sure that is.",
+          "properties": {
+            "bucket": {
+              "title": "Bucket",
+              "type": "string"
+            },
+            "feature": {
+              "title": "Feature",
+              "type": "string"
+            },
+            "otherBucket": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Otherbucket"
+            },
+            "otherRatio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Otherratio"
+            },
+            "posts": {
+              "title": "Posts",
+              "type": "integer"
+            },
+            "ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ratio"
+            },
+            "sure": {
+              "enum": [
+                "very sure",
+                "fairly sure",
+                "early sign",
+                "too early to say"
+              ],
+              "title": "Sure",
+              "type": "string"
+            }
+          },
+          "required": [
+            "feature",
+            "bucket",
+            "ratio",
+            "otherBucket",
+            "otherRatio",
+            "sure",
+            "posts"
+          ],
+          "title": "MediaFindingDTO",
+          "type": "object"
+        },
+        "MediaInsightIdeaDTO": {
+          "description": "An accepted suggestion that went out. ``score`` is the result over usual, null until it can be judged.",
+          "properties": {
+            "post": {
+              "$ref": "#/$defs/MediaInsightPostDTO"
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Score"
+            }
+          },
+          "required": [
+            "post",
+            "score"
+          ],
+          "title": "MediaInsightIdeaDTO",
+          "type": "object"
+        },
+        "MediaInsightPostDTO": {
+          "properties": {
+            "format": {
+              "enum": [
+                "text",
+                "image",
+                "video",
+                "thread",
+                "link"
+              ],
+              "title": "Format",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "likes": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Likes"
+            },
+            "picture": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Picture"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ratio"
+            },
+            "replies": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Replies"
+            },
+            "sentAt": {
+              "title": "Sentat",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "topicKind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Topickind"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Url"
+            },
+            "usualLikes": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Usuallikes"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "platform",
+            "sentAt",
+            "format",
+            "topicKind",
+            "picture",
+            "ratio",
+            "likes",
+            "replies",
+            "usualLikes"
+          ],
+          "title": "MediaInsightPostDTO",
+          "type": "object"
+        },
+        "MediaInsightWeekDTO": {
+          "properties": {
+            "posts": {
+              "title": "Posts",
+              "type": "integer"
+            },
+            "ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ratio"
+            },
+            "start": {
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "start",
+            "ratio",
+            "posts"
+          ],
+          "title": "MediaInsightWeekDTO",
+          "type": "object"
+        },
+        "MediaNetworkInsightDTO": {
+          "properties": {
+            "best": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MediaInsightPostDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "finding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MediaFindingDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "line": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": "Line",
+              "type": "array"
+            },
+            "measure": {
+              "enum": [
+                "reach",
+                "likes"
+              ],
+              "title": "Measure",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "posts": {
+              "title": "Posts",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "platform",
+            "measure",
+            "posts",
+            "line",
+            "finding",
+            "best"
+          ],
+          "title": "MediaNetworkInsightDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "bestTime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaBestTimeDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ideas": {
+          "items": {
+            "$ref": "#/$defs/MediaInsightIdeaDTO"
+          },
+          "title": "Ideas",
+          "type": "array"
+        },
+        "ideasDidWell": {
+          "title": "Ideasdidwell",
+          "type": "integer"
+        },
+        "ideasJudged": {
+          "title": "Ideasjudged",
+          "type": "integer"
+        },
+        "networks": {
+          "items": {
+            "$ref": "#/$defs/MediaNetworkInsightDTO"
+          },
+          "title": "Networks",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/MediaFindingDTO"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "through": {
+          "title": "Through",
+          "type": "string"
+        },
+        "weeks": {
+          "items": {
+            "$ref": "#/$defs/MediaInsightWeekDTO"
+          },
+          "title": "Weeks",
+          "type": "array"
+        },
+        "weeksAbove": {
+          "title": "Weeksabove",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "through",
+        "weeks",
+        "weeksAbove",
+        "bestTime",
+        "networks",
+        "ideas",
+        "ideasDidWell",
+        "ideasJudged",
+        "notes"
+      ],
+      "title": "MediaCustomerInsightsDTO",
+      "type": "object"
+    },
+    "MediaDraftDTO": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "text",
+        "revision"
+      ],
+      "title": "MediaDraftDTO",
+      "type": "object"
+    },
+    "MediaFindingDTO": {
+      "description": "A claim about the posts sharing one choice: how far from usual they land, and how sure that is.",
+      "properties": {
+        "bucket": {
+          "title": "Bucket",
+          "type": "string"
+        },
+        "feature": {
+          "title": "Feature",
+          "type": "string"
+        },
+        "otherBucket": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Otherbucket"
+        },
+        "otherRatio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Otherratio"
+        },
+        "posts": {
+          "title": "Posts",
+          "type": "integer"
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ratio"
+        },
+        "sure": {
+          "enum": [
+            "very sure",
+            "fairly sure",
+            "early sign",
+            "too early to say"
+          ],
+          "title": "Sure",
+          "type": "string"
+        }
+      },
+      "required": [
+        "feature",
+        "bucket",
+        "ratio",
+        "otherBucket",
+        "otherRatio",
+        "sure",
+        "posts"
+      ],
+      "title": "MediaFindingDTO",
+      "type": "object"
+    },
+    "MediaInsightIdeaDTO": {
+      "$defs": {
+        "MediaInsightPostDTO": {
+          "properties": {
+            "format": {
+              "enum": [
+                "text",
+                "image",
+                "video",
+                "thread",
+                "link"
+              ],
+              "title": "Format",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "likes": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Likes"
+            },
+            "picture": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Picture"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ratio"
+            },
+            "replies": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Replies"
+            },
+            "sentAt": {
+              "title": "Sentat",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "topicKind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Topickind"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Url"
+            },
+            "usualLikes": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Usuallikes"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "platform",
+            "sentAt",
+            "format",
+            "topicKind",
+            "picture",
+            "ratio",
+            "likes",
+            "replies",
+            "usualLikes"
+          ],
+          "title": "MediaInsightPostDTO",
+          "type": "object"
+        }
+      },
+      "description": "An accepted suggestion that went out. ``score`` is the result over usual, null until it can be judged.",
+      "properties": {
+        "post": {
+          "$ref": "#/$defs/MediaInsightPostDTO"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Score"
+        }
+      },
+      "required": [
+        "post",
+        "score"
+      ],
+      "title": "MediaInsightIdeaDTO",
+      "type": "object"
+    },
+    "MediaInsightPostDTO": {
+      "properties": {
+        "format": {
+          "enum": [
+            "text",
+            "image",
+            "video",
+            "thread",
+            "link"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "likes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Likes"
+        },
+        "picture": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Picture"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ratio"
+        },
+        "replies": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Replies"
+        },
+        "sentAt": {
+          "title": "Sentat",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "topicKind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Topickind"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "usualLikes": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Usuallikes"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "platform",
+        "sentAt",
+        "format",
+        "topicKind",
+        "picture",
+        "ratio",
+        "likes",
+        "replies",
+        "usualLikes"
+      ],
+      "title": "MediaInsightPostDTO",
+      "type": "object"
+    },
+    "MediaInsightWeekDTO": {
+      "properties": {
+        "posts": {
+          "title": "Posts",
+          "type": "integer"
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ratio"
+        },
+        "start": {
+          "title": "Start",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "ratio",
+        "posts"
+      ],
+      "title": "MediaInsightWeekDTO",
+      "type": "object"
+    },
+    "MediaLaunchPostActionDTO": {
+      "properties": {
+        "revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "title": "MediaLaunchPostActionDTO",
+      "type": "object"
+    },
+    "MediaNetworkInsightDTO": {
+      "$defs": {
+        "MediaFindingDTO": {
+          "description": "A claim about the posts sharing one choice: how far from usual they land, and how sure that is.",
+          "properties": {
+            "bucket": {
+              "title": "Bucket",
+              "type": "string"
+            },
+            "feature": {
+              "title": "Feature",
+              "type": "string"
+            },
+            "otherBucket": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Otherbucket"
+            },
+            "otherRatio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Otherratio"
+            },
+            "posts": {
+              "title": "Posts",
+              "type": "integer"
+            },
+            "ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ratio"
+            },
+            "sure": {
+              "enum": [
+                "very sure",
+                "fairly sure",
+                "early sign",
+                "too early to say"
+              ],
+              "title": "Sure",
+              "type": "string"
+            }
+          },
+          "required": [
+            "feature",
+            "bucket",
+            "ratio",
+            "otherBucket",
+            "otherRatio",
+            "sure",
+            "posts"
+          ],
+          "title": "MediaFindingDTO",
+          "type": "object"
+        },
+        "MediaInsightPostDTO": {
+          "properties": {
+            "format": {
+              "enum": [
+                "text",
+                "image",
+                "video",
+                "thread",
+                "link"
+              ],
+              "title": "Format",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "likes": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Likes"
+            },
+            "picture": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Picture"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ratio"
+            },
+            "replies": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Replies"
+            },
+            "sentAt": {
+              "title": "Sentat",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "topicKind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Topickind"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Url"
+            },
+            "usualLikes": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Usuallikes"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "platform",
+            "sentAt",
+            "format",
+            "topicKind",
+            "picture",
+            "ratio",
+            "likes",
+            "replies",
+            "usualLikes"
+          ],
+          "title": "MediaInsightPostDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "best": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaInsightPostDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaFindingDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Line",
+          "type": "array"
+        },
+        "measure": {
+          "enum": [
+            "reach",
+            "likes"
+          ],
+          "title": "Measure",
+          "type": "string"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "posts": {
+          "title": "Posts",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "platform",
+        "measure",
+        "posts",
+        "line",
+        "finding",
+        "best"
+      ],
+      "title": "MediaNetworkInsightDTO",
+      "type": "object"
+    },
+    "MediaOfferDTO": {
+      "$defs": {
+        "MediaOfferExampleDTO": {
+          "properties": {
+            "handle": {
+              "title": "Handle",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tone"
+            },
+            "when": {
+              "title": "When",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "text",
+            "when"
+          ],
+          "title": "MediaOfferExampleDTO",
+          "type": "object"
+        }
+      },
+      "description": "An offer to stop asking about one kind of Media message: what was approved as written so far, what would go\nout by itself and what would still ask. Accepting it adds ``rule_name`` to the account's automation rules.",
+      "properties": {
+        "asks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Asks",
+          "type": "array"
+        },
+        "examples": {
+          "items": {
+            "$ref": "#/$defs/MediaOfferExampleDTO"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "handle": {
+          "title": "Handle",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "more": {
+          "title": "More",
+          "type": "integer"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "rule_applies": {
+          "title": "Rule Applies",
+          "type": "string"
+        },
+        "rule_group": {
+          "title": "Rule Group",
+          "type": "string"
+        },
+        "rule_name": {
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "sends": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sends",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "when": {
+          "title": "When",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "platform",
+        "handle",
+        "when",
+        "examples",
+        "more",
+        "sends",
+        "asks",
+        "rule_group",
+        "rule_name",
+        "rule_applies"
+      ],
+      "title": "MediaOfferDTO",
+      "type": "object"
+    },
+    "MediaOfferExampleDTO": {
+      "properties": {
+        "handle": {
+          "title": "Handle",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tone"
+        },
+        "when": {
+          "title": "When",
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "text",
+        "when"
+      ],
+      "title": "MediaOfferExampleDTO",
+      "type": "object"
+    },
+    "MediaPostingChoicesDTO": {
+      "properties": {
+        "format": {
+          "enum": [
+            "text",
+            "image",
+            "video",
+            "thread",
+            "link"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "hashtagCount": {
+          "title": "Hashtagcount",
+          "type": "integer"
+        },
+        "hour": {
+          "title": "Hour",
+          "type": "integer"
+        },
+        "length": {
+          "title": "Length",
+          "type": "integer"
+        },
+        "mentionCount": {
+          "title": "Mentioncount",
+          "type": "integer"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tone"
+        },
+        "weekday": {
+          "title": "Weekday",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "platform",
+        "format",
+        "weekday",
+        "hour",
+        "length",
+        "hashtagCount",
+        "mentionCount",
+        "tone"
+      ],
+      "title": "MediaPostingChoicesDTO",
+      "type": "object"
+    },
+    "MediaStoryDTO": {
+      "$defs": {
+        "MediaDraftDTO": {
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "revision": {
+              "title": "Revision",
+              "type": "integer"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "platform",
+            "text",
+            "revision"
+          ],
+          "title": "MediaDraftDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "drafts": {
+          "items": {
+            "$ref": "#/$defs/MediaDraftDTO"
+          },
+          "title": "Drafts",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "drafts"
+      ],
+      "title": "MediaStoryDTO",
+      "type": "object"
+    },
+    "MediaTopicDecisionDTO": {
+      "properties": {
+        "decision": {
+          "enum": [
+            "accepted",
+            "dismissed"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "decision"
+      ],
+      "title": "MediaTopicDecisionDTO",
+      "type": "object"
+    },
+    "MediaTopicSuggestionDTO": {
+      "$defs": {
+        "MediaPostingChoicesDTO": {
+          "properties": {
+            "format": {
+              "enum": [
+                "text",
+                "image",
+                "video",
+                "thread",
+                "link"
+              ],
+              "title": "Format",
+              "type": "string"
+            },
+            "hashtagCount": {
+              "title": "Hashtagcount",
+              "type": "integer"
+            },
+            "hour": {
+              "title": "Hour",
+              "type": "integer"
+            },
+            "length": {
+              "title": "Length",
+              "type": "integer"
+            },
+            "mentionCount": {
+              "title": "Mentioncount",
+              "type": "integer"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tone"
+            },
+            "weekday": {
+              "title": "Weekday",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "platform",
+            "format",
+            "weekday",
+            "hour",
+            "length",
+            "hashtagCount",
+            "mentionCount",
+            "tone"
+          ],
+          "title": "MediaPostingChoicesDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "choices": {
+          "$ref": "#/$defs/MediaPostingChoicesDTO"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "const": "accepted",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decision"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "trending",
+            "evergreen"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "topicId": {
+          "title": "Topicid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "topicId",
+        "title",
+        "kind",
+        "reason",
+        "choices",
+        "score"
+      ],
+      "title": "MediaTopicSuggestionDTO",
+      "type": "object"
+    },
+    "MediaTopicsDTO": {
+      "$defs": {
+        "MediaPostingChoicesDTO": {
+          "properties": {
+            "format": {
+              "enum": [
+                "text",
+                "image",
+                "video",
+                "thread",
+                "link"
+              ],
+              "title": "Format",
+              "type": "string"
+            },
+            "hashtagCount": {
+              "title": "Hashtagcount",
+              "type": "integer"
+            },
+            "hour": {
+              "title": "Hour",
+              "type": "integer"
+            },
+            "length": {
+              "title": "Length",
+              "type": "integer"
+            },
+            "mentionCount": {
+              "title": "Mentioncount",
+              "type": "integer"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tone"
+            },
+            "weekday": {
+              "title": "Weekday",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "platform",
+            "format",
+            "weekday",
+            "hour",
+            "length",
+            "hashtagCount",
+            "mentionCount",
+            "tone"
+          ],
+          "title": "MediaPostingChoicesDTO",
+          "type": "object"
+        },
+        "MediaTopicSuggestionDTO": {
+          "properties": {
+            "choices": {
+              "$ref": "#/$defs/MediaPostingChoicesDTO"
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "const": "accepted",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Decision"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "trending",
+                "evergreen"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            },
+            "score": {
+              "title": "Score",
+              "type": "number"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "topicId": {
+              "title": "Topicid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "topicId",
+            "title",
+            "kind",
+            "reason",
+            "choices",
+            "score"
+          ],
+          "title": "MediaTopicSuggestionDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/MediaTopicSuggestionDTO"
+          },
+          "title": "Suggestions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "suggestions"
+      ],
+      "title": "MediaTopicsDTO",
       "type": "object"
     },
     "MilestoneDTO": {
@@ -22774,6 +24734,330 @@
     },
     {
       "method": "GET",
+      "path": "/v1/media/accounts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/media/accounts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/accounts/{id}/pause"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/accounts/{id}/pause"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/automation"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/automation/offers/{id}/decision"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/automation/rules/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/calendar"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/calendar/drafts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/media/calendar/drafts/{id}"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/calendar/drafts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/composer/ask"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/email"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/email/accounts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/media/email/accounts/{id}"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/email/accounts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/email/accounts/{id}/audiences"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/email/drafts"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/email/drafts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/email/drafts/{id}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/email/drafts/{id}/stats"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/email/providers"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/email/providers/{id}/oauth/start"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/email/versions"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/files"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/files/{name}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/insights"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launch-offers/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/launches"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/launches/held"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/tell"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/launches/{id}"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/launches/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/check"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/end"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/live"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/move-preview"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/posts/{post}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/posts/{post}/move"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/posts/{post}/send-now"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/release"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/launches/{id}/slots"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/missed"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/missed/interest"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/missed/{id}/dismiss"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/missed/{id}/draft"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/networks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/outreach"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/outreach/targets/{id}/decision"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/media/release-link"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/release-link"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/release-link"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/release-link/dismiss"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/release-link/repos"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/results"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/results/digest/{week}"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/results/receipts/{id}/reconciliation"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/review"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/review/drafts/{id}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/review/story/decision"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/media/server/session"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/server/session"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/server/session"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/settings"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/settings"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/setup"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/setup"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/sources"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/sources/{id}/rule"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/switch"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/switch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/team"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/team/coverage"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/team/invites"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/team/{id}/role"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/today"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/today/draft"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/topics"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/topics/{id}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/topics/{id}/draft"
+    },
+    {
+      "method": "GET",
       "path": "/v1/meta"
     },
     {
@@ -23087,6 +25371,18 @@
     {
       "method": "POST",
       "path": "/v1/plans/{id}/versions/{n:int}/withdraw"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/profile/photo"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/profile/photo"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/profile/photo"
     },
     {
       "method": "GET",

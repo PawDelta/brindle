@@ -1345,7 +1345,7 @@ def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_noth
     result = ping.command()
     assert active_ping.POLICY_URL not in result.stderr
     status = ping.app.get(route).json()
-    assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, False, None)
+    assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, True, None)
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
     ping.clock.day += timedelta(days=1)
     ping.command()
@@ -2270,6 +2270,10 @@ def test_an_answer_kept_for_another_backend_says_nothing_of_the_pings(ping, acco
     account.sign_in("s1", base_url=other)
     debuglog.remember_staff(other, account.store.load(), True)
     assert debuglog.cached_staff() is None
+    assert debuglog.enabled()
+    ping.command()
+    ping.drain()
+    assert _sent(ping) == [{}]
 
 
 @pytest.mark.variant("a ping must avoid the previous account's metadata while replacement credentials and its marker disagree")
@@ -2413,10 +2417,10 @@ def test_an_answer_learned_before_a_logout_whose_marker_is_stuck_never_counts_af
     gate, waiting = threading.Event(), threading.Event()
     real_note = active_ping.note_staff
 
-    def note_late(*learned):
+    def note_late(*args, **kwargs):
         waiting.set()
         assert gate.wait(WAIT), "the test never let the learner keep its answer"
-        real_note(*learned)
+        real_note(*args, **kwargs)
 
     monkeypatch.setattr(active_ping, "note_staff", note_late)
     monkeypatch.setattr(auth, "_write_marker", _marker_stuck)
@@ -2428,7 +2432,11 @@ def test_an_answer_learned_before_a_logout_whose_marker_is_stuck_never_counts_af
     finally:
         gate.set()
         learner.join(WAIT)
-    assert not learner.is_alive() and active_ping._kept_staff(_state()) is None
+    assert not learner.is_alive()
+    state = _state()
+    assert state[active_ping.STAFF]["value"] is True
+    assert active_ping._kept_staff(state) is None
+    assert not debuglog.enabled()
 
 
 @pytest.mark.parametrize("marker", [

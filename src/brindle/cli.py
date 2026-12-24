@@ -19,6 +19,7 @@ from brindle import db_compact, keys_cmds, repo_cmds
 from brindle.usage import format_tokens
 from brindle.config import write_template
 from brindle.db import DB, Workspace
+from brindle.media import cli as media_cli
 from brindle.profiles import list_profiles, load_profile
 
 class _App(typer.Typer):
@@ -92,6 +93,7 @@ agent_app = typer.Typer(no_args_is_help=True, help="Manage agents.")
 app.add_typer(agent_app, name="agent")
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
+app.add_typer(media_cli.app, name="media")
 app.add_typer(db_compact.app, name="db")
 trash_app = typer.Typer(no_args_is_help=True, help="Recover removed worktrees.")
 app.add_typer(trash_app, name="trash")
@@ -760,7 +762,6 @@ def continue_cmd(
 @app.command("sessions")
 def sessions_cmd() -> None:
     """List paused sessions in this repo, with the disk their worktrees use."""
-    from brindle import sessions
     from brindle.service import sessions as svc
 
     db = DB()
@@ -771,7 +772,6 @@ def sessions_cmd() -> None:
         return
     for p in found:
         typer.echo(f"{svc.describe(p.session)}  ({p.disk / 1e6:.0f} MB in worktrees)")
-    typer.echo(f"Keeps the newest {sessions.KEEP} for up to {sessions.MAX_AGE_DAYS} days. `brindle prune` cleans up now.")
 
 
 @app.command()
@@ -794,8 +794,8 @@ def rename(
 def prune() -> None:
     """Clean up now: old paused sessions, merged worktrees and leftover tmux sessions.
 
-    Drops paused sessions beyond the newest few or older than a week, and old
-    scratch sessions with nothing left to transfer. Removes the worktrees of
+    Drops paused sessions past the retention setting and old scratch sessions
+    with nothing left to transfer. Removes the worktrees of
     finished workers whose branch is already merged, brindle tmux sessions that
     only hold idle shells and no running agent, leftover brindle tmux servers,
     stale locks and empty worktree folders. A removed worktree's branch goes

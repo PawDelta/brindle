@@ -21,7 +21,9 @@ import { DaemonError, type AccountInfo, type Cost, type DaemonClient } from "../
 import type { OrgLinkDTO } from "../../api/schema";
 import type { OpenUrl } from "../../api/open";
 import { plain } from "../../api/wording";
+import { ProfilePhotoRow } from "../../components/ProfilePhoto";
 import { RepoSelect, useRepo } from "../../components/RepoSelect";
+import { AccountAvatar } from "../../components/SettingsRail";
 import { alert, button, card, chip, field, h2, label, main, mono, notice, pill, quiet } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
 import { accountTicket } from "../../store/store";
@@ -678,6 +680,7 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
   return (
     <section className="flex flex-col gap-s2" aria-label="Account">
       <p className="text-sm text-ink-2">{lede}</p>
+      <ProfilePhotoRow client={client} avatar={<AccountAvatar />} />
       {bar && bar.length > 0 && (
         <p className={notice} data-testid="org-bar">
           {bar.join(" · ")}

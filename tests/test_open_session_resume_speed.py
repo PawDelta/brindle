@@ -52,6 +52,7 @@ def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_
                            time.time(), time.time(), "t", tmux_server=here, session_ref=f"ref-{root}",
                            transcript_path=str(transcript)))
     lifecycle._record_resume([{"id": root, "server": here} for root in roots])
+    lifecycle.record_viewed(roots[0])
     monkeypatch.setattr(keystore, "get_key_info", lambda name: (stored.get(name), 100.0 if name in stored else 0.0))
     monkeypatch.setattr(providers, "claude_config_dir", lambda: str(config))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
@@ -62,6 +63,13 @@ def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_
     monkeypatch.setattr(tasks, "on_resumed", lambda *a, **kw: None)
     resumed_with = {}
     monkeypatch.setattr(agents, "_launch", lambda db_, agent, ws, **kw: resumed_with.update({agent.id: kw["resume"]}))
+    warming, warm = [], agents.warm_launch_profiles
+
+    def warm_profiles(db_, root_ids):
+        warming.extend(root_ids)
+        return warm(db_, root_ids)
+
+    monkeypatch.setattr(agents, "warm_launch_profiles", warm_profiles)
 
     scans, listings = [], []
     real_list, real_glob = profiles.list_profiles, glob.glob
@@ -77,6 +85,8 @@ def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_
     assert sorted(lifecycle.resume_after_start()) == roots
     # Each chat continues its own conversation, found without the slow lookups.
     assert resumed_with == {root: f"ref-{root}" for root in roots}
+    assert next(iter(resumed_with)) == roots[0]
+    assert warming == roots[:1]
     assert len(scans) == library_reads and listings == []
     if key_env:
         creds = [db.get_session_credentials(root) for root in roots]

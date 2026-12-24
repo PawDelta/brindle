@@ -227,6 +227,7 @@ AMBIENT_BRINDLE_ENV = (
     "BRINDLE_CLOUD_ROUTE", "BRINDLE_CLAUDE_BIN", "BRINDLE_CODEX_BIN", "BRINDLE_AGY_BIN",
     "BRINDLE_OPENCODE_BIN", "BRINDLE_OPENCODE_POLICY", "BRINDLE_CLAUDE_MANAGED_SETTINGS",
     "BRINDLE_AIRGAP",
+    "BRINDLE_SESSION_DAYS",
     # cloud (CI and company login)
     "BRINDLE_CI_PREVIEW_CLOUDS", "BRINDLE_AWS_ID_TOKEN", "BRINDLE_GCP_ID_TOKEN",
     "BRINDLE_AZURE_ID_TOKEN", "BRINDLE_ID_TOKEN", "BRINDLE_GITLAB_TOKEN",
@@ -338,6 +339,13 @@ def real_process_table(process_table, monkeypatch):
 
     for name, real in process_table.items():
         monkeypatch.setattr(procs, name, real)
+
+
+@pytest.fixture(autouse=True)
+def _own_rotation_hook(monkeypatch):
+    """``lifecycle.serve`` sets ``auth.on_rotation`` for the process; the next test doesn't inherit it."""
+    from brindle.pro import auth
+    monkeypatch.setattr(auth, "on_rotation", auth.on_rotation)
 
 
 @pytest.fixture(autouse=True)

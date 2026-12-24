@@ -9,6 +9,19 @@
    has exited. */
 
 import { EphemeralStore, LoroDoc, decodeImportBlobMeta } from "loro-crdt";
+import { ACCOUNTS as MEDIA_ACCOUNTS, SOURCES as MEDIA_SOURCES, TODAY as MEDIA_TODAY } from "../media/fixtures";
+import type { MediaReviewData, ReviewDecisionResult } from "../media/review/types";
+import { composePost, previewText } from "../media/calendar/compose";
+import type { CalendarData, CalendarDraftInput } from "../media/calendar/types";
+import type { EmailAccount, EmailAudiences, EmailData, EmailDraft } from "../media/email/types";
+import type { AutomationData, AutomationOffer, Draft, OutreachData } from "../media/outreach/types";
+import { TEAM as MEDIA_TEAM, manualPause } from "../media/setup/fixtures";
+import type { LaunchChoice, PauseInfo, PauseState, Person, SavedSetup, TeamData } from "../media/setup/types";
+import type { MediaAccount, TodayData } from "../media/types";
+import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
+import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
+import type { MediaCustomerInsightsDTO } from "../api/schema";
+import { INSIGHTS as MEDIA_INSIGHTS } from "../media/insights/fixtures";
 import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
@@ -169,6 +182,8 @@ export interface DaemonData {
      refused (403). POST /debug/log's entries land in `debugLog`. */
   debug: DebugState;
   debugLog: DebugEntry[];
+  /* GET /profile/photo: the kept photo (a data URL); none when left out. */
+  profilePhoto?: string | null;
   /* GET /doctor. */
   doctor: DoctorCheck[];
   /* GET / PUT /routing/goal (engine branch feat/routing-goal-api): what
@@ -575,6 +590,25 @@ const JOB_ACTIONS = new Set(["merge", "sync", "pr"]);
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+const MEDIA_GROUPS = {
+  x: "X", bluesky: "Bluesky", linkedin: "LinkedIn pages", instagram: "Instagram", facebook: "Facebook pages",
+  youtube: "YouTube", tiktok: "TikTok",
+} as const;
+
+/* The demo team's calendar: a picture post for five networks and a video for the other two. */
+function demoCalendarPosts(): CalendarData["posts"] {
+  const post = (id: string, date: string, time: string, title: string, text: string, platforms: (keyof typeof MEDIA_GROUPS)[], media: NonNullable<CalendarData["posts"][number]["media"]>): CalendarData["posts"][number] => ({
+    id, date, title, summary: text, text, kind: "image", status: "scheduled", revision: 1, media,
+    slots: platforms.map((platform) => ({ platform, time })),
+    accountSlots: platforms.map((platform) => ({ accountId: MEDIA_ACCOUNTS.find((a) => a.platform === platform)!.id, dueAt: new Date(`${date}T${time}`).toISOString() })),
+  });
+  return [
+    post("demo-blend", "2026-12-16", "09:00", "Winter Blend is back", "Winter Blend is back on Thursday. #WinterBlend",
+      ["x", "bluesky", "linkedin", "instagram", "facebook"], [{ kind: "image", url: "https://fernhill.test/winter-blend.jpg", width: 1200, height: 630 }]),
+    { ...post("demo-roast", "2026-12-17", "14:00", "Roasting the Winter Blend", "Winter Blend, fresh out of the roaster. #WinterBlend",
+      ["youtube", "tiktok"], [{ kind: "video", url: "https://fernhill.test/roast.mp4", width: 1080, height: 1920, seconds: 34 }]), postTitle: "Roasting the Winter Blend" },
+  ];
+}
 const error = (code: string, message: string, status: number) => json({ error: { code, message } }, status);
 
 export class FakeSocket implements WebSocketLike {
@@ -775,6 +809,12 @@ export class FakeDaemon {
   readonly copied: string[] = [];
   /* What the app's clipboard holds: the last copied, or what a test put there, for a view's ⌘V. */
   clipboard = "";
+  /* The profile photos PUT /profile/photo kept, in order. */
+  readonly savedPhotos: string[] = [];
+  /* Every PUT and DELETE /profile/photo that reached the engine, in order; with `holdPhoto` they wait for `releasePhoto()`. */
+  readonly photoWrites: string[] = [];
+  holdPhoto = false;
+  releasePhoto: () => void = () => undefined;
   /* The action terminals opened so far (terminal.open_action), in order. */
   readonly actions: ActionWindow[] = [];
   /* What POST /terminals/{id}/input typed into them, in order. */
@@ -1834,11 +1874,36 @@ export class FakeDaemon {
     if (opencode !== undefined && opencode !== "ask" && opencode !== "auto" && opencode !== "autonomous") {
       return error("invalid", "opencode_permission_mode must be ask, auto or autonomous", 400);
     }
-    const unknown = Object.keys(body).filter((k) => k !== "claude_permission_mode" && k !== "opencode_permission_mode");
+    const retention = body.paused_session_retention;
+    if (retention !== undefined && retention !== "7" && retention !== "30" && retention !== "forever") {
+      return error("invalid", "invalid paused_session_retention", 400);
+    }
+    const unknown = Object.keys(body).filter((k) => !["claude_permission_mode", "opencode_permission_mode", "paused_session_retention"].includes(k));
     if (unknown.length > 0) return error("invalid", `unknown setting(s): ${unknown.sort().join(", ")}`, 400);
     if (mode !== undefined) this.data.userSettings = { ...this.data.userSettings, claude_permission_mode: mode };
     if (opencode !== undefined) this.data.userSettings = { ...this.data.userSettings, opencode_permission_mode: opencode };
+    if (retention !== undefined) this.data.userSettings = { ...this.data.userSettings, paused_session_retention: retention };
     return json(this.data.userSettings);
+  }
+
+  /* GET, PUT and DELETE /profile/photo (routes_profile): the kept photo as a data URL, or null. PUT refuses
+     what is not a PNG, JPEG or WebP data URL, as the engine does; `savedPhotos` lists what PUT kept. */
+  private profilePhotoRoute(method: string, body: { image?: unknown }): Response | Promise<Response> {
+    if (method !== "GET") this.photoWrites.push(method);
+    if (method !== "GET" && this.holdPhoto) return new Promise<Response>((resolve) => (this.releasePhoto = () => resolve(this.profilePhotoWrite(method, body))));
+    return method === "GET" ? json({ photo: this.data.profilePhoto ?? null }) : this.profilePhotoWrite(method, body);
+  }
+
+  private profilePhotoWrite(method: string, body: { image?: unknown }): Response {
+    if (method === "PUT") {
+      const image = body.image;
+      if (typeof image !== "string" || !/^data:image\/(png|jpeg|webp);base64,/.test(image)) return error("invalid", "the photo must be a PNG, JPEG or WebP image", 415);
+      this.savedPhotos.push(image);
+      this.data.profilePhoto = image;
+    } else if (method === "DELETE") {
+      this.data.profilePhoto = null;
+    }
+    return json({ photo: this.data.profilePhoto ?? null });
   }
 
   /* PUT /debug: staff only; `enabled` a boolean. */
@@ -2802,6 +2867,552 @@ export class FakeDaemon {
   }
 
   /* The HTTP review and live version share one gate: reads cannot resurrect withdrawn sign-offs. */
+  /* The Media routes (src/brindle/daemon/routes_media.py), serving the media fixtures. */
+  mediaOn = false;
+  /* The pictures and videos handed to the engine, as sent. */
+  readonly mediaFiles: File[] = [];
+  mediaSharing = false;
+  mediaToday: TodayData = structuredClone(MEDIA_TODAY);
+  mediaReviewData: MediaReviewData = { stories: [], replies: [], held: [] };
+  mediaEmailData: EmailData = { accounts: [], providers: [] };
+  mediaEmailAudiences: EmailAudiences = { audiences: [], canSegment: false };
+  mediaDraftEmail?: (text: string, account: EmailAccount, id: string) => EmailDraft;
+  private readonly mediaEmailDrafts = new Map<string, EmailDraft>();
+  private readonly mediaReviewDecisions = new Map<string, ReviewDecisionResult>();
+  /* What the engine last answered for a review draft: its state is how it ended (scheduled, skipped, ...). */
+  mediaReviewDecision(id: string): ReviewDecisionResult | undefined { return this.mediaReviewDecisions.get(id); }
+  /* The time chosen for each approved review draft (the engine sends no earlier than it). */
+  readonly mediaReviewTimes = new Map<string, string>();
+  /* The plans (time, off, account) Change kept, in the order they were kept. */
+  readonly mediaReviewPlans: { id: string; at?: string; off?: boolean; accountId?: string }[] = [];
+  /* Launches the person made, and stories a source rule holds. */
+  mediaLaunches: MadeLaunch[] = [];
+  mediaHeldLaunches: StoredLaunch[] = [];
+  /* How the engine reads a sentence about a launch (the model's part); unset, it can't read one. */
+  mediaTell?: (sentence: string) => TellReply;
+  mediaLaunchOfferDecisions: string[] = [];
+  mediaInsights: MediaCustomerInsightsDTO = structuredClone(MEDIA_INSIGHTS);
+  mediaResults: StoredResults = {
+    receipts: { dateLabel: "", today: "", sends: [], caps: [], resetAt: "" },
+    digest: null,
+  };
+  mediaNoAccounts = false;     // nothing connected yet: Media opens on Set up
+  mediaRules: Record<string, string> = {};
+  mediaRuleWrites = 0;
+  /* Every PUT of a rule that reached the engine, refused or not. */
+  mediaRuleAttempts = 0;
+  /* Set up, Pause and Team, as the engine keeps them. Only a fixture harness seeds a pause: the live app starts with none. */
+  mediaSetup: SavedSetup = { done: false, accounts: [], sources: [], samples: [], neverSay: [], voice: "", approve: true };
+  mediaSetupWrites: unknown[] = [];
+  mediaPauses: Record<string, PauseInfo> = {};
+  mediaPauseWrites: Record<string, unknown>[] = [];
+  mediaPrefs = { mode: "one", askAgain: true };
+  mediaTeam: TeamData = structuredClone(MEDIA_TEAM);
+  mediaTeamWrites: Record<string, unknown>[] = [];
+  mediaOutreach: OutreachData = { replies: [], searches: [], leads: [], prospects: [], pacing: [], setAside: [], closed: [] };
+  mediaAutomation: AutomationData & { offers: AutomationOffer[] } = { accounts: [], rules: [], offers: [] };
+  mediaResolvedTargets = new Map<string, { action: string; draft?: Draft }>();
+  /* The next write of Set up, Pause or Team the engine fails. */
+  mediaFailWrites = false;
+  /* Pause writes past this many fail: a bulk change that stops part-way. */
+  mediaFailPauseAfter: number | null = null;
+  mediaCalendar: CalendarData = { today: "2026-12-14", now: "09:00", quiet: null, posts: demoCalendarPosts() };
+  private mediaCalendarSequence = 0;
+  /* What the post editor reads and asks for: the engine's rules (empty keeps the editor's own), and its rewrites. */
+  mediaNetworks: Record<string, unknown> = {};
+  mediaAsk: ((text: string, request: string) => string) | null = null;
+  mediaAsks: { text: string; request: string; platform?: string }[] = [];
+  /* Each save the calendar took, as the editor sent it. */
+  mediaCalendarWrites: { method: string; input: CalendarDraftInput }[] = [];
+  private mediaAccountList(): MediaAccount[] {
+    const accounts: MediaAccount[] = this.mediaSetup.accounts.length
+      ? this.mediaSetup.accounts.map((a) => ({
+          id: a.id, platform: a.platform, group: MEDIA_GROUPS[a.platform], name: a.handle, handle: a.handle, state: "connected" as const,
+          settings: [{ label: "Posts", value: this.mediaSetup.approve ? "After your OK" : "Straight away" }],
+        }))
+      : this.mediaNoAccounts ? [] : MEDIA_ACCOUNTS;
+    return accounts.map((a) => (this.mediaPauses[a.id] ? { ...a, state: "paused" as const } : a));
+  }
+  private mediaPauseState(id: string): PauseState {
+    const pause = this.mediaPauses[id];
+    return { paused: !!pause, ...this.mediaPrefs, ...pause, accountId: id } as PauseState;
+  }
+  private mediaOnboardingRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
+    if (path === "/media/setup") {
+      if (method === "GET") return json(this.mediaSetup);
+      this.mediaSetupWrites.push(body);
+      const accounts = (body.accounts ?? []) as { platform: SavedSetup["accounts"][number]["platform"]; handle: string }[];
+      if (this.mediaFailWrites || accounts.length === 0) return error("invalid", "could not save", this.mediaFailWrites ? 500 : 400);
+      const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      this.mediaSetup = {
+        done: true,
+        accounts: accounts.map((a) => ({ id: `${a.platform}-${slug(a.handle)}`, platform: a.platform, handle: a.handle })),
+        sources: ((body.sources ?? []) as { kind: SavedSetup["sources"][number]["kind"]; name: string }[]).map((s) => ({ id: `src-${slug(s.name)}`, ...s })),
+        samples: body.samples as string[], neverSay: body.neverSay as string[], voice: body.voice as SavedSetup["voice"], approve: body.approve === true,
+      };
+      return json(this.mediaSetup);
+    }
+    const pause = /^\/media\/accounts\/([^/]+)\/pause$/.exec(path);
+    if (pause) {
+      const id = decodeURIComponent(pause[1]);
+      if (!this.mediaAccountList().some((a) => a.id === id)) return error("not_found", "no such account", 404);
+      if (method === "PUT") {
+        this.mediaPauseWrites.push({ id, ...body });
+        if (this.mediaFailWrites || (this.mediaFailPauseAfter !== null && this.mediaPauseWrites.length > this.mediaFailPauseAfter)) {
+          return error("internal", "could not save", 500);
+        }
+        if (body.paused === true) this.mediaPauses[id] ??= manualPause(id, "Sam Ortiz");
+        else {
+          delete this.mediaPauses[id];
+          this.mediaPrefs = { mode: String(body.mode ?? this.mediaPrefs.mode), askAgain: body.askAgain !== false };
+        }
+      }
+      return json(this.mediaPauseState(id));
+    }
+    if (path === "/media/team" && method === "GET") return json(this.mediaTeam);
+    const role = /^\/media\/team\/([^/]+)\/role$/.exec(path);
+    if (role || path === "/media/team/invites" || path === "/media/team/coverage") {
+      this.mediaTeamWrites.push({ path, ...body });
+      if (this.mediaFailWrites) return error("internal", "could not save", 500);
+      const team = this.mediaTeam;
+      if (role) team.people = team.people.map((p) => (p.id === role[1] ? { ...p, role: body.role as Person["role"] } : p));
+      else if (path === "/media/team/invites") {
+        team.people.push({ id: `inv-${team.people.length}`, name: String(body.email), note: "Invite pending", role: "Viewer", pending: true });
+      } else {
+        const person = team.people.find((p) => p.id === body.personId);
+        const fits = body.choice === "approver" ? person?.role === "Approver" && !person.pending && !person.away
+          : body.choice === "phone" ? person?.role === "Owner" : body.personId == null;
+        if (!fits) return error("invalid", "that person can't cover this launch that way", 400);
+        team.coverage = { launchId: String(body.launchId), choice: body.choice as LaunchChoice["id"], personId: (body.personId as string | null) ?? null, eligible: true };
+      }
+      return json(team);
+    }
+    return null;
+  }
+  private mediaOutreachRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
+    if (method === "GET" && path === "/media/outreach") {
+      return json(this.mediaOn ? this.mediaOutreach
+        : { replies: [], searches: [], leads: [], prospects: [], pacing: [], setAside: [], closed: [] });
+    }
+    if (method === "GET" && path === "/media/automation") {
+      return json(this.mediaOn ? this.mediaAutomation : { accounts: [], rules: [], offers: [] });
+    }
+    const target = method === "POST" && /^\/media\/outreach\/targets\/([^/]+)\/decision$/.exec(path);
+    const rule = method === "PUT" && /^\/media\/automation\/rules\/([^/]+)$/.exec(path);
+    const offer = method === "POST" && /^\/media\/automation\/offers\/([^/]+)\/decision$/.exec(path);
+    if (!target && !rule && !offer) return null;
+    if (!this.mediaOn) return error("conflict", "Media is off", 409);
+    if (this.mediaFailWrites) return error("internal", "could not save", 500);
+    if (target) {
+      const id = decodeURIComponent(target[1]);
+      const match = (item: { id: string; target?: string }) => (item.target ?? item.id) === id;
+      const data = this.mediaOutreach;
+      const hit = [...data.replies, ...data.leads, ...data.prospects].find(match);
+      if (this.mediaResolvedTargets.has(id)) return error("conflict", "target already resolved", 409);
+      if (!hit) return error("not_found", "no such target", 404);
+      if (hit.draft?.revision !== body.revision) return error("conflict", "draft has changed", 409);
+      const action = String(body.action);
+      if (!["approve", "edit", "skip", "sent"].includes(action)) return error("invalid", "invalid action", 400);
+      if (action === "sent" && !hit.draft?.youSend) return error("conflict", "not a handoff", 409);
+      const draft = hit.draft && { ...hit.draft };
+      if (draft && typeof body.text === "string" && draft.text !== body.text) {
+        draft.text = body.text;
+        draft.revision = (draft.revision ?? 0) + 1;
+      }
+      if (draft?.youSend && (action === "edit" || action === "approve")) {
+        for (const item of [...data.replies, ...data.leads, ...data.prospects].filter(match)) item.draft = draft;
+        return json(data);
+      }
+      this.mediaResolvedTargets.set(id, { action, draft });
+      if (action === "skip" && data.leads.some(match)) {
+        data.setAside.push({ id, who: hit.who, line: hit.post ?? "", when: hit.when, note: "Skipped" });
+      }
+      const unresolved = (item: { id: string; target?: string }) => !match(item);
+      data.replies = data.replies.filter(unresolved);
+      data.leads = data.leads.filter(unresolved);
+      data.prospects = data.prospects.filter(unresolved);
+      return json(data);
+    }
+    if (rule) {
+      const item = this.mediaAutomation.rules.find((r) => r.id === decodeURIComponent(rule[1]));
+      if (!item) return error("not_found", "no such rule", 404);
+      if (typeof body.enabled !== "boolean") return error("invalid", "expected enabled", 400);
+      item.state = body.enabled ? "on" : "off";
+    } else if (offer) {
+      const item = this.mediaAutomation.offers.find((o) => o.id === decodeURIComponent(offer[1]));
+      if (!item) return error("not_found", "no such offer", 404);
+      if (body.decision === "accepted") {
+        const account = this.mediaAutomation.accounts.find((a) => a.name === item.handle && a.platform === item.platform);
+        if (!account) return error("conflict", "offer's account is missing", 409);
+        this.mediaAutomation.rules.push({ id: "offer:" + item.id, account: account.id, group: item.rule_group,
+          name: item.rule_name, applies: item.rule_applies, week: null, state: "on" });
+      } else if (body.decision !== "declined") {
+        return error("invalid", "invalid decision", 400);
+      }
+      this.mediaAutomation.offers = this.mediaAutomation.offers.filter((o) => o !== item);
+      this.publish("inbox.changed", {});
+    }
+    return json(this.mediaAutomation);
+  }
+
+  private mediaEmailRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
+    if (!path.startsWith("/media/email")) return null;
+    if (method === "GET" && path === "/media/email") {
+      return json(this.mediaOn ? this.mediaEmailData : { ...this.mediaEmailData, accounts: [] });
+    }
+    if (!this.mediaOn) return error("conflict", "Media is off", 409);
+    if (method === "GET" && /^\/media\/email\/accounts\/[^/]+\/audiences$/.test(path)) return json(this.mediaEmailAudiences);
+    if (method === "POST" && path === "/media/email/versions") {
+      const account = this.mediaEmailData.accounts.find((item) => item.id === body.accountId && item.state === "connected");
+      if (!account || !this.mediaDraftEmail) return error("conflict", "Connect an email tool", 409);
+      const story = body.kind === "story"
+        ? this.mediaReviewData.stories.find((item) => item.versions.some((v) => v.draftId === body.parentId && v.revision === body.revision))
+        : undefined;
+      const post = body.kind === "post"
+        ? this.mediaCalendar.posts.find((item) => item.id === body.parentId && item.revision === body.revision)
+        : undefined;
+      const parent = story ?? post;
+      if (!parent) return error("conflict", "The post has changed", 409);
+      if (parent.email && parent.email.state !== "skipped") return json(parent.email);
+      const text = story?.versions.find((v) => v.draftId === body.parentId)?.text ?? post?.text ?? "";
+      const id = `email-${body.kind}-${parent.id}`;
+      const draft = this.mediaDraftEmail(text, account, id);
+      draft.revision = (this.mediaEmailDrafts.get(id)?.revision ?? 0) + 1;
+      parent.email = draft;
+      this.mediaEmailDrafts.set(id, draft);
+      return json(draft);
+    }
+    const match = /^\/media\/email\/drafts\/([^/]+)(?:\/(decision))?$/.exec(path);
+    if (!match) return null;
+    const id = decodeURIComponent(match[1]);
+    const story = this.mediaReviewData.stories.find((item) => item.email?.id === id);
+    const draft = this.mediaEmailDrafts.get(id) ?? story?.email ?? this.mediaReviewData.emails?.find((item) => item.id === id);
+    if (!draft) return error("not_found", "No such email", 404);
+    if (method === "GET" && !match[2]) return json(draft);
+    if (method !== "POST" || !match[2]) return null;
+    if (draft.revision !== body.revision) return error("conflict", "The email has changed", 409);
+    if (body.action === "skip") {
+      draft.state = "skipped";
+      if (story) delete story.email;
+      for (const post of this.mediaCalendar.posts) if (post.email?.id === id) delete post.email;
+    } else if (body.action === "approve") {
+      this.scheduleMediaEmail(draft);
+    } else if (body.action === "edit") {
+      if (typeof body.subject === "string") draft.subject = body.subject;
+      if (typeof body.previewText === "string") draft.previewText = body.previewText;
+      if (Array.isArray(body.blocks)) draft.blocks = body.blocks;
+      draft.revision += 1;
+    } else if (body.action === "plan" && typeof body.at === "string") {
+      draft.at = body.at;
+      draft.revision += 1;
+    } else {
+      return error("invalid", "Give an email decision", 400);
+    }
+    this.mediaEmailDrafts.set(id, draft);
+    return json(draft);
+  }
+
+  private scheduleMediaEmail(draft: EmailDraft): void {
+    draft.state = "scheduled";
+    draft.dueAt = draft.at;
+    draft.delivery = "queued";
+    this.mediaEmailDrafts.set(draft.id, draft);
+  }
+
+  private mediaRoute(method: string, path: string, body: Record<string, unknown>, _query: Record<string, string>): Response | null {
+    if (!path.startsWith("/media/")) return null;
+    if (path === "/media/switch") {
+      if (method === "PUT" && this.mediaOn !== (body.enabled === true)) {
+        this.mediaOn = body.enabled === true;
+        this.publish("inbox.changed", {});
+      }
+      return json(method === "PUT" ? { enabled: this.mediaOn } : { enabled: this.mediaOn, available: true });
+    }
+    if (method === "GET" && path === "/media/release-link") {
+      return json({ available: true, connected: false, baseUrl: "https://media.getbrindle.io",
+        repos: [], failure: null, failureKind: null, keychainFailed: false });
+    }
+    if (path === "/media/settings") {
+      if (method === "PUT") {
+        if (!this.mediaOn) return error("forbidden", "Media is off", 403);
+        if (this.mediaFailWrites) return error("internal", "could not save", 500);
+        this.mediaSharing = body.share_anonymous_results === true;
+      }
+      return json({ share_anonymous_results: this.mediaOn && this.mediaSharing });
+    }
+    if (path === "/media/today") return json(this.mediaToday);
+    if (method === "POST" && path === "/media/today/draft") {
+      if (!this.mediaOn || this.mediaFailWrites) return error("conflict", "Media drafting is unavailable", 409);
+      this.mediaToday.issues = this.mediaToday.issues?.filter((issue) => issue.kind !== "drafting");
+      return json({ ok: true });
+    }
+    if (path === "/media/accounts") return json({ accounts: this.mediaAccountList() });
+    const onboarding = this.mediaOnboardingRoute(method, path, body);
+    if (onboarding) return onboarding;
+    const email = this.mediaEmailRoute(method, path, body);
+    if (email) return email;
+
+    /* BEGIN Media Review. */
+    if (method === "GET" && path === "/media/review") {
+      return json(this.mediaOn ? this.mediaReviewData : { stories: [], replies: [], held: [] });
+    }
+    if (method === "POST" && path === "/media/review/story/decision") {
+      if (!this.mediaOn || this.mediaFailWrites) return error("conflict", "The review is unavailable", 409);
+      const choice = body.email as { id: string; revision: number };
+      const versions = body.versions as { id: string; revision: number; action: string; at?: string }[];
+      const story = this.mediaReviewData.stories.find((item) => item.email?.id === choice.id);
+      const email = story?.email;
+      if (!story || !email || email.revision !== choice.revision || !versions.every(
+        (write) => story.versions.some((v) => v.draftId === write.id && v.revision === write.revision)
+          && ["approve", "skip"].includes(write.action),
+      )) return error("conflict", "The story has changed", 409);
+      this.scheduleMediaEmail(email);
+      delete story.email;
+      const results = versions.map((write): ReviewDecisionResult => {
+        const scheduled = write.action === "approve";
+        const result = { draftId: write.id, revision: write.revision, state: scheduled ? "scheduled" : "skipped",
+          deliveryId: scheduled ? `delivery-${write.id}` : null };
+        if (scheduled && write.at) this.mediaReviewTimes.set(write.id, write.at);
+        this.mediaReviewDecisions.set(write.id, result);
+        return result;
+      });
+      story.versions = story.versions.filter((v) => !versions.some((write) => write.id === v.draftId));
+      this.mediaReviewData.stories = this.mediaReviewData.stories.filter((item) => item.versions.length);
+      return json({ versions: results });
+    }
+    const decision = /^\/media\/review\/drafts\/([^/]+)\/decision$/.exec(path);
+    if (method === "POST" && decision) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      if (this.mediaFailWrites) return error("internal", "could not save", 500);
+      const id = decodeURIComponent(decision[1]);
+      const { stories, replies, held } = this.mediaReviewData;
+      const story = stories.find((item) => item.versions.some((version) => version.draftId === id));
+      const version = story?.versions.find((item) => item.draftId === id);
+      const reply = replies.find((item) => item.id === id);
+      const hold = held.find((item) => item.id === id);
+      const draft = version ?? reply ?? hold;
+      const previous = this.mediaReviewDecisions.get(id);
+      if (body.action === "approve" && previous?.revision === body.revision
+        && (previous?.state === "scheduled" || previous?.state === "you_send")) return json(previous);
+      if (!draft || draft.revision !== body.revision) return error("conflict", "The draft has changed", 409);
+      const result: ReviewDecisionResult = { draftId: id, revision: draft.revision, state: hold ? "held" : "awaiting_approval", deliveryId: null };
+      if (body.action === "plan" && version) {
+        // what Change decided is kept on the version, as the engine keeps it
+        const plan = { ...(body.at ? { at: body.at as string } : {}), ...(body.off ? { off: true } : {}) };
+        version.plan = Object.keys(plan).length ? plan : undefined;
+        if (typeof body.accountId === "string") version.accountId = body.accountId;
+        if (Array.isArray(body.media)) version.media = body.media as typeof version.media;
+        if (typeof body.title === "string") version.title = body.title;
+        // as the engine does, a plan is a new revision: an approval from a window that showed the old one is refused
+        result.revision = ++version.revision;
+        this.mediaReviewPlans.push({ id, ...plan, accountId: version.accountId });
+      } else if (body.action === "edit" && typeof body.text === "string") {
+        // the engine refuses words over the network's limit
+        if (version && body.text.length > version.limit) return error("conflict", "The post is over the limit", 409);
+        if ((reply ? reply.draft : draft.text) !== body.text) {
+          if (reply) reply.draft = body.text;
+          else draft.text = body.text;
+          result.revision = ++draft.revision;
+        }
+      } else if (body.action === "approve" || body.action === "skip" || body.action === "hold") {
+        if (body.action === "approve" && version?.plan?.off) return error("conflict", "This network is switched off for this post", 409);
+        // the engine approves a post with the picture, video and title its network needs, as it was last kept
+        if (body.action === "approve" && version && ["instagram", "tiktok", "youtube"].includes(version.platform)
+          && (!version.media?.length || (version.platform === "youtube" && !version.title))) return error("conflict", "This post is missing its picture or title", 409);
+        result.state = body.action === "approve" ? reply ? "you_send" : "scheduled" : body.action === "skip" ? "skipped" : "held";
+        const chosen = typeof body.at === "string" ? body.at : version?.plan?.at;
+        if (body.action === "approve" && chosen) this.mediaReviewTimes.set(id, chosen);
+        if (result.state === "scheduled") result.deliveryId = `delivery-${id}`;
+        if (result.state === "held" && !hold) {
+          result.revision = ++draft.revision;
+          held.push({ id, revision: draft.revision, text: reply?.draft ?? draft.text,
+            reasons: [], title: story?.title ?? "Reply", platform: draft.platform, limit: version?.limit ?? 280 });
+        }
+        if (result.state === "you_send" && reply) {
+          reply.copy = reply.draft;
+          delete reply.draft;
+        } else {
+          this.mediaReviewData.replies = replies.filter((item) => item.id !== id);
+        }
+        if (result.state !== "held") this.mediaReviewData.held = held.filter((item) => item.id !== id);
+        if (story) {
+          story.versions = story.versions.filter((item) => item.draftId !== id);
+          this.mediaReviewData.stories = stories.filter((item) => item.versions.length);
+        }
+      } else {
+        return error("invalid", "Give a review action", 400);
+      }
+      this.mediaReviewDecisions.set(id, result);
+      return json(result);
+    }
+    /* END Media Review. */
+
+    /* BEGIN Media Calendar and Drafts. */
+    if (method === "GET" && path === "/media/calendar") {
+      const accounts = this.mediaAccountList().map(({ id, platform, handle, name, followers }) => ({ id, platform, handle, name, followers }));
+      return json({ ...this.mediaCalendar, accounts: this.mediaOn ? accounts : [], posts: this.mediaOn ? this.mediaCalendar.posts : [] });
+    }
+    const composition = /^\/media\/calendar\/drafts\/([^/]+)$/.exec(path);
+    if ((method === "POST" && path === "/media/calendar/drafts") || (composition && ["PUT", "DELETE"].includes(method))) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      if (this.mediaFailWrites) return error("internal", "Calendar unavailable", 500);
+      const posts = this.mediaCalendar.posts;
+      const id = composition ? decodeURIComponent(composition[1]) : `composition-${++this.mediaCalendarSequence}`;
+      const existing = posts.find((post) => post.id === id);
+      if (composition && existing?.revision === undefined) return error("not_found", "No such composition", 404);
+      if (existing && (existing.revision !== body.revision || existing.status === "sent" || existing.locked)) {
+        return error("conflict", "Composition changed or already went out", 409);
+      }
+      if (method === "DELETE") {
+        this.mediaCalendar.posts = posts.filter((post) => post.id !== id);
+        return json({ removed: id });
+      }
+      const input = body as unknown as CalendarDraftInput;
+      const accounts = this.mediaAccountList();
+      const slots = input.slots.flatMap(({ accountId, dueAt }) => {
+        const account = accounts.find((a) => a.id === accountId);
+        return account ? [{ platform: account.platform, time: dueAt ? new Date(dueAt).toTimeString().slice(0, 5) : "" }] : [];
+      });
+      if (slots.length !== input.slots.length || (input.status === "scheduled" && !slots.length && !input.email)) {
+        return error("invalid", "Invalid account slots", 400);
+      }
+      const generated = previewText(input.text, input.openings, input.opening, input.customOpening);
+      const fallback = slots.map(({ platform }) => input.edits?.[platform] ?? generated).find((text) => text.trim())
+        ?? (generated || Object.values(input.edits ?? {}).find((text) => text.trim()));
+      const post = {
+        ...composePost(existing, {
+          ...input, link: input.link ?? "", fallback,
+        }, input.status, this.mediaCalendar.today, id),
+        kind: input.link ? "link" as const : "text" as const, date: input.date, slots,
+        revision: (existing?.revision ?? 0) + 1, accountSlots: input.slots,
+        media: input.media?.length ? input.media : undefined, postTitle: input.postTitle || undefined,
+        thread: input.thread?.length ? input.thread : undefined, wants: input.wants,
+      };
+      if (input.status === "scheduled" && input.email) {
+        if (!post.email || post.email.id !== input.email.id || post.email.revision !== input.email.revision) {
+          return error("conflict", "The email has changed", 409);
+        }
+        this.scheduleMediaEmail(post.email);
+      }
+      this.mediaCalendarWrites.push({ method, input });
+      this.mediaCalendar.posts = [...posts.filter((p) => p.id !== id), post];
+      return json(post);
+    }
+    if (method === "GET" && path === "/media/networks") return json({ networks: this.mediaNetworks });
+    if (method === "POST" && path === "/media/files") {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const file = body as unknown as File;
+      this.mediaFiles.push(file);
+      const kind = file.type.startsWith("video/") ? "video" : "image";
+      return json({ url: `brindle-file:${this.mediaFiles.length}.${kind === "video" ? "mp4" : "png"}`, kind });
+    }
+    if (method === "POST" && path === "/media/composer/ask") {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const asked = body as { text: string; request: string; platform?: string };
+      this.mediaAsks.push(asked);
+      return this.mediaAsk ? json({ text: this.mediaAsk(asked.text, asked.request) }) : error("unavailable", "Media could not change the post just now", 503);
+    }
+    /* END Media Calendar and Drafts. */
+
+    /* BEGIN Media Outreach, Replies and Automation. */
+    const outreach = this.mediaOutreachRoute(method, path, body);
+    if (outreach) return outreach;
+    /* END Media Outreach, Replies and Automation. */
+
+    /* BEGIN Media Launch and Results. */
+    if (method === "GET" && path === "/media/launches") {
+      return json({ launches: this.mediaOn ? this.mediaLaunches : [] });
+    }
+    if (method === "GET" && path === "/media/launches/held") {
+      return json({ launches: this.mediaOn ? this.mediaHeldLaunches : [] });
+    }
+    if (method === "POST" && path === "/media/launches/tell") {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      return this.mediaTell ? json(this.mediaTell(String(body.sentence))) : error("unavailable", "Media couldn't read that just now", 503);
+    }
+    if (method === "POST" && path === "/media/launches") {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const fields = body as unknown as LaunchFields & { offerId?: string };
+      const made: MadeLaunch = {
+        id: `launch-${this.mediaLaunches.length + 1}`, revision: 1, name: fields.name, launchAt: fields.launchAt,
+        dateLabel: new Date(fields.launchAt).toDateString(), about: fields.about, pageUrl: fields.pageUrl || null,
+        hold: fields.hold, holdUntil: fields.holdUntil, pageLive: false, networks: fields.networks, state: "running", endedAt: null,
+        origin: fields.offerId ? "offer" : "made", holding: false, nextCheckAt: null, posts: [], emails: [],
+      };
+      this.mediaLaunches = [...this.mediaLaunches, made];
+      if (fields.offerId) this.mediaToday.launchOffers = this.mediaToday.launchOffers?.filter((offer) => offer.id !== fields.offerId);
+      return json(made);
+    }
+    const offer = path.match(/^\/media\/launch-offers\/([^/]+)$/);
+    if (method === "POST" && offer) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      this.mediaLaunchOfferDecisions.push(offer[1]);
+      this.mediaToday.launchOffers = this.mediaToday.launchOffers?.filter((entry) => entry.id !== offer[1]);
+      return json({ offers: this.mediaToday.launchOffers ?? [] });
+    }
+    if (method === "GET" && path === "/media/insights") return json(this.mediaInsights);
+    if (method === "GET" && path === "/media/results") {
+      return json(this.mediaOn ? this.mediaResults : {
+        receipts: { ...this.mediaResults.receipts, sends: [], caps: [] }, digest: null,
+      });
+    }
+    const launchAction = path.match(/^\/media\/launches\/([^/]+)\/(check|release)$/);
+    if (method === "POST" && launchAction) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const id = launchAction[1];
+      const launch = this.mediaHeldLaunches.find((entry) => entry.id === id);
+      if (!launch) return error("not_found", "No such launch", 404);
+      const changed = launchAction[2] === "release" ? { ...releaseLaunch(launch), id } : launch;
+      changed.release = { ...changed.release, ...checkedAt(Date.now()) };
+      this.mediaHeldLaunches = this.mediaHeldLaunches.map((entry) => entry.id === id ? changed : entry);
+      return json(changed);
+    }
+    const reconciliation = path.match(/^\/media\/results\/receipts\/([^/]+)\/reconciliation$/);
+    if (method === "PUT" && reconciliation) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const send = this.mediaResults.receipts.sends.find((entry) => entry.id === reconciliation[1]);
+      if (!send) return error("not_found", "No such receipt", 404);
+      if (send.state !== "unclear" || send.dryRun) return error("conflict", "Receipt is already resolved", 409);
+      if (body.answer === "page") {
+        const url = typeof body.link === "string" ? normalizePostUrl(body.link) : null;
+        if (!url) return error("invalid", "Invalid post link", 400);
+        send.state = "sent";
+        send.url = url;
+      } else if (body.answer === "missing") send.state = "held";
+      else if (body.answer !== "unsure") return error("invalid", "Invalid answer", 400);
+      return json({ state: send.state, url: send.url });
+    }
+    const digestState = path.match(/^\/media\/results\/digest\/([^/]+)$/);
+    if (method === "PUT" && digestState) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const digest = this.mediaResults.digest;
+      if (!digest || digest.week !== digestState[1]) return error("not_found", "No such digest", 404);
+      if ("read" in body && typeof body.read !== "boolean") return error("invalid", "Invalid read state", 400);
+      if ("decision" in body && body.decision !== "taken" && body.decision !== "left" && body.decision !== null) {
+        return error("invalid", "Invalid digest decision", 400);
+      }
+      if (typeof body.read === "boolean") digest.read = body.read;
+      if (body.decision === "taken" || body.decision === "left" || body.decision === null) digest.decision = body.decision;
+      return json({ read: digest.read, decision: digest.decision });
+    }
+    /* END Media Launch and Results. */
+
+    if (path === "/media/sources") {
+      return json({ ...MEDIA_SOURCES, sources: MEDIA_SOURCES.sources.map((s) => ({ ...s, rule: this.mediaRules[s.id] ?? s.rule })) });
+    }
+    const rule = /^\/media\/sources\/([^/]+)\/rule$/.exec(path);
+    if (rule && method === "PUT") {
+      // The engine trims what it is given and refuses a write based on a rule it no longer holds.
+      const held = this.mediaRules[rule[1]] ?? MEDIA_SOURCES.sources.find((s) => s.id === rule[1])?.rule;
+      this.mediaRuleAttempts++;
+      if (typeof body.was === "string" && body.was !== held) return error("conflict", "the rule changed since it was read", 409);
+      this.mediaRuleWrites++;
+      this.mediaRules[rule[1]] = String(body.rule).trim();
+      return json({ id: rule[1], rule: this.mediaRules[rule[1]] });
+    }
+    return null;
+  }
+
   private liveReviewRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
     if (method === "GET" && path === "/library/people") {
       const review = [...this.live.values()].find((live) => live.review)?.review;
@@ -2993,7 +3604,7 @@ export class FakeDaemon {
     // unquotes it before routing), so "%2F" is a "/" by the time it matches.
     const path = decodeURIComponent(url.pathname).replace(/^\/v1/, "");
     const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : init?.body instanceof Blob ? init.body : undefined;
     // The app's note of the session on screen goes with every session shown: kept in `viewed`, not here.
     if (path !== "/recovery/viewed") this.requests.push({ method, path, query, body });
     if (this.dead) throw new TypeError("the brindle daemon is unreachable: connection refused");
@@ -3028,6 +3639,8 @@ export class FakeDaemon {
       }
       return json(activePing);
     }
+    const media = this.mediaRoute(method, path, (body ?? {}) as Record<string, unknown>, query);
+    if (media) return media;
     const liveReview = this.liveReviewRoute(method, path, (body ?? {}) as Record<string, unknown>);
     if (liveReview) return liveReview;
     const policy = this.permissionRoute(method, path, (body ?? {}) as Record<string, unknown>, query);
@@ -3066,6 +3679,7 @@ export class FakeDaemon {
       this.viewed.push(((body ?? {}) as { root?: string }).root ?? "");
       return json({ ok: true });
     }
+    if (path === "/profile/photo") return this.profilePhotoRoute(method, (body ?? {}) as { image?: unknown });
     if (method === "POST" && path === "/demo") return this.startDemo();
     if (method === "DELETE" && path === "/demo") return this.cancelDemo();
     if (method === "PUT" || method === "DELETE") {
@@ -3252,7 +3866,10 @@ export class FakeDaemon {
         return needRepo() ?? json(forRoot ? d.goal : null);
       }
       case "/inbox":
-        return json(d.inbox);
+        return json([...d.inbox, ...(this.mediaOn ? this.mediaAutomation.offers.map((offer): InboxItemDTO => ({
+          kind: "media_offer", product: "media", reason: offer.title, request_id: offer.id,
+          inbox_group: "needs_you", media_offer: offer,
+        })) : [])]);
       case "/decisions":
         return needRepo() ?? json(d.decisions);
       case "/analysis-docs/scopes":
@@ -3295,6 +3912,8 @@ export class FakeDaemon {
         return json(this.docFormatView());
       case "/account":
         return json(d.account);
+      case "/profile/photo":
+        return json({ photo: d.profilePhoto ?? null });
       case "/cost":
         if (!d.costEntitled) return error("not_entitled", "cost reports need brindle Pro: `brindle account upgrade`", 402);
         return json({ ...d.cost, days: query.days ? Number(query.days) : d.cost.days });

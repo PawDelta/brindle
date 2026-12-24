@@ -26,6 +26,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
@@ -1261,11 +1262,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     profile = _base_launch_profile(agent, ws)
     profile = guardrails.effective(profile)
     if agent.mode == "doc_question":
-        return replace(profile, provider=agent.provider, permission_mode="plan", headless=False,
+        return replace(profile, provider=agent.provider, permission_mode="dontAsk", headless=False,
                        strict_mcp=True, add_dirs=[], read_dirs=[], allowed_tools=[],
-                       prompt="Answer only the supplied design question using reply_doc_question. "
-                       "This session is read-only and scoped to that document. Do not build, "
-                       "edit, delegate, or request broader permissions.")
+                       prompt="When a design question arrives, post the answer using reply_doc_question. "
+                       "Do not answer in chat or use other tools. Do not request broader permissions.")
     # A native supervisor runs the route its session start resolved and
     # recorded (or, before its row exists, holds): no live routing step below
     # applies to it, nor the refusals tied to them; route_refusal judges it.
@@ -1353,8 +1353,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         from brindle import codemap, repos
 
         with _launch_step("profile_repo_guidance_s"):
-            repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
-            map_guidance = codemap.guidance(ws)
+            with _launch_step("profile_graph_lookup_s"):
+                graph = codemap.graph_path(ws)
+            repo_map = _shared_supervisor_map(graph) if autopilot_on or agent.profile == "supervisor" else None
+            map_guidance = codemap.guidance_at(graph)
         with _launch_step("profile_session_guidance_s"):
             # Pane liveness and running tasks can change as each session comes back.
             attached = repos.guidance(db, agent.id)
@@ -2253,23 +2255,32 @@ def _shared_profile_key_names() -> set[str]:
         return set()
 
 
-def _shared_supervisor_map(ws: Workspace) -> str | None:
-    """``codemap.supervisor_map(ws)``, one render at a time within
-    shared_launch_checks per workspace (what decides which graph it reads):
-    codemap caches a finished render only, so a launch reaching it while
-    the warm-up renders waits for that render rather than start another."""
+def _shared_supervisor_map(graph: Path | None) -> str | None:
+    """Share a render of the same graph across recovery workspaces.
+
+    Each launch resolves the graph using its current checkout and settings.
+    Recheck the file's revision after a warm-up or an earlier launch rendered it.
+    """
     from brindle import codemap
 
-    return _shared(lambda: ("supervisor_map", ws.repo_root, ws.base_branch, ws.path),
-                   lambda: codemap.supervisor_map(ws))
+    if graph is None:
+        return None
+    shared = _shared_checks.get()
+    if shared is None:
+        return codemap.supervisor_map_at(graph)
+
+    def render():
+        stamp = codemap.graph_revision(graph)
+        summary = codemap.supervisor_map_at(graph)
+        return summary, lambda: summary is not None and stamp is not None and stamp == codemap.graph_revision(graph)
+
+    return shared.get(("supervisor_map", graph), render, span="profile_supervisor_map")
 
 
 def _shared_guidance_repo_key(repo_root: str) -> str:
     shared = _shared_checks.get()
     if shared is None:
         return knowledge.repo_key(repo_root)
-
-    from pathlib import Path
 
     from brindle.pro.orgkey import GIT_TIMEOUT
     from brindle.status_cache import config_entries
@@ -2301,7 +2312,7 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     launch tries again. Its threads, unjoined: each keeps the brindle home
     this call was made in (config.pin_home), so one still running once the
     environment has moved on (a later test's BRINDLE_HOME) never writes there."""
-    from brindle import config, provider_homes
+    from brindle import codemap, config, provider_homes
 
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
     routes: set[tuple[str, str, str | None]] = set()
@@ -2318,7 +2329,7 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     steps: list[tuple[str, Callable[[], object]]] = []
     for repo_root, chats in repos.items():
         steps.append((repo_root, lambda r=repo_root: _shared_managed(r)))
-        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(codemap.graph_path(ws))) for ws in chats]
 
     def warm_routing(repo_root, provider, home):
         _refresh_launch_signins()
@@ -2562,6 +2573,10 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
                          prompt_sender=prompt_sender, wait_notice=wait_notice)
         return
+    if agent.mode == "doc_question":
+        from brindle.pro import doc_questions
+
+        db.set_mark(agent.id, doc_questions.REPLY_TOOL_READY, None)
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
         # on both fresh starts and resumes:
@@ -4116,7 +4131,7 @@ def own_panes(agent: Agent) -> tmux.PaneSnapshot:
     return tmux.list_panes(server=server_of(agent))
 
 
-def pane_owners(db: DB, panes: dict[str, bool] | None = None) -> dict[str, str]:
+def pane_owners(db: DB, panes: dict[str, bool] | None = None, *, only: set[str] | None = None) -> dict[str, str]:
     """Which agent each recorded pane id belongs to. tmux reuses pane ids once
     its server restarts (a reboot, `tmux kill-server`), so an old agent's
     stored pane can now belong to a newer agent: only the newest agent
@@ -4130,13 +4145,18 @@ def pane_owners(db: DB, panes: dict[str, bool] | None = None) -> dict[str, str]:
     ``tmux.list_panes()`` snapshot, which already carries the tags; without
     one, this fetches its own. Only agents on the snapshot's tmux server are
     listed (see same_server): another server hands out the same pane ids,
-    and its agents are no claim on this one's panes."""
+    and its agents are no claim on this one's panes. With ``only``, look up
+    just those ids that have no authoritative tmux tag."""
     if panes is None or not isinstance(panes, tmux.PaneSnapshot):
         panes = tmux.list_panes()
-    owners = {a.tmux_window: a.id for a in db.list_agents()
-              if a.tmux_window and same_server(a, panes)}  # oldest first
+    if only is None:
+        owners = {a.tmux_window: a.id for a in db.list_agents()
+                  if a.tmux_window and same_server(a, panes)}  # oldest first
+    else:
+        owners = db.pane_claims(panes.server, only - panes.tags.keys())
     for pane, found in panes.tags.items():
-        owners[pane] = found.get(AGENT_TAG, "")  # a sidebar is no agent's pane
+        if only is None or pane in only:
+            owners[pane] = found.get(AGENT_TAG, "")  # a sidebar is no agent's pane
     return owners
 
 
@@ -4385,10 +4405,12 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
     return text
 
 
-def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool]) -> bool:
+def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool], *,
+                             track_delivery: Callable[[int], None] | None = None) -> bool:
     """Commit a caller's claim and the corresponding message in one transaction.
 
     Pull delivery also saves any needed notice before attempting its handover.
+    ``track_delivery`` records the message carrying the text in the same transaction.
     """
     from brindle import identity_lock
 
@@ -4399,15 +4421,18 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
     with db.tx():
         if not claim():
             return False
-        queued = queue_system_message(db, agent, body, pull=pull)
+        queued = queue_system_message(db, agent, body, pull=pull, track_delivery=track_delivery)
     hand_over_system_message(db, agent, queued)
     return True
 
 
-def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool) -> tuple[int, str] | None:
+def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool,
+                         track_delivery: Callable[[int], None] | None = None) -> tuple[int, str] | None:
     """Save a system message and its delivery notice in the caller's transaction."""
     if pull:
-        db.enqueue_held(agent.id, body, None)
+        message_id = db.enqueue_held(agent.id, body, None)
+        if track_delivery:
+            track_delivery(message_id)
         unread = db.claim_notice(agent.id)
         if unread is None:
             return None
@@ -4415,7 +4440,10 @@ def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool) -> tupl
     else:
         text = _message_text(db, agent, body, None,
                              condensed=agent.mode == "interactive" and agent.provider != "shell")
-    return db.enqueue(agent.id, text, None, notice=pull), text
+    queued = db.enqueue(agent.id, text, None, notice=pull)
+    if track_delivery and not pull:
+        track_delivery(queued)
+    return queued, text
 
 
 def hand_over_system_message(db: DB, agent: Agent, queued: tuple[int, str] | None) -> None:
@@ -8431,7 +8459,8 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
 
 
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
-                   waiter: bool = False) -> dict | None:
+                   waiter: bool = False, *, ended_at: float | None = None,
+                   permission_pending: bool = False) -> dict | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
     None to let the agent stop. ``via_inbox``: the reason will be sent as an
     inbox message (or handed to its waiter) rather than block the stop, so
@@ -8439,14 +8468,31 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
     the agent runs brindle's waiter (brindle.wake), which this Stop has just
     started: queued messages stay queued for it."""
+    if agent.mode == "doc_question":
+        from brindle.pro import doc_questions
+
+        # Antigravity and OpenCode type queued mail into a new turn. Leave
+        # the original inbox row for that delivery and its turn-end guard.
+        capped = payload.get("stop_hook_active") or agent.provider in ("antigravity", "opencode")
+        message = None if capped else db.pop_pending(agent.id)
+        if message is None:
+            doc_questions.turn_ended(db, agent, ended_at=ended_at)
+            message = None if capped else db.pop_pending(agent.id)
+        if message is not None:
+            db.set_status(agent.id, "processing")
+            return {"decision": "block", "reason": message.body}
+        return None
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
                   if isinstance(t, dict) and t.get("status", "running") in ("running", "pending")]
-    if waiting_state_enabled(db, agent) and isinstance(raw_bg, list):
+    tracks_waits = waiting_state_enabled(db, agent)
+    reports_background = isinstance(raw_bg, list) and all(
+        isinstance(task, dict) and isinstance(task.get("status"), str) and task["status"].strip() for task in raw_bg
+    )
+    if tracks_waits and isinstance(raw_bg, list):
         if running_bg:
             _record_background_wait_from_stop(db, agent, running_bg)
-        elif all(isinstance(t, dict) and isinstance(t.get("status"), str) and t["status"].strip()
-                 for t in raw_bg):
+        elif reports_background:
             cleared = db.clear_agent_wait(agent.id, kind="background")
             if cleared is not None:
                 db.update_agent(agent.id, status_since=time.time())
@@ -8456,6 +8502,17 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
 
         pilot.wait_ended(db, agent)
     if agent.mode == "interactive":
+        try:
+            from brindle.pro import doc_questions
+
+            if running_bg and not tracks_waits:
+                doc_questions.turn_ended(db, agent, ended_at=ended_at, background_running=True)
+            elif not running_bg and not permission_pending:
+                doc_questions.turn_ended(db, agent, ended_at=ended_at,
+                                         failed=payload.get(TURN_ABORTED) is True,
+                                         background_running=False if reports_background else None)
+        except Exception:  # noqa: BLE001 -- must never break the Stop hook
+            log.exception("brindle: couldn't advance a design question")
         # Every supervisor turn ends here: start any queued task a cut-off or
         # manual merge left waiting (its "Started" note is delivered below).
         try:
@@ -9037,6 +9094,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
+        ended_at = time.time()
+        permission_pending = agent.mode == "interactive" and db.hook_permission_request(agent.id) is not None
         _record_turn_usage(db, agent)
         if payload.get(TURN_ABORTED) is not True:
             turn_succeeded(db, agent)
@@ -9077,12 +9136,14 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         from brindle import wake
 
         if agent.mode == "interactive" and wake.enabled(agent):
-            decision = _stop_decision(db, agent, payload, via_inbox=True, waiter=True)
+            decision = _stop_decision(db, agent, payload, via_inbox=True, waiter=True, ended_at=ended_at,
+                                      permission_pending=permission_pending)
             if decision:
                 db.enqueue(agent_id, decision["reason"], None)
             return None
         if agent.mode == "interactive" and inbox.usable(agent):
-            decision = _stop_decision(db, agent, payload, via_inbox=True)
+            decision = _stop_decision(db, agent, payload, via_inbox=True, ended_at=ended_at,
+                                      permission_pending=permission_pending)
             if decision and inbox.send(agent, decision["reason"]):
                 return None
             if decision and payload.get("stop_hook_active"):
@@ -9093,12 +9154,14 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         # A worker with the waiter: its queued mail goes to the waiter this
         # Stop just started, framed like a supervisor's; its own reminders
         # (report_result) still block the stop.
-        return _stop_decision(db, agent, payload, waiter=wake.enabled(agent))
+        return _stop_decision(db, agent, payload, waiter=wake.enabled(agent), ended_at=ended_at,
+                              permission_pending=permission_pending)
     elif event == "codex-notify":
         # Codex's notify command runs when a turn completes; it can't block the
         # stop, so a queued message is typed into the pane instead.
         from brindle import quota
 
+        ended_at = time.time()
         thread = payload.get("thread-id")
         if isinstance(thread, str) and thread and thread != agent.session_ref:
             db.update_agent(agent_id, session_ref=thread)   # names its rollout (brindle.usage)
@@ -9123,6 +9186,10 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             db.set_status(agent_id, "idle", only_if=agent.status)
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
+            if agent.mode in ("doc_question", "interactive"):
+                from brindle.pro import doc_questions
+
+                doc_questions.turn_ended(db, agent, ended_at=ended_at)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
                 from brindle import autopilot as pilot, chat
 
@@ -9155,6 +9222,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop-failure":
         # The turn ended on an API error; no Stop hook follows.
         from brindle import quota
+
+        if agent.mode in ("doc_question", "interactive"):
+            from brindle.pro import doc_questions
+
+            doc_questions.turn_ended(db, agent, failed=True)
 
         raw_err = " ".join(
             str(payload.get(k) or "") for k in (
@@ -9866,12 +9938,55 @@ def api_error_stop(agent: Agent) -> str:
     return repr(agent.status_since or agent.created_at)
 
 
-def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
-    """A worker's turn ended on an API error (Claude Code gave up on it, or
-    never runs a hook after it) before the worker reported. Its CLI sits idle
-    at its prompt and nothing wakes it, so tell its supervisor now, naming
-    only the error's kind. Once per stop, by a mark of its own: a generic
-    idle reminder sent first doesn't stand in for it (it can't say why the
+def codex_turn_error(db: DB, agent: Agent) -> tuple[float, str] | None:
+    """An errored completion at the end of this Codex worker's rollout."""
+    from pathlib import Path
+
+    from brindle.usage import find_codex_rollout
+
+    path = agent.transcript_path
+    since = max(agent.created_at, agent.reopened_at or 0)
+    if not path:
+        cwd = None
+        if not agent.session_ref:
+            # A first turn can fail before any hook gives us the session ID.
+            # Only look by cwd in a dedicated worktree with one Codex agent.
+            ws = db.get_workspace(agent.workspace_id)
+            if not ws or ws.kind != "worktree" or any(
+                    other.id != agent.id and other.provider == "codex" for other in db.list_agents(ws.id)):
+                return None
+            cwd = ws.path
+        home = Path(agent.config_home) if agent.config_home else None
+        path = find_codex_rollout(agent.session_ref, cwd, since, home, start_slack=0)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - (512 << 10)))
+            last = f.read(512 << 10).rstrip()
+            if os.fstat(f.fileno()).st_size != size:
+                return None  # the tail changed while we read it
+        entry = json.loads(last.rsplit(b"\n", 1)[-1])
+    except (OSError, ValueError):
+        return None  # no rollout or a record still being written
+    payload = entry.get("payload") if isinstance(entry, dict) and entry.get("type") == "event_msg" else None
+    if not isinstance(payload, dict) or payload.get("type") != "task_complete":
+        return None
+    error = payload.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    ended_at = _transcript_time(entry.get("timestamp"))
+    if (ended_at is not None and ended_at >= max(since, agent.status_since or 0)
+            and isinstance(message, str) and message.strip()):
+        return ended_at, message.strip()
+    return None
+
+
+def tell_parent_api_error(db: DB, agent: Agent, error: str, *, provider_message: bool = False) -> bool:
+    """A worker's turn ended on a provider error before the worker reported.
+    Its CLI sits idle at its prompt, so tell its supervisor the error's kind
+    or the structured provider message. Once per stop, by a mark of its own:
+    a generic idle reminder sent first doesn't stand in for it (it can't say why the
     worker stopped), while this one, sent first, stands in for that reminder.
     Returns whether the supervisor was told."""
     if agent.mode not in ("assign", "handoff_detached") or not agent.parent_id or agent.result is not None:
@@ -9884,8 +9999,10 @@ def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
         return False  # this stop was told already, or it isn't the worker's current one
     ws = db.get_workspace(agent.workspace_id)
     where = f" on branch `{ws.branch}` (workspace {ws.id})" if ws else ""
-    body = (f"[brindle] Worker {agent.id} ({agent.profile}, {agent.provider}){where} stopped on an "
-            f"API error before reporting: {api_error_kind(error)}. Its CLI is idle at its prompt and "
+    reason = "a provider error" if provider_message else "an API error"
+    detail = mask(error) if provider_message else api_error_kind(error)
+    body = (f"[brindle] Worker {agent.id} ({agent.profile}, {agent.provider}){where} stopped on "
+            f"{reason} before reporting: {detail}. Its CLI is idle at its prompt and "
             "won't go on by itself. send_message it to run the turn again, assign the task to "
             "another profile, or remove_workspace if the work is abandoned. "
             f"What brindle sees: {liveness(db, agent, ws)}.")
@@ -9903,7 +10020,7 @@ def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
                             status_since=agent.status_since or agent.created_at)
     from brindle import open_items
 
-    open_items.track(db, agent, f"stopped on an API error: {api_error_kind(error)}")
+    open_items.track(db, agent, f"stopped on {reason}: {detail}")
     return True
 
 

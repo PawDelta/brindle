@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import dataclasses
 import json
 import os
@@ -63,10 +64,12 @@ def _get(path: str, headers: dict[str, str], query: str = "", peer_pid: int | No
     return asyncio.run(_read_request(build_app(TOKEN, port=8123), path, headers, query, peer_pid))
 
 
-async def _read_request(app, path, headers, query="", peer_pid=None, *, method="GET", payload=None):
+async def _read_request(app, path, headers, query="", peer_pid=None, *, method="GET", payload=None, chunks=None):
     sent: list[dict] = []
 
     async def receive():
+        if chunks is not None:      # the body never ends: running out means the app read past what it needed
+            return {"type": "http.request", "body": next(chunks), "more_body": True}
         return {"type": "http.request", "body": json.dumps(payload).encode() if payload is not None else b"",
                 "more_body": False}
 
@@ -166,10 +169,13 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
     """The app's daemon outlives the app, so `brindle daemon stop` is how it is
     stopped with no app about: it gives the daemon the pause the app's stop
     gives it (daemon.rs PAUSE_GRACE), on virtual time."""
-    for pausing_until, gone_at, signals in [
-        (7.0, 8.0, ["TERM@0.0"]),                   # pausing past STOP_GRACE: waited for, not killed
-        (None, 8.0, ["TERM@0.0", "KILL@5.0"]),      # not pausing: killed at STOP_GRACE
-        (30.0, 40.0, ["TERM@0.0", "KILL@20.0"]),    # pausing for ever: killed at PAUSE_GRACE
+    for pausing_until, gone_at, signals, saving in [
+        (7.0, 8.0, ["TERM@0.0"], None),                 # pausing past STOP_GRACE: waited for, not killed
+        (None, 8.0, ["TERM@0.0", "KILL@5.0"], None),    # not pausing: killed at STOP_GRACE
+        (30.0, 40.0, ["TERM@0.0", "KILL@20.0"], None),  # pausing for ever: killed at PAUSE_GRACE
+        # A sign-in refresh starts late in the pause and takes all it may: waited for, not killed
+        (18.0, 104.0, ["TERM@0.0"], (18.0, 103.0)),
+        (None, 200.0, ["TERM@0.0", "KILL@65.0"], (0.0, 60.0)),      # saved, and still there: the short wait
     ]:
         now, sent = [0.0], []
         info = {"pid": 4242, "socket": None, "port": 1, "token": TOKEN}
@@ -199,6 +205,8 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
             m.setattr(lifecycle, "_is_daemon", lambda pid: True)
             m.setattr(lifecycle, "_says_pausing",
                       lambda pid, until=pausing_until, now=now: until is not None and now[0] < until)
+            m.setattr(lifecycle, "_says_saving", raising=False,
+                      value=lambda pid, saving=saving, now=now: bool(saving) and saving[0] <= now[0] < saving[1])
             m.setattr(procs, "alive", lambda pid, gone=gone_at, now=now, sent=sent:
                       now[0] < gone and "KILL" not in "".join(sent))
             m.setattr(os, "kill", kill)
@@ -1775,3 +1783,116 @@ def test_account_identity_is_cached_with_orgs_and_fails_soft_offline(brindle_hom
         assert code == 200 and body["signed_in"] and body["name"] is None and body["email"] is None
         assert body["subject"] == ent.sub
     assert sorted(reads) == ["me", "me", "orgs", "orgs"]
+
+
+def _real_png(row_filter: int = 0) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    pixels = b"".join(bytes([row_filter]) + bytes([i * 30, 100, 200]) * 8 for i in range(8))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+# Real, whole 8x8 images (the JPEG as macOS writes one; the WebP a 1x1 lossless).
+PHOTO_PNG = _real_png()
+PHOTO_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAACKADAAQAAAABAAAACAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgACAAIAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A4L/hVx/55fpR/wAKuP8Azy/SvfaK/qj/AFmxf8x+jf8AEEeHv+fH5f5H/9k=")
+PHOTO_WEBP = base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+# A WebP animation of two frames (VP8X, ANIM, then an ANMF chunk holding ALPH and VP8, and one holding VP8).
+PHOTO_WEBP_ANIMATED = base64.b64decode(
+    "UklGRvgAAABXRUJQVlA4WAoAAAASAAAABwAABwAAQU5JTQYAAAD/////AABBTk1GdgAAAAAAAAAAAAcAAAcAAGQAAAJBTFBIHgAAAAE/IBBIQtmfc4iISB2E2UYKYxnLWM7/ewYR/Q9sH1ZQOCA4AAAA8AEAnQEqCAAIAAIANCWoAnRrgALM9SQ4AP7b3hCbTDOUbU3/lo+/9A7/qDBG32T2Gf/9ymYAAABBTk1GTgAAAAAAAAAAAAcAAAcAAGQAAABWUDggNgAAAPQBAJ0BKggACAAAADQlmAJ0APoq4+YOKAD+7Mx/mVbhjLCfzeBPssBqf8ZL3+s7t579EAAAAA==")
+# A lossy WebP with transparency (cwebp: VP8X, then ALPH, then the VP8 frame).
+PHOTO_WEBP_ALPHA = base64.b64decode(
+    "UklGRnoAAABXRUJQVlA4WAoAAAAQAAAABwAABwAAQUxQSB4AAAABPyAQSELZn3OIiEgdhNlGCmMZy1jO/3sGEf0PbB9WUDggNgAAABACAJ0BKggACAACwEwlqAJ0a4ACzWRmogAA/qZiaL9Gfzk3Bj+/ubf5EF5rA2Gc76dPlYIgAA==")
+
+
+_CANVAS = b"\x00" * 4 + b"\x07\x00\x00\x07\x00\x00"      # a VP8X body: flags, then an 8x8 canvas
+
+
+def _webp(*chunks: bytes) -> bytes:
+    """A RIFF WebP of (fourcc, body) pairs given flat."""
+    body = b"WEBP" + b"".join(chunks[i] + len(chunks[i + 1]).to_bytes(4, "little") + chunks[i + 1] + b"\x00" * (len(chunks[i + 1]) & 1)
+                              for i in range(0, len(chunks), 2))
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+def _data_url(raw: bytes, kind: str) -> str:
+    return f"data:{kind};base64,{base64.b64encode(raw).decode()}"
+
+
+def _photo_request(app, method, image=None):
+    payload = None if image is None else {"image": image}
+    return asyncio.run(_read_request(app, "/v1/profile/photo", AUTH, method=method, payload=payload))
+
+
+@pytest.mark.parametrize("image,status", [
+    (_data_url(b"not an image, only text", "image/png"), 415),
+    pytest.param(_data_url(b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png"), 415,
+                 marks=pytest.mark.variant("a PNG signature with nothing real behind it")),
+    pytest.param(_data_url(PHOTO_PNG[:-12], "image/png"), 415,
+                 marks=pytest.mark.variant("a real PNG cut off before its end")),
+    pytest.param(_data_url(PHOTO_JPEG[:-40], "image/jpeg"), 415,
+                 marks=pytest.mark.variant("a real JPEG cut off before its end")),
+    pytest.param(_data_url(PHOTO_WEBP[:-4], "image/webp"), 415,
+                 marks=pytest.mark.variant("a real WebP cut off before its end")),
+    # headers and closing markers that look right, with nothing a decoder can use between them
+    pytest.param(_data_url(_real_png(row_filter=9), "image/png"), 415,
+                 marks=pytest.mark.variant("PNG rows whose filter byte is none of the five")),
+    pytest.param(_data_url(PHOTO_JPEG[:PHOTO_JPEG.index(b"\xff\xda") + 2 + 12] + b"\xff\xd9", "image/jpeg"), 415,
+                 marks=pytest.mark.variant("a JPEG whose scan is empty")),
+    pytest.param(_data_url(b"RIFF" + (22).to_bytes(4, "little") + b"WEBPVP8X" + (10).to_bytes(4, "little") + b"\x00" * 4
+                           + b"\x07\x00\x00\x07\x00\x00", "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP that is only a canvas header")),
+    pytest.param(_data_url(b"RIFF" + (30).to_bytes(4, "little") + b"WEBPVP8X" + (10).to_bytes(4, "little") + b"\x00" * 4
+                           + b"\x07\x00\x00\x07\x00\x00" + b"VP8 " + (0).to_bytes(4, "little"), "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP canvas followed by a frame with nothing in it")),
+    pytest.param(_data_url(_webp(b"VP8X", _CANVAS, b"VP8 ", b"\x50\x06\x00\x9d\x01\x2a\x08\x00\x08\x00"), "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP lossy frame with a header and no picture data")),
+    pytest.param(_data_url(_webp(b"VP8X", _CANVAS, b"VP8L", b"\x2f\x07\xc0\x01\x00"), "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP lossless frame with a header and no picture data")),
+    pytest.param(_data_url(_webp(b"VP8X", _CANVAS, b"ANMF", b"\x00" * 16), "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP animation frame with its placement and no picture")),
+    pytest.param(_data_url(PHOTO_WEBP_ANIMATED.replace(b"ANMF\x76\x00\x00\x00\x00", b"ANMF\x76\x00\x00\x00\x01", 1), "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP animation frame placed so it runs past the canvas")),
+    pytest.param(_data_url(_webp(b"ANMF", b"", b"VP8L", PHOTO_WEBP[20:33]), "image/webp"), 415,
+                 marks=pytest.mark.variant("a WebP animation frame ahead of any canvas, then a still picture")),
+    # one byte over the 512 KiB the photo may be, in a request that is still under the body limit
+    pytest.param(_data_url(b"\x89PNG\r\n\x1a\n" + b"0" * (512 * 1024 + 1 - 8), "image/png"), 413,
+                 marks=pytest.mark.variant("an image just over the size cap")),
+    pytest.param("not a data url", 400, marks=pytest.mark.variant("no data URL at all")),
+], ids=lambda value: value[:24] if isinstance(value, str) else None)     # Windows caps the length of a test's name
+def test_profile_photo_route_rejects_what_is_not_a_whole_small_image(image, status):
+    app = build_app(TOKEN)
+    code, kept = _photo_request(app, "PUT", _data_url(PHOTO_PNG, "image/png"))
+    assert code == 200
+    code, reply = _photo_request(app, "PUT", image)
+    assert code == status, reply
+    # a refused photo leaves the one kept as it was
+    assert _photo_request(app, "GET") == (200, kept)
+
+
+@pytest.mark.variant("an oversized body that is not even an object: refused by its size as it streams in, before it is parsed")
+def test_profile_photo_is_refused_before_it_is_buffered_when_the_body_is_too_big():
+    # a body past the route's limit that isn't even an object: refused by size as it streams in, not parsed first
+    code, reply = asyncio.run(_read_request(build_app(TOKEN), "/v1/profile/photo", AUTH, method="PUT",
+                                            chunks=iter([b"x" * 800_000])))
+    assert code == 413, reply
+
+
+def test_profile_photo_is_kept_replaced_and_removed():
+    app = build_app(TOKEN)
+    assert _photo_request(app, "GET") == (200, {"photo": None})
+    images = [_data_url(PHOTO_PNG, "image/png"), _data_url(PHOTO_JPEG, "image/jpeg"), _data_url(PHOTO_WEBP, "image/webp"),
+              _data_url(PHOTO_WEBP_ALPHA, "image/webp"), _data_url(PHOTO_WEBP_ANIMATED, "image/webp")]
+    for image in images:
+        assert _photo_request(app, "PUT", image) == (200, {"photo": image})
+        assert _photo_request(app, "GET") == (200, {"photo": image})
+    # one record whatever the format: a later save never leaves an earlier one's file to be cleaned up
+    assert [p.name for p in config.brindle_home().glob("profile-photo*")] == ["profile-photo"]
+    assert _photo_request(app, "DELETE") == (200, {"photo": None})
+    assert _photo_request(app, "GET") == (200, {"photo": None})
+    assert _photo_request(app, "DELETE") == (200, {"photo": None})      # none kept is fine

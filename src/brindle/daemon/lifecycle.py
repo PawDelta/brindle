@@ -185,8 +185,10 @@ def _stopped_listening(info: dict) -> bool:
     sessions). Pausing is read after the refusal: a daemon says so before it
     closes its listener, so one that began its pause meanwhile is seen. A
     plain ``brindle daemon`` (no --idle-exit) says nothing on its way out: one
-    found in the second it drains is ended, with nothing of it lost."""
-    return info.get("listening") is True and _refuses(info) and not _says_pausing(info["pid"])
+    found in the second it drains is ended, with nothing of it lost, unless it
+    is saving the sign-in (say_saving)."""
+    return info.get("listening") is True and _refuses(info) and not _says_pausing(info["pid"]) \
+        and not _says_saving(info["pid"])
 
 
 def _end_stopped(info: dict) -> bool:
@@ -358,6 +360,8 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         if (other := running()) and not _end_stopped(other):
             raise DaemonError(f"a brindle daemon is already running (pid {other['pid']})")
         _pausing_path().unlink(missing_ok=True)     # a daemon killed while it paused said so last
+        if _says_saving(os.getpid()):       # a killed one that had this pid; another's may still be saving
+            _saving_path().unlink(missing_ok=True)
         socks: list[socket.socket] = []
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid()}
@@ -517,6 +521,28 @@ def done_pausing() -> None:
         pass
 
 
+SAVING_FILE = "daemon-saving-sign-in"   # the pid of the daemon renewing the sign-in (daemon.rs SAVING_FILE)
+
+
+def _saving_path() -> Path:
+    return brindle_home() / SAVING_FILE
+
+
+def say_saving(under_way: bool) -> None:
+    """Tell whoever stops this daemon that a sign-in refresh is ``under_way`` (auth.on_rotation),
+    or over: killed between the server's answer and its save, it would sign the person
+    out, so they give it longer (_save_grace). Said while it lasts, the daemon stopping or not. OSError when it can't
+    be said: no token is spent then."""
+    if under_way:
+        _write_private(_saving_path(), f"{os.getpid()}\n")
+        return
+    try:
+        if _says_saving(os.getpid()):       # not a daemon's that took over while this one ends
+            _saving_path().unlink(missing_ok=True)
+    except OSError:     # at worst, a stop gives this daemon longer than it needs
+        log.warning("brindle: couldn't say that the sign-in is saved", exc_info=True)
+
+
 @contextmanager
 def _exit_span(step: str):
     began = time.monotonic()
@@ -634,16 +660,20 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
         return []
 
 
-def _read_resume() -> list[dict] | None:
-    """The resume record's entries, or None when there is none to read."""
+def _read_resume(*, strict: bool = False) -> list[dict] | None:
+    """Read the resume entries. Cleanup uses strict reads: a missing record
+    is empty, while an unreadable or malformed record returns None."""
     try:
         with private_file.open_shared(_resume_path()) as f:     # _record_resume may replace it meanwhile
             entries = json.loads(f.read())
+    except FileNotFoundError:
+        return [] if strict else None
     except (OSError, ValueError):
         return None
     if not isinstance(entries, list):
-        return []
-    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+        return None if strict else []
+    valid = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    return None if strict and len(valid) != len(entries) else valid
 
 
 WINDOW_SIZE_FILE = "agent-window-size"      # the size recovered windows start at (_record_window_size)
@@ -1155,10 +1185,11 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     return thread
 
 
-def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
+def _join(threads: list[threading.Thread], recovery: Recovery, headed: Callable[[], bool]) -> None:
     """Wait for ``threads``, or until no session has finished for RESUME_STALL
     seconds: what hangs mustn't keep the app waiting or its progress up for
-    good. Hung sessions stay on the record for the next start."""
+    good. Give other lanes a turn if the viewed session stalls before opening
+    its chat. Hung sessions stay on the record for the next start."""
     finished, since = -1, 0.0
     while alive := [t for t in threads if t.is_alive()]:
         left = len(recovery.pending)    # only a count, as it stands: not worth holding the work up for
@@ -1166,6 +1197,10 @@ def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
             finished, since = left, time.monotonic()
         wait = since + RESUME_STALL - time.monotonic()
         if wait <= 0:
+            if len(alive) > 1 and headed():
+                log.warning("brindle: viewed session stalled for %gs; starting other recovery lanes", RESUME_STALL)
+                since = time.monotonic()
+                continue
             log.warning("brindle: no session came back for %gs; %d left to the next start", RESUME_STALL, left)
             return
         alive[0].join(min(wait, 1.0))
@@ -1234,7 +1269,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
     sessions sharing a tmux session go one after
     another (_lanes). A session that fails doesn't hold up the others.
     The session the app showed last (record_viewed) comes back first, alone:
-    the others start once its chat's pane runs (or its turn has ended), and
+    the others start once its chat's pane runs, its turn ends, or it stalls, and
     then come back beside each other. That adds its launch to theirs (a
     10.8 s recovery whose sessions took 2.6-5.3 s each), and is meant to:
     begun beside it, even only to work out their launches (keys, checks,
@@ -1304,15 +1339,19 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
         marks["ordered"] = recovery.at()
 
         # The session the person had open comes back before any other starts: the others wait until
-        # its chat's pane runs, or its turn has ended (failed, cancelled, the daemon stopping:
-        # Recovery.stop), never on time alone. A lead that hangs is _join's to give up on.
+        # its chat's pane runs, its turn ends, or _join detects a stall.
+        # The daemon stopping opens the gate too, so those threads can exit.
         lead_id = viewed if first is not None and viewed in recovery.resuming() else None
         if lead_id is None:
             recovery.head.set()
 
-        def headed() -> None:
-            marks.setdefault("head", recovery.at())
-            recovery.head.set()
+        def headed() -> bool:
+            with recovery.lock:
+                if recovery.head.is_set() or recovery.stopping.is_set():
+                    return False
+                marks["head"] = recovery.at()
+                recovery.head.set()
+                return True
 
         def back(db, root_id: str) -> None:
             """Session ``root_id``'s chat runs: shown back now, its prompt followed on the side,
@@ -1378,13 +1417,13 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             return True
 
         with agents.shared_launch_checks():
-            # What every launch reads per repo first (managed models, the supervisor choice), worked
-            # out once each beside the sessions' key loads, not inside the first launch.
+            # Warm the viewed session's inputs alongside its key load. Warming peers here
+            # makes their graph reads and account probes compete with the viewed chat.
             db = DB()
             try:
                 with recovery.lock:
                     returning = sorted(recovery.returning)
-                warmers = agents.warm_launch_profiles(db, returning)
+                warmers = agents.warm_launch_profiles(db, [lead_id] if lead_id else returning)
 
                 def warmed() -> None:
                     for warmer in warmers:
@@ -1402,7 +1441,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
                        for n in range(min(RESUME_PARALLEL, len(lanes)))]
             for thread in threads:
                 thread.start()
-            _join(threads, recovery)
+            _join(threads, recovery, headed)
     finally:
         with recovery.lock:
             recovery.expected = None
@@ -1489,6 +1528,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     from brindle.daemon import health
     from brindle.daemon.session_review import ReadinessWatch
     from brindle.jobs import JOB_MONITOR_INTERVAL
+    from brindle.media.missed import HEARTBEAT_EVERY
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
 
     # Compared with the install this process started on, not as it is now: a
@@ -1499,6 +1539,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     monitor = health.Monitor(clock)
     hook_due = clock() + CODEX_HOOK_EVERY
     shared_due = clock()
+    media_due = time.time()
+    media_interval = HEARTBEAT_EVERY.total_seconds()
+    media_pending = False
     cull_due = clock() + CULL_EVERY
     jobs_started = clock()
     jobs_due = jobs_started + JOB_MONITOR_INTERVAL
@@ -1507,6 +1550,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    media: asyncio.Task | None = None
+    release_link: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
     kept_folders = getattr(getattr(activity, "state", None), "kept_folders", None)
     inviting: asyncio.Task | None = None
@@ -1551,6 +1596,17 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        # Wall time advances across Mac suspension even if the watch clock does not.
+        wall_now = time.time()
+        if wall_now >= media_due or wall_now < media_due - media_interval:
+            media_due = wall_now + media_interval
+            await asyncio.to_thread(_media_heartbeat)
+            media_pending = True
+            if release_link is None or release_link.done():
+                release_link = asyncio.create_task(asyncio.to_thread(_release_link_sweep))
+        if media_pending and (media is None or media.done()):
+            media_pending = False
+            media = asyncio.create_task(asyncio.to_thread(_media_sweep))
         if (kept_folders is not None and (refreshing_folders is None or refreshing_folders.done())
                 and sweep_timing.run("kept_folders_pending", kept_folders.pending)):
             refreshing_folders = asyncio.create_task(
@@ -1564,9 +1620,70 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             _restart_on_update(server, clock())
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
+              and (media is None or media.done())
+              and (release_link is None or release_link.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
+
+
+def _publish_media_missed() -> None:
+    from contextlib import closing
+
+    from brindle import bus
+    from brindle.db import DB
+
+    db = DB()
+    with closing(db.conn):
+        bus.publish(db, "media.missed_changed")
+
+
+def _media_heartbeat() -> None:
+    from contextlib import closing
+
+    from brindle.media import missed
+    from brindle.media.clock import SystemClock
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            if missed.heartbeat(store, SystemClock()):
+                _publish_media_missed()
+    except Exception as exc:  # noqa: BLE001 - background failures must not stop the watch
+        log.warning("Media heartbeat failed (%s)", type(exc).__name__)
+
+
+@sweep_timing.timed("media")
+def _media_sweep(*, first_setup: bool = False) -> None:
+    from contextlib import closing
+
+    from brindle.daemon.routes_media_support import publish_drafts_changed
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            if store.switched_on():
+                from brindle.media import entry, missed
+                from brindle.media.clock import SystemClock
+
+                with spawn.after_response(), spawn.waits_for_room():
+                    result = entry.tick(store, SystemClock(), app=True, first_setup=first_setup,
+                                        on_drafts_changed=publish_drafts_changed)
+                if result.new_items and missed.report(store)["report"]:
+                    _publish_media_missed()
+    except Exception as exc:  # noqa: BLE001 - background failures must not stop the watch
+        log.warning("Media pass failed (%s)", type(exc).__name__)
+
+
+@sweep_timing.timed("media-release-link")
+def _release_link_sweep() -> None:
+    from brindle.media import release_link
+
+    try:
+        with spawn.waits_for_room():
+            release_link.tick()
+    except Exception as exc:
+        log.warning("Media release link pass failed (%s)", type(exc).__name__)
 
 
 @sweep_timing.timed("jobs")
@@ -1998,7 +2115,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 return
             desktop_swap_started = time.monotonic()
             app_install.vouch_for_restart()
-            exit_timing_staff = debuglog.enabled() and debuglog.cached_staff() is True
+            exit_timing_staff = debuglog.enabled()
             # The desktop is waiting for the record to go away. Start the pause
             # now and keep that record until the background vouch finishes.
             server.should_exit = True
@@ -2050,8 +2167,9 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     # uvicorn shuts down gracefully on SIGTERM, then raises it again with the
     # handler it found: make that an exit that still runs the cleanup below.
     signal.signal(signal.SIGTERM, _exit)
-    from brindle.pro import warm_token
+    from brindle.pro import auth, warm_token
 
+    auth.on_rotation = say_saving
     # Its requests take the Pro access token from memory: none waits on a sign-in refresh.
     warm = warm_token.start()
     tune_gc()       # everything the start has built stays: out of later collections
@@ -2117,12 +2235,24 @@ def _run(main) -> None:
 EXIT_GRACE = 1.0    # seconds the at-exit hooks get once the daemon has stopped (leave)
 
 
+def _finish_sign_in_refresh() -> None:
+    """Wait for a sign-in refresh under way to be saved: ended between the server's
+    answer and its save, the daemon would sign the person out. It may take
+    auth.ROTATION_LIMIT; whoever stops the daemon waits for it too (say_saving)."""
+    from brindle.pro import auth
+
+    if not auth.finish_rotation(auth.ROTATION_LIMIT):
+        log.warning("brindle: leaving with a sign-in refresh still not saved")
+
+
 def leave(code: int = 0) -> None:
     """End the process of a daemon that has stopped (serve has returned: its
     pause and cleanup are done) at once. Threads still at work for requests
     or sweeps aren't waited for; the reads brindle started are stopped; the
     at-exit hooks (Pro's queued events onto their spools, which the next
-    daemon sends) get EXIT_GRACE seconds between them."""
+    daemon sends) get EXIT_GRACE seconds between them. Only a sign-in refresh
+    is waited for (_finish_sign_in_refresh)."""
+    _finish_sign_in_refresh()
     spawn._stop_reads_at_exit()
     finished = threading.Event()
 
@@ -2143,6 +2273,23 @@ def leave(code: int = 0) -> None:
 
 
 PAUSE_GRACE = 20.0     # seconds in all `daemon stop` waits while the daemon says it is pausing (daemon.rs PAUSE_GRACE)
+
+
+def _save_grace() -> float:
+    """Seconds in all `daemon stop` waits once the daemon said it is saving the sign-in: a
+    refresh that starts as the pause ends still gets all it may take (daemon.rs SAVE_GRACE)."""
+    from brindle.pro import auth
+
+    return PAUSE_GRACE + auth.ROTATION_LIMIT
+
+
+def _says_saving(pid: int) -> bool:
+    """Whether the daemon ``pid`` says it is renewing the sign-in (say_saving)."""
+    try:
+        with private_file.open_shared(_saving_path()) as f:
+            return f.read().strip() == str(pid)
+    except OSError:
+        return False
 
 
 def _says_pausing(pid: int) -> bool:
@@ -2194,7 +2341,9 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait,
     Windows: ``ask``, the stop request), then SIGKILL once STOP_GRACE has
     passed; while the daemon says it is pausing its sessions (say_pausing),
     the wait goes on, up to PAUSE_GRACE in all, and ends STOP_GRACE after it
-    stops saying so, as the app's own stop does (daemon.rs stop_daemon). The
+    stops saying so, as the app's own stop does (daemon.rs stop_daemon). Once
+    it says it is saving the sign-in (say_saving), the same holds with
+    _save_grace in all, its pause included. The
     app's daemon outlives the app, so this is how it is stopped with no app
     about, and it pauses what it runs on its way out.
 
@@ -2214,12 +2363,14 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait,
     else:
         _signal(pid, pidctl.terminate)
     stopped = clock()
-    deadline, said = stopped + STOP_GRACE, False
+    deadline, said, most = stopped + STOP_GRACE, False, PAUSE_GRACE
     while procs.alive(pid):
-        if _says_pausing(pid):
-            deadline, said = stopped + PAUSE_GRACE, True
-        elif said:      # its pause is over: what it still does on its way out gets the short wait
-            deadline, said = min(clock() + STOP_GRACE, stopped + PAUSE_GRACE), False
+        if saving := _says_saving(pid):
+            most = _save_grace()
+        if saving or _says_pausing(pid):
+            deadline, said = stopped + most, True
+        elif said:      # that is over: what it still does on its way out gets the short wait
+            deadline, said = min(clock() + STOP_GRACE, stopped + most), False
         if clock() >= deadline:
             _signal(pid, pidctl.kill)
             break

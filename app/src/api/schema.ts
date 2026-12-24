@@ -42,6 +42,22 @@ export interface ApiSchema {
   InboxItemDTO: InboxItemDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  MediaBestTimeDTO: MediaBestTimeDTO;
+  MediaCustomerInsightsDTO: MediaCustomerInsightsDTO;
+  MediaDraftDTO: MediaDraftDTO;
+  MediaFindingDTO: MediaFindingDTO;
+  MediaInsightIdeaDTO: MediaInsightIdeaDTO;
+  MediaInsightPostDTO: MediaInsightPostDTO;
+  MediaInsightWeekDTO: MediaInsightWeekDTO;
+  MediaLaunchPostActionDTO: MediaLaunchPostActionDTO;
+  MediaNetworkInsightDTO: MediaNetworkInsightDTO;
+  MediaOfferDTO: MediaOfferDTO;
+  MediaOfferExampleDTO: MediaOfferExampleDTO;
+  MediaPostingChoicesDTO: MediaPostingChoicesDTO;
+  MediaStoryDTO: MediaStoryDTO;
+  MediaTopicDecisionDTO: MediaTopicDecisionDTO;
+  MediaTopicSuggestionDTO: MediaTopicSuggestionDTO;
+  MediaTopicsDTO: MediaTopicsDTO;
   MilestoneDTO: MilestoneDTO;
   NativeSubagentDTO: NativeSubagentDTO;
   OrgApprovalPolicyDTO: OrgApprovalPolicyDTO;
@@ -199,8 +215,8 @@ export interface ActionTerminalDTO {
  * ("login_profile_unread") or is turned off ("login_profile_off"), so
  * the person runs `brindle privacy forget` in a terminal; else None.
  * ``notice_due``: the app
- * shows the notice (unseen, and only the region's opt-in, if anything,
- * holds the sends). ``consent_required``:
+ * shows the notice (unseen, or seen without the opt-in this region needs,
+ * and only that opt-in, if anything, holds the sends). ``consent_required``:
  * this machine's region sends nothing without an explicit opt-in (then
  * ``active_ping`` is on only once given); ``consent``: "granted" once the
  * person turned it on (``consent_at``, the local day), else None.
@@ -775,6 +791,8 @@ export interface InboxItemDTO {
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
+  media_offer?: MediaOfferDTO | null;
+  media_stories?: MediaStoryDTO[] | null;
   merged?: number | null;
   not_done?: string[] | null;
   notice_id?: string | null;
@@ -785,6 +803,7 @@ export interface InboxItemDTO {
   plan_writing?: boolean | null;
   pr_head_sha?: string | null;
   preflight?: PreflightItemDTO | null;
+  product?: "media" | null;
   read?: boolean | null;
   reason: string;
   request_id?: string | null;
@@ -810,6 +829,56 @@ export interface InboxItemDTO {
 export interface PersonDTO {
   name?: string | null;
   sub: string;
+}
+/**
+ * An offer to stop asking about one kind of Media message: what was approved as written so far, what would go
+ * out by itself and what would still ask. Accepting it adds ``rule_name`` to the account's automation rules.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaOfferDTO".
+ */
+export interface MediaOfferDTO {
+  asks: string[];
+  examples: MediaOfferExampleDTO[];
+  handle: string;
+  id: string;
+  more: number;
+  platform: string;
+  rule_applies: string;
+  rule_group: string;
+  rule_name: string;
+  sends: string[];
+  title: string;
+  when: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaOfferExampleDTO".
+ */
+export interface MediaOfferExampleDTO {
+  handle: string;
+  text: string;
+  tone?: number | null;
+  when: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaStoryDTO".
+ */
+export interface MediaStoryDTO {
+  drafts: MediaDraftDTO[];
+  id: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaDraftDTO".
+ */
+export interface MediaDraftDTO {
+  id: string;
+  platform: string;
+  revision: number;
+  text: string;
 }
 /**
  * A tool-permission request waiting on the person. ``via``: "hook"
@@ -950,6 +1019,148 @@ export interface LibraryFolderDTO {
   name: string;
   repo?: string | null;
   visibility?: "private" | "shared";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaBestTimeDTO".
+ */
+export interface MediaBestTimeDTO {
+  days: (number | null)[];
+  hour: number;
+  nextWeekday: number | null;
+  posts: number;
+  ratio: number;
+  sure: "very sure" | "fairly sure" | "early sign" | "too early to say";
+  weekday: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaCustomerInsightsDTO".
+ */
+export interface MediaCustomerInsightsDTO {
+  bestTime: MediaBestTimeDTO | null;
+  ideas: MediaInsightIdeaDTO[];
+  ideasDidWell: number;
+  ideasJudged: number;
+  networks: MediaNetworkInsightDTO[];
+  notes: MediaFindingDTO[];
+  through: string;
+  weeks: MediaInsightWeekDTO[];
+  weeksAbove: number;
+}
+/**
+ * An accepted suggestion that went out. ``score`` is the result over usual, null until it can be judged.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaInsightIdeaDTO".
+ */
+export interface MediaInsightIdeaDTO {
+  post: MediaInsightPostDTO;
+  score: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaInsightPostDTO".
+ */
+export interface MediaInsightPostDTO {
+  format: "text" | "image" | "video" | "thread" | "link";
+  id: string;
+  likes: number | null;
+  picture: string | null;
+  platform: string;
+  ratio: number | null;
+  replies: number | null;
+  sentAt: string;
+  title: string;
+  topicKind: string | null;
+  url?: string | null;
+  usualLikes: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaNetworkInsightDTO".
+ */
+export interface MediaNetworkInsightDTO {
+  best: MediaInsightPostDTO | null;
+  finding: MediaFindingDTO | null;
+  line: (number | null)[];
+  measure: "reach" | "likes";
+  platform: string;
+  posts: number;
+}
+/**
+ * A claim about the posts sharing one choice: how far from usual they land, and how sure that is.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaFindingDTO".
+ */
+export interface MediaFindingDTO {
+  bucket: string;
+  feature: string;
+  otherBucket: string | null;
+  otherRatio: number | null;
+  posts: number;
+  ratio: number | null;
+  sure: "very sure" | "fairly sure" | "early sign" | "too early to say";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaInsightWeekDTO".
+ */
+export interface MediaInsightWeekDTO {
+  posts: number;
+  ratio: number | null;
+  start: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaLaunchPostActionDTO".
+ */
+export interface MediaLaunchPostActionDTO {
+  revision?: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaPostingChoicesDTO".
+ */
+export interface MediaPostingChoicesDTO {
+  format: "text" | "image" | "video" | "thread" | "link";
+  hashtagCount: number;
+  hour: number;
+  length: number;
+  mentionCount: number;
+  platform: string;
+  tone: string | null;
+  weekday: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaTopicDecisionDTO".
+ */
+export interface MediaTopicDecisionDTO {
+  decision: "accepted" | "dismissed";
+  id: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaTopicSuggestionDTO".
+ */
+export interface MediaTopicSuggestionDTO {
+  choices: MediaPostingChoicesDTO;
+  decision?: "accepted" | null;
+  id: string;
+  kind: "trending" | "evergreen";
+  reason: string;
+  score: number;
+  title: string;
+  topicId: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaTopicsDTO".
+ */
+export interface MediaTopicsDTO {
+  suggestions: MediaTopicSuggestionDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

@@ -65,6 +65,60 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("opens the weekly digest under Media", async () => {
+    const digest: InboxItemDTO = {
+      kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",
+      reason: "Weekly digest", detail: "241 impressions",
+    };
+    mount([asked, digest]);
+
+    fireEvent.click(await screen.findByRole("tab", { name: /Media/ }));
+
+    expect(row("question")).toBeNull();
+    const report = within(await opened("media_digest"));
+    expect(report.getByTestId("row-body").textContent).toContain(digest.detail);
+    expect(report.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("filters to a Media batch and approves the edited revision from its story", async () => {
+    const draft = { id: "draft-1", platform: "x", revision: 1, text: "CSV export is available." };
+    const story = { id: "story-1", title: "CSV export", drafts: [draft] };
+    const item: InboxItemDTO = {
+      kind: "media_batch", product: "media", reason: "A Media draft",
+      request_id: "2026-12-15", media_stories: [story],
+    };
+    let current: typeof draft | undefined = draft;
+    mount([asked, item], {}, (_, client) => {
+      client.inbox = async () => current ? [asked, {
+        ...item, media_stories: [{ ...story, drafts: [current] }],
+      }] : [asked];
+      client.inboxAction = async (id, action, body) => {
+        if (!current || id !== item.request_id || body?.draft_id !== current.id || body.revision !== current.revision) {
+          throw new Error("Stale draft");
+        }
+        if (action === "media-edit") {
+          current = { ...current, text: String(body.text), revision: current.revision + 1 };
+        } else if (action === "media-approve") {
+          current = undefined;
+        }
+        return {};
+      };
+      return client;
+    });
+
+    fireEvent.click(await screen.findByRole("tab", { name: /Media/ }));
+    expect(row("question")).toBeNull();
+    const media = within(await opened("media_batch"));
+    fireEvent.click(media.getByRole("button", { name: "Edit" }));
+    fireEvent.change(media.getByRole("textbox"), { target: { value: "CSV export is here." } });
+    fireEvent.click(media.getByRole("button", { name: "Save edit" }));
+    await media.findByText("CSV export is here.");
+    fireEvent.click(media.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(row("media_batch")).toBeNull());
+    expect(row("question")).toBeTruthy();
+  });
+
   it("settles worker onboarding through the existing consent card", async () => {
     const consent = { id: "claude.onboarding", kind: "consent", provider: "claude", title: "Security notes", detail: "Confirm before starting the worker" } as const;
     const item = { kind: "setup", reason: consent.title, root_id: session.id, preflight: consent };

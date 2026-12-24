@@ -28,6 +28,7 @@ import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
+import { PAUSES } from "../src/media/setup/fixtures";
 import { need, press, runScene } from "./sceneReady";
 import { STEPS } from "./sceneSteps";
 import "../src/styles.css";
@@ -137,6 +138,11 @@ const SCENES: Record<string, Route> = {
   account: { screen: "account" },
   "account-free": { screen: "account" },
   "account-signed-out": { screen: "account" },
+  // brindle Media (src/media): Set up, Team and a paused account, over the fake engine with its switch on.
+  "media-setup": { screen: "media", view: "setup" },
+  "media-team": { screen: "media", view: "team" },
+  "media-pause": { screen: "media", view: "pause", item: "a6" },
+  "media-accounts": { screen: "media", view: "accounts", item: "a6" },
   session: { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   // The docked Terminal opened under the session, a shell in it printing in the 16 ANSI colours (SHELL_OUTPUT).
   terminal: { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
@@ -389,6 +395,13 @@ if (scene === "settings-login" || scene === "settings-signin") {
     codex: { path: "/opt/homebrew/bin/codex", version: "0.48.0", signed_in: false },
   });
 }
+// Media's scenes: its switch is on in the engine and the app has remembered it.
+if (scene.startsWith("media-")) {
+  daemon.mediaOn = true;
+  localStorage.setItem("brindle.media.on", "1");
+}
+// The a6 demo pause lives in the fixtures only: the live engine starts with none.
+if (scene === "media-pause" || scene === "media-accounts") daemon.mediaPauses = { a6: PAUSES.a6 };
 // A repo with no knowledge yet: the empty state that says how it gets there.
 if (scene === "knowledge-empty") {
   daemon.data.decisions = [];

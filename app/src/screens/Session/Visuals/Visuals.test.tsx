@@ -1829,7 +1829,107 @@ describe("visuals", () => {
 });
 
 describe("export snapshot", () => {
-  it("writes computed light values and dark differences as shared literal classes, replacing the page's own", () => {
+  it("keeps replaced choices responsive after restoring their spacing", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      doc.documentElement.innerHTML = `<head><style>
+        .opts button { display: grid; padding: 14px 18px; }
+        button.fixed { width: 240px; height: 48px; }
+      </style></head><body><div class="opts"><button class="fluid">Fluid</button>
+        <button class="fixed">Fixed</button></div></body>`;
+      let width: "narrow" | "viewed" | "wide" = "viewed";
+      const html = inlineStyles(doc, "light", (element, pseudo) => {
+        const original = element.localName === "button";
+        const style = doc.defaultView!.getComputedStyle(element);
+        const fixed = element.classList.contains("fixed");
+        const fluid = element.classList.contains("fluid");
+        const available = { narrow: 390, viewed: 852, wide: 1400 }[width];
+        return { getPropertyValue: (name) => {
+          if (pseudo) return "";
+          if (fluid && name === "grid-template-columns") return `${available - (original ? 36 : 4)}px`;
+          if ((fixed || fluid) && name === "width") {
+            if (!original) return `${available - 4}px`;
+            return fixed ? "240px" : `${available}px`;
+          }
+          if ((fixed || fluid) && name === "height") {
+            if (original && fixed) return "48px";
+            return original || style.paddingTop === "14px" ? "40px" : "12px";
+          }
+          return style.getPropertyValue(name);
+        } };
+      }, (to) => { width = to; }, {
+        replace: (snapshot) => new Map(Array.from(snapshot.querySelectorAll("button"), (button) => {
+          const span = snapshot.createElement("span");
+          span.className = button.className;
+          span.textContent = button.textContent;
+          button.replaceWith(span);
+          return [button, span];
+        })),
+      });
+      const result = new DOMParser().parseFromString(html, "text/html");
+      const rules = result.head.lastElementChild!.textContent!;
+      const literals = (selector: string) => Array.from(result.querySelector(selector)!.classList)
+        .flatMap((name) => [...rules.matchAll(new RegExp(`\\.${name}\\{([^}]*)\\}`, "g"))].map((match) => match[1]))
+        .join(";");
+      expect(literals(".fluid")).toContain("padding-top:14px !important");
+      expect(literals(".fluid")).toContain("grid-template-columns:minmax(0, 816fr) !important");
+      expect(literals(".fluid")).not.toMatch(/(?:^|;)(?:width|(?:min-)?height):/);
+      const fixed = literals(".fixed");
+      expect(fixed).toMatch(/(?:^|;)width:240px !important/);
+      expect(fixed).toMatch(/(?:^|;)min-height:48px !important/);
+      expect(fixed).not.toMatch(/(?:^|;)height:/);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it.each([
+    { grid: "two fluid columns", narrow: "188px 188px", viewed: "419px 419px", wide: "693px 693px", exported: "none",
+      expected: "minmax(0, 419fr) minmax(0, 419fr)" },
+    { grid: "a fixed column beside a fluid column", narrow: "200px 176px", viewed: "200px 638px", wide: "200px 1186px", exported: "none",
+      expected: "200px minmax(0, 638fr)" },
+    { grid: "an implicit single column", narrow: "352px", viewed: "814px", wide: "1362px", exported: "852px",
+      expected: "minmax(0, 814fr)" },
+    { grid: "a different column count at narrow widths", narrow: "200px", viewed: "200px 638px", wide: "200px 1186px", exported: "none",
+      expected: "minmax(0, 200fr) minmax(0, 638fr)" },
+    { grid: "a card with a centred child", narrow: "188px", viewed: "419px", wide: "693px", exported: "none",
+      expected: "minmax(0, 419fr)", margins: true },
+  ])("keeps $grid responsive when it needs a literal", ({ narrow, viewed, wide, exported, expected, margins }) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      doc.head.innerHTML = '<style>[data-grid] { width: 95%; }'
+        + (margins ? '[data-grid] p { margin:0 auto } [data-fixed] { margin:0 16px }' : '') + '</style>';
+      doc.body.innerHTML = '<div data-grid><p>Text that wraps at narrow widths</p>'
+        + (margins ? '<p data-fixed>Fixed spacing</p>' : '') + '</div>';
+      let width: "narrow" | "viewed" | "wide" = "viewed";
+      const widths = { narrow, viewed, wide };
+      const html = inlineStyles(doc, "light", (element, pseudo) => ({ getPropertyValue: (name) => {
+        if (pseudo) return "";
+        const authored = Boolean(doc.head.firstElementChild!.textContent);
+        if (margins && element.localName === "p" && /^margin-(left|right)$/.test(name)) {
+          return authored ? (element.hasAttribute("data-fixed") ? "16px" : { narrow: "8px", viewed: "59.5px", wide: "196.5px" }[width]) : "0px";
+        }
+        if (!element.hasAttribute("data-grid")) return "";
+        if (name === "display") return "grid";
+        if (name === "grid-template-columns") return authored ? widths[width] : exported;
+        if (name === "grid-template-rows") return width === "narrow" ? "48px" : "24px";
+        return "";
+      } }), (to) => { width = to; });
+      expect(html).toContain(`grid-template-columns:${expected} !important`);
+      expect(html).not.toContain("grid-template-rows:");
+      if (margins) {
+        expect(html).toContain("margin-right:auto !important;margin-left:auto !important");
+        expect(html).toContain("margin-right:16px !important;margin-left:16px !important");
+      }
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it.each(["light", "dark"] as const)("writes computed %s values as shared literal classes, replacing the page's own", (scheme) => {
+    const isDark = scheme === "dark";
     // A frame's document, as in computedSnapshot (jsdom only parses stylesheets in a browsing context).
     const frame = document.body.appendChild(document.createElement("iframe"));
     const doc = frame.contentDocument!;
@@ -1839,7 +1939,7 @@ describe("export snapshot", () => {
       .half{grid-template-columns:25% 25%}.shape{fill:url(#g);marker-end:url(#a)}</style></head>
       <body><p><span class="pill" style="background:var(--soft);width:5%">fixed</span><span class="pill">open</span></p>
       <div data-grid=""><div>A</div></div><div class="half"><div>B</div></div>
-      <table><tr><td>cell</td></tr></table><svg><path d="M0 0" class="shape" stroke="var(--ink)" style="fill:red"></path>
+      <table><tr><td>cell</td></tr></table><svg><path d="M0 0" class="shape" stroke="var(--ink)" marker-end="url(#a)" style="fill:red"></path>
       <g class="group"><path class="leaf" d="M1 1"></path></g></svg></body>`;
     const media = (doc.styleSheets[0].cssRules[1] as CSSMediaRule).media;
     let width: "narrow" | "wide" | "viewed" = "viewed";
@@ -1854,6 +1954,10 @@ describe("export snapshot", () => {
       if (pseudo === "::after" && tag === "span" && dark) return { content: '"new"', color: "rgb(7, 7, 7)" };
       if (pseudo === "::before" && tag === "td" && !dark) return { content: '"old"' };
       if (pseudo) return { content: "none" };
+      if (tag === "html") return { color: dark ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)" };
+      if (element.parentElement === doc.documentElement && tag === "span") {
+        return { "background-color": dark ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)" };
+      }
       if (tag === "span") return { color: dark ? "rgb(2, 2, 2)" : "rgb(1, 1, 1)", "background-color": dark ? "rgb(3, 3, 3)" : "rgba(0, 0, 0, 0)",
         "border-top-style": "none", "border-top-width": "3px", "border-top-left-radius": "999px" };
       // Layout from a selector and variables the sanitiser can't keep: a padding of 5vw (it moves
@@ -1873,52 +1977,43 @@ describe("export snapshot", () => {
         "marker-start": 'url("https://evil.test/s.svg#a")', stroke: "rgb(4, 4, 4)", "stroke-dasharray": "4 3" };
       return {};
     };
-    const html = inlineStyles(doc, (element, pseudo) => ({ getPropertyValue: (name) => values(element, pseudo)[name] ?? "" }), (to) => { width = to; });
+    const html = inlineStyles(doc, scheme, (element, pseudo) => ({ getPropertyValue: (name) => values(element, pseudo)[name] ?? "" }), (to) => { width = to; });
     const named = (tag: string, prefix = "brindle-s") => {
       const found = [...html.matchAll(new RegExp(`<${tag}[^>]*?(${prefix}\\d+)`, "g"))].map((m) => m[1]);
-      return { all: found, rule: (pseudo = "", dark = false) => {
-        const split = html.indexOf("@media (prefers-color-scheme: dark){");
-        return new RegExp(`\\.${found[0]}${pseudo}\\{([^}]*)\\}`).exec(dark ? html.slice(split) : html.slice(0, split))?.[1];
-      } };
+      return { all: found, rule: (pseudo = "") => new RegExp(`\\.${found[0]}${pseudo}\\{([^}]*)\\}`).exec(html)?.[1] };
     };
+    expect(named("html").rule()).toBe(isDark
+      ? "color:rgb(255, 255, 255);background-color:rgb(18, 18, 18)"
+      : "color:rgb(0, 0, 0);background-color:rgb(255, 255, 255)");
     const span = named("span");
     expect(new Set(span.all).size).toBe(1);
     expect(span.all).toHaveLength(2);
-    expect(span.rule()).toBe("color:rgb(1, 1, 1);background-color:rgba(0, 0, 0, 0);border-top-left-radius:999px");
-    expect(span.rule("", true)).toBe("color:rgb(2, 2, 2);background-color:rgb(3, 3, 3)");
-    expect(named("p").rule("::before")).toBe('content:"0.6.3";color:rgb(8, 8, 8)');
-    expect(named("p").rule("::before", true)).toBe("color:rgb(9, 9, 9)");
-    expect(named("td").rule()).toBe("border-bottom-style:solid;border-bottom-width:1px;border-bottom-color:rgb(5, 5, 5)");
-    expect(span.rule("::after")).toBe("content:none");
-    expect(span.rule("::after", true)).toBe('content:"new";color:rgb(7, 7, 7)');
-    expect(named("td").rule("::before")).toBe('content:"old"');
-    expect(named("td").rule("::before", true)).toBe("content:none");
-    // Sized values the export would lose are written as the viewed literals, per scheme, above the
+    expect(span.rule()).toBe(isDark
+      ? "color:rgb(2, 2, 2);background-color:rgb(3, 3, 3);border-top-left-radius:999px"
+      : "color:rgb(1, 1, 1);border-top-left-radius:999px");
+    expect(named("p").rule("::before")).toBe(`content:"0.6.3";color:${isDark ? "rgb(9, 9, 9)" : "rgb(8, 8, 8)"}`);
+    expect(named("td").rule()).toBe(`border-bottom-style:solid;border-bottom-width:1px;border-bottom-color:${isDark ? "rgb(6, 6, 6)" : "rgb(5, 5, 5)"}`);
+    expect(span.rule("::after")).toBe(isDark ? 'content:"new";color:rgb(7, 7, 7)' : undefined);
+    expect(named("td").rule("::before")).toBe(isDark ? undefined : 'content:"old"');
+    // Sized values the export would lose are written as the viewed literals above the
     // page; fixed ones (the padding-top) and ones a kept rule reproduces (25% columns) aren't.
     const grid = named('div data-grid=""');
     expect(grid.rule()).toBe("display:grid;row-gap:16px");
-    expect(named('div data-grid=""', "brindle-z").rule()).toBe("padding-left:50px !important;grid-template-columns:500px 500px !important");
-    expect(named('div data-grid=""', "brindle-z").rule("", true)).toBe("grid-template-columns:400px 600px !important");
+    expect(named('div data-grid=""', "brindle-z").rule()).toBe(
+      `padding-left:50px !important;grid-template-columns:${isDark ? "400px 600px" : "minmax(0, 500fr) minmax(0, 500fr)"} !important`);
     expect(html).not.toMatch(/<div class="half[^"]*brindle-z/);
     expect(html).toMatch(/\.half \{\s*grid-template-columns: 25% 25%;?\s*\}/);
     expect(named("path").rule()).toBe("stroke:rgb(4, 4, 4);stroke-dasharray:4 3");
-    // References go back as attributes to the page's own ids, one copy of the path per scheme where
-    // they differ; another document's marker doesn't.
-    const [lit, dim] = [...html.matchAll(/<path [^>]*>/g)].map((m) => m[0]);
-    expect(lit).toMatch(/brindle-light/);
-    expect(lit).toContain('fill="url(#g)"');
-    expect(lit).toContain('marker-end="none"');
-    expect(dim).toMatch(/brindle-dark/);
-    expect(dim).toContain('fill="url(#h)"');
-    expect(dim).toContain('marker-end="url(#a)"');
-    // Neither copy keeps the page's inline fill, which would override the captured values.
-    expect(lit).not.toContain("style=");
-    expect(dim).not.toContain("style=");
-    // The dark copy of a group is dark all the way down: its shape carries the shape's own dark gradient.
-    expect(html).toMatch(new RegExp('<g [^>]*brindle-light[^>]*fill="url\\(#gl\\)"><path class="leaf[^"]*" d="M1 1" fill="url\\(#cl\\)"></path></g>'
-      + '<g [^>]*brindle-dark[^>]*fill="url\\(#gd\\)"><path class="leaf[^"]*" d="M1 1" fill="url\\(#cd\\)"></path></g>'));
-    expect(html).toContain(".brindle-dark{display:none}");
-    expect(html).toContain(".brindle-light{display:none}.brindle-dark{display:inline}");
+    // Each SVG shape keeps the selected references to the page's own ids.
+    const result = new DOMParser().parseFromString(html, "text/html");
+    expect(result.querySelectorAll("path")).toHaveLength(2);
+    const shape = result.querySelector(".shape")!;
+    expect(shape.getAttribute("fill")).toBe(isDark ? "url(#h)" : "url(#g)");
+    expect(shape.getAttribute("marker-end")).toBe(isDark ? "url(#a)" : null);
+    expect(shape.hasAttribute("style")).toBe(false);
+    expect(result.querySelector(".group")?.getAttribute("fill")).toBe(isDark ? "url(#gd)" : "url(#gl)");
+    expect(result.querySelector(".group .leaf")?.getAttribute("fill")).toBe(isDark ? "url(#cd)" : "url(#cl)");
+    expect(html).not.toMatch(/brindle-light|brindle-dark|prefers-color-scheme/);
     expect(html).not.toContain("marker-start");
     // The page keeps what the captured values don't replace; its own colours, radii, layout values
     // and references are gone, and its scheme switch is restored.
@@ -1958,20 +2053,50 @@ describe("export snapshot", () => {
     const got: [unknown, VisualSource][] = [];
     const first: VisualSource = { kind: "session", id: "v_1", rev: 1 };
     const second: VisualSource = { kind: "session", id: "v_2", rev: 1 };
-    const view = render(<VisualFrame source={first} title="One" onMessage={(m, from) => got.push([m, from])} />);
-    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", expect.objectContaining({ id: "v_1" })));
-    const snapshot = (id: string, html: string) => ({ payload: { label: `visual:${id}:r1`, visual: { kind: "revision", id, rev: 1 }, message: { type: "brindle.snapshot", attempt: 1, html } } });
-    await act(async () => native.events.get("visual:message")!(snapshot("v_1", "<p>one</p>")));
-    await waitFor(() => expect(got).toEqual([[{ type: "brindle.snapshot", attempt: 1, html: "<p>one</p>" }, first]]));
+    const page = (source: VisualSource, attempt: number) => <VisualFrame source={source} title="Visual" snapshotRequest={attempt} onMessage={(m, from) => got.push([m, from])} />;
+    const snapshot = (id: string, html: string, attempt = 1) => ({ payload: { label: `visual:${id}:r1`, visual: { kind: "revision", id, rev: 1 }, message: { type: "brindle.snapshot", attempt, html } } });
+    document.documentElement.dataset.theme = "dark";
+    const view = render(page(first, 1));
+    try {
+      await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", expect.objectContaining({ attempt: 1 })));
+      document.documentElement.dataset.theme = "light";
+      await act(async () => {
+        native.events.get("visual:message")!(snapshot("v_1", `<style>
+          html[data-theme="dark"] body{background:#121212;color:#fff}
+          html[data-theme="light"] body{background:#fff;color:#121212}
+        </style><style media="not all" data-brindle-media="(prefers-color-scheme: dark)">body{width:80%}</style><p>one</p>`));
+        const frame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
+        const doc = frame.contentDocument!;
+        doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
+        const getStyle = doc.defaultView!.getComputedStyle.bind(doc.defaultView);
+        vi.spyOn(doc.defaultView!, "getComputedStyle").mockImplementation((element, pseudo) =>
+          pseudo ? doc.createElement("span").style : getStyle(element));
+        fireEvent.load(frame);
+      });
+      expect(got).toHaveLength(1);
+      expect(got[0]).toEqual([expect.objectContaining({ type: "brindle.snapshot", attempt: 1 }), first]);
+      const { html } = got[0][0] as { html: string };
+      expect(html).toContain("background-color:rgb(18, 18, 18)");
+      expect(html).toMatch(/width:\s*80%/);
+      expect(html).not.toContain("prefers-color-scheme");
+    } finally {
+      delete document.documentElement.dataset.theme;
+    }
     // Asked for, then the reader moved to another visual while the frame was still rendering it.
-    act(() => {
-      native.events.get("visual:message")!(snapshot("v_1", "<p>stale</p>"));
-      view.rerender(<VisualFrame source={second} title="Two" onMessage={(m, from) => got.push([m, from])} />);
+    view.rerender(page(first, 2));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", expect.objectContaining({ attempt: 2 })));
+    native.events.get("visual:message")!(snapshot("v_1", "<p>stale</p>", 2));
+    const staleFrame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
+    view.rerender(page(second, 3));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", expect.objectContaining({ attempt: 3 })));
+    await act(async () => {
+      fireEvent.load(staleFrame);
+      native.events.get("visual:message")!(snapshot("v_2", "<p>two</p>", 3));
+      const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[aria-hidden="true"]'));
+      fireEvent.load(frames.find((frame) => frame !== staleFrame)!);
     });
-    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", expect.objectContaining({ id: "v_2" })));
-    await act(async () => native.events.get("visual:message")!(snapshot("v_2", "<p>two</p>")));
-    await waitFor(() => expect(got).toHaveLength(2));
-    expect(got[1]).toEqual([{ type: "brindle.snapshot", attempt: 1, html: "<p>two</p>" }, second]);
+    expect(got).toHaveLength(2);
+    expect(got[1]).toEqual([{ type: "brindle.snapshot", attempt: 3, html: "<p>two</p>" }, second]);
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
   });
 

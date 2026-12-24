@@ -1,14 +1,16 @@
-"""Debug logs a brindle staff account can turn on, uploaded to brindle.
+"""Debug logs for confirmed brindle staff accounts, uploaded to brindle.
 
 * :func:`record` appends one JSON line to ``$BRINDLE_HOME/debug/debug.log``
   (rotated to ``debug.log.1`` past :data:`MAX_BYTES`), only while the
-  ``debug_logs`` user setting is on. Secret-shaped values are redacted and the
-  home directory becomes ``~`` before anything is written. It never raises.
-* The setting turns on only for an account whose ``/me`` says ``staff: true``
-  (missing is false); once the account isn't staff any more it is turned off.
+  current sign-in is known to be staff and hasn't turned logging off.
+  Secret-shaped values are redacted and the home directory becomes ``~``
+  before anything is written. It never raises.
+* Logging defaults to on once ``/me`` confirms staff. A saved choice to turn
+  it off persists. A failed staff check keeps the last confirmed answer for
+  local recording. A sign-in change or confirmed loss of staff access stops it.
 * :class:`Uploader` runs in the daemon and posts what was written since its
   last upload to ``POST /debug/logs`` on the account's brindle Pro base URL,
-  every :data:`INTERVAL_S`, with the account's auth.
+  every :data:`INTERVAL_S`, after a fresh staff check with the account's auth.
 
 Recovery timings are buffered separately, then emitted to the daemon log
 only for a confirmed staff account. Account checks run after recovery on
@@ -38,7 +40,7 @@ from brindle import config, filelock, private_file, sweep_timing
 
 log = logging.getLogger(__name__)
 
-SETTING = "debug_logs"          # ~/.brindle/config.json: True while debug logs are on
+SETTING = "debug_logs"          # ~/.brindle/config.json: an explicit user choice
 MAX_BYTES = 1024 * 1024         # debug.log is rotated past this (one old file is kept)
 MAX_TEXT = 2000                 # a message or detail string is cut to this
 MAX_ENTRY = 32 * 1024           # an entry's encoded size; a bigger detail is replaced by a marker
@@ -48,11 +50,16 @@ STAFF_TTL_S = 300.0
 # After ``/me`` couldn't be asked (offline, a server error), no process asks
 # again for this long: an offline install doesn't try on every command.
 STAFF_BACKOFF_S = 3600.0
+NOT_STAFF_RECHECK_S = 86400.0   # the daemon's own re-ask for an account that isn't staff: most aren't
 LEVELS = ("debug", "info", "warning", "error")
 
 _lock = threading.Lock()
-_staff: dict = {}               # {"value": bool | None, "at": float}
+_staff: dict[str, tuple[bool | None, float]] = {}
+_staff_answer_writes = threading.Lock()
+# A denial takes effect before the disk write, and survives a failed write.
+_staff_denied: set[tuple[Path, str]] = set()
 _app_version: str | None = None
+_upload_refusals: set[int] = set()
 
 
 def _dir() -> Path:
@@ -67,8 +74,14 @@ def rotated_path() -> Path:
     return _dir() / "debug.log.1"
 
 
+def _wanted() -> bool:
+    return config.user_settings().get(SETTING, True) is True
+
+
 def enabled() -> bool:
-    return config.user_settings().get(SETTING) is True
+    from brindle import active_ping
+
+    return _wanted() and active_ping.debug_account()[1] is True
 
 
 # -- scrubbing --------------------------------------------------------------------------------
@@ -250,24 +263,32 @@ def _staff_records_locked():
         os.close(fd)
 
 
-def _set_record(path: Path, field: str, key: str, value) -> None:
-    """Set ``key``'s entry (None: remove it), leaving every other sign-in's as it is."""
+def _set_record(path: Path, field: str, key: str, value, *, remove_on_failure: bool = False) -> bool:
+    """Set or remove ``key``'s entry, returning whether it was saved or already set."""
     try:
         with _staff_records_locked():
             entries = dict(_records(path, field))
             if value is None:
                 if entries.pop(key, None) is None:
-                    return
+                    return True
             else:
                 if entries.get(key) == value:
-                    return
+                    return True
                 entries.pop(key, None)
                 entries[key] = value
                 while len(entries) > MAX_SIGNINS:
                     del entries[next(iter(entries))]
-            config._replace_json(path, {field: entries})
+            try:
+                config._replace_json(path, {field: entries})
+            except (OSError, ValueError):
+                if remove_on_failure:
+                    # Invalidate the cache without another write or replace.
+                    # Other sign-ins' answers become unknown until refreshed.
+                    path.unlink(missing_ok=True)
+                return False
     except (OSError, ValueError):
-        pass
+        return False
+    return True
 
 
 def entitlement_sub(creds: dict) -> str | None:
@@ -302,7 +323,14 @@ def remember_staff(base: str, creds: dict, value: bool) -> None:
     :func:`cached_staff`. Only an answer is kept: a failed ask never is."""
     key = _signin_key(base, creds)
     if key is not None:
-        _set_record(_staff_answer_path(), "answers", key, value is True)
+        path = _staff_answer_path()
+        entry = path, key
+        answer = value is True
+        with _staff_answer_writes:
+            if not answer:
+                _staff_denied.add(entry)
+            if _set_record(path, "answers", key, answer, remove_on_failure=not answer) or answer:
+                _staff_denied.discard(entry)
         # And where the daily ping reads it, so its send never reads the
         # credentials: for the sign-in stored now, under its marker.
         from brindle import active_ping
@@ -329,10 +357,21 @@ def cached_staff() -> bool | None:
         base = auth.base_url(creds.get("base_url"))
         if base != auth.base_url():
             return None
-        key = _signin_key(base, creds)
     except Exception:  # noqa: BLE001 - unreadable: unknown
         return None
-    value = _records(_staff_answer_path(), "answers").get(key) if key is not None else None
+    return _staff_answer(_signin_key(base, creds))
+
+
+def _staff_answer(key: str | None) -> bool | None:
+    if key is None:
+        return None
+    path = _staff_answer_path()
+    entry = path, key
+    if entry in _staff_denied:
+        return False
+    value = _records(path, "answers").get(key)
+    if entry in _staff_denied:
+        return False
     return value if isinstance(value, bool) else None
 
 
@@ -390,32 +429,38 @@ def staff(refresh: bool = False) -> bool | None:
         if e.code == "record_changed":      # another account signed in meanwhile: its turn next
             return None
         if not e.revoked:       # offline, or the backend failed (a refresh's 503 included)
-            _note_staff_failure(account)
-            return None
-        snap, value = None, False       # the session was revoked: not staff
+            value = None
+        else:
+            snap, value = None, False       # the session was revoked: not staff
     except Exception:  # noqa: BLE001 - unknown: neither staff nor not, and not asked again soon
-        _note_staff_failure(account)
-        return None
+        value = None
     if value is None:
         _note_staff_failure(account)
     else:
         _forget_staff_failure(account)
         if snap:
             remember_staff(client.base, snap, value)
+        else:
+            from brindle import active_ping
+
+            active_ping.learn_staff()
     _staff.clear()      # only the current account's answer is kept
     _staff[_identity(client, snap or {})] = (value, now)
     return value
 
 
 def checked(fresh: bool = False) -> dict:
-    """``{enabled, staff}``, turning debug logs off for an account that isn't staff;
-    ``fresh`` asks the backend instead of the cached answer."""
-    is_staff = staff(refresh=fresh)
-    on = enabled()
-    if on and is_staff is False:
-        config.set_user(SETTING, False)
-        on = False
-    return {"enabled": on, "staff": is_staff is True}
+    """Report the effective setting. ``fresh`` asks the backend for staff status."""
+    from brindle import active_ping
+    from brindle.pro import auth
+
+    generation = auth.signin_generation_or_none()
+    answer = staff(refresh=fresh)
+    _, kept = active_ping.debug_account()
+    if generation is None or generation != auth.signin_generation_or_none():
+        return {"enabled": False, "staff": False}
+    is_staff = (answer if fresh or kept is None else kept) is True
+    return {"enabled": is_staff and kept is True and _wanted(), "staff": is_staff}
 
 
 class _TimingBuffer:
@@ -516,8 +561,8 @@ def install_id() -> str:
 
 
 def _client_info() -> dict:
-    return {"install_id": install_id(), "app_version": _app_version,
-            "engine_version": brindle.__version__, "os": f"{platform.system()} {platform.release()}"}
+    return {"install_id": install_id()[:64], "app_version": _app_version or "unknown",
+            "engine_version": brindle.__version__[:64], "os": f"{platform.system()} {platform.release()}"[:64]}
 
 
 def _cursor_path() -> Path:
@@ -612,15 +657,16 @@ def upload_once() -> int:
         if snap is None:
             return 0
         is_staff = _ask_staff(client, snap)
-        if is_staff is not None:
-            remember_staff(client.base, snap, is_staff)
-        if is_staff is False:
-            config.set_user(SETTING, False)
-        if is_staff is not True:
+        if is_staff is None:
+            return 0
+        remember_staff(client.base, snap, is_staff)
+        _staff.clear()
+        _staff[_identity(client, snap)] = (is_staff, time.time())
+        if not is_staff:
             return 0
         token = snap["access_token"]
         entries, cursor = _pending()
-        if not entries:
+        if not entries or not _wanted():
             return 0
         status, _ = client.call("POST", "/debug/logs",
                                 auth.JSONBody({"client": _client_info(), "entries": entries}),
@@ -629,9 +675,12 @@ def upload_once() -> int:
         log.debug("brindle: debug log upload failed", exc_info=True)
         return 0
     if not 200 <= status < 300:
-        log.debug("brindle: debug log upload refused (HTTP %s)", status)
+        if status not in _upload_refusals:
+            _upload_refusals.add(status)
+            log.warning("brindle: debug log upload refused (HTTP %s)", status)
         return 0
     _cursor_path().write_text(json.dumps(cursor), encoding="utf-8")
+    _upload_refusals.clear()
     return len(entries)
 
 
@@ -641,6 +690,7 @@ class Uploader:
     def __init__(self, interval: float = INTERVAL_S) -> None:
         self.interval = interval
         self._stop = threading.Event()
+        self._not_staff_at: float | None = None     # when a not-staff account was last re-asked
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="brindle-debuglog", daemon=True).start()
@@ -649,8 +699,21 @@ class Uploader:
         self._stop.set()
 
     def _run(self) -> None:
-        while not self._stop.wait(self.interval):
+        from brindle import active_ping
+
+        while not self._stop.is_set():
             try:
-                sweep_timing.run("debug_log_upload", upload_once)
+                if _wanted():
+                    signed_in, is_staff = active_ping.debug_account()
+                    if is_staff is True:
+                        sweep_timing.run("debug_log_upload", upload_once)
+                    elif signed_in is not False:
+                        now = time.time()
+                        last = self._not_staff_at
+                        if is_staff is None or last is None or not 0 <= now - last < NOT_STAFF_RECHECK_S:
+                            self._not_staff_at = now
+                            staff()
             except Exception:  # noqa: BLE001 - the next interval tries again
                 log.debug("brindle: debug log upload pass failed", exc_info=True)
+            if self._stop.wait(self.interval):
+                break

@@ -142,10 +142,16 @@ it("keeps a point pin on its spot in the drawing at every zoom level", async () 
 it.each([
   ["mindmap\n  Root\n    Child\n    Sibling", "1"],
   ['classDiagram\n  class Animal\n  note "First"\n  note "Second"', "note0"],
-])("pins a point when the clicked Mermaid item has a reusable ordinal ID", async (markdown, id) => {
+])("pins a point when a Mermaid item with a reusable ordinal ID is clicked before the drawing is measured", async (markdown, id) => {
   const section: PlanSectionDTO = { id: "arch", title: "Architecture", kind: "mermaid", markdown };
   const anchors: PlanAnchor[] = [];
-  render(<DiagramViewer section={section} figure={1} pins={[]} onComment={(anchor) => anchors.push(anchor)} onClose={() => {}} />);
+  // The SVG can receive clicks as soon as Mermaid inserts it, before the observer updates the viewer.
+  const observe = vi.spyOn(MutationObserver.prototype, "observe").mockImplementation(() => {});
+  try {
+    render(<DiagramViewer section={section} figure={1} pins={[]} onComment={(anchor) => anchors.push(anchor)} onClose={() => {}} />);
+  } finally {
+    observe.mockRestore();
+  }
   const viewer = screen.getByTestId("diagram-viewer");
   const item = await waitFor(() => {
     const node = viewer.querySelector(`[data-id="${id}"]`);

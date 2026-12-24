@@ -714,6 +714,7 @@ class _Done:
         return True
 
 
+@pytest.mark.variant("the plan is split again with nothing newly merged: a dismissal keyed on the merged count alone would hide the new reminder")
 def test_not_yet_does_not_hide_a_later_ship_reminder_at_the_same_merged_count(db, monkeypatch):
     def ready(*not_done):
         return InboxItemDTO(kind="plan_ship_ready", reason="ready to ship?", plan_id="v_1",

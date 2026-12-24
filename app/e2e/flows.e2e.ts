@@ -93,7 +93,8 @@ test("sidebar foot pill stays compact in calm and busy states", async ({ page },
     // The pill and strip shrink inside even a sidebar narrower than the app's usual rail.
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = "190px"; });
     expect(await foot.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await pill.click();
+    await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = ""; });
+    await pill.getByTestId("profile-usage").click();      // the avatar beside it opens the photo's sheet
     await expect(page.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
   }
 });

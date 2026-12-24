@@ -1644,6 +1644,10 @@ CREATE TABLE IF NOT EXISTS doc_questions (
     owner TEXT NOT NULL,
     agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
     state TEXT NOT NULL,
+    answer TEXT,
+    reply_after INTEGER,
+    message_id INTEGER,
+    waiting_prompt TEXT,
     PRIMARY KEY (doc_id, thread_id, owner)
 );
 CREATE TABLE IF NOT EXISTS doc_visual_replies (
@@ -3210,6 +3214,13 @@ class DB:
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
         self._migrate_agent_waits()
+        question_columns = {"answer": "TEXT", "reply_after": "INTEGER", "message_id": "INTEGER",
+                            "waiting_prompt": "TEXT"}
+        if question_columns.keys() - {r["name"] for r in self.conn.execute("PRAGMA table_info(doc_questions)")}:
+            with self.tx() as c:
+                existing = {r["name"] for r in c.execute("PRAGMA table_info(doc_questions)")}
+                for column in sorted(question_columns.keys() - existing):
+                    c.execute(f"ALTER TABLE doc_questions ADD COLUMN {column} {question_columns[column]}")
         job_columns = {"kill_claim_id", "wrapper_birth"}
         if not job_columns.issubset({row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}):
             with self.tx() as c:
@@ -3765,18 +3776,21 @@ class DB:
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 
-    def delete_workspace(self, ws_id: str) -> None:
+    def delete_workspace(self, ws_id: str, *, expected_agents: set[str] | None = None) -> bool:
+        """Delete a workspace unless an agent joined after the caller chose it."""
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
+            members = c.execute("SELECT id, parent_id FROM agents WHERE workspace_id=?", (ws_id,)).fetchall()
+            if expected_agents is not None and any(a["id"] not in expected_agents for a in members):
+                return False
             # Capture the roots under the same write lock as the cascade. Their
             # written plans survive, but no longer have a session to act on them.
-            roots = [r[0] for r in c.execute(
-                "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
+            roots = [a["id"] for a in members if a["parent_id"] is None]
             for root_id in roots:
                 self._close_root_plans(c, root_id)
-            for agent_id, in c.execute("SELECT id FROM agents WHERE workspace_id=?", (ws_id,)).fetchall():
-                self.cancel_unstarted_tasks(agent_id)
+            for a in members:
+                self.cancel_unstarted_tasks(a["id"])
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
@@ -3785,6 +3799,7 @@ class DB:
 
                 visuals.forget_sessions(self, ws.repo_root, roots, keep_plans=True)
             bus.publish_ws(self, "workspace.removed", ws, branch=ws.branch)
+        return True
 
     # -- attached repos (brindle.repos) ---------------------------------------
 
@@ -4194,6 +4209,19 @@ class DB:
             rows = self.conn.execute("SELECT a.*, r.agent FROM agents a "
                                      "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.created_at")
         return [_load(Agent, r) for r in rows]
+
+    def pane_claims(self, server: str | None, pane_ids: set[str]) -> dict[str, str]:
+        """Most recent recorded claim on each requested pane of this tmux server."""
+        ids, claims = list(pane_ids), {}
+        for at in range(0, len(ids), 500):
+            chunk = ids[at:at + 500]
+            rows = self.conn.execute(
+                "SELECT tmux_window, id FROM agents WHERE NULLIF(tmux_server, '') IS ? "
+                f"AND tmux_window IN ({','.join('?' * len(chunk))}) ORDER BY created_at",
+                (server, *chunk),
+            )
+            claims.update((row["tmux_window"], row["id"]) for row in rows)
+        return claims
 
     def children(self, parent_id: str) -> list[Agent]:
         rows = self.conn.execute(
@@ -4674,6 +4702,24 @@ class DB:
             ).rowcount
         if changed:
             bus.publish_agent(self, "agent.status", agent_id, status=status)
+
+    def record_errored_turn(self, agent: Agent, ended_at: float) -> bool:
+        """Record the transcript's turn end if the worker is still on the observed turn.
+
+        Codex can finish another turn without leaving idle, so its stop time
+        advances even then. Reusing the recorded time makes the notice once per stop.
+        """
+        with self.tx() as c:
+            changed = c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status=? AND status_since IS ?"
+                " AND reopened_at IS ? AND session_ref IS ? AND result IS NULL AND dismissed_at IS NULL"
+                " AND tmux_window IS ? AND tmux_server IS ?",
+                (ended_at, agent.id, agent.status, agent.status_since, agent.reopened_at, agent.session_ref,
+                 agent.tmux_window, agent.tmux_server),
+            ).rowcount
+        if changed and agent.status != "idle":
+            bus.publish_agent(self, "agent.status", agent.id, status="idle")
+        return bool(changed)
 
     def claim_exited(self, agent_id: str, from_status: str, failed_why: str) -> str | None:
         """Atomically mark an agent whose process is gone stopped, if it is
@@ -7632,7 +7678,8 @@ class DB:
             bus.publish(self, "task.cancelled", repo_root=repo_root, task_id=task_id,
                         reason="its session was closed or removed")
 
-    def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
+    def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None,
+                   *, unreported_worker: bool = False) -> list[Task]:
         clauses, args = [], []
         if repo_root:
             clauses.append(_same_path("repo_root"))
@@ -7648,6 +7695,8 @@ class DB:
             args.extend(states)
             if "interrupted" not in states:
                 clauses.append("i.task_id IS NULL")
+        if unreported_worker:
+            clauses.append("EXISTS (SELECT 1 FROM agents a WHERE a.id=t.agent_id AND a.result IS NULL)")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.conn.execute(f"{_TASK_ROWS} {where} ORDER BY created_at", args)
         return [_load_task(r) for r in rows]
