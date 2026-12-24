@@ -701,7 +701,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                 changed = versions is not None and versions.get(conv) != version
                 if (incoming is None and changed) or (incoming is not None and incoming < version):
                     r = {k: v for k, v in r.items() if k not in CONV_FIELDS}
-                    r.update({k: current[k] for k in CONV_FIELDS if k in current})
+                    r.update({k: current[k] for k in _KEPT_FIELDS if k in current})
                 elif incoming is None:
                     r = {**r, "version": version}
             c.execute("INSERT INTO chat_convs (org, conv, type, row, head, read_seq, mentions, muted) "
@@ -794,13 +794,15 @@ def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
 
 # What a ``Conv`` the server answered says of the conversation itself (never the person's side of it).
 CONV_FIELDS = ("name", "topic", "state", "visibility", "links", "slack", "slack_channel", "version")
+# Kept like those, but apart from them: an older bootstrap row that names it is not stripped of it.
+_KEPT_FIELDS = (*CONV_FIELDS, "company")
 
 
 def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
     """A ``Conv`` the server answered (after a ``conv`` event, or a Slack link changed, card b2), kept on
     the cached row. A field it names replaces the cached one, and a null one is removed. Returns
     whether the answer was applied to a cached conversation."""
-    fields = {k: got[k] for k in CONV_FIELDS if k in got}
+    fields = {k: got[k] for k in _KEPT_FIELDS if k in got}
     if not fields:
         return False
     version = got.get("version")

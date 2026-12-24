@@ -793,14 +793,28 @@ def test_private_boundary_consent_does_not_outlive_its_organization_or_activatio
 
 @pytest.mark.variant("A company channel linking the repository, and listed first, never gets the session")
 def test_progress_never_goes_to_a_linked_company_channel(tmp_path, monkeypatch):
+    from brindle.pro.chat_link import ChatLink
+
+    from test_chat_link import FakeClock, FakeTransport, LinksApi
+
     db = DB()
     root_session(db, tmp_path, monkeypatch)
     uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")})
     uploader.org = "org_1"
-    company = {"conv": "a" * 32, "type": "channel", "company": True, "links": ["github.com/acme/search"]}
-    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [company]})
+    # Cached with no flag, then read again after a conv event: only that answer says what it is.
+    company = {"conv": "a" * 32, "type": "channel"}
+    unflagged = {"me": {"sub": "usr_me"}, "conversations": [company]}
+    chat_cache.save_bootstrap(db, "org_1", unflagged)
+    api = LinksApi(org="org_1")
+    api.convs[company["conv"]] = {"company": True, "links": ["github.com/acme/search"], "version": 2}
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add(company["conv"])
+    assert asyncio.run(link.reread_conv(company["conv"]))
+    # A bootstrap asked for before that read lands after it, and does not take the flag off again.
+    chat_cache.save_bootstrap(db, "org_1", unflagged, versions={company["conv"]: None})
     uploader.tick(1)
     assert _waiting_status_events(db) == [] and not session_log.offered(db, "root_1")
+    company = {**company, "company": True, "links": ["github.com/acme/search"]}
     chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
         company, {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
     uploader.tick(2)
