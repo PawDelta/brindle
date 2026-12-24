@@ -85,10 +85,20 @@ function failure(error: unknown): Phase {
 
 export async function startOfficialConnect(client: DaemonClient, target: ConnectTarget) {
   expired();
-  if (pending) {
-    const same = pending.target.view === target.view && pending.target.accountId === target.accountId;
-    if (same || snapshot.phase !== "waiting") return;
-    earlier = [...earlier.filter((a) => a.finishing || Date.now() < (a.grant?.expires ?? 0)), pending];
+  // One login per account: asking again for one still open brings it back instead of opening a second page.
+  const same = (a: Attempt) => a.target.accountId === target.accountId && a.target.platform === target.platform;
+  if (pending && same(pending)) {
+    pending.target = target;
+    return show(snapshot.phase, { target });
+  }
+  if (pending && snapshot.phase !== "waiting") return;
+  const live = earlier.filter((a) => a.finishing || Date.now() < (a.grant?.expires ?? 0));
+  const open = live.find(same);
+  earlier = [...live.filter((a) => a !== open), ...(pending ? [pending] : [])];
+  if (open) {
+    open.target = target;
+    pending = open;
+    return show(open.finishing ? "finishing" : "waiting", { target, account: undefined });
   }
   const attempt: Attempt = { client, target };
   pending = attempt;
@@ -106,7 +116,7 @@ export async function startOfficialConnect(client: DaemonClient, target: Connect
     show("waiting");
     if (!expired()) await openExternal(url.href);
   } catch (error) {
-    if (snapshot.phase !== "finishing") end(attempt, failure(error));
+    if (!attempt.finishing) settle(attempt, failure(error));
   }
 }
 
@@ -122,7 +132,8 @@ export function officialConnectSessionChanged() {
 
 export function handleMediaConnectLink(raw: string): boolean {
   if (raw !== CALLBACK && !raw.startsWith(`${CALLBACK}?`)) return false;
-  if (raw.includes("#") || expired()) return true;
+  if (raw.includes("#")) return true;
+  expired();
   const query = new URLSearchParams(raw.slice(CALLBACK.length + 1));
   const states = query.getAll("state");
   const attempt = [pending, ...earlier].find((a) => states.length === 1 && a?.grant?.state === states[0]);

@@ -77,7 +77,10 @@ it("selects the account returned by the server when its handle differs", async (
   expect(screen.getByRole("region", { name: "Second account details" })).toBeTruthy();
 });
 
-it("starts another account's login while the first waits, and still finishes the first", async () => {
+it.each([
+  ["still waits", 0, "waiting"],
+  ["has expired", 90_000, undefined],
+])("finishes an earlier account's login while a later one %s, with one login per account", async (_later, passed, after) => {
   const states: string[] = [];
   const finished: string[] = [];
   const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async (url, init) => {
@@ -86,7 +89,7 @@ it("starts another account's login while the first waits, and still finishes the
       return Response.json({ account: { account_id: "first", platform: "bluesky", handle: "@first", status: "connected" } });
     }
     states.push(String(states.length).repeat(43));
-    return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: states.at(-1), session: "session" });
+    return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + (states.length === 1 ? 120 : 60), state: states.at(-1), session: "session" });
   } });
   let nudge = () => {};
   const waiting: string[] = [];
@@ -94,20 +97,22 @@ it("starts another account's login while the first waits, and still finishes the
   render(<Connect client={client} inbox={inbox} />);
   const state = () => screen.queryByRole("status")?.getAttribute("data-connect-state");
   const revision = () => Number(screen.getByTestId("revision").textContent);
-  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
-  await waitFor(() => expect(state()).toBe("waiting"));
-  fireEvent.click(screen.getByRole("button", { name: /Second account/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
-  await waitFor(() => expect(state()).toBe("waiting"));
+  for (const account of [/First account/, /Second account/, /First account/, /Second account/]) {
+    fireEvent.click(screen.getByRole("button", { name: account }));
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+    await waitFor(() => expect(state()).toBe("waiting"));
+  }
   expect(states).toHaveLength(2);
 
+  const now = Date.now() + passed;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const before = revision();
   const callback = `brindle://media/connect?state=${states[0]}&code=accepted`;
   await act(async () => { waiting.push(callback, callback); nudge(); });
-  // the lists are read again for the first account, once, and the second login still waits
   await waitFor(() => expect(revision()).toBe(before + 1));
   expect(finished).toEqual([states[0]]);
-  expect(state()).toBe("waiting");
+  expect(state()).toBe(after);
+  clock.mockRestore();
 });
 
 it("shows that the network is unavailable when start returns its specific 404", async () => {
