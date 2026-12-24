@@ -499,6 +499,28 @@ def test_quota_switch_that_fails_partway_leaves_one_supervisor(db, quota_move, m
     assert provider_switch.get(db, "o1").state == ("done" if left == "codex" else "failed")
 
 
+@pytest.mark.variant("A session must not join a supervisor that another session's failing switch is about to stop")
+def test_sessions_switching_together_do_not_share_an_unfinished_supervisor(db, quota_move, monkeypatch):
+    db.add_agent(replace(db.get_agent("root"), id="second", tmux_window="@2"))
+    db.add_autopilot("second")
+    _offer_row(db, "o2", "second", "switch", "claude", "codex", "open", limited_until=NOW + 3600)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "owns_pane", lambda *args: True)
+    transfer, joined = sessions._hand_over_rows, []
+
+    def second_switches_then_first_fails(db, old_id, *args):
+        if old_id != "root":
+            return transfer(db, old_id, *args)
+        joined.append(provider_switch.switch(db, "o2", NOW).id)
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(sessions, "_hand_over_rows", second_switches_then_first_fails)
+    with pytest.raises(RuntimeError):
+        quota_move()
+    assert sorted(a.id for a in db.list_agents() if a.status not in ("paused", "done")) == sorted(["root", *joined])
+    assert provider_switch.get(db, "o2").state == "done"
+
+
 @pytest.mark.variant("brindle can die between the launch and the transfer, or between the transfer and the pause")
 @pytest.mark.parametrize("moved", [False, True])
 def test_sweep_finishes_a_quota_switch_its_process_left(db, quota_move, monkeypatch, moved):
@@ -605,6 +627,47 @@ def test_message_during_a_quota_switch_reaches_the_live_supervisor(db, quota_mov
     said = ["Use the new port"] + ([] if fails else ["And keep the old one open", "Then ship it"])
     assert [text for text in said if any(text in body for body in waiting)] == said
     assert ("root" in typed) == fails and not db.queue_held(live)
+
+
+@pytest.mark.variant("A message being sent as the switch commits reads as delivered, so the switch leaves it behind")
+def test_message_whose_send_fails_after_a_quota_switch_goes_to_the_new_supervisor(db, quota_move, monkeypatch):
+    root = db.get_agent("root")
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    told = []
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: told.append(agent_id))
+    # Taken by a waiter, by one that then dies, by a pane delivery, and as an older handoff sent again.
+    for text in ("From a waiter", "From a dead waiter", "Typed in"):
+        db.enqueue("root", text, None)
+    waiter = db.pop_pending("root")
+    dead = db.pop_pending("root", waiter_pid=1)
+    typed = db.pop_pending("root")
+    handoff = db.get_message("root", db.enqueue_held("root", "The older handoff", None))
+    resent = db.get_message("root", db.enqueue("root", "The older handoff, again", None))
+    db.conn.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (resent.created_at, handoff.id))
+
+    def moved_meanwhile(db, agent, text, who):
+        told.append(quota_move().id)
+        return False
+
+    monkeypatch.setattr("brindle.inbox.usable", lambda agent: True)
+    monkeypatch.setattr(agents, "_send_to_inbox", moved_meanwhile)
+    report = agents._message_text(db, root, "The parser is finished. " * 40, None, condensed=True)
+    sent = db.enqueue("root", report, None)
+    agents._hand_over(db, root, sent, report, None)
+    successor = provider_switch.get(db, "o1").new_root_id
+    db.release_pending(waiter.id, "root")
+    [claim] = db.waiter_claims("root")
+    assert db.reclaim_waiter_claim(claim["agent_id"], claim["kind"], claim["value"])
+    db.requeue_claimed(typed.id, "root", (NOW, None))
+    db.withdraw_resent(resent, handoff)
+
+    waiting = {row["id"] for row in db.conn.execute(
+        "SELECT id FROM inbox WHERE agent_id=? AND delivered_at IS NULL", (successor,))}
+    assert {sent, waiter.id, dead.id, typed.id, handoff.id} <= waiting
+    assert told[-1] == successor      # and is offered it at once
+    full_text = int(report.rpartition("message_id=")[2].rstrip(")"))
+    assert db.get_message(successor, full_text) is not None
 
 
 @pytest.mark.parametrize("outcome", [

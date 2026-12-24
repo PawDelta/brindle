@@ -752,14 +752,8 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             unread = c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                                "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
                                "RETURNING body, sender_id", (new.id, old_root_id)).fetchall()
-            # agents._message_text stores the full report as already delivered.
-            # Move only the held copy referenced by each transferred one-liner.
             for row in unread:
-                pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
-                if pointer:
-                    c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
-                              "AND held=1 AND delivered_at IS NOT NULL",
-                              (new.id, pointer[1], old_root_id, row["sender_id"]))
+                db.move_full_text_tx(c, row, old_root_id, new.id)
             chat.move_queue(db, c, old_root_id, new.id)
             visual_offers.move_consent(c, old_root_id, new.id)
             # The old supervisor stops: a design question it was sent and
@@ -785,12 +779,14 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
 
 def _live_supervisor(db: DB, ws: Workspace, other_than: str, provider: str) -> Agent | None:
     """The newest live session chat (an interactive root) running in ``ws``,
-    on ``provider``, other than ``other_than``: its pane is up and still its own."""
+    on ``provider``, other than ``other_than``: its pane is up and still its own.
+    Not one another session's provider switch launched and hasn't given its
+    work yet: that switch stops it if it fails."""
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
     for a in reversed(db.list_agents(ws.id)):
         if (a.id != other_than and a.provider == provider and a.mode == "interactive" and a.parent_id is None
-                and a.status not in ("paused", "done")
+                and a.status not in ("paused", "done") and not db.unused_launch(a.id)
                 and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
             return a
     return None

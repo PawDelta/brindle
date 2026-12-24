@@ -4958,8 +4958,10 @@ class DB:
     def release_delivery(self, message_id: int, claimed_at: float) -> None:
         """Put back a message whose send failed, only if the claim is still this one's."""
         with self.tx() as c:
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
-                      (message_id, claimed_at))
+            row = c.execute("SELECT agent_id FROM inbox WHERE id=? AND delivered_at=?",
+                            (message_id, claimed_at)).fetchone()
+            if row is not None:
+                self._requeue_tx(c, message_id, row["agent_id"])
         self.finish_delivery(message_id)
 
     # A supervisor's handoff to another, sent by an older brindle that held it
@@ -5044,8 +5046,9 @@ class DB:
             c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
             # An inbox send (born delivered) never marked the original read: a read in its tick is the agent's own.
             if msg.delivered_at is None:
-                c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
-                          (original.id, msg.created_at))
+                if c.execute("SELECT 1 FROM inbox WHERE id=? AND delivered_at=?",
+                             (original.id, msg.created_at)).fetchone():
+                    self._requeue_tx(c, original.id, msg.agent_id)
             c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
                       "SELECT id, 'handoff-retry', ? FROM agents WHERE id=? AND stop_reminded_at>=?",
                       (str(original.id), msg.agent_id, original.created_at))
@@ -5231,8 +5234,8 @@ class DB:
             if not c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
                              (agent_id, kind, value)).rowcount:
                 return False
-            c.executemany("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
-                          [(i, agent_id) for i in json.loads(value)["ids"]])
+            for i in json.loads(value)["ids"]:
+                self._requeue_tx(c, i, agent_id)
         return True
 
     def settle_pane_delivery(self, agent_id: str, saved: str) -> bool:
@@ -5342,11 +5345,30 @@ class DB:
             if state.get("message_id") == message_id and state.get("stage") is None:
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
 
+    @classmethod
+    def _requeue_tx(cls, c: sqlite3.Connection, message_id: int, agent_id: str) -> None:
+        """Put a message claimed for ``agent_id`` back in the queue. A provider
+        switch moves only unread mail, so one that finished while this was being
+        sent left it behind: it goes to the supervisor that has the session now."""
+        live = cls.live_recipient_tx(c, agent_id)
+        row = c.execute("UPDATE inbox SET delivered_at=NULL, agent_id=? WHERE id=? AND agent_id=? "
+                        "RETURNING body, sender_id", (live, message_id, agent_id)).fetchone()
+        if row is not None and live != agent_id:
+            cls.move_full_text_tx(c, row, agent_id, live)
+
+    @staticmethod
+    def move_full_text_tx(c: sqlite3.Connection, row: sqlite3.Row, old_id: str, new_id: str) -> None:
+        """agents._message_text stores a long report's full text as already
+        delivered: it follows ``row``, the one-liner that names it, to ``new_id``."""
+        pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
+        if pointer:
+            c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
+                      "AND held=1 AND delivered_at IS NOT NULL", (new_id, pointer[1], old_id, row["sender_id"]))
+
     def release_pending(self, message_id: int, agent_id: str) -> None:
         """Put a message pop_pending claimed back in the queue, as it was."""
         with self.tx() as c:
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
-                      (message_id, agent_id))
+            self._requeue_tx(c, message_id, agent_id)
             self._drop_unwritten_pane_mark(c, agent_id, message_id)
 
     def hold_native_recovery(self, agent_id: str, message_ids: list[int]) -> None:
@@ -5409,8 +5431,7 @@ class DB:
         Both releases are atomic.
         """
         with self.tx() as c:
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
-                      (message_id, agent_id))
+            self._requeue_tx(c, message_id, agent_id)
             self._drop_unwritten_pane_mark(c, agent_id, message_id)
             changed = self._unclaim_idle(c, agent_id, claim)
         if changed:

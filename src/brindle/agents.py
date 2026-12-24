@@ -5441,6 +5441,8 @@ def _hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str 
             return "delivered"  # the waiter wakes it with this
     elif _deliver_to_inbox(db, agent, message_id, text, sender_id):
         return "delivered"
+    if (live := db.live_recipient(agent.id)) != agent.id:
+        agent = get(db, live)   # the session moved during that send, and the message with it
     reconcile(db, agent)
     if db.message_delivered(message_id):
         return "delivered"  # the idle correction above already flushed it

@@ -40,6 +40,8 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    supervisor by itself, only to a backup defined for it and never to one billed per
    token. With no backup defined, or none that can run, the card asks. An unanswered
    card never holds up a switch that can go ahead by itself.
+   The limit is read again when Switch is pressed. If it has gone, the offer is
+   withdrawn, the session stays where it is and the person is told why.
 4. **Same workspace and branch.** `switch` calls `sessions.handover_to` with `dest`
    set to the old root's own workspace, so the goal, milestones, workers, queued
    tasks and attached repos move across as they do in a handover. This needs two
@@ -68,6 +70,10 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    the oldest, at once if it is idle. An unspent consent to a visual moves with the mail
    too, along with the request it answers.
    If the switch fails, all of it stays with the old supervisor, which then gets it.
+   A message whose send was under way when the work moved, and then fails, goes back to
+   the queue of the supervisor that has the session now (`DB._requeue_tx`).
+   A session never joins a supervisor that another session's switch has launched and not
+   yet given its work: if that switch fails, it stops that supervisor.
 6. **The handoff note comes from brindle's records only.** It contains the goal,
    each milestone with its last result, the workers (id, profile, status and branch),
    queued tasks, the last 10 inbox messages to or from the root, and the text of the

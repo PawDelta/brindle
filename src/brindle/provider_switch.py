@@ -1240,6 +1240,12 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
             root, ws = switch_source(db, offer.root_id)
             if root.provider != offer.from_provider:
                 raise agents.AgentError("the session can no longer switch providers")
+            # An offer can outlive its limit until the next sweep: a press then moves nothing.
+            if offer.kind == "switch" and not automatic and out_of_quota(db, root.id, now, recheck=True) is None:
+                with db.tx() as c:
+                    c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                raise agents.AgentError(f"{quota.NAMES.get(root.provider, root.provider)} is no longer at its limit, "
+                                        "so the session stays on it")
             session_switch.check_transfer_source(db, root.id)
             _archive_legacy_handoff(db, root)   # the note reads what this saves
             note = handoff_note(db, root.id, now, moving_inbox=True)

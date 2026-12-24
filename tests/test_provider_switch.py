@@ -656,6 +656,19 @@ def test_no_switch_offer_without_a_confirmed_limit_and_false_offers_are_withdraw
     assert provider_switch.maybe_offer(db, "a", NOW + 1) is not None
 
 
+def test_accepting_an_offer_whose_limit_has_gone_keeps_the_session(db, repo, world, spawned):
+    _session(db, repo)
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    world["quotas"]["claude"] = quota.Quota("claude", [quota.Window(49, NOW + 5 * 24 * HOUR, 10080)])
+    with pytest.raises(agents.AgentError):
+        provider_switch.switch(db, offer.id, NOW)
+    assert spawned == [] and provider_switch.get(db, offer.id).state == "withdrawn"
+    # Withdrawn, not answered: reaching the limit again offers again.
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    assert provider_switch.maybe_offer(db, "root", NOW + 1) is not None
+
+
 def _listed(card, mark) -> dict[str, str]:
     """What an alert card lists after ``mark`` (SESSIONS_MARK or WORKERS_MARK),
     as the app reads it: each member's id and what follows it."""
