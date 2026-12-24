@@ -4,7 +4,8 @@
 1. A brindle workspace kept at merge or report is looked at again. Once it
    is idle and quiet for ``disk.FRESH``, it can go if its branch is merged or
    its workers are all closed. A workspace used only by closed sessions can
-   go as soon as it is idle. Its local branch is archived and deleted if merged.
+   go as soon as it is idle. Its local branch is archived and deleted if merged
+   and its reflog shows it advanced from its starting commit.
 2. ``git worktree prune`` forgets worktrees whose folder is gone.
 3. A worktree an agent made by hand (``git worktree add``) in its Claude
    Code session's scratchpad goes once that session has ended. So does a
@@ -236,6 +237,17 @@ def _workspace_changed(db, judged: _Judged, now: float, saved: str | None = None
     return None
 
 
+def _branch_advanced(ws, tip: str) -> bool:
+    """Whether the branch's creation entry shows that it started at another commit."""
+    reflog = git.run(["log", "-g", "--format=%H%x09%gs", f"refs/heads/{ws.branch}"],
+                     ws.repo_root, check=False)
+    if reflog.returncode or not (entries := reflog.stdout.splitlines()):
+        return False
+    start, _, action = entries[-1].partition("\t")
+    # Expiry may leave entries newer than the creation entry.
+    return action.startswith("branch: Created from ") and start != tip
+
+
 def sweep_workspaces(db, now: float) -> list[str]:
     from brindle import agents, repos, workspaces
 
@@ -271,11 +283,11 @@ def sweep_workspaces(db, now: float) -> list[str]:
                 if (judged.delete_branch and db.get_workspace(ws.id) is None
                         and not repos.is_session_branch(db, ws.repo_root, ws.branch)):
                     try:
-                        disk.drop_branch(ws.repo_root, ws.branch, judged.tip)
+                        if _branch_advanced(ws, judged.tip):
+                            disk.drop_branch(ws.repo_root, ws.branch, judged.tip)
+                            branch_note = f"merged branch {ws.branch} archived and deleted"
                     except git.GitError as e:
                         log.info("brindle: kept branch %s: %s", ws.branch, e)
-                    else:
-                        branch_note = f"merged branch {ws.branch} archived and deleted"
         except (workspaces.WorkspaceError, git.GitError, OSError) as e:
             _discard(patch, judged.path, saved)
             log.info("brindle: kept worktree %s: %s", judged.path, e)
@@ -495,7 +507,7 @@ def sweep(db, now: float | None = None) -> list[str]:
         log.exception("brindle: the finished-worktree sweep failed")
     for root in session_roots.values():
         try:
-            sessions._drop_expired_in_repo(db, root, now, hourly=True)
+            sessions._drop_expired_in_repo(db, root, now)
         except Exception:  # noqa: BLE001
             log.exception("brindle: the session cleanup of %s failed", root)
     for root in roots:

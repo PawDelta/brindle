@@ -187,8 +187,9 @@ With no `WS` argument, commands act on the workspace you're in. The
 Paused sessions expire after 7 days by default. In Settings → General, use
 **Keep paused sessions** to choose 30 days or keep them until you remove them.
 Their branches stay. The next hourly cleanup removes closed sessions and their idle,
-exclusive worktrees. It saves uncommitted changes as patches, archives and deletes
-merged local branches, and keeps unmerged branches. For CLI installations, set
+exclusive worktrees. It saves uncommitted changes as patches and archives and
+deletes local branches with merged work when their reflog shows they advanced
+from their starting commit. For CLI installations, set
 `paused_session_retention` to `"7"`, `"30"`, or `"forever"` in
 `~/.brindle/config.json`. `BRINDLE_SESSION_DAYS` overrides the paused-session age limit.
 

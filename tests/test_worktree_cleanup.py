@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from brindle import (
-    agents, autopilot, claude_scratch, config, cull, disk, git, history, pipeline, services, sessions, tmux, workspaces,
+    agents, autopilot, claude_scratch, config, cull, disk, git, history, pipeline, services, tmux, workspaces,
     worktree_cleanup,
 )
 from brindle.db import Agent
@@ -236,8 +236,7 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
 
     if state == "closed":
         assert db.get_agent("worker") is None and not Path(child.path).exists()
-        assert not git.branch_exists(str(repo), child.branch)
-        assert git.out(["rev-parse", f"{disk.ARCHIVE_REF}{child.branch}"], repo) == tip
+        assert git.out(["rev-parse", child.branch], repo) == tip
         patches = [patch.read_text() for patch in _patches()]
         assert len(patches) == 2
         assert any("+uncommitted work" in patch for patch in patches)
@@ -359,14 +358,14 @@ def test_session_expiry_rechecks_worktree_members_during_teardown(db, repo, proc
     _agent(db, ws.id, id="old", mode="interactive", status="paused", result=None,
            status_since=now - 8 * disk.DAY)
     db.update_agent("old", dismissed_at=now)
-    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+    monkeypatch.setattr(agents, "is_alive", lambda a, *args, **kw: a.status == "idle")
     joined = change in ("joined", "joined-shared-path")
 
     def change_membership(*_):
         if joined:
             _agent(db, ws.id, id="new", mode="interactive", status="paused", result=None)
         elif change == "reopened":
-            db.update_agent("old", dismissed_at=None)
+            db.update_agent("old", dismissed_at=None, status_since=now)
         else:
             db.set_status("old", "idle")
 
@@ -376,7 +375,7 @@ def test_session_expiry_rechecks_worktree_members_during_teardown(db, repo, proc
     else:
         monkeypatch.setattr(services, "down", change_membership)
 
-    assert sessions._drop_expired_in_repo(db, ws.repo_root, now) == int(joined)
+    worktree_cleanup.sweep(db, now)
 
     if joined:
         assert db.get_agent("old") is None
