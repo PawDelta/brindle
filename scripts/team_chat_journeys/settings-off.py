@@ -16,8 +16,7 @@ from team_chat_journeys import Driver, checkout
 class StandIns(Driver):
     def actions(self) -> dict:
         return {"/slack": self.slack, "/slack-message": self.slack_message, "/agent-request": self.agent_request,
-                "/local-session": self.local_session, "/supervisor-post": self.supervisor_post,
-                "/settings": self.org_settings}
+                "/local-session": self.local_session, "/settings": self.org_settings}
 
     def slack(self, body: dict) -> dict:
         """What Slack's side of the local server's fake workspace is (seed["slack"]): the server's base, to
@@ -52,7 +51,7 @@ class StandIns(Driver):
     def local_session(self, body: dict) -> dict:
         """A supervisor session on the owner's machine that runs no model (team_chat_e2e's slice route), in a
         checkout on branch feat/cache whose address the channel ``conv`` links: the owner's daemon offers it
-        there itself, and it shows in the member's Active work. Its root id, tag and address."""
+        there itself. Its root id and address."""
         conv = body["conv"]
         address = f"github.com/acme/cache-{uuid.uuid4().hex[:6]}"
         root = checkout(self.run.work, f"journey-local-{conv}", address)
@@ -63,18 +62,11 @@ class StandIns(Driver):
         linked = self.owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(root)]})
         if address not in json.dumps(linked.get("links")):
             raise tc.Failed(f"the channel does not link {address}: {linked.get('links')}")
-        self.settings(transcripts=True)
         made = self.owner.api("POST", "/team-chat-slice/session", {"repo": str(root), "goal": body.get("goal")})
-        return {"root": made["root"], "tag": self.listed(conv, made["root"]).get("tag"), "address": address}
+        return {"root": made["root"], "address": address}
 
     def org_settings(self, body: dict) -> dict:
         """The organization's Team chat settings set to ``body`` (the owner, an admin, through the server):
         a step puts back what it changed on screen, so the next starts from the seed's."""
         self.settings(**body)
         return {"settings": self.server("owner", "GET", "/settings").get("settings")}
-
-    def supervisor_post(self, body: dict) -> dict:
-        """The local session posts an update in the channel ``conv`` (team_post_message), as its model would."""
-        return self.owner.api("POST", "/team-chat-slice/verb", {"agent": body["root"], "verb": "team_post_message",
-                                                                "args": {"channel": body["conv"], "text": body["text"],
-                                                                         "kind": "update"}})

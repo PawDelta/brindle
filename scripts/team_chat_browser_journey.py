@@ -19,9 +19,9 @@ each have a browser context on their own daemon, and every step is checked on th
     ... --keep                      # keep the run's folder: server and daemon logs
 
 What no screen does is done here, on request from the journey, through the same routes the e2e driver uses
-(``Driver``, scripts/team_chat_journeys/, a module for each journey's own): a supervisor session's status and
-log (no model runs), a decision recorded on the owner's machine for the Library, and an outside agent's work
-request. A failed or skipped step, or a step missing from the run, makes the script exit non-zero.
+(``Driver``, scripts/team_chat_journeys/, a module for each journey's own): a teammate's message or work request,
+a decision recorded on the owner's machine for the Library, and an outside agent's work request. A failed or
+skipped step, or a step missing from the run, makes the script exit non-zero.
 
 A spec that needs a real session on the owner's machine (a hook's permission hold, a delivered note in its
 terminal) names a script of tests/fixtures/scripted_claude/ in journeys.json's ``scripted_claude``, e.g.
