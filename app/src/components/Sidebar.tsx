@@ -841,21 +841,21 @@ function ChatGroups({ route, navigate, repos, peopleFor }: Pick<SidebarProps, "r
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
           {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
-          {r.muted && r.type === "channel" && <span className="shrink-0 text-ink-3" aria-hidden="true"><BellOffIcon size={14} /></span>}
+          {r.muted && r.type === "channel" && <span className="shrink-0 text-xs text-ink-3">Muted</span>}
         </button>
       </li>
     );
   };
-  const heading = (label: string, add: string, onAdd: () => void) => (
+  const heading = (label: string, add: string, onAdd: () => void, current = false) => (
     <div className="flex min-h-6 shrink-0 items-center pb-0.5 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
       {label}
-      {client && org && sub && !unavailable && <button type="button" className="ml-auto inline-flex size-[22px] items-center justify-center rounded-sm text-base font-normal text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
+      {client && org && sub && !unavailable && <button type="button" className={`ml-auto inline-flex size-[22px] items-center justify-center rounded-sm text-base font-normal hover:bg-surface-2 hover:text-ink ${current ? "bg-[var(--here,var(--surface-2))] text-ink" : "text-ink-3"}`} aria-label={add} title={add} aria-current={current ? "page" : undefined} onClick={onAdd}>+</button>}
     </div>
   );
   return (
     <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
       {(!unavailable || channels.length > 0) && <>
-        {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
+        {heading("Channels", "Find or create a channel", () => { setCreating(null); navigate({ screen: "channels" }); }, route.screen === "channels")}
         <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
       </>}
       {unlinked?.address && client && !unavailable && (

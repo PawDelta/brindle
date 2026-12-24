@@ -273,7 +273,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "chat":
       return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} />;
     case "channels":
-      return <ChannelsPage />;
+      return <ChannelsPage client={client} navigate={navigate} />;
     case "chat-request":
       return <WorkRequestPage key={route.request} client={client} request={route.request} navigate={navigate} />;
     case "session":

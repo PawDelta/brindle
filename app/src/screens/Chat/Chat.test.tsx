@@ -16,6 +16,7 @@ import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { ChannelView, LINK_GRACE_MS, READ_EVERY_MS, useReadMarker } from "./ChannelView";
+import { ChannelsPage } from "./ChannelsPage";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
 import { PersonCard } from "./PersonCard";
@@ -828,12 +829,14 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   store.dispatch({ type: "chat_state", state });
+  client.chatOpenChannels = async () => ({ conversations: [] });
   function Shell() {
     const [route, setRoute] = useState<Route>({ screen: "new" });
     return (
       <>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
         {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
+        {route.screen === "channels" && <ChannelsPage client={client} navigate={setRoute} />}
       </>
     );
   }
@@ -1114,8 +1117,8 @@ describe("Chat screens", () => {
     fireEvent.click(form.getByRole("button", { name: "Start" }));
     fireEvent.click(form.getByRole("button", { name: "Cancel" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Create a channel" }));
-    const draft = () => within(screen.getByTestId("create-channel")).getByPlaceholderText<HTMLInputElement>("e.g. search");
+    fireEvent.click(screen.getByRole("button", { name: "Find or create a channel" }));
+    const draft = () => within(screen.getByRole("region", { name: "Channels" })).getByRole<HTMLInputElement>("textbox");
     fireEvent.change(draft(), { target: { value: "New project" } });
     const latest = kind === "existing" ? { ...dm, head: 9, unread: true, mentions: 1 } : dm;
     if (kind === "existing") {
@@ -1128,19 +1131,17 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
-  it("c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it", async () => {
+  it("c1 the create control makes a private channel and Members adds a person and a team to it", async () => {
     const { daemon, created } = chatApp();
-    fireEvent.click(await screen.findByRole("button", { name: "Create a channel" }));
-    const form = await screen.findByTestId("create-channel");
-    fireEvent.change(within(form).getByPlaceholderText("e.g. search"), { target: { value: "Search Infra" } });
-    fireEvent.click(within(form).getByRole("radio", { name: /Private/ }));
-    await choose(within(form).getByTestId("principal-picker"), "u_maya");
-    fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Find or create a channel" }));
+    const page = within(screen.getByRole("region", { name: "Channels" }));
+    fireEvent.change(page.getByRole("textbox"), { target: { value: "Search Infra" } });
+    fireEvent.click(await page.findByRole("button", { name: "Create private channel" }));
     await screen.findByTestId("channel-header");
-    expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private", members: [{ kind: "person", id: "u_maya" }] }]);
+    expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private" }]);
 
     // Any member adds a person from Members in the header; the list shows them.
-    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Members" }));
+    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: /members?$/i }));
     const sheet = await screen.findByTestId("members");
     await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
     fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));

@@ -2066,6 +2066,12 @@ function chatConvPath(conv: string): string {
   return `/chat/conversations/${encodeURIComponent(conv)}`;
 }
 
+export interface ChatOpenChannelDTO {
+  conv: string;
+  name: string;
+  topic: string;
+}
+
 type ChatAccount = { org: string; sub: string };
 
 function expectedAccount(account?: ChatAccount): Query {
@@ -2489,6 +2495,14 @@ export class DaemonClient {
 
   chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }, account?: ChatAccount) {
     return this.post<ChatConvDTO>("/chat/conversations", body, expectedAccount(account));
+  }
+
+  chatOpenChannels(account: ChatAccount) {
+    return this.get<{ conversations: ChatOpenChannelDTO[] }>("/chat/conversations/open", expectedAccount(account));
+  }
+
+  chatJoin(conv: string, account: ChatAccount) {
+    return this.post<ChatConvDTO>(`${chatConvPath(conv)}/join`, {}, expectedAccount(account));
   }
 
   /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
