@@ -174,10 +174,10 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
   const loginTarget = login?.target?.view === "accounts" ? login.target : undefined;
   const connectedId = loginTarget ? connectedLoginAccount(accounts, login?.account)?.id : undefined;
   const loginAccountId = login?.account ? connectedId : loginTarget?.accountId;
-  const loginRevision = login?.revision;
+  const loginAccount = login?.account;    // one object per finished login
   // Opening a chosen account must not jump back to one from a login that already finished.
-  const selectedLogin = useRef<{ revision: number; id: string } | undefined>(
-    focusedId && connectedId && loginRevision !== undefined ? { revision: loginRevision, id: connectedId } : undefined);
+  const selectedLogin = useRef<{ account: typeof loginAccount; id: string } | undefined>(
+    focusedId && connectedId ? { account: loginAccount, id: connectedId } : undefined);
   // a search that opens an account selects it on each visit, and drops a search or filter that would hide it
   useEffect(() => {
     if (!focusedId) return;
@@ -186,15 +186,15 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
     setFilter(ALL);
   }, [focusedId, visit]);
   useEffect(() => {
-    if (!connectedId || connectedId === loginTarget?.accountId || loginRevision === undefined) return;
+    if (!connectedId || connectedId === loginTarget?.accountId) return;
     const previous = selectedLogin.current;
-    if (previous?.revision === loginRevision && (previous.id === connectedId || selectedId !== previous.id)) return;
-    selectedLogin.current = { revision: loginRevision, id: connectedId };
+    if (previous && previous.account === loginAccount && (previous.id === connectedId || selectedId !== previous.id)) return;
+    selectedLogin.current = { account: loginAccount, id: connectedId };
     setSelectedId(connectedId);
     setEmailSel(null);
     setQuery("");
     setFilter(ALL);
-  }, [connectedId, loginRevision, loginTarget?.accountId, selectedId]);
+  }, [connectedId, loginAccount, loginTarget?.accountId, selectedId]);
   const q = query.trim().toLowerCase();
   const shown = ordered.filter(
     (a) => (filter === ALL || a.platform === filter) && (!q || a.name.toLowerCase().includes(q) || a.handle.toLowerCase().includes(q)),

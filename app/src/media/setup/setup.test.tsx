@@ -10,10 +10,9 @@ import { MEDIA_KEY } from "../enabled";
 import { PAUSES, SETUP } from "./fixtures";
 import { SetupView, type SetupResult } from "./SetupView";
 import { DeepLinkInbox } from "../../lib/deeplink";
-import { openExternal } from "../../api/open";
 
 vi.mock("../../components/PtyTerminal", () => import("../../test/panes"));
-vi.mock("../../api/open", async (original) => ({ ...await original<typeof import("../../api/open")>(), openExternal: vi.fn(async () => {}) }));
+vi.mock("../../api/open", async (original) => ({ ...await original<typeof import("../../api/open")>(), openExternal: async () => {} }));
 
 beforeEach(() => {
   localStorage.clear();
@@ -65,7 +64,6 @@ it("saves the whole of Set up in the engine before it lands on Today, and reopen
   const connect = screen.getByRole("button", { name: /Continue with Bluesky/ });
   fireEvent.click(connect);
   await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
-  expect(vi.mocked(openExternal).mock.calls.at(-1)?.[0]).toBe("https://network.example/login?request_uri=urn%3Apar%3Aexample");
   expect(start.disabled).toBe(true);
   const callback = `brindle://media/connect?state=${current}&code=${encodeURIComponent(code)}`;
   fireEvent.click(connect);

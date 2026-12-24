@@ -57,7 +57,7 @@ it.each(["error=access_denied", "code=accepted"])("keeps a newer login's result 
   const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async (url, init) => {
     if (String(url).includes("/finish")) {
       const second = JSON.parse(String(init?.body)).state === states[1];
-      return Response.json({ account: { account_id: second ? "second" : "other", platform: "bluesky", handle: second ? "@second" : "@other", status: "connected" } });
+      return Response.json({ account: { account_id: second ? "new" : "other", platform: "bluesky", handle: second ? "@new" : "@other", status: "connected" } });
     }
     states.push(String(states.length).repeat(43));
     return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: states.at(-1), session: "session" });
@@ -72,12 +72,15 @@ it.each(["error=access_denied", "code=accepted"])("keeps a newer login's result 
   act(() => { handleMediaConnectLink(`brindle://media/connect?state=${states[1]}&code=accepted`); });
   await waitFor(() => expect(state()).toBe("connected"));
 
+  // the person has moved on to another row: the late answer doesn't take them back
+  fireEvent.click(screen.getByRole("button", { name: /First account/ }));
   const settled = vi.spyOn(client, "finishMediaConnect");
   await act(async () => {
     handleMediaConnectLink(`brindle://media/connect?state=${states[0]}&${answer}`);
     await Promise.all(settled.mock.results.map((r) => r.value));
   });
-  expect(screen.getByRole("region", { name: /details/ }).textContent).toContain("@second");
+  expect(screen.getByRole("region", { name: "First account details" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /@new/ }));
   expect(state()).toBe("connected");
 });
 

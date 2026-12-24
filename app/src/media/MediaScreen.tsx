@@ -284,11 +284,11 @@ function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[
     known.delete(match);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
     // the account, which signing in again ends.
-    return { ...a, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
+    return { ...a, serverId: match.account_id, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
   });
   for (const a of known) {
     if (!NETWORKS.includes(a.platform)) continue;
-    merged.push({ id: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
+    merged.push({ id: a.account_id, serverId: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
       handle: a.handle, state: state(a), settings: [] });
   }
   return merged;
@@ -296,12 +296,12 @@ function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[
 
 /* What Set up shows against a real engine: the accounts it holds, or Connect for a network with none. */
 function ownSetup(saved: SavedSetup, accounts: MediaAccount[], reconnect?: Extract<TodayIssue, { kind: "account" }>): SetupData {
-  const row = (id: string, platform: Platform, handle: string, connected = false) =>
-    ({ id, platform, handle, name: PLATFORM_NAMES[platform], group: PLATFORM_NAMES[platform], connected });
+  const row = (id: string, platform: Platform, handle: string, connected = false, serverId?: string) =>
+    ({ id, serverId, platform, handle, name: PLATFORM_NAMES[platform], group: PLATFORM_NAMES[platform], connected });
   return {
     typed: true,
     accounts: NETWORKS.flatMap((platform) => {
-      const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused"));
+      const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused", a.serverId));
       if (reconnect?.platform === platform && !held.some((a) => a.connected && accountIdentity(platform, a.handle) === accountIdentity(platform, reconnect.handle))) {
         held.unshift(row(reconnect.accountId, platform, reconnect.handle));
       }

@@ -138,6 +138,10 @@ it("drops a finished login's status once the account needs signing in again", as
   ];
   await visit("connected");
   expect(within(screen.getByRole("region", { name: "Bluesky" })).getAllByRole("button", { name: /@own/ })).toHaveLength(2);
+  // the one that signed in is gone, and its namesake's row doesn't claim that login
+  daemon.mediaOfficial = [{ account_id: "namesake", platform: "bluesky", handle: "@own", status: "connected" }];
+  await visit("connected");
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   daemon.mediaOfficialUnavailable = true;
   await visit("unknown");
   expect(screen.queryByRole("status")).toBeNull();

@@ -28,11 +28,9 @@ export function accountIdentity(platform: Platform, handle: string) {
   return `${platform}:${handle.replace(/^@/, "").toLowerCase()}`;
 }
 
-export function connectedLoginAccount<A extends Pick<MediaAccount, "id" | "platform" | "handle">>(accounts: A[], account?: OfficialAccount) {
-  if (!account) return undefined;
-  const identity = accountIdentity(account.platform, account.handle);
-  return accounts.find((a) => a.id === account.account_id)
-    ?? accounts.find((a) => accountIdentity(a.platform, a.handle) === identity);
+/* The row of the account a login connected: by the server's id alone, as two accounts can share a handle. */
+export function connectedLoginAccount<A extends Pick<MediaAccount, "id" | "serverId">>(accounts: A[], account?: OfficialAccount) {
+  return account && accounts.find((a) => (a.serverId ?? a.id) === account.account_id);
 }
 
 // One browser flow per app. Pending credentials stay here, outside React state and storage.
