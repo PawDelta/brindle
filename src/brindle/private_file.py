@@ -17,7 +17,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
-from typing import NamedTuple, TextIO
+from typing import BinaryIO, NamedTuple, TextIO
 
 # Whether this is Windows, read once as the module loads: its ACL calls work only there.
 # Not pidctl.WINDOWS, nor sys.platform read later: tests set those to act out Windows on
@@ -47,6 +47,18 @@ def create_temp(folder: str | os.PathLike[str], prefix: str) -> tuple[int, str]:
         return tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
     path = os.path.join(folder, f"{prefix}{uuid.uuid4().hex}.tmp")
     return _windows_create(path), path
+
+
+def open_temp(folder: str | os.PathLike[str] | None = None) -> BinaryIO:
+    """``tempfile.TemporaryFile`` in ``folder`` (the temp folder by default), private to
+    this user: open to write and read, and gone once closed."""
+    fd, path = create_temp(tempfile.gettempdir() if folder is None else folder, "brindle-")
+    if WINDOWS:     # an open file can't be unlinked there: reopened (same ACL) as one that goes on close
+        os.close(fd)
+        fd = os.open(path, os.O_RDWR | os.O_BINARY | os.O_TEMPORARY)  # type: ignore[attr-defined]
+    else:
+        os.unlink(path)
+    return os.fdopen(fd, "w+b")
 
 
 def make_temp_dir(folder: str | os.PathLike[str] | None = None, prefix: str = "tmp") -> str:

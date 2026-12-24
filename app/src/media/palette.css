@@ -1,0 +1,102 @@
+/* brindle Media's palette and design language, on [data-media-root] only; the rest of the app is untouched.
+   Neutrals are the app's own tokens (canvas, surface-2, card, line, line-strong, ink, ink-2, ink-3). Green
+   (pass) is the one accent: the main action and a chosen option. Status is pass (ok), sap (needs you) and
+   fail (failed), only for state. Charts are one muted ink. Network marks are ink.
+   The design language (workflows/v10/design-language/review.md): one radius scale, one edge per thing, three
+   elevations, one treatment each for hover, pressed, selected and focus, a 4px spacing grid. */
+[data-media-root] {
+  /* The app's purple is a second accent: here focus, links and the text selection are ink. */
+  --branch: var(--ink-2);
+  --branch-soft: color-mix(in srgb, var(--ink) 10%, transparent);
+  --on-branch: var(--canvas);
+  /* A control under the pointer, one step past surface-2; the chosen segment, raised off its strip. */
+  --m-press: color-mix(in srgb, var(--surface-2) 88%, var(--ink));
+  --m-selected: color-mix(in srgb, var(--ink) 11%, var(--card));
+  /* Charts: the value, and the empty track it sits in. */
+  --m-chart: color-mix(in srgb, var(--ink) 40%, transparent);
+  --m-track: color-mix(in srgb, var(--ink) 6%, transparent);
+  /* The customer's own brand (their logo and link pictures): content, the same in both themes. */
+  --m-brand: #1f4a35;
+  --m-brand-ink: #f3ece0;
+  /* A person with no photo: their initial on a neutral disc, told apart by its depth alone. */
+  --m-face-1: color-mix(in srgb, var(--ink) 10%, var(--canvas));
+  --m-face-2: color-mix(in srgb, var(--ink) 16%, var(--canvas));
+  --m-face-3: color-mix(in srgb, var(--ink) 22%, var(--canvas));
+
+  /* Shapes: five steps. xs for keys and bar tops; sm for every button, field, menu item, chip and thumbnail;
+     md for list rows, segment tracks, menus and pictures inside a card; lg for cards and dialogs. Nested corners
+     are concentric: a 12px segment in a 16px track with 4px padding. */
+  --m-r-xs: 8px;
+  --m-r-sm: 12px;
+  --m-r-md: 16px;
+  --m-r-lg: 22px;
+  /* The app's 4px radii (rounded, rounded-md, rounded-lg) and Tailwind's steps map onto that scale in Media. */
+  --r-sm: var(--m-r-xs);
+  --r: var(--m-r-sm);
+  --r-lg: var(--m-r-sm);
+  --r-ctl: var(--m-r-sm);
+  --r-card: var(--m-r-lg);
+  --radius-xs: var(--m-r-xs);
+  --radius-xl: var(--m-r-sm);
+  --radius-2xl: var(--m-r-md);
+  --radius-3xl: var(--m-r-lg);
+
+  /* Elevation: three, nothing else. A card's edge is part of its shadow, never a border as well. In dark a card
+     is a hairline ring; the chosen segment a stronger one; a menu or dialog floats. */
+  --m-shadow: 0 0 0 1px var(--line);
+  --m-shadow-thumb: 0 0 0 1px var(--line-strong);
+  --m-shadow-float: 0 0 0 1px var(--line-strong), 0 14px 36px rgb(0 0 0 / 50%);
+  --media-lift: var(--m-shadow);
+  --popover-shadow: var(--m-shadow-float);
+
+  /* States: one treatment each. Hover and pressed tint whatever is under them; a selected row is a soft fill; the
+     chosen segment is raised (--m-selected with --m-shadow-thumb); focus is one ring. */
+  --m-hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --m-pressed: color-mix(in srgb, var(--ink) 10%, transparent);
+  --m-selected-row: color-mix(in srgb, var(--ink) 6%, transparent);
+  --m-focus: color-mix(in srgb, var(--ink) 45%, transparent);
+
+  /* Sizes on a 4px grid: three control heights, two row heights, one page frame. */
+  --m-h-sm: 28px;
+  --m-h: 36px;
+  --m-h-lg: 44px;
+  --m-card-pad: 24px;
+}
+[data-media-root] :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--pass); }
+
+/* One focus ring for everything focusable in Media; rows draw it inside their edge. */
+[data-media-root] :focus-visible { outline: 2px solid var(--m-focus) !important; outline-offset: 2px; }
+[data-media-root] :is(li, [role="row"], [data-row]) > :focus-visible,
+[data-media-root] [role="option"]:focus-visible { outline-offset: -2px; }
+/* A field whose wrapper already draws the ring takes none of its own. */
+[data-media-root] [data-ringed]:focus-visible { outline: none !important; }
+/* The browser's own clear mark in a search field, without its blue. */
+[data-media-root] input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); }
+/* Pressed: every control darkens by one step under the pointer, over whatever fill it has. */
+[data-media-root] :is(button, [role="button"], [role="tab"], a[href]):not(:disabled):active {
+  background-image: linear-gradient(var(--m-pressed), var(--m-pressed));
+}
+/* Times and counts read as numbers, not code: the sans face with even figures. */
+[data-media-root] .font-mono { font-family: var(--sans); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+/* A photograph carries a hairline so a light picture keeps its edge on a white card. */
+[data-media-root] .m-photo { box-shadow: inset 0 0 0 1px rgb(0 0 0 / 6%); background: var(--surface-2); }
+
+/* The profile photo sheet, opened from Media: a floating card, one edge. */
+[data-media-root] [data-testid="profile-photo-sheet"] .sheet { background: var(--card); border: 0; box-shadow: var(--m-shadow-float); border-radius: var(--m-r-lg) 0 0 var(--m-r-lg); font-size: 14px; }
+[data-media-root] [data-testid="profile-photo-sheet"] .sheet :is(header, footer) { border: 0; }
+[data-media-root] [data-testid="profile-photo-sheet"] .sheet header button { border-radius: var(--m-r-sm); }
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) [data-media-root] {
+    --m-shadow: 0 0 0 1px rgb(20 40 36 / 7%), 0 1px 3px rgb(20 40 36 / 6%);
+    --m-shadow-thumb: 0 0 0 1px rgb(20 40 36 / 9%), 0 1px 2px rgb(20 40 36 / 10%);
+    --m-shadow-float: 0 0 0 1px rgb(20 40 36 / 9%), 0 12px 32px -8px rgb(20 40 36 / 18%);
+    --m-selected: var(--card);
+  }
+}
+:root[data-theme="light"] [data-media-root] {
+  --m-shadow: 0 0 0 1px rgb(20 40 36 / 7%), 0 1px 3px rgb(20 40 36 / 6%);
+  --m-shadow-thumb: 0 0 0 1px rgb(20 40 36 / 9%), 0 1px 2px rgb(20 40 36 / 10%);
+  --m-shadow-float: 0 0 0 1px rgb(20 40 36 / 9%), 0 12px 32px -8px rgb(20 40 36 / 18%);
+  --m-selected: var(--card);
+}

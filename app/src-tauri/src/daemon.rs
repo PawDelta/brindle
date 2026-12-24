@@ -52,6 +52,7 @@ pub(crate) const ENGINE_STARTING: &str = "engine starting";
 const WS_UNAUTHORIZED: u16 = 4401;
 /// A request's answer; long actions answer at once with a job id.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const MEDIA_REPLY_GRACE: Duration = Duration::from_secs(5);
 /// What a request says when the daemon doesn't answer within `REQUEST_TIMEOUT`.
 const BUSY_MESSAGE: &str = "The brindle daemon is busy and didn't answer within 60 seconds.";
 /// How many requests may have a connection to the daemon open at once; more
@@ -1580,6 +1581,11 @@ impl Engine {
             return Err(RequestFailure::before_send(format!("not an HTTP method: {method:?}")));
         }
         check_route(path).map_err(RequestFailure::before_send)?;
+        // The daemon's Media model calls can use the full request window before relaying their answer.
+        let media_proxy_write = method == "POST" && path.split_once('?').is_some_and(|(route, query)| {
+            route.starts_with("/v1/media/") && query.split('&').any(|param| param == "_media_source=server-if-connected")
+        });
+        let wait = self.request_timeout + if media_proxy_write { MEDIA_REPLY_GRACE } else { Duration::ZERO };
         // Held until the answer is in, so the request's connection (closed with it) is counted.
         let _slot = self.slots.take().map_err(RequestFailure::before_send)?;
         let mut info = self.current().map_err(RequestFailure::before_send)?;
@@ -1597,7 +1603,7 @@ impl Engine {
                     return Err(RequestFailure::before_send(format!("the brindle daemon is unreachable: {e}")));
                 }
             };
-            conn.set_timeout(Some(self.request_timeout))
+            conn.set_timeout(Some(wait))
                 .map_err(|e| RequestFailure::before_send(e.to_string()))?;
             let reply = match send_request(&mut conn, &info.token, method, path, body) {
                 Ok(reply) => reply,

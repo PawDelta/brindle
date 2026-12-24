@@ -65,6 +65,9 @@ import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
+import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
+import { useCalendar, type CalendarState } from "./media/calendar/state";
+import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
@@ -90,6 +93,8 @@ export interface AppProps {
   onAgentRefused?: () => void;
   /* Where to open; by default the last-used session, else the first live one, else the empty state. */
   initialRoute?: Route;
+  /* The Media workspace name supplied by a demo. */
+  mediaWorkspaceName?: string;
   /* Opens a page in the system browser; the shell's by default. */
   openUrl?: OpenUrl;
   /* The native folder picker (the Library's Add folder); the shell's in the app, none in a browser tab. */
@@ -163,7 +168,8 @@ export function landing(repos: { repo_root: string }[], sessions: Record<string,
 /* Agents' "Connect …" links and the Inbox's rule links: each press asks Settings to scroll (and open the rule) again. */
 let providerAsks = 0;
 
-function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickFolder, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, onLibraryCounts, onLibraryReading }: {
+function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickFolder, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, onLibraryCounts, onLibraryReading, calendar }: {
+  calendar?: CalendarState;
   onLibraryReading?(reading: boolean): void;
   /* The Library's screen says what it holds, for its sidebar's counts. */
   onLibraryCounts?(counts: LibraryCounts): void;
@@ -190,6 +196,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     sheet,
   });
   const closeSession = useCloseSession(navigate);
+  const media = useMediaEnabled();
   const docsFrom = route.screen === "knowledge" ? route.from : undefined;
   const openAccount = () => navigate({ screen: "account" });
   switch (route.screen) {
@@ -227,6 +234,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} backLabel="Back" />} />;
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
+    case "media":
+      return <MediaScreen client={client} enabled={media} calendar={calendar} view={route.view} item={route.item} visit={visit} onView={(view, item) => navigate({ screen: "media", view, item })} onSettings={() => navigate({ screen: "settings" })} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
     case "settings":
     case "project-settings":
@@ -309,7 +318,7 @@ function Banner({ status, connection, onRetry, client, store }: { status: Engine
 }
 
 /* `firstRun`: the app opens right after the first launch's setup, so the walkthrough offers itself. */
-function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
+function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
   useEffect(() => {
     // The second frame runs after the browser has had a paint opportunity.
     let painted = 0;
@@ -318,6 +327,15 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     });
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(painted); };
   }, []);
+  // The Media switch is the engine's: ask it, so the sidebar follows `brindle media on|off` too.
+  // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
+  useEffect(() => {
+    if (!client) return;
+    const sync = () => void syncMediaEnabled(client);
+    sync();
+    window.addEventListener("focus", sync);
+    return () => window.removeEventListener("focus", sync);
+  }, [client]);
   // Until the sessions are known the app shows the empty state, quietly; then it lands.
   const [route, setRoute] = useState<Route | null>(initialRoute ?? null);
   /* Counts the navigations: one to the route already open still counts (Settings opens its tab again). */
@@ -336,7 +354,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const restoreScroll = useRef<number | null>(null);
   /* The Settings page the Library was opened from, if it was: where its button and ⌘L go back to. */
   const libraryFrom = useRef<Route | null>(null);
-  const navigate = useCallback((to: Route) => {
+  const go = useCallback((to: Route) => {
     const from = routeNow.current;
     if (inRail(to) && (!from || !inRail(from))) {
       setSettingsFrom({ route: from ?? HOME, visit: visitNow.current, scroll: page.current?.scrollTop ?? 0 });
@@ -348,6 +366,11 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     setVisit((n) => n + 1);
     setRoute(to);
   }, []);
+  /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
+  const navigate = useCallback((to: Route) => {
+    if (!hasUnsaved()) { go(to); return; }
+    void confirmLeave().then((leave) => { if (leave) go(to); });
+  }, [go]);
   // A brindle:// link opens here, once the app is signed in: one that came first waits in the shell.
   useDeepLinks(deepLinks, navigate, () => routeNow.current);
   const backFromSettings = useCallback(() => {
@@ -422,11 +445,15 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // fills it, a sheet lies over it), the Inbox too (its queue scrolls, a
   // sheet lies over it); the pages scroll.
   const shown = route ?? HOME;
+  // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
+  const mediaOpen = useMediaEnabled() && shown.screen === "media";
+  const calendar = useCalendar(client, mediaOpen, visit);
+  const draftCount = calendar.data?.posts.filter((post) => post.status === "draft").length;
   // A session visual or a plan opened from the Inbox takes the whole window.
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
-  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
+  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
@@ -437,9 +464,14 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       <AppCovered.Provider value={held}>
       <div className="relative flex h-full bg-canvas text-ink">
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
-        <div className="contents" hidden={reading} inert={held}>
+        <div className="contents" hidden={reading || mediaOpen} inert={held}>
           <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
         </div>
+        {mediaOpen && shown.screen === "media" && (
+          <div className="contents" inert={held}>
+            <MediaSidebar client={client ?? undefined} workspaceName={mediaWorkspaceName} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
+          </div>
+        )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
           {/* The sidebar is hidden over a full-window visual: its logo keeps a row of its own above the reader, and still goes Home. */}
           {reading && (
@@ -459,7 +491,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
                 <>
                   {/* Keep the previous page mounted so its drafts, terminal and nested scroll survive Settings. */}
                   <div hidden={settingsFrom !== null} className={settingsFrom ? "hidden" : `relative flex min-h-0 flex-1 flex-col ${shown.screen === "inbox" ? "gap-s2 p-s3" : ""}`}>
-                    <Screen route={settingsFrom?.route ?? route} visit={settingsFrom?.visit ?? visit} navigate={navigate} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} />
+                    <Screen route={settingsFrom?.route ?? route} visit={settingsFrom?.visit ?? visit} navigate={navigate} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
                   </div>
                   {settingsFrom && <Screen route={route} visit={visit} navigate={navigate} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} />}
                 </>
