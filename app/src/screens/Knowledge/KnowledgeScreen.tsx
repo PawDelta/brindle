@@ -33,7 +33,7 @@ import type { LibraryCounts } from "../../components/LibraryRail";
 import { PageHeader } from "../../components/PageHeader";
 import { NO_REPO, RepoSelect, useRepo } from "../../components/RepoSelect";
 import { alert, button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
-import type { KnowledgeView, LibraryStage, Route } from "../../routes";
+import type { KnowledgeView, LibraryStage } from "../../routes";
 import { formatAge } from "../../store/overview";
 import { StoreContext, useAppState } from "../../store/useStore";
 import { DocsView } from "./DocsView";
@@ -76,11 +76,10 @@ export interface KnowledgeScreenProps {
   onBackToSession?(): void;
   /* The repo the session belongs to: Docs opens on it (else the first repo). */
   fromRepo?: string;
-  /* Team chat r2: the channel whose board order the board shows (opened from a channel), a card to bring into
-     view, and the app's navigation for a Building card's builder and a suggestion's Team rules link. */
+  /* Team chat r2: the channel whose board order the board shows (opened from a channel) and a card to bring
+     into view. */
   conv?: string;
   card?: string;
-  navigate?(route: Route): void;
 }
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
@@ -444,7 +443,7 @@ function TeamRulesView({ client }: { client: DaemonClient }) {
   return <section className="flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
 }
 
-export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard, navigate }: KnowledgeScreenProps) {
+export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
   const [tab, setTab] = useState<KnowledgeView>(view ?? (typeof doc === "number" ? "imported" : "docs"));
@@ -619,7 +618,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
     return (
       <section className="flex min-h-0 flex-1 flex-col" aria-label="Library">
         <DocsView key={stage ?? ""} stage={stage} archived={archived} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
-          conv={conv} card={focusCard} navigate={navigate}
+          conv={conv} card={focusCard}
           design={design} designReader={(id, title, back, place, options) => (
             // The reader fills the Library's page, its bottom bar in view. Its project (where a
             // question to the supervisor goes): the one the person came with (a review card's, a

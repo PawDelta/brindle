@@ -19,10 +19,13 @@ export interface MentionPerson {
   aliases?: string[];
   /* Team chat (c2): the picker's group. `member`: in the conversation; `outside`: in the organization but
      not in it, so a mention notifies nobody and the sender is offered to add them. */
-  group?: "member" | "outside" | "supervisor";
-  /* Team chat (s3, UC-20, UC-21): a supervisor session's row. `name` is "<owner>.<tag>", `key` the
-     session id, `sub` its owner's account; `goal` narrows the picker ("@maya lay" finds the layout work). */
-  session?: { sub: string; owner: string; tag: string; goal?: string };
+  group?: "member" | "outside";
+  /* Team chat: the person's full name, shown before their @handle. */
+  full?: string;
+  /* Team chat: @brindle, the AI agent. */
+  ai?: boolean;
+  /* Team chat: the person typing; listed last, so it is never the row already picked. */
+  self?: boolean;
 }
 
 /* A person's name as a mention says it. Someone known only by an email address is named from its
@@ -291,21 +294,12 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
    Typing "@" at the start of a word opens the list above the box: `@here` (everyone in a channel), the
    conversation's members, then, under their own heading, people in the organization who are not in it
    (a mention of one notifies nobody, and the sent message offers to add them). Typing narrows it by handle;
-   Enter, Tab or a click picks; Esc leaves a plain "@". s3 adds the supervisors' rows. */
+   Enter, Tab or a click picks; Esc leaves a plain "@". Where @brindle is a member it is listed with the
+   people, marked an AI agent. */
 
-type PickRow = { key: string; name: string; group: "here" | "member" | "outside" | "supervisor"; goal?: string };
+type PickRow = { key: string; name: string; group: "here" | "member" | "outside"; full?: string; ai?: boolean; self?: boolean };
 
-const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation", supervisor: "Supervisors" };
-
-/* s3 (UC-21): whether a supervisor row matches what is typed after "@": its "owner.tag" by any of its
-   words, or the owner then a word of its goal ("maya lay"). */
-function supervisorMatches(p: MentionPerson, q: string, matches: (name: string) => boolean): boolean {
-  if (!p.session) return false;
-  const [who, word] = q.split(" ");
-  if (word === undefined) return matches(p.name) || (!!q && words(p.session.goal).some((w) => w.startsWith(q)));
-  return p.session.owner.toLowerCase().startsWith(who) && (!word || words(p.session.goal).some((w) => w.startsWith(word)));
-}
-const words = (text?: string) => (text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation" };
 
 export interface ChatMentions {
   /* The list, to render beside the box (it opens upward), or null while closed. */
@@ -332,12 +326,7 @@ export function useChatMentions({ people, here, value, onText, box }: {
   const onCaret = (el: HTMLInputElement | HTMLTextAreaElement) => {
     if (!people) return;
     const end = el.selectionStart ?? el.value.length;
-    const before = el.value.slice(0, end);
-    // s3 (UC-21): "@maya lay" keeps the picker open on Maya's supervisors while a word of a goal is typed.
-    const owned = /(^|\s)@([\w-]+) ([^\s@]*)$/.exec(before);
-    const goal = owned && people.some((p) => p.session?.owner.toLowerCase() === owned[2].toLowerCase()) ? `${owned[2]} ${owned[3]}`.toLowerCase() : null;
-    const typed = goal === null ? /(^|\s)@([^\s@]*)$/.exec(before) : null;
-    const query = goal ?? typed?.[2] ?? null;
+    const query = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, end))?.[2] ?? null;
     const start = query === null ? null : end - query.length - 1;
     if (start === null || dismissed.current !== start) dismissed.current = null;
     const next = start === null || query === null || dismissed.current === start ? null : { start, query };
@@ -355,12 +344,15 @@ export function useChatMentions({ people, here, value, onText, box }: {
 
   const q = token?.query.toLowerCase() ?? "";
   const matches = (name: string) => !q || name.toLowerCase().startsWith(q) || name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q));
+  const found = (people ?? []).filter((p) => matches(p.name));
+  const row = (group: "member" | "outside") => (p: MentionPerson): PickRow => ({ key: p.key, name: p.name, group, full: p.full, ai: p.ai, self: p.self });
   const rows: PickRow[] = token && people ? [
     ...(here && "here".startsWith(q) ? [{ key: "@here", name: "here", group: "here" as const }] : []),
-    ...people.filter((p) => p.group !== "outside" && p.group !== "supervisor" && !q.includes(" ") && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "member" as const })),
-    ...people.filter((p) => p.group === "supervisor" && supervisorMatches(p, q, matches)).map((p) => ({ key: p.key, name: p.name, group: "supervisor" as const, goal: p.session?.goal })),
-    ...people.filter((p) => p.group === "outside" && !q.includes(" ") && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "outside" as const })),
+    ...found.filter((p) => p.group !== "outside").sort((a, b) => Number(!!a.self) - Number(!!b.self)).map(row("member")),
+    ...found.filter((p) => p.group === "outside").map(row("outside")),
   ] : [];
+  // With @brindle listed, each row says what it is.
+  const agents = !!people?.some((p) => p.ai);
   const open = rows.length > 0;
   const chosen = Math.min(active, rows.length - 1);
 
@@ -400,18 +392,15 @@ export function useChatMentions({ people, here, value, onText, box }: {
           <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
             className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""}`}
             onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
-            {row.group === "here" ? <span className="inline-flex size-[18px] items-center justify-center font-mono text-ink-3">@</span> : <Avatar who={row.name} small />}
-            <span className="min-w-0 flex-1 truncate font-medium">@{row.name}</span>
-            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">everyone here</span>}
+            {row.group === "here" ? <span className="inline-flex size-[18px] items-center justify-center font-mono text-ink-3">@</span>
+              : row.ai ? <BrindleAvatar small /> : <Avatar who={row.name} small />}
+            <span className="min-w-0 flex-1 truncate font-medium">{row.ai ? "brindle · @brindle" : row.full ? `${row.full} · @${row.name}` : `@${row.name}`}</span>
+            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">{agents ? "people only" : "everyone here"}</span>}
             {row.group === "outside" && <span className="shrink-0 text-[11px] text-ink-3">won't be notified</span>}
-            {row.group === "supervisor" && row.goal && <span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-ink-3">{row.goal}</span>}
+            {row.group === "member" && agents && <span className="shrink-0 text-[11px] text-ink-3">{row.ai ? "AI agent" : row.self ? "you" : "person"}</span>}
           </li>,
         ];
       })}
-      {/* UC-20: what a mention of a supervisor does (mock.html's picker). */}
-      {rows.some((r) => r.group === "supervisor") && (
-        <li role="presentation" className="px-[7px] pb-1 pt-1.5 text-[11px] leading-[1.4] text-ink-3">The supervisor of a teammate takes your message as information. Only its owner can direct it.</li>
-      )}
     </ul>
   );
   return { list: list || null, onKeyDown, onCaret, close: () => setToken(null) };

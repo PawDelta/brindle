@@ -15,6 +15,7 @@ import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
+import { AiBadge, PresenceDot, useChatFeature } from "./people";
 
 export interface MembersProps {
   client: DaemonClient;
@@ -26,7 +27,7 @@ export interface MembersProps {
 }
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const KNOWN = new Set(["person", "team", "session"]);
+const KNOWN = new Set(["person", "team"]);
 
 // Capture the account and sheet at request time. Only a still-open sheet can act on the reply.
 function useSourceRow(client: DaemonClient, conv: string) {
@@ -92,7 +93,9 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
     ).finally(() => { if (current()) setBusy(false); });
   };
 
-  const current = (members ?? []).filter((m) => m.member !== false);
+  const brindle = useChatFeature("brindle");
+  // @brindle is in every channel (never a direct conversation), and is listed only where the server has it.
+  const current = (members ?? []).filter((m) => m.member !== false && (!m.ai || (channel && brindle)));
   // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
   // server answers the one that exists for that set of people).
   const group = () => {
@@ -133,13 +136,24 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
             {current.map((m) => {
               const name = principalName(m);
               const kind = m.kind ?? "person";
+              if (m.ai) {
+                return (
+                  <li key="brindle" data-kind="ai" className="flex items-center gap-2.5 rounded-md px-1 py-1">
+                    <PersonAvatar name="brindle" sub="brindle" kind="brindle" />
+                    <span className="grid min-w-0 flex-1 gap-0.5">
+                      <span className="flex items-center gap-1.5 text-[13.5px] text-ink">brindle <AiBadge /> <span className="font-mono text-[12px] text-ink-3">@brindle</span></span>
+                      <small className="text-[12px] text-ink-3">in every channel · answers from the Library board and passes questions and work requests to teammates · never accepts work for anyone</small>
+                    </span>
+                  </li>
+                );
+              }
               return (
                 <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className="flex items-center gap-2.5 rounded-md px-1 py-1">
-                  <PersonAvatar name={name} sub={m.sub} kind={kind === "session" ? "supervisor" : "person"} />
-                  <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink">{name}</span>
+                  <PersonAvatar name={name} sub={m.sub} kind="person" />
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13.5px] text-ink"><span className="truncate">{name}</span><PresenceDot presence={m.presence} /></span>
                   {!KNOWN.has(kind) && <span className="text-xs text-ink-3">{kind}</span>}
                   {kind === "team" && <span className="text-xs text-ink-3">team</span>}
-                  {m.sub && KNOWN.has(kind) && kind !== "session" && (
+                  {m.sub && KNOWN.has(kind) && (
                     <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
                       onClick={() => remove(m.sub!)}>Remove</button>
                   )}

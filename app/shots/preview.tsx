@@ -26,6 +26,7 @@ import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } fro
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
+import { teamBrindleScene } from "./teamBrindle";
 import { teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
@@ -94,6 +95,8 @@ const SCENES: Record<string, Route> = {
   inbox: { screen: "inbox" },
   chat: { screen: "inbox" },
   "chat-off": { screen: "inbox" },
+  "team-brindle": { screen: "inbox" },
+  "team-brindle-sam": { screen: "inbox" },
   "inbox-news": { screen: "inbox" },
   "inbox-clear": { screen: "inbox" },
   "inbox-loading": { screen: "inbox" },
@@ -552,6 +555,8 @@ if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: {
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
 if (libraryUxScene(scene)) prepareLibraryUx(daemon, scene);
 const client = daemon.client();
+// The @brindle journey (shots/teamBrindle.ts; app/e2e/team-chat-brindle.e2e.ts), as David or as Sam.
+if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(daemon, client, scene === "team-brindle" ? "david" : "sam");
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (inboxScene) installThreads(client);

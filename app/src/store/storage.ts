@@ -140,23 +140,3 @@ export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);
 
 export const chatHintDismissed = () => readKey(HINT_KEY) === "1";
 export const dismissChatHint = () => writeKey(HINT_KEY, "1");
-
-/* What became of a teammate's note on its Inbox card (UC-23), so the card offers the choice once: the
-   sessions it was passed to, those asked for and not yet reached, or that the person answers it themself. */
-export interface PassedOn {
-  done: { root: string; handle: string; how: "information" | "instruction" }[];
-  left?: string[];
-  mine?: boolean;
-}
-const passedKey = (item: string, person?: string | null) => `brindle.inbox.passOn:${person ?? ""}:${item}`;
-
-export function passedOn(item: string, person?: string | null): PassedOn {
-  try {
-    const saved = JSON.parse(readKey(passedKey(item, person)) ?? "") as PassedOn;
-    return Array.isArray(saved.done) ? saved : { done: [] };
-  } catch {
-    return { done: [] };
-  }
-}
-export const savePassedOn = (item: string, value: PassedOn, person?: string | null) =>
-  writeKey(passedKey(item, person), JSON.stringify(value));

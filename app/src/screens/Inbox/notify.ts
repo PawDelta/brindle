@@ -201,7 +201,7 @@ function describe(item: InboxItemDTO): string {
   // A Team chat row: who, where, and the message's words.
   if (item.chat) {
     const c = item.chat;
-    const who = c.sender?.handle ? `@${c.sender.handle}` : c.sender?.tag ?? "";
+    const who = c.sender?.handle ? `@${c.sender.handle}` : c.sender?.kind === "brindle" ? "brindle" : "";
     const where = c.conv_name ? `#${c.conv_name}` : "";
     return [[who, where].filter(Boolean).join(" in "), item.excerpt || item.reason].filter(Boolean).join(": ");
   }

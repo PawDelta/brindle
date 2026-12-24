@@ -1,6 +1,6 @@
 /* A conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8; UC-10): its name,
    the root address and linked repositories under it (or its topic), and its controls: Search and Members.
-   Later cards render theirs in `slots`: mute (c2), Active work (s3); the Slack mark (b2) shows itself from
+   Later cards render theirs in `slots`: mute (c2), the Library board (r2); the Slack mark (b2) shows itself from
    `conv.slack`, so every channel header has it. A channel's name
    can be changed in place. */
 
@@ -49,15 +49,6 @@ export function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: 
   );
 }
 
-/* Active work, in the header's slots (s3, UC-16): opens the channel's supervisor sessions beside its
-   messages. */
-export function ActiveWorkToggle({ open, onToggle }: { open: boolean; onToggle(): void }): ReactElement {
-  return (
-    <button type="button" className={quiet} aria-pressed={open} data-testid="active-work-toggle" data-state={open ? "open" : "closed"}
-      title="The supervisor sessions working in this channel's repositories" onClick={onToggle}>Active work</button>
-  );
-}
-
 /* The Slack mark (b2, UC-63): a channel linked to a Slack channel shows it in the header; it opens a pop-up
    saying what flows between them. Linking and unlinking are Settings › Integrations'. */
 export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
@@ -71,7 +62,7 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
         <div role="dialog" aria-label="Slack" data-testid="slack-pop"
           className={`${panel} absolute right-0 top-full z-10 mt-1 w-72 p-3 text-[12.5px] text-ink-2 shadow-lg`}>
           <p className="font-mono text-ink"># {convTitle(conv)} ⇄ Slack{there}</p>
-          <p className="mt-1">Slack gets channel messages only; no transcripts, direct messages or approvals.</p>
+          <p className="mt-1">Slack gets channel messages only; no direct messages or approvals.</p>
           <p className="mt-1 text-ink-3">Messages written in Slack appear here tagged “via Slack”. Manage the link in Settings › Integrations.</p>
           <div className="mt-2 text-right"><button type="button" className={quiet} onClick={() => setOpen(false)}>Close</button></div>
         </div>

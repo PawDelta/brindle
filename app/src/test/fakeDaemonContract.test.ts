@@ -77,11 +77,6 @@ function seeded(): FakeDaemon {
       files: { f_notes: "contract notes\n" },
       requests: REQUESTS,
       slackChannels: { C0CONTRACT: "contract" },
-      work: { c_general: { people: [{ sub: "u_maya", handle: "maya", name: "Maya", sessions: [
-        { session: "s_cache", tag: "cache", goal: "Cache the search index", state: "working", branch: "feat/cache",
-          repo: "github.com/acme/search", sub: "u_maya", device: "d_maya", since: AT }] }], finished: [] } },
-      logs: { "u_maya/d_maya/s_cache": [{ seq: 1, ts: AT, type: "turn_start", content: "Cache it" },
-        { seq: 2, ts: AT, type: "assistant", content: "Warming.", stop_reason: "end_turn" }] },
     } });
 }
 
@@ -189,12 +184,8 @@ it("the fake daemon's answers to the Team chat routes", async () => {
   await call("chatDecide", "POST", "/chat/suggestions/sg_1/decide", { action: "add", conv });
   await call("chatRevokeAgent", "DELETE", `/chat/agents/${agentId}`);
 
-  // Active work and sessions: the person's own session is the fixture workspace's supervisor.
-  await call("chatWork", "GET", `/chat/conversations/${conv}/work`);
-  await call("chatSessionLog", "GET", "/chat/sessions/u_maya/d_maya/s_cache/log", undefined, { via: conv });
-  await call("chatSessionTag", "PATCH", "/chat/sessions/sup1/tag", { tag: "contract" });
+  // The private switch: the person's own session is the fixture workspace's supervisor.
   await call("chatSessionPrivate", "PUT", "/chat/sessions/sup1/private", { private: true });
-  await call("chatSessionTell", "POST", "/chat/sessions/sup1/tell", { conv, seq: 1 });
 
   // Slack. The recorder has made a decision in its checkout by now, so this machine knows it; and it finishes
   // Slack's sign-in in between, which a test does by seeding the connection.

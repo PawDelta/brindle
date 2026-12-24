@@ -1,4 +1,4 @@
-/* The picker for people, teams and supervisor sessions (Team chat card c1; docs/design/team-chat/spec.md,
+/* The picker for people and teams (Team chat card c1; docs/design/team-chat/spec.md,
    sections 2 and 5.8), and the grouped options it shares with Settings › review policies' approver choice
    (`PrincipalOptions`). Members and the create-channel form use the picker. */
 
@@ -11,7 +11,7 @@ export interface PrincipalPickerProps {
   value: Who[];
   onChange(value: Who[]): void;
   load(q: string): Promise<ChatPrincipalDTO[]>;
-  kinds: ("person" | "team" | "session")[];
+  kinds: ("person" | "team")[];
   label: string;
 }
 
@@ -33,19 +33,18 @@ export function PrincipalOptions({ groups }: { groups: PrincipalGroup[] }) {
   );
 }
 
-const GROUP_LABEL: Record<string, string> = { person: "People", team: "Teams", session: "Sessions" };
+const GROUP_LABEL: Record<string, string> = { person: "People", team: "Teams" };
 
-/* What a row is called: a person's name, a team's name, a session's tag with its owner. */
+/* What a row is called: a person's name, a team's name. */
 export function principalName(p: ChatPrincipalDTO): string {
-  if (p.kind === "session") return [p.owner && `@${p.owner}`, p.tag].filter(Boolean).join(".") || p.sub || "";
   return p.name || (p.handle ? `@${p.handle}` : p.sub ?? "");
 }
 
 const whoKey = (w: Who) => `${w.kind}:${w.id}`;
 
 /* Search, choose from the grouped list, Add; the chosen show as chips that can be taken off. A list that
-   answers for a search the person has since changed is dropped. Sessions are listed when asked for but are
-   never added here (a session is mentioned, not made a member). */
+   answers for a search the person has since changed is dropped. @brindle is in every channel already, so it
+   is never offered here. */
 export function PrincipalPicker({ value, onChange, load, kinds, label }: PrincipalPickerProps): ReactElement {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<ChatPrincipalDTO[] | null>(null);
@@ -69,14 +68,13 @@ export function PrincipalPicker({ value, onChange, load, kinds, label }: Princip
   }, [q, load]);
 
   const chosen = new Set(value.map(whoKey));
-  const offered = (rows ?? []).filter((p) => p.sub && kinds.includes(p.kind ?? "person") && p.member !== true
+  const offered = (rows ?? []).filter((p) => p.sub && kinds.includes(p.kind ?? "person") && p.member !== true && !p.ai
     && !chosen.has(`${p.kind ?? "person"}:${p.sub}`));
   const groups = kinds.map((k) => ({ label: GROUP_LABEL[k], rows: offered.filter((p) => (p.kind ?? "person") === k)
-    .map((p) => ({ value: `${k}:${p.sub}`, label: principalName(p) + (p.kind === "session" && p.goal ? ` · ${p.goal}`
-      : p.kind === "team" && typeof p.size === "number" ? ` · ${p.size} ${p.size === 1 ? "person" : "people"}` : "") })) }));
+    .map((p) => ({ value: `${k}:${p.sub}`, label: principalName(p)
+      + (p.kind === "team" && typeof p.size === "number" ? ` · ${p.size} ${p.size === 1 ? "person" : "people"}` : "") })) }));
   const selected = offered.find((p) => `${p.kind ?? "person"}:${p.sub}` === picked);
-  const candidate: Who | null = selected?.sub && selected.kind !== "session"
-    ? { kind: selected.kind ?? "person", id: selected.sub } : null;
+  const candidate: Who | null = selected?.sub ? { kind: selected.kind ?? "person", id: selected.sub } : null;
   const add = () => {
     if (!candidate) return;
     onChange([...value, candidate]);

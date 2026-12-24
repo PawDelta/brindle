@@ -1,6 +1,6 @@
 /* One message in a channel, a direct conversation or a thread (Team chat card c1; docs/design/team-chat/
    spec.md, sections 2 and 5.8): who wrote it, when, and what it says in the session view's type scale
-   (`Prose`); brindle's own messages sit on the shared report card. It dispatches on the message's kind:
+   (`Prose`); brindle's own are labelled "AI · brindle". It dispatches on the message's kind:
    later cards add a case each (a Library card, a rule suggestion, a work request) with their markup in
    their own files; a kind this app does not know renders as plain text with its sender.
    Your own message can be edited in place or deleted, with the confirm in place; a reply count opens the
@@ -13,13 +13,11 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
-import { sessionHandle, useOwnSession } from "./ActiveWork";
 import { Prose } from "../Session/Native/Prose";
-import { ReportCard } from "../Session/Native/ReportCard";
 import { MessageAttachments } from "./MessageAttachments";   // l2
-import { byName, personName, useChatPeople, usePerson } from "./people";
+import { AiBadge, byName, sessionHandle, useChatFeature, useChatPeople, usePerson } from "./people";
 import { PersonCard } from "./PersonCard";
-import { SupervisorChip } from "./SupervisorChip";
+import { SourcesLink } from "./Sources";
 import { WorkRequestCard } from "./WorkRequest";
 import { RuleSuggestion } from "./RuleSuggestion";   // r2
 import { ProposalCard } from "../Library/ProposalCard";   // UC-84
@@ -39,8 +37,9 @@ export interface MessageRowProps {
   footer?: ReactNode;
 }
 
-/* The kinds a person's or a supervisor's message has (server.md's `Message.kind`); none means "message". */
-const SAID = new Set(["message", "update", "question", "answer", "tell"]);   // s3: a tell is a person's message to a session
+/* The kinds a message written in words has (server.md's `Message.kind`); none means "message". "tell" and
+   the others sessions posted are only on earlier messages. */
+const SAID = new Set(["message", "update", "question", "answer", "tell", "brindle_answer"]);
 const AVATAR_KINDS = new Set<string>(["person", "supervisor", "agent", "slack", "brindle"]);
 
 const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
@@ -49,12 +48,12 @@ const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
 export const when = (at?: number) => (at ? ageOf(Date.now() - at * 1000) : "");
 
 /* Under the sender's own message (c2, UC-22): someone it mentioned is not in the conversation, so the
-   server notified nobody; Add puts them in (or, for a supervisor whose owner is not in it, the owner) and
-   notifies them of this message. In a private channel the line says they will see its history. */
+   server notified nobody; Add puts them in and notifies them of this message. In a private channel the line
+   says they will see its history. */
 function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknown }) {
   const [state, setState] = useState<"offered" | "adding" | "added" | "failed">("offered");
   const [error, setError] = useState<string | null>(null);
-  const who = n.type === "owner_not_member" ? `@${n.owner?.handle ?? "the session's owner"}` : `@${n.handle ?? n.session ?? "someone"}`;
+  const who = `@${n.handle ?? "someone"}`;
   const add = () => {
     setState("adding");
     setError(null);
@@ -67,10 +66,10 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
     <li role="status" data-notice={n.type} data-state={state} className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
       {state === "added" ? <span>{who} was added and told about this message.</span> : (
         <>
-          <span>{n.type === "owner_not_member" ? `That session's owner, ${who}, isn't in this conversation, so it wasn't told.` : `${who} isn't in this conversation and wasn't notified.`}</span>
+          <span>{who} isn't in this conversation and wasn't notified.</span>
           {n.offer && onAdd && (
             <button type="button" data-testid="notice-add" className={`${button} px-2 py-0.5 text-xs`} disabled={state === "adding"} onClick={add}>
-              {n.type === "owner_not_member" ? `Add ${who}` : "Add them"}
+              Add them
             </button>
           )}
           {n.offer && onAdd && n.sees_history && <span className="text-ink-3" data-field="history">They will see this channel's history.</span>}
@@ -89,15 +88,10 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
   const name = byName(message, person);
   const handle = by?.handle || person?.handle;
   const [card, setCard] = useState<HTMLElement | null>(null);
-  // A supervisor's name and chip open its session's transcript, read-only (UC-32); one's own session on
-  // this machine opens as itself.
-  const session = by?.session ?? message.session?.id;
-  const ownSession = useOwnSession();
-  const openLog = by?.kind === "supervisor" && people && by.sub && by.device && session
-    ? () => navigate((by.sub === me ? ownSession(session) : null)
-                     ?? { screen: "chat-log", owner: by.sub!, device: by.device!, session, via: people.conv,
-                          ...(message.session?.tag ? { tag: message.session.tag } : {}) })
-    : undefined;
+  const ai = by?.kind === "brindle";
+  const brindle = useChatFeature("brindle");
+  // A person's card; @brindle's too, once the server has @brindle as a member.
+  const carded = (by?.kind === "person" && !!by.sub) || (ai && brindle);
   const mine = message.mine || (!!me && message.by?.sub === me);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -113,17 +107,17 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
 
   const head = (
     <div className="flex flex-wrap items-baseline gap-x-2">
-      {openLog ? (
-        <button type="button" className="text-[13.5px] font-semibold text-ink underline decoration-ink-3 decoration-dotted underline-offset-[3px] hover:decoration-solid"
-          title="Open this supervisor's transcript" onClick={openLog}>{name}</button>
-      ) : by?.kind === "person" && by.sub ? (
+      {carded ? (
         <button type="button" className="text-[13.5px] font-semibold text-ink hover:underline" aria-haspopup="dialog" aria-expanded={!!card}
           onClick={(e) => { const at = e.currentTarget; setCard((open) => (open ? null : at)); }}>{name}</button>
       ) : <b className="text-[13.5px] font-semibold text-ink">{name}</b>}
-      {card && by?.sub && (
-        <PersonCard client={client} navigate={navigate} sub={by.sub} name={name} handle={handle} anchor={card} onClose={() => setCard(null)}
-          role={by.sub === me ? "you" : people?.channel && person?.member ? `member of # ${people.channel}` : undefined} />
-      )}
+      {ai && <AiBadge />}
+      {card && carded && (ai ? (
+        <PersonCard client={client} navigate={navigate} sub="brindle" name="brindle" handle="brindle" anchor={card} onClose={() => setCard(null)} ai />
+      ) : (
+        <PersonCard client={client} navigate={navigate} sub={by!.sub!} name={name} handle={handle} anchor={card} onClose={() => setCard(null)}
+          presence={person?.presence} role={by!.sub === me ? "you" : people?.channel && person?.member ? `member of # ${people.channel}` : undefined} />
+      ))}
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.at && <time className="font-mono text-[11.5px] text-ink-3" dateTime={new Date(message.at * 1000).toISOString()}>{when(message.at)}</time>}
       {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
@@ -203,17 +197,6 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     </ul>
   );
 
-  if (message.by?.kind === "brindle" && !message.deleted) {
-    return (
-      <div className="px-4 py-1.5" data-testid="message-row" data-seq={message.seq} data-kind={kind} id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
-        <ReportCard title="brindle" from={message.at && <time className="font-mono text-[11.5px] text-ink-3">{when(message.at)}</time>}>
-          {body}
-          {footer}
-        </ReportCard>
-      </div>
-    );
-  }
-
   return (
     <div className={`group flex gap-3 px-4 ${compact ? "py-1" : "py-2"} hover:bg-[color-mix(in_srgb,var(--surface-2)_45%,transparent)]`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
@@ -221,10 +204,8 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
       <div className="pt-0.5"><PersonAvatar name={by?.kind === "supervisor" ? name : by?.name || person?.name || handle || name} sub={by?.sub} kind={avatarKind(by?.kind)} /></div>
       <div className="min-w-0 flex-1">
         {head}
-        {message.session?.tag && message.by?.kind === "supervisor" && (
-          <div><SupervisorChip tag={message.session.tag} owner={handle ?? personName(person)} goal={message.session.goal ?? undefined} onOpen={openLog} /></div>
-        )}
         {body}
+        {brindle && !message.deleted && <SourcesLink sources={message.sources} conv={message.id?.split(":")[0] ?? people?.conv} navigate={navigate} />}
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
         {passed}

@@ -30,7 +30,7 @@ import type {
   ChatStateDTO,
   Who,
 } from "../store/chat";
-import type { ChatLogDTO, ChatSessionDTO, ChatWorkDTO } from "../store/chat";   // s3
+import type { ChatSessionDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
 import type { ChatAttachmentDTO } from "./schema";                                // l2
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
@@ -1223,12 +1223,14 @@ export type ProviderUpdateMode = "automatic" | "ask" | "off";
 export type ProviderUpdatePolicy = { mode: ProviderUpdateMode; locked: boolean };
 export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates" | ChatSettingName;
 /* Team chat r2: the chat switches and admin limits (the server's chat settings, saved for everyone). */
-export type ChatSwitchName = "team_chat" | "transcripts" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
+export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
 export type ChatSettingName = ChatSwitchName | "create_channels";
-export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
+export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
 export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
 export const DISK_EXCEPTIONS = "agent_disk_access_exceptions";
 export const DISK_POLICY = "agent_disk_policy";
+/* The Git organizations the company's code is in, a list saved with the chat settings. */
+export const GIT_LOCATIONS = "git_locations";
 export interface DiskPolicy {
   mode: "blocked" | "selected" | "everyone";
   principals: (Who & { label: string })[];
@@ -1239,7 +1241,7 @@ type DiskPolicyUpdate = { mode: DiskPolicy["mode"]; principals: Who[] };
 export interface ChatOrgSettings {
   agent_disk_access_exceptions?: Who[];
   agent_disk_policy?: DiskPolicy;
-  settings: Partial<Record<ChatSwitchName, boolean>> & { create_channels?: "everyone" | "admins" };
+  settings: Partial<Record<ChatSwitchName, boolean>> & { create_channels?: "everyone" | "admins"; git_locations?: string[] };
   version: number;
   available?: boolean;
   why_off?: string | null;
@@ -2553,33 +2555,13 @@ export class DaemonClient {
     return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {}, expectedAccount(account));
   }
 
-  /* s3: supervisors in chat. Active work and a teammate's session log wait on the server and are not cached;
-     a session's tag and private switch are the person's own sessions on this machine (`root`: its root
-     agent's id); `tell` passes a message of a conversation to one of them, as information or as the
-     person's instruction. Telling a teammate's supervisor is a message that mentions its session (chatPost). */
-  chatWork(conv: string, account?: ChatAccount) {
-    return this.get<ChatWorkDTO>(`${chatConvPath(conv)}/work`, expectedAccount(account));
-  }
-
-  chatSessionLog(owner: string, device: string, session: string, query: { via: string; after?: number }, account?: ChatAccount) {
-    const path = [owner, device, session].map(encodeURIComponent).join("/");
-    return this.get<ChatLogDTO>(`/chat/sessions/${path}/log`, { ...query, ...expectedAccount(account) });
-  }
-
+  /* s3: the private switch of the person's own sessions on this machine (`root`: its root agent's id). */
   chatSession(root: string, account?: ChatAccount) {
     return this.get<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}`, expectedAccount(account));
   }
 
-  chatSessionTag(root: string, tag: string, account?: ChatAccount) {
-    return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag }, expectedAccount(account));
-  }
-
   chatSessionPrivate(root: string, isPrivate: boolean, account?: ChatAccount) {
     return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate }, expectedAccount(account));
-  }
-
-  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction"; expected_text?: string }, account?: ChatAccount) {
-    return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell, expectedAccount(account));
   }
 
   /* b2: Slack. Connecting the workspace and linking the person's own Slack user are Slack's sign-ins, in
@@ -3515,8 +3497,8 @@ export class DaemonClient {
     return this.get<{ org_id: string; actor_sub: string; version: number; agent_disk_policy: DiskPolicy | null }>("/org-settings", { disk: 1 });
   }
 
-  setOrgSetting(state: OrgSettings, name: OrgSettingName | typeof DISK_EXCEPTIONS | typeof DISK_POLICY, value: string | ProviderUpdatePolicy | Who[] | DiskPolicyUpdate, group?: string) {
-    if (name === DISK_POLICY || name === DISK_EXCEPTIONS || isChatSetting(name)) return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous: state.chat?.version });
+  setOrgSetting(state: OrgSettings, name: OrgSettingName | typeof DISK_EXCEPTIONS | typeof DISK_POLICY | typeof GIT_LOCATIONS, value: string | string[] | ProviderUpdatePolicy | Who[] | DiskPolicyUpdate, group?: string) {
+    if (name === DISK_POLICY || name === DISK_EXCEPTIONS || name === GIT_LOCATIONS || isChatSetting(name)) return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous: state.chat?.version });
     const switches = group ? state.policy.groups[group].switches : state.policy.switches;
     const previous = name === "provider_cli_updates" ? state.policy.provider_cli_updates ?? { mode: "automatic", locked: false }
       : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? ((name === "store" || name === "share") && "plan" in state && (state.plan === "team" || state.plan === "enterprise") ? "default_on" : "off");

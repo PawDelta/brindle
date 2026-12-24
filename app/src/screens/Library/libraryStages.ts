@@ -13,7 +13,7 @@ import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
 import type { LibraryStage, Route } from "../../routes";
 import { speaksOwnership } from "../../api/engine";
 import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
-import type { ChatConvDTO, ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
+import type { ChatConvDTO, ChatOrderDTO } from "../../store/chat";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
@@ -426,19 +426,14 @@ export function moveCard(order: ChatOrderDTO, id: string, from: string, to: stri
   return move && applyMove(order, move);
 }
 
-/* Team chat r2, the board and Active work linked both ways (UC-17, UC-51). An Active work row that builds a plan
-   (its `plan`, the plan's Library id) opens that card on the channel's board; a card in Building names the session
-   building it, which opens Active work on that session's row. */
-export type Builder = { conv: string; session: string; tag: string };
-
-export const planCardRoute = (conv: string, plan: string): Route => ({ screen: "knowledge", view: "docs", stage: "building", conv, card: plan });
-
-export const builderRoute = (b: Builder): Route => ({ screen: "chat", conv: b.conv, work: b.session });
+/* The Library board with one plan's card lit, in a channel's order where the plan was named (a source of
+   @brindle's answer). */
+export const planCardRoute = (conv: string | undefined, plan: string): Route => ({ screen: "knowledge", view: "docs", ...(conv ? { conv } : {}), card: plan });
 
 /* r2 (UC-46): the board's order is a channel's. The channels a board can show the order of: the person's live
    channels that link this Library's repository (`repo`, its root on this machine), in the sidebar's order. With
    no repository, none: a channel linking some other repository's work has no claim on this board (a channel
-   the board was opened from, its header or Active work, still shows its order). */
+   the board was opened from still shows its order). */
 export type BoardChannel = { conv: string; name: string };
 export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[], repo?: string | null): BoardChannel[] {
   if (!repo) return [];
@@ -449,7 +444,7 @@ export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[
 
 /* Which channel's order the board shows (`channels`: those linking this Library's repository): the person's
    pick in the switcher while it is one of them (a pick made for another repository no longer counts), else the
-   channel the board was opened from (`opened`, its header or Active work, shown whatever it links), else the
+   channel the board was opened from (`opened`, shown whatever it links), else the
    last channel opened on this device when it is one of them, else the first; null when there is none (the board
    then has no order: no arrows, no note). */
 export function boardChannel(picked: string | null | undefined, opened: string | null | undefined, last: string | null,
@@ -459,16 +454,6 @@ export function boardChannel(picked: string | null | undefined, opened: string |
   if (opened) return opened;
   if (among(last)) return last;
   return channels[0]?.conv ?? null;
-}
-
-/* Who builds each plan, from the channels' Active work: the first live session naming it. */
-export function buildersOf(works: { conv: string; work: ChatWorkDTO }[]): Map<string, Builder> {
-  const out = new Map<string, Builder>();
-  for (const { conv, work } of works)
-    for (const p of work.people ?? [])
-      for (const s of p.sessions ?? [])
-        if (s.plan && s.session && !out.has(s.plan)) out.set(s.plan, { conv, session: s.session, tag: s.tag ?? s.session });
-  return out;
 }
 
 /* Team chat l2 (UC-48): whether a board card offers Ask a teammate, a request to take the plan. Only a shared

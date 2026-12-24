@@ -14,11 +14,8 @@ import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
-import { PassOn } from "../Inbox/PassOn";
 import { clearChatDrafts } from "../Session/Chat/Composer";
-import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
-import { ActiveWorkPanel } from "./ActiveWork";
 import { ChannelView, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
@@ -240,31 +237,21 @@ describe("Chat draft_isolation", () => {
 
   function sender() {
     const store = createAppStore();
-    const chat = { state: as("usr_a"), messages: { c_general: [] as ChatPostDTO[] }, threads: {}, pending: [] as ChatPendingDTO[], members: {}, people: [],
-      work: { c_general: { people: [{ sub: "usr_maya", handle: "maya", sessions: [{ session: "s_cache", tag: "cache" }] }], finished: [] } } };
+    const chat = { state: as("usr_a"), messages: { c_general: [] as ChatPostDTO[] }, threads: {}, pending: [] as ChatPendingDTO[], members: {}, people: [] };
     const daemon = new FakeDaemon({ chat });
     store.dispatch({ type: "chat_state", state: chat.state });
     return { store, chat, daemon, client: daemon.client() };
   }
 
-  it("page_actor a same-org daemon switch cannot show another person's pages or instruction previews", async () => {
+  it("page_actor a same-org daemon switch cannot show another person's pages", async () => {
     const { store, chat, client } = sender();
     chat.state = as("usr_b");
     chat.messages.c_general.push(message(1, "private post"));
     Object.assign(chat.threads, { [threadKey("c_general", 1)]: [message(2, "private reply", { root: 1 })] });
     const { result } = renderHook(() => [useChatWindow(client, "c_general"), useChatWindow(client, "c_general", 1)],
       { wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider> });
-    render(<StoreContext.Provider value={store}>
-      {[1, 2].map((seq) => <PassOn key={seq} client={client} item={{ kind: "chat_told", reason: "", read: false,
-        chat: { key: `chat:c_general:${seq}`, org: "org_a", conv: "c_general", seq, root: seq === 2 ? 1 : undefined } }} />)}
-    </StoreContext.Provider>);
-    await act(async () => {
-      for (const select of screen.getAllByRole("combobox")) fireEvent.change(select, { target: { value: "instruction" } });
-    });
-    expect.soft(result.current.map((hold) => hold.window?.messages)).toEqual([[], []]);
-    expect.soft(screen.queryAllByText(/private post|private reply/)).toHaveLength(0);
-    expect(result.current.every((hold) => hold.failed)).toBe(true);
-    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    await waitFor(() => expect(result.current.every((hold) => hold.failed)).toBe(true));
+    expect(result.current.map((hold) => hold.window?.messages)).toEqual([[], []]);
   });
 
   it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {
@@ -328,18 +315,6 @@ describe("Chat draft_isolation", () => {
     expect(daemon.chatStaged.size).toBe(0);
     await expect(result.current(draft)).rejects.toMatchObject({ code: "account_changed" });
     expect(chat.pending).toEqual([]);
-  });
-
-  it("draft_isolation a daemon switch before the UI leaves Tell unsent", async () => {
-    const { store, chat, client } = sender();
-    render(<StoreContext.Provider value={store}><ActiveWorkPanel client={client} conv="c_general" navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
-    fireEvent.click(await screen.findByTestId("work-tell"));
-    fireEvent.change(screen.getByLabelText("What to tell it"), { target: { value: "status?" } });
-    chat.state = as("usr_a", "org_b");
-    fireEvent.click(screen.getByTestId("tell-send"));
-    await waitFor(() => expect(screen.queryByTestId("tell-send")?.hasAttribute("disabled")).toBeFalsy());
-    expect(chat.pending).toEqual([]);
-    expect(screen.getByRole("alert")).toBeTruthy();
   });
 
   it("draft_isolation a send answered after a direct switch puts no pending row in the next person's window", async () => {
@@ -493,23 +468,6 @@ describe("Chat draft_isolation", () => {
     act(() => store.dispatch({ type: "chat_pending", pending: waiting }));
     await act(async () => { discard.done(); await discard.promise; });
     expect(pendingOf(store)).toHaveLength(1);
-  });
-
-  it("draft_isolation Tell answered after a direct switch puts no pending row in the next person's window", async () => {
-    const store = createAppStore();
-    store.dispatch({ type: "chat_state", state: as("usr_a") });
-    const post = deferred<ChatPendingDTO>();
-    const work = { people: [{ sub: "usr_maya", handle: "maya", sessions: [{ session: "s_cache", tag: "cache", sub: "usr_maya", state: "working" }] }], finished: [] };
-    const client = { chatWork: vi.fn(async () => work), chatPost: vi.fn(() => post.promise) } as unknown as DaemonClient;
-    render(<StoreContext.Provider value={store}><ActiveWorkPanel client={client} conv="c_general" navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
-    fireEvent.click(await screen.findByTestId("work-tell"));
-    fireEvent.change(screen.getByLabelText("What to tell it"), { target: { value: "status?" } });
-    fireEvent.click(screen.getByTestId("tell-send"));
-    await waitFor(() => expect(client.chatPost).toHaveBeenCalled());
-
-    switchTo(store, "usr_b");
-    await act(async () => { post.done(waiting); await post.promise; });
-    expect(pendingOf(store)).toEqual([]);
   });
 
   it("draft_isolation a direct switch of person drops the windows and pending rows and invalidates pages asked before it", () => {
@@ -787,8 +745,6 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
       <>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
         {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
-        {route.screen === "chat-log" && <ReadOnlySurface client={client} owner={route.owner} device={route.device} session={route.session} via={route.via} title={route.tag ?? route.session} />}
-        {route.screen === "session" && <div data-testid="opened-session" data-root={route.root} />}
       </>
     );
   }
@@ -1332,35 +1288,12 @@ describe("Chat screens", () => {
     expect(screen.queryByRole("dialog", { name: "Maya" })).toBeNull();
   });
 
-  // The server names the session by id only until it fills the tag: the name opens the transcript then too.
-  // One's own session on this machine opens as itself, not as a transcript (UC-66; mock.html's openSv).
-  it.each([
-    ["name", "read-only-surface", "u_maya", { id: "s_cache" }, (row: HTMLElement) => within(row).findByRole("button", { name: "Maya's supervisor" })],
-    ["chip", "read-only-surface", "u_maya", { id: "s_cache", tag: "cache" }, (row: HTMLElement) => within(row).findByTestId("supervisor-chip")],
-    ["own chip", "opened-session", "u_me", { id: "s_cache", tag: "cache" }, (row: HTMLElement) => within(row).findByTestId("supervisor-chip")],
-  ])("c1 a supervisor's %s on a thread reply opens %s (UC-32)", async (_what, surface, sub, session, control) => {
-    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })],
-      { sessions: [{ id: "s_cache", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0 }] });
-    daemon.data.chat!.messages.c_search.push(message(1, "the plan", { replies: 1 }));
-    daemon.data.chat!.threads[threadKey("c_search", 1)] = [message(2, "cache warmed",{ root: 1, kind: "update", session,
-      by: { kind: "supervisor", sub, device: "d_maya", session: "s_cache" } })];
-    daemon.data.chat!.logs = { "u_maya/d_maya/s_cache": [{ seq: 1, ts: 1, type: "turn_start", content: "Warm the cache" }] };
-    fireEvent.click(await sidebarRow("c_search"));
-    fireEvent.click(within(await screen.findByTestId("message-row")).getByRole("button", { name: "1 reply" }));
-    const reply = await within(await screen.findByTestId("thread-panel")).findByRole("log", { name: "Replies" });
-    fireEvent.click(await control(await within(reply).findByTestId("message-row")));
-    await waitFor(() => surface === "read-only-surface"
-      ? expect(screen.getByTestId(surface).textContent).toContain("Warm the cache")
-      : expect(screen.getByTestId(surface).dataset.root).toBe("s_cache"));
-  });
-
   it("l2 the composer links a Library document and resolves mentions before sentence punctuation", async () => {
     const { daemon, client } = chatApp([channelRow("c_search", { name: "search" })],
       { libraryDocs: [{ doc_id: "doc_plan", title: "Cache plan", kind: "plan" }] });
     daemon.data.chat!.people = [...PEOPLE,
       { kind: "person", sub: "u_dot", handle: "jon." },
-      { kind: "person", sub: "u_lee", handle: "ana.lee" },
-      { kind: "session", sub: "s_cache", owner: "maya", tag: "cache" }];
+      { kind: "person", sub: "u_lee", handle: "ana.lee" }];
     fireEvent.click(await sidebarRow("c_search"));
     await screen.findByTestId("channel-header");
     const box = screen.getByTestId("composer").querySelector("textarea")!;
@@ -1380,14 +1313,13 @@ describe("Chat screens", () => {
     fireEvent.change(pick, { target: { value: "doc_plan" } });
     await act(async () => { release.done(); });
     expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
-    const text = "The plan for @maya.cache. Reviewed by @jon. and @ana.lee. Thanks @maya.";
+    const text = "Reviewed by @jon. and @ana.lee. Thanks @maya.";
     fireEvent.change(box, { target: { value: text } });
     fireEvent.keyDown(box, { key: "Escape" });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(daemon.chatSent).toHaveLength(2));
     expect(daemon.chatSent[1]).toEqual({ conv: "c_search", text, library: "doc_plan", mentions: [
       { handle: "maya", sub: "u_maya" }, { handle: "jon.", sub: "u_dot" }, { handle: "ana.lee", sub: "u_lee" },
-      { handle: "maya.cache", sub: "u_maya", session: "s_cache", tag: "cache" },
     ] });
     expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });

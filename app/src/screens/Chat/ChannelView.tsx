@@ -13,15 +13,14 @@ import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
-import { ActiveWorkPanel, sessionHandle } from "./ActiveWork";
-import { ActiveWorkToggle, ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
+import { ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
 import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { ChatPeopleProvider, useDirectoryAccount } from "./people";
+import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
 import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
@@ -32,8 +31,6 @@ export interface ChannelViewProps {
   conv: string;
   thread?: number;
   at?: number;
-  /* r2 (UC-51): a session whose row Active work opens on (a Building card's builder). */
-  work?: string;
   navigate(route: Route): void;
 }
 
@@ -41,7 +38,7 @@ export function ChannelView(props: ChannelViewProps): ReactElement {
   return <ChatScope client={props.client}><Channel key={props.conv} {...props} /></ChatScope>;
 }
 
-function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps): ReactElement {
+function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): ReactElement {
   const row = useAppState((s) => s.chat.convs[conv]);
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
@@ -59,12 +56,12 @@ function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps)
   }
   return (
     <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
-      <Open key={account} client={client} row={row} thread={thread} at={at} work={work} navigate={navigate} folded={folded} />
+      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
     </div>
   );
 }
 
-function Open({ client, row, thread, at, work, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; work?: string; navigate(route: Route): void; folded: boolean }) {
+function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
   const store = useStore();
   const conv = row.conv;
   const { fresh, requireAccount } = useAccountGuard(conv);
@@ -78,13 +75,6 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const send = useChatSend(client, conv, undefined, () => linked?.id ?? null);
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [working, setWorking] = useState(!!work);   // s3: Active work open beside the messages
-  // r2: a builder's link opens Active work on its session's row, also on a channel already open.
-  const [seenWork, setSeenWork] = useState(work);
-  if (work !== seenWork) {
-    setSeenWork(work);
-    if (work) setWorking(true);
-  }
   // The Library board opened from the sidebar shows this channel's order (UC-46): the last channel opened.
   useEffect(() => {
     if (row.type === "channel") saveLastConv(conv);
@@ -173,11 +163,10 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
     const latest = current();
     if (latest && next.muted != null) store.dispatch({ type: "chat_conv", conv, row: { ...latest, muted: next.muted } });
   };
-  // A notice's Add (UC-22): the person (or the session's owner) joins and is told of that message.
+  // A notice's Add (UC-22): the person joins and is told of that message.
   const addFromNotice = (seq: number) => (n: ChatNotice) => {
-    const sub = n.type === "owner_not_member" ? n.owner?.sub : n.sub;
-    if (!sub) return Promise.reject(new Error("Nobody to add."));
-    return client.chatAddMembers(conv, [{ kind: "person", id: sub }], seq, requireAccount());
+    if (!n.sub) return Promise.reject(new Error("Nobody to add."));
+    return client.chatAddMembers(conv, [{ kind: "person", id: n.sub }], seq, requireAccount());
   };
 
   return (
@@ -187,7 +176,6 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
           onRename={row.type === "channel" ? rename : undefined}
           slots={<>
             <MuteToggle conv={row} onMute={mute} />
-            {row.type === "channel" && <ActiveWorkToggle open={working} onToggle={() => setWorking((now) => !now)} />}
             {/* UC-45: the channel's board, in this channel's order. */}
             {row.type === "channel" && <button type="button" className={quiet} data-testid="channel-library" onClick={() => navigate({ screen: "knowledge", view: "docs", conv })}>Library</button>}
           </>} />
@@ -221,7 +209,6 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
             addSlot={<LibraryLink client={client} conv={conv} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
-      {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} focus={work} onClose={() => setWorking(false)} />}
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
         onGroup={(made) => {
@@ -321,6 +308,8 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
   const conv = row.conv;
   const channel = row.type === "channel";
   const currentAccount = useDirectoryAccount(conv);
+  const me = useAppState((s) => s.chat.me?.sub);
+  const brindle = useChatFeature("brindle");
   useEffect(() => {
     let live = true;
     Promise.resolve().then(() => {
@@ -328,24 +317,16 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       return live && account ? client.chatPeople("", conv, account) : null;
     }).then((got) => {
       if (!live || !got || !currentAccount()) return;
-      const { people } = got;
-      const rows = (people ?? []).filter((p) => p.kind !== "team" && p.kind !== "session" && p.sub && p.handle);
-      // s3 (UC-20, UC-21): the supervisor sessions Active work would show here. The daemon's session row
-      // carries the session id as `sub` and the owner's handle; the owner's account comes from their row.
-      const subs = new Map(rows.map((p) => [p.handle!, p.sub!]));
-      const sessions = (people ?? []).filter((p) => p.kind === "session" && p.sub && p.tag && subs.has(p.owner ?? p.handle ?? ""))
-        .map((p) => {
-          const owner = p.owner ?? p.handle!;
-          return { key: p.sub!, name: sessionHandle(owner, p.tag), group: "supervisor" as const,
-            session: { sub: subs.get(owner)!, owner, tag: p.tag!, ...(p.goal ? { goal: p.goal } : {}) } };
-        });
+      // @brindle is offered in channels only, and only by a server that has it.
+      const rows = (got.people ?? []).filter((p) => (p.kind ?? "person") === "person" && p.sub && p.handle && (!p.ai || (channel && brindle)));
       setScope({ conv, scope: { repliesReach: false, here: channel,
-        people: [...rows.filter((p) => p.member !== false || channel)
-          .map((p) => ({ key: p.sub!, name: p.handle!, group: p.member === false ? "outside" as const : "member" as const })), ...sessions] } });
+        people: rows.filter((p) => p.member !== false || channel)
+          .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
+            self: p.sub === me, group: p.member === false ? "outside" as const : "member" as const })) } });
     }, () => {
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, currentAccount]);
+  }, [client, conv, channel, currentAccount, me, brindle]);
   return scope?.conv === conv ? scope.scope : undefined;
 }

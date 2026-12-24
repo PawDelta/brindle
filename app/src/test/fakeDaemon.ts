@@ -44,7 +44,7 @@ import type {
   CloudOptionsDTO,
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
-import type { ChatAgentDTO, ChatConvDTO, ChatGrantsDTO, ChatMeDTO, ChatMemberDTO, ChatOrderDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSendDTO, ChatSessionDTO, ChatStateDTO, ChatWorkDTO, ChatWorkRow } from "../store/chat";
+import type { ChatAgentDTO, ChatConvDTO, ChatGrantsDTO, ChatMeDTO, ChatMemberDTO, ChatOrderDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSendDTO, ChatSessionDTO, ChatStateDTO } from "../store/chat";
 import { stageOf, type DesignRecord } from "../screens/Library/libraryStages";
 import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
@@ -227,9 +227,6 @@ export interface FakeChat {
   pending: ChatPendingDTO[];                    // the outbox's rows not yet in the cache
   members: Record<string, ChatMemberDTO[]>;     // by conv
   people: ChatPrincipalDTO[];                   // the picker's rows
-  /* s3: each channel's Active work (GET …/work), and teammates' session logs by `${owner}/${device}/${session}`. */
-  work?: Record<string, ChatWorkDTO>;
-  logs?: Record<string, Record<string, unknown>[]>;
   /* c1: a checkout's chat address by its root (null: no remote); by default github.com/acme/<folder>. */
   addresses?: Record<string, string | null>;
   /* c1: each team's people by the team's id (a team row is in `people` with kind "team"). */
@@ -297,10 +294,6 @@ function chatPostOut(m: ChatPostDTO, me: string | undefined): Record<string, unk
     library: m.library?.map((l) => filled({ title: null, kind: null, stage: null, access: null }, l)),
   });
 }
-const chatWorkRowOut = (row: ChatWorkRow, me: string | undefined) => filled({ sub: null, device: null, tag: null, goal: null,
-  repo: null, branch: null, state: null, milestone: null, blocked_on: null, plan: null, since: null,
-  mine: !!me && row.sub === me, root_id: null }, row);
-
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
    routine allows, a credential deny, the destructive deny and the push
    into the default branch, which asks within each preset's limits. */
@@ -3507,15 +3500,13 @@ export class FakeDaemon {
   /* c2: each read marker the app sent (PUT .../read), and each thread followed or unfollowed. */
   chatReads: { conv: string; seq: number }[] = [];
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
-  /* s3: the messages the app posted, with their mentions (a Tell is one that mentions a session). */
+  /* s3: the messages the app posted, with their mentions. */
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
   /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
   chatAsks: { conv: string; to: string; doc: string; title: string; client_id: string }[] = [];
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
   chatDecisions: { suggestion: string; action: string; scope?: string; conv: string }[] = [];
-  /* s2: each message passed to one of the person's own sessions (POST /chat/sessions/{root}/tell). */
-  chatTells: { root: string; conv: string; seq: number; thread?: number; as: string }[] = [];
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
   private chatJoining = new Set<string>();
 
@@ -3666,18 +3657,6 @@ export class FakeDaemon {
       }
     }
 
-    // s3: a teammate's session log, read through a channel (`via`) the person is in; read-only. Its events
-    // are the uploader's (session_log.upload: each one versioned and masked).
-    const log = path.match(/^\/chat\/sessions\/([^/]+)\/([^/]+)\/([^/]+)\/log$/);
-    if (log && method === "GET") {
-      const via = query.via ?? "";
-      if (!convs.some((c) => c.conv === via && !c.ended_at)) return error("not_found", "no such session log", 404);
-      const events = chat.logs?.[log.slice(1, 4).map(decodeURIComponent).join("/")];
-      if (!events) return error("not_found", "no such session log", 404);
-      const after = Number(query.after) || 0;
-      const rows = events.filter((e) => Number(e.seq) > after).map((e) => filled({ v: 1, masked: 1 }, e));
-      return json({ events: rows, head: Number(events[events.length - 1]?.seq ?? 0), more: false, read_only: true });
-    }
     const inConv = (c: string) => convs.find((x) => x.conv === c && !x.ended_at);
     const notMember = () => error("not_a_member", "you are not in this conversation", 403);
     // Every cached message of the person's conversations, threads' replies too, with its conversation.
@@ -3688,8 +3667,8 @@ export class FakeDaemon {
     const checkout = (address: unknown) =>
       typeof address === "string" ? (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null : null;
 
-    // s2: the person's own session on this machine (a root agent): its tag, private switch and tell.
-    const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(tag|private|tell))?$/);
+    // s2: the person's own session on this machine (a root agent): its private switch.
+    const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(private))?$/);
     if (own) {
       const id = decodeURIComponent(own[1]);
       const found = this.data.sessions.find((s) => s.id === id)
@@ -3697,14 +3676,9 @@ export class FakeDaemon {
       if (!found) return error("not_found", "no session of yours on this machine has that id", 404);
       const sessions = chat.sessions ?? (chat.sessions = {});
       const kept = sessions[id] ?? (sessions[id] = { root_id: id });
-      const answer = () => json(filled({ tag: null, private: false, offered: !!kept.conv && !kept.private, log_delete: null, conv: null,
+      const answer = () => json(filled({ private: false, offered: !!kept.conv && !kept.private, log_delete: null, conv: null,
         state: found.status === "processing" ? "working" : "idle", request: null, preset: null }, kept));
       if (!own[2] && method === "GET") return answer();
-      if (own[2] === "tag" && method === "PATCH") {
-        if (typeof body.tag !== "string" || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(body.tag)) return error("invalid", "a tag is up to 16 lowercase letters, digits or -", 422);
-        kept.tag = body.tag;
-        return answer();
-      }
       if (own[2] === "private" && method === "PUT") {
         if (typeof body.private !== "boolean") return error("invalid", "private is true or false", 422);
         const refusal = chat.privateRefusal;
@@ -3717,20 +3691,6 @@ export class FakeDaemon {
         }
         if (refusal) return error(refusal.code, refusal.message, refusal.status);
         return answer();
-      }
-      if (own[2] === "tell" && method === "POST") {
-        const tellConv = String(body.conv ?? "");
-        if (!inConv(tellConv)) return notMember();
-        const thread = Number(body.root) || 0;
-        const rows = thread ? chat.threads[threadKey(tellConv, thread)] ?? [] : chat.messages[tellConv] ?? [];
-        const message = rows.find((x) => x.seq === Number(body.seq));
-        if (!message?.text) return error("not_found", "that message isn't on this machine", 404);
-        if (body.as === "instruction" && body.expected_text !== message.text) {
-          return error("message_changed", "Review the current message before passing it as an instruction.", 409);
-        }
-        this.chatTells.push({ root: id, conv: tellConv, seq: Number(body.seq), ...(thread ? { thread } : {}),
-          as: body.as === "instruction" ? "instruction" : "information" });
-        return json({ queued: true });
       }
     }
 
@@ -3851,7 +3811,8 @@ export class FakeDaemon {
           this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
           return json({ request: this.chatRequestOut(request, me), session: null, provider: null, pending: false });
         }
-        const plan = !!request.about?.plan;
+        // What @brindle passes on is work, whichever plan it is about.
+        const plan = request.via !== "brindle" && !!request.about?.plan;
         if (action === "accept" && !plan && !body.repo && !checkout(request.about?.repo)) {
           return error("repo_needed", "pick the checkout on this machine to work on this request in", 422);
         }
@@ -4017,12 +3978,6 @@ export class FakeDaemon {
     if (part === "threads" && item && method === "GET") {
       const replies = chat.threads[threadKey(conv, Number(item))] ?? [];
       return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
-    }
-    if (part === "work" && method === "GET") {
-      const work = chat.work?.[conv];
-      return json({ people: (work?.people ?? []).map((p) => filled({ handle: null, name: null }, {
-        ...p, sessions: p.sessions.map((r) => chatWorkRowOut(r, me)) })),
-      finished: (work?.finished ?? []).map((r) => chatWorkRowOut(r, me)) });
     }
     if (part === "messages" && !item && method === "POST") {
       this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnalysisDoc, FolderGroup } from "../../api/client";
-import type { ChatConvDTO, ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
-import { boardChannel, boardChannels, builderRoute, buildersOf, moveCard, orderedColumn, planCardRoute } from "./libraryStages";
+import type { ChatConvDTO, ChatOrderDTO } from "../../store/chat";
+import { boardChannel, boardChannels, moveCard, orderedColumn } from "./libraryStages";
 import { docQueue, folderTree, groupDocs, latestRows, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, versionLine, type DesignRecord } from "./libraryStages";
 
 const task = (id: string, state: string) => ({ id, title: id, state });
@@ -222,21 +222,6 @@ describe("board order", () => {
     const order: ChatOrderDTO = { columns: { drafting: ["a", "h1", "b", "h2", "c"], in_review: ["d"], approved: [] }, version: 3 };
     // The filter shows a, b and c; c moves to the top of what is drawn.
     expect(moveCard(order, "c", "drafting", "drafting", 0, ["a", "b", "c"])?.columns?.drafting).toEqual(["c", "a", "h1", "b", "h2"]);
-  });
-
-  it("r2 the board and Active work link both ways", () => {
-    const work: ChatWorkDTO = { people: [{ sub: "u_jon", sessions: [
-      { session: "s-idle", tag: "jon-docs" },
-      { session: "s-build", tag: "jon-billing", plan: "plan-7" },
-    ] }] };
-    const builders = buildersOf([{ conv: "c-billing", work }]);
-    const builder = builders.get("plan-7")!;
-    expect(builders.size).toBe(1);
-    // A Building card names its builder; the name opens Active work on that session's row.
-    expect(builderRoute(builder)).toEqual({ screen: "chat", conv: "c-billing", work: "s-build" });
-    // That row's plan opens the same card on the channel's board, in Building.
-    const back = planCardRoute(builder.conv, "plan-7");
-    expect(back).toMatchObject({ screen: "knowledge", stage: "building", conv: "c-billing", card: "plan-7" });
   });
 
   it("r2 the board's order is a channel that links this repository, never the last one opened for another", () => {
