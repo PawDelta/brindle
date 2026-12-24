@@ -7,9 +7,10 @@ Even a live policy allow can authorize only a scoped daemon read, never raw path
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING
 
 from brindle import config, paths
@@ -31,6 +32,50 @@ def denied_paths() -> tuple[str, ...]:
     # Resolve the original components: abspath collapses link/.. before
     # following link, which can select a different parent on disk.
     return tuple(dict.fromkeys(form(p) for p in roots for form in (os.path.abspath, os.path.realpath)))
+
+
+# Where Team chat keeps something, as (table, the column that tells its rows apart, filter): its cache,
+# files still to delete, and what outlives turning it off (unsent words, unsettled decisions, sessions'
+# log positions). Not every outbox row is chat's ('plan' rows aren't, nor any in an outbox without
+# kinds), and a session with no organization is only a local private switch.
+_ROWS = (*((table, "", "") for table in ("chat_convs", "chat_person", "chat_messages", "chat_files",
+                                         "chat_file_cleanup", "chat_rereads", "chat_owed_mail",
+                                         "chat_decision_intents", "chat_log_heads", "chat_log_attempts")),
+         ("plan_outbox", "kind", " WHERE kind!='plan'"),
+         ("chat_sessions", "org", " WHERE org!=''"))
+
+
+def _holds_files(directory: str) -> bool:
+    try:
+        entries = os.scandir(directory)
+    except FileNotFoundError:
+        return False
+    with entries:
+        return any(not entry.is_dir(follow_symlinks=False) or _holds_files(entry.path) for entry in entries)
+
+
+def in_use() -> bool:
+    """Whether this machine holds Team chat state for any account. Without it there is nothing to
+    keep from an agent, so live checks decide as if chat didn't exist; launch-time denies
+    (:func:`denied_paths`) stay, to cover an agent still running when chat comes on. Read afresh
+    each time. What can't be read counts as in use."""
+    try:
+        if _holds_files(str(config.brindle_home() / "chat" / "files")):
+            return True
+        path = config.db_path()
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return False
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            for table, column, where in _ROWS:
+                columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if (columns and column in columns | {""}
+                        and conn.execute(f"SELECT 1 FROM {table}{where} LIMIT 1").fetchone()):
+                    return True
+        return False
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
+        return True
 
 
 def _linked_in_cache(info: os.stat_result, directory: str) -> bool:
@@ -65,7 +110,12 @@ def protected_link(info: os.stat_result) -> bool:
 
 
 def protected(path: str | os.PathLike[str]) -> bool:
-    """Check a file tool's absolute target, including symlinks and hard links."""
+    """Whether a file tool's absolute target is chat storage, while Team chat is in use."""
+    return _is_storage(path) and in_use()
+
+
+def _is_storage(path: str | os.PathLike[str]) -> bool:
+    """Including symlinks and hard links; what can't be told apart from storage counts."""
     name = os.fspath(path)
     if not os.path.isabs(name) or not paths.placeable(name):
         return True

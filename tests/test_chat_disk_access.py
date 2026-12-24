@@ -14,7 +14,7 @@ from brindle.service.errors import ServiceError
     pytest.param("off", marks=pytest.mark.variant("the permission switch must not remove the chat storage denies")),
     pytest.param("unreadable", marks=pytest.mark.variant("a failed policy lookup must not remove the chat storage denies")),
 ])
-def test_provider_launch_denies_chat_storage(brindle_home, repo, monkeypatch, policy):
+def test_provider_launch_denies_chat_storage(db, repo, monkeypatch, policy):
     if policy == "unreadable":
         broken = repo / ".brindle" / "config.local.json"
         broken.parent.mkdir(exist_ok=True)
@@ -41,9 +41,71 @@ def test_provider_launch_denies_chat_storage(brindle_home, repo, monkeypatch, po
                 for suffix in ("", "/**"):
                     assert f"{tool}({providers._rule_path(path)}{suffix})" in settings["permissions"]["deny"]
 
+    # The denies above are there before chat is; a sandbox that would drop them is refused once it is.
+    chat_cache.set_person(db, "org", "on_since", 1.0)
     monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [("config.toml", {"sandbox_mode": "read-only"})])
     with pytest.raises(providers.CodexSandboxRefused):
         providers._codex_sandbox(ctx)
+
+
+def _unsent(db):
+    db.conn.execute("INSERT INTO plan_outbox (owner, doc, client_id, tail, payload, kind) "
+                    "VALUES ('u', 'org/conv', 'c', '/messages', '{}', 'chat')")
+
+
+def _cached_file(db):
+    cached = chat_cache.files_dir("org", "conv") / "report.txt"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("private")
+
+
+def _chat_on(db):
+    chat_cache.set_person(db, "org", "on_since", 1.0)
+
+
+def _intent_after_leaving(db):
+    """An accept the server never settled: leaving the organization clears the cache, not this."""
+    _chat_on(db)
+    db.save_chat_intent("org", "u", "p1", {"attempt": "a", "confirmed": 0, "rule": {"text": "private"}})
+    chat_cache.forget_org(db, "org")
+
+
+def _session_row(db, column, value):
+    db.conn.execute(f"INSERT INTO chat_sessions (root_id, {column}) VALUES ('r', ?)", (value,))
+
+
+@pytest.mark.parametrize("state,command,denied", [
+    pytest.param(None, "du -sh {db}", False,
+                 marks=pytest.mark.variant("without Team chat the command is not chat storage's to refuse")),
+    pytest.param(None, "cat {glob}", False,
+                 marks=pytest.mark.variant("without Team chat an indirect name isn't refused either")),
+    pytest.param(_chat_on, "du -sh {db}", True, marks=pytest.mark.variant("chat on for an account")),
+    pytest.param(_chat_on, "cat {glob}", True, marks=pytest.mark.variant("an indirect name is refused with chat")),
+    pytest.param(_unsent, "du -sh {db}", True,
+                 marks=pytest.mark.variant("words left in the outbox after chat went off")),
+    pytest.param(_cached_file, "du -sh {db}", True, marks=pytest.mark.variant("a cached file with no row left")),
+    pytest.param(_intent_after_leaving, "du -sh {db}", True,
+                 marks=pytest.mark.variant("a decision still owed after leaving the organization")),
+    pytest.param(lambda db: db.conn.execute("INSERT INTO chat_log_heads VALUES ('r', 'org', 'u', 'd', 1)"),
+                 "du -sh {db}", True, marks=pytest.mark.variant("a log head outlives sign-out")),
+    pytest.param(lambda db: _session_row(db, "org", "org"), "du -sh {db}", True,
+                 marks=pytest.mark.variant("a session offered to an organization")),
+    pytest.param(lambda db: _session_row(db, "private", 1), "du -sh {db}", False,
+                 marks=pytest.mark.variant("a local private switch is not Team chat state")),
+    pytest.param(lambda db: config.db_path().write_bytes(b"not a database" * 100), "du -sh {db}", True,
+                 marks=pytest.mark.variant("state that can't be read counts as in use")),
+])
+def test_shell_naming_the_database(db, state, command, denied):
+    """Without Team chat a command naming brindle.db is the policy's to decide; with it, chat storage's."""
+    path = str(config.db_path())
+    req = permissions.Request("claude", "bash", "Bash", cwd="/", command=command.format(db=path, glob=path[:-1] + "?"))
+    if state:
+        db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        state(db)
+    decision = permissions.decide(req, rules=[], unmatched="allow", saved=[])
+    assert decision.decision == ("deny" if denied else "allow")
+    if denied and "{db}" in command:
+        assert decision == permissions.chat_storage_denial(req)     # not the credential stores' reason
 
 
 def test_file_grants_cannot_authorize_chat_storage(brindle_home, tmp_path):

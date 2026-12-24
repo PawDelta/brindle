@@ -456,8 +456,12 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     are reachable, and what they run is outside the sandbox. So, as for a
     Claude supervisor, the gate is brindle's permission rules (the hook;
     permissions.control_socket). Where Codex would ignore
-    that profile (codex_sandbox_base) the launch is refused: nothing else
-    would keep its commands out of chat storage. Nothing in the person's
+    that profile (codex_sandbox_base) while Team chat is in use, the launch is
+    refused: nothing else would keep its commands out of chat storage. Without
+    chat, it is refused for a doc_question agent or if someone set the policy
+    on; if it's only on by default, this agent runs as with the policy off and
+    whoever watches it is told once (codex_hook.skip_policy); with the policy
+    off it takes the writable roots the older way. Nothing in the person's
     config files changes."""
     from brindle import codex_hook
 
@@ -465,7 +469,17 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     roots = [] if document else _codex_writable_roots(ctx)
     codex_hook.skip_policy(ctx.cwd, None)   # decided afresh each launch: the config may have changed
     policy = document or codex_hook.policy_on(ctx.cwd)
-    base, own_network = _codex_sandbox_settings(ctx.cwd)
+    try:
+        base, own_network = _codex_sandbox_settings(ctx.cwd)
+    except CodexSandboxRefused as e:
+        if document or chat_storage.in_use():
+            raise
+        if policy and codex_hook.policy_chosen(ctx.cwd):
+            raise CodexSandboxRefused(e.problem, f'{e.fix}, or turn the permission policy off for this repo '
+                                                 '("permission_policy": "off" in .brindle/config.local.json)') from None
+        if policy:
+            codex_hook.skip_policy(ctx.cwd, e)
+        return ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"] if roots else []
     if document:
         base = ":read-only"
     supervisor = ctx.mode == "interactive"
