@@ -1,7 +1,6 @@
 /* The message box shared by a session's chat and a channel (Team chat card c1; l2 fills `addSlot`;
-   docs/design/team-chat/spec.md, section 5.8): one rounded field with a green edge while it has the focus,
-   the paperclip at its foot on the left and Send on the right. ChatBox keeps its own props and renders this
-   with the session's queue and status; a channel renders it as it is.
+   docs/design/team-chat/spec.md, section 5.8). ChatBox renders the session's queue and status;
+   Team chat uses a compact row with the add choices, field and send button.
    Send: the draft goes to `onSend` as one text (what was typed, then each paste in full) with the files;
    on success what was sent leaves the draft, on failure the draft stays and the line says why.
    Attach: picked, pasted and dropped files are read here as bytes ({name, data_base64}), never a path, and
@@ -13,8 +12,9 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useS
 import { fileAttachment } from "../../../api/attachments";
 import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
-import { CloseIcon, FileIcon, PaperclipIcon, TextLinesIcon } from "../../../components/icons";
-import { main } from "../../../components/ui";
+import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
+import { button, main } from "../../../components/ui";
+import { useDismiss } from "../../../media/useDismiss";
 import type { ChatMention } from "../../../store/chat";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
@@ -38,7 +38,8 @@ export interface ComposerProps {
   placeholder: string;
   people?: MentionScope;
   draftKey: string;
-  addSlot?: ReactNode;
+  /* A choice in the compact add menu, kept mounted while the menu is closed. */
+  addSlot?(open: boolean, close: () => void): ReactNode;
   dropping?: boolean;
   droppedFiles?: File[];
   onFilesConsumed?(): void;
@@ -56,6 +57,7 @@ export interface ComposerProps {
   typing?: Ref<ChatBoxTyping>;
   /* In the drawn session view: prose-size text, the softer edge and its one shadow. */
   native?: boolean;
+  compact?: "message" | "reply";
   testId?: string;
   /* Whether files can be attached (a channel's message takes them once l2 uploads them). */
   attach?: boolean;
@@ -167,7 +169,7 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
-export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, testId = "composer", attach = true }: ComposerProps): ReactElement {
+export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true }: ComposerProps): ReactElement {
   const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
@@ -176,6 +178,9 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const setError = onError ?? setOwnError;
   const [scrolled, setScrolled] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const add = useRef<HTMLDivElement>(null);
+  useDismiss(addOpen, () => setAddOpen(false), add);
   // Text the person didn't key in is in the draft until it empties.
   const markPasted = () => change(draftKey, (s) => ({ ...s, hasPaste: !!s.text }));
 
@@ -199,6 +204,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     setOwner(draftKey);
     setOwnError(null);
     setPreview(null);
+    setAddOpen(false);
   }
 
   // The field is as tall as its text; the box's 40vh stops it there and the text scrolls inside.
@@ -342,10 +348,84 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   };
   const documents = files.filter((f) => !f.image);
   const pictures = files.filter((f) => f.image);
+  const hasChips = above || files.length > 0 || pastes.length > 0 || (compact && linked);
+  // Chips keep their natural height up to half the composer limit, with the rest available to the draft.
+  const compactChipsHeight = "20vh";
+  const compactDraftHeight = hasChips ? `calc(40vh - 12px - ${compactChipsHeight})` : "calc(40vh - 12px)";
+  const draft = (
+    <textarea
+      ref={editor}
+      rows={1}
+      value={text}
+      placeholder={dropping ? "Drop to attach…" : placeholder}
+      aria-label={label ?? placeholder}
+      spellCheck
+      onChange={(e) => {
+        onText(e.target.value);
+        if (/^(?:insertFromPaste|insertFromDrop|historyUndo|historyRedo)$/.test((e.nativeEvent as InputEvent).inputType)) markPasted();
+        mentions.onCaret(e.target);
+      }}
+      onKeyUp={(e) => mentions.onCaret(e.currentTarget)}
+      onClick={(e) => mentions.onCaret(e.currentTarget)}
+      onFocus={compact ? () => setAddOpen(false) : undefined}
+      onBlur={mentions.close}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+      style={{
+        overflowY: "auto",
+        resize: "none",
+        minHeight: native ? 24 : 22,
+        ...(compact ? { maxHeight: compactDraftHeight } : {}),
+        // The top line fades while there is more above it.
+        ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
+      }}
+      className={`block shrink bg-transparent text-ink outline-none placeholder:text-ink-3 ${compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
+    />
+  );
+  const closeAdd = () => {
+    setAddOpen(false);
+    add.current?.querySelector("button")?.focus();
+  };
+  const attachButton = attach && (
+    <button
+      type="button"
+      className={compact ? addChoice : "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"}
+      aria-label="Attach files"
+      title="Attach files"
+      onClick={() => {
+        if (compact) closeAdd();
+        picker.current?.click();
+      }}
+    >
+      <PaperclipIcon size={15} />
+      {compact && "Attach a file"}
+    </button>
+  );
+  const fileInput = (
+    <input
+      ref={picker}
+      type="file"
+      multiple
+      hidden
+      data-testid="chat-file-picker"
+      onChange={(e) => {
+        void addFiles(Array.from(e.target.files ?? []));
+        e.target.value = "";
+      }}
+    />
+  );
+  const status = error ? <p role="alert" className="truncate text-sap" title={error}>{error}</p> : notice;
+  const send = (
+    <button type="button" className={compact ? `${button} h-6 shrink-0 px-[9px] text-xs` : main}
+      disabled={!canSend || pending !== null} onClick={() => void submit().then(() => editor.current?.focus())}>
+      {compact === "reply" ? "Reply" : "Send"}
+    </button>
+  );
 
   return (
     <div
-      className="relative shrink-0"
+      className={`relative shrink-0 ${compact ? "max-w-[760px]" : ""}`}
       data-testid={testId}
       data-busy={busy || undefined}
       // Esc closes the open preview from wherever the focus is: the draft (where it stays), the chip or the preview.
@@ -361,12 +441,25 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
       <div
         data-testid="chat-composer"
         style={{ maxHeight: "40vh" }}
-        className={`flex min-h-0 flex-col rounded-[10px] border bg-field transition-[border-color,box-shadow] duration-150 focus-within:border-pass focus-within:shadow-[0_0_0_3px_var(--pass-soft)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}
+        className={`flex min-h-0 flex-col border bg-field transition-[border-color,box-shadow] duration-150 ${compact
+          ? "rounded-[4px] border-line-strong focus-within:border-branch"
+          : `rounded-[10px] focus-within:border-pass focus-within:shadow-[0_0_0_3px_var(--pass-soft)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}`}
         data-native={native || undefined}
       >
-        {(above || files.length > 0 || pastes.length > 0) && (
-          <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto px-3 pt-3">
+        {hasChips && (
+          <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto px-3 pt-3" style={compact ? { maxHeight: compactChipsHeight } : undefined}>
             {above}
+            {compact && linked && (
+              <div>
+                <span data-testid="library-linked" data-doc={linked.id}
+                  className="inline-flex max-w-[260px] items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
+                  <FileIcon size={13} className="flex-none text-ink-3" />
+                  <span className="truncate">{linked.title || "Untitled"}</span>
+                  <button type="button" aria-label="Remove the Library link" className="text-ink-3 hover:text-ink"
+                    onClick={() => change(draftKey, (s) => ({ ...s, linked: null }))}><CloseIcon size={12} /></button>
+                </span>
+              </div>
+            )}
             {documents.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {documents.map((f) => (
@@ -413,69 +506,45 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
             )}
           </div>
         )}
-        <textarea
-          ref={editor}
-          rows={1}
-          value={text}
-          placeholder={dropping ? "Drop to attach…" : placeholder}
-          aria-label={label ?? placeholder}
-          spellCheck
-          onChange={(e) => {
-            onText(e.target.value);
-            if (/^(?:insertFromPaste|insertFromDrop|historyUndo|historyRedo)$/.test((e.nativeEvent as InputEvent).inputType)) markPasted();
-            mentions.onCaret(e.target);
-          }}
-          onKeyUp={(e) => mentions.onCaret(e.currentTarget)}
-          onClick={(e) => mentions.onCaret(e.currentTarget)}
-          onBlur={mentions.close}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
-          style={{
-            overflowY: "auto",
-            resize: "none",
-            minHeight: native ? 24 : 22,
-            // The top line fades while there is more above it.
-            ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
-          }}
-          className={`mt-3 block w-full shrink bg-transparent px-4 text-ink outline-none placeholder:text-ink-3 ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
-        />
-        <div className="flex shrink-0 items-center gap-2 px-3 pb-2.5 pt-1.5">
-          {attach && (
-            <button
-              type="button"
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"
-              aria-label="Attach files"
-              title="Attach files"
-              onClick={() => picker.current?.click()}
-            >
-              <PaperclipIcon size={15} />
-            </button>
-          )}
-          {addSlot}
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            hidden
-            data-testid="chat-file-picker"
-            onChange={(e) => {
-              void addFiles(Array.from(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-          <div className="min-w-0 flex-1 text-[13px]">
-            {error ? <p role="alert" className="truncate text-sap" title={error}>{error}</p> : notice}
+        {compact ? (
+          <div className="flex min-h-10 shrink-0 items-center gap-2 py-[5px] pl-3 pr-[5px]">
+            {(attach || addSlot) && (
+              <div ref={add} className="relative shrink-0">
+                <button type="button" aria-label="Add to message" aria-expanded={addOpen}
+                  className="inline-flex size-7 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"
+                  onClick={() => setAddOpen(!addOpen)}><PlusIcon size={16} /></button>
+                {/* The Library picker captures the account that opened the conversation. Keep it mounted when tucked away. */}
+                <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
+                  className="absolute bottom-full left-0 z-20 mb-2 w-max rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg">
+                  {attachButton}
+                  <div hidden={!!linked}>{addSlot?.(addOpen && !linked, closeAdd)}</div>
+                </div>
+              </div>
+            )}
+            {fileInput}
+            {draft}
+            {actions}
+            {send}
           </div>
-          {actions}
-          <button type="button" className={main} disabled={!canSend || pending !== null} onClick={() => void submit().then(() => editor.current?.focus())}>
-            Send
-          </button>
-        </div>
+        ) : (
+          <>
+            {draft}
+            <div className="flex shrink-0 items-center gap-2 px-3 pb-2.5 pt-1.5">
+              {attachButton}
+              {fileInput}
+              <div className="min-w-0 flex-1 text-[13px]">{status}</div>
+              {actions}
+              {send}
+            </div>
+          </>
+        )}
       </div>
+      {compact && status && <div className="min-w-0 px-3 pt-1 text-[13px]">{status}</div>}
     </div>
   );
 }
+
+export const addChoice = "flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-[var(--dim)]";
 
 /* A file waiting for Send: its name, or for an image its thumbnail, pixel size and weight. */
 function FileChip({ file, onRemove }: { file: Attached; onRemove(): void }) {
