@@ -22,6 +22,8 @@ export interface WorkRequestProps {
   compact?: boolean;
   /* The Inbox row gives the sender, and may already say it came via @brindle. */
   inboxShowsBrindle?: boolean;
+  inboxTitle?: string;
+  holdInboxRow?(hold: boolean): void;
   onOpen?(): void;
   openLabel?: string;
   /* After an accept: the session started for it, in the checkout picked. */
@@ -55,7 +57,7 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
   return repos[index]?.repo_root;
 }
 
-export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
+export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
   const store = useContext(StoreContext);
   // useWorkRequest unmounts this card when the account that read it changes.
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
@@ -92,7 +94,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
   const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
   const chooseCheckout = !plan && !target;
-  const showState = inboxShowsBrindle === undefined && (!decision || state === "failed" || state === "completed" || (!mine && !status))
+  const showState = (inboxShowsBrindle === undefined || state !== "submitted") && (!decision || state === "failed" || state === "completed" || (!mine && !status))
     && (!passed || mine || state !== "submitted");
   const showSender = inboxShowsBrindle === undefined || !!plan;
   const showVia = shown && !inboxShowsBrindle;
@@ -112,6 +114,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     const current = generation.current;
     if (busy || !fresh(current)) return;
+    holdInboxRow?.(true);
     setBusy(true);
     setError(null);
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
@@ -126,6 +129,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       setQueued(acted.pending ? request : null);
       setRejecting(false);
       if (acted.session && checkout) onStarted?.(acted.session, checkout);
+      if (!acted.session || checkout) holdInboxRow?.(false);
       if (!acted.pending) onDone();
     }, (e: unknown) => {
       if (fresh(current)) setError(e instanceof Error ? e.message : String(e));
@@ -134,12 +138,16 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
 
   const openSession = async (session: string) => {
     const current = generation.current;
+    if (busy || !fresh(current)) return;
     setBusy(true);
     setError(null);
     const root = await sessionCheckout(client, session).catch(() => undefined);
     if (!fresh(current)) return;
     setBusy(false);
-    if (root) onStarted?.(session, root);
+    if (root) {
+      onStarted?.(session, root);
+      holdInboxRow?.(false);
+    }
     else setError("Couldn't find the session's checkout on this Mac.");
   };
 
@@ -155,7 +163,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
           </div>
         )}
-        {inboxShowsBrindle === undefined && <h3 className="break-words text-sm font-semibold text-ink">{request.title || "A work request"}</h3>}
+        {(inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{request.title || "A work request"}</h3>}
       </header>
       {request.text && (
         <blockquote className="whitespace-pre-wrap break-words text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>
@@ -195,7 +203,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
       {canAnswer && <p className="mt-2 break-words text-xs text-ink-3">{plan
         ? "Accepting sends your answer. The plan's owner does not change."
-        : <>Accept starts {request.allow?.write_files ? "an agent" : "a read-only agent"} on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {request.allow?.write_files ? "It never pushes or merges." : "It can use local Git and run configured checks, and it never pushes or merges."}</>}
+        : <>Accept starts an agent on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
       </p>}
       {(canAccept || canDelete || onOpen) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">

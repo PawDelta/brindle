@@ -767,7 +767,7 @@ describe("the Inbox queue", () => {
     expect(pressed()).toBe("all");
   });
 
-  it.each(["accept", "reject"] as const)("a3 %s in the Inbox settles the request in its channel and removes the Inbox row", async (answer) => {
+  it.each(["accept", "reject", "failed", "withdrawn"] as const)("a3 handles a work request in both surfaces (%s)", async (answer) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",
       chat: { key: "chat-req:wr_1", org: "o_acme", conv: "c_general", conv_name: "general", seq: 3, request: "wr_1", waiting: true,
@@ -777,9 +777,25 @@ describe("the Inbox queue", () => {
       title: "Add a changelog entry", text: "Please add an entry for 0.7.", mine: "assignee" as const, actions: ["accept", "reject"] };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const addedSession = { ...session, id: "req-wr_1" };
-    const signed = mount([item], { sessions: [session, addedSession], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
+    let finish!: () => void;
+    const reply = new Promise<void>((resolve) => { finish = resolve; });
+    const signed = mount([item], { sessions: [session, addedSession], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } }, (daemon, client) => {
+      const actRequest = client.chatAct.bind(client);
+      client.chatAct = async (...args) => {
+        if (answer === "failed") {
+          daemon.data.inbox = [];
+          daemon.publish("inbox.changed");
+          await reply;
+          throw new Error("Session could not start");
+        }
+        const result = await actRequest(...args);
+        if (answer === "accept") await reply;
+        return result;
+      };
+      return client;
+    });
     // The request is read for the person signed in to Team chat.
-    const { client, store, onNavigate } = signed;
+    const { client, daemon, store, sync, onNavigate } = signed;
     act(() => { store.dispatch({ type: "chat_state", state }); });
     render(inTestContext(<WorkRequestCard client={client} request={request.request} title={request.title} navigate={onNavigate} />, { client, store }));
     const channel = await screen.findByTestId("work-request");
@@ -791,8 +807,27 @@ describe("the Inbox queue", () => {
     const card = await within(line).findByTestId("work-request");
     expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
-    if (answer === "accept") {
-      fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    if (answer === "withdrawn") {
+      await act(async () => {
+        request.state = "canceled";
+        daemon.publish("chat.changed", { payload: { org: state.org, what: "request", request: request.request } });
+      });
+      expect(card.querySelector('[data-request-state="canceled"]')).toBeTruthy();
+      expect(within(card).queryByRole("button", { name: "Accept" })).toBeNull();
+      return;
+    }
+    if (answer === "accept" || answer === "failed") {
+      await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Accept" })); });
+      await waitFor(() => expect(store.getState().inbox).toHaveLength(0));
+      await act(async () => sync.idle());
+      expect(line.isConnected).toBe(true);
+      await act(async () => finish());
+      if (answer === "failed") {
+        expect(within(card).getByRole("alert").textContent).toContain("Session could not start");
+        expect(onNavigate).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ screen: "session", root: addedSession.id, repo: REPO }));
     } else {
       fireEvent.click(within(card).getByRole("button", { name: "Decline" }));
       fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
@@ -803,6 +838,7 @@ describe("the Inbox queue", () => {
     expect(within(channel).queryByRole("button", { name: "Accept" })).toBeNull();
     await waitFor(() => expect(line.isConnected).toBe(false));
     if (answer === "accept") {
+      onNavigate.mockClear();
       fireEvent.click(within(channel).getByRole("button", { name: "Open the session" }));
       await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ screen: "session", root: addedSession.id, repo: REPO }));
     }

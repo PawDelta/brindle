@@ -105,6 +105,13 @@ def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting
     monkeypatch.setattr(review_queue, "account", lambda *_: (Library(), "usr_me", "tok"))
     inbox_team.poll(db)
     assert {row.chat.request for row in inbox_team.items("usr_me", db)} == {"req_1", "req_2"}
+    launch = agents._launch
+
+    def launch_with_inbox_row(*args, **kwargs):
+        assert {row.chat.request for row in inbox_team.items("usr_me", db)} == {"req_1", "req_2"}
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(agents, "_launch", launch_with_inbox_row)
     accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
     assert accepted.status_code == 200, accepted.text
     inbox_team.poll(db)  # The Library can still be serving its pre-accept feed.

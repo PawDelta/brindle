@@ -38,7 +38,7 @@ import { MediaOffer } from "./MediaOffer";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
-import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
@@ -330,12 +330,19 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const chat = useAppState((s) => s.chat);
   const person = chat.me?.sub ?? null;
   const account = verifiedChatAccount(chat);
+  // A feed update can remove the open request before its act response arrives.
+  const [heldWork, setHeldWork] = useState<{ client: DaemonClient; account: ChatAccount; row: Row; rejoins: typeof chat.rejoins } | null>(null);
+  const heldConv = heldWork?.row.items[0].chat?.conv;
+  const heldItem = heldWork && heldWork.client === client && heldWork.row.key === openKey && heldConv
+    && chatAccountFresh(chat, heldWork.account) && chatCreationFresh(chat, heldWork.rejoins, heldConv)
+    ? heldWork.row.items[0] : null;
+  const queueItems = heldItem ? [...items.filter((item) => itemKey(item) !== openKey), heldItem] : items;
   const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
   const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
   const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
-  const allWait = activeRows(items, "wait", settledRows, prefs).filter(byKind);
-  const allTeam = activeRows(items, "team", settledRows, prefs).filter(byKind);
+  const allWait = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind);
+  const allTeam = activeRows(queueItems, "team", settledRows, prefs).filter(byKind);
   const anyChat = [...allWait, ...allTeam].some((r) => r.items.some((i) => i.chat));
   const shown = (row: Row) => !anyChat || from === "all" || fromOf(row.items[0]) === from;
   const waitRows = allWait.filter(shown).map(withNames);
@@ -443,6 +450,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   const toggle = (row: Row) => {
     const opening = openKey !== row.key;
+    setHeldWork(null);
     setOpenKey(opening ? row.key : null);
     setMenu(null);
     if (opening && row.part === "team" && unread(row)) void markRead(row);
@@ -507,7 +515,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return out.map((x) => ("row" in x
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
-          navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+          navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
+          hold={(hold) => {
+            if (hold && account) setHeldWork({ client, account, row: x.row, rejoins: chat.rejoins });
+            else if (!hold) setHeldWork((current) => current?.row.key === x.row.key ? null : current);
+          }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
