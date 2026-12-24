@@ -29,16 +29,18 @@ export function useAccountGuard(conv?: string) {
     live.current = true;
     return () => { live.current = false; };
   }, []);
-  const fresh = () => {
+  // The account and membership still stand, whether or not this view is still mounted.
+  const current = () => {
     const chat = store.getState().chat;
-    return live.current && !!account && chatAccountFresh(chat, account)
+    return !!account && chatAccountFresh(chat, account)
       && (conv === undefined || (!!chat.convs[conv] && chat.rejoins.get(conv) === membership));
   };
+  const fresh = () => live.current && current();
   const requireAccount = () => {
     if (!account || !fresh()) throw new Error("The Team chat account changed.");
     return account;
   };
-  return { fresh, requireAccount };
+  return { fresh, current, requireAccount };
 }
 
 // The daemon may have queued a post even when its reply never reached the composer.

@@ -685,7 +685,9 @@ describe("the Inbox queue", () => {
       chat: { key, org: state.org, conv: "c_general", seq: 7, suggestion: "sg_1", waiting: true, sender_kind: "brindle" },
     };
     const { client, daemon, sync, onNavigate, store } = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
-    const decide = vi.spyOn(client, "chatDecide").mockResolvedValue({ decided: "add" });
+    const decide = vi.spyOn(client, "chatDecide").mockResolvedValue({ decided: "add", rule: { name: "team/sg_1-org" } });
+    let lookedUp!: (got: Awaited<ReturnType<typeof client.chatRules>>) => void;
+    vi.spyOn(client, "chatRules").mockReturnValue(new Promise((resolve) => { lookedUp = resolve; }));
     act(() => store.dispatch({ type: "chat_state", state }));
     const found = await screen.findByTestId("chat-row");
     expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
@@ -695,11 +697,14 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(found).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
 
-    // Decided, it asks nothing more and moves to From the team: what became of it stays on the row.
+    // Decided, it asks nothing more and moves to From the team. It moves while the added rule is still being
+    // looked up: what became of it, and its Undo, are on the row where it went.
     daemon.data.inbox = [{ ...item, inbox_group: "from_team", read: true, chat: { ...item.chat!, waiting: false } }];
     await act(async () => { daemon.publish("inbox.changed"); await sync.idle(); });
+    await act(async () => lookedUp({ rules: [{ name: "team/sg_1-org", text: "Run the segment tests.", scope: { kind: "org" } }], version: 2, stale: false }));
     const moved = screen.getByTestId("chat-row");
     expect([moved.dataset.part, within(moved).getByTestId("rule-suggestion").dataset.state]).toEqual(["team", "added"]);
+    expect(moved.querySelector("[data-action=undo]")).toBeTruthy();
   });
 
   it("lists a followed thread with no reply waiting, to open or unfollow", async () => {

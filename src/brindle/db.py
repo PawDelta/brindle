@@ -7703,13 +7703,15 @@ class DB:
             return c.execute("INSERT INTO chat_decision_intents (org, owner, request, body) VALUES (?,?,?,?) "
                              "ON CONFLICT DO NOTHING", (org, owner, request, json.dumps(body))).rowcount > 0
 
-    def drop_unconfirmed_chat_intent(self, org: str, owner: str, request: str, attempt: str | None = None) -> None:
+    def drop_unconfirmed_chat_intent(self, org: str, owner: str, request: str, attempt: str | None = None,
+                                     *, conv: str | None = None) -> None:
         """Drop the intent no server answer has confirmed: the one ``attempt`` wrote (not another's), or
-        with no attempt, whichever is there."""
+        with no attempt, whichever is there. With ``conv``, only one written for that channel."""
         with self.tx() as c:
             c.execute("DELETE FROM chat_decision_intents WHERE org=? AND owner=? AND request=? "
-                      "AND (? IS NULL OR json_extract(body, '$.attempt')=?) AND json_extract(body, '$.confirmed')=0",
-                      (org, owner, request, attempt, attempt))
+                      "AND (? IS NULL OR json_extract(body, '$.attempt')=?) "
+                      "AND (? IS NULL OR json_extract(body, '$.conv')=?) AND json_extract(body, '$.confirmed')=0",
+                      (org, owner, request, attempt, attempt, conv, conv))
 
     def drop_chat_intent(self, org: str, owner: str, request: str) -> None:
         with self.tx() as c:

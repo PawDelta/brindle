@@ -21,7 +21,7 @@ from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
 from brindle.pro import chat_link, session_log
 from brindle.service import sessions
-from test_chat_link import ORG, FakeApi
+from test_chat_link import ORG, FakeApi, FakeTransport
 from test_routes_chat import link_repo, signed_in
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
 
@@ -882,14 +882,41 @@ def test_a3_the_owner_stops_an_outside_requests_session_which_keeps_its_work_and
 
 
 @pytest.mark.usefixtures("existing_checkout")
-def test_stop_with_no_connection_pauses_the_outside_session_and_queues_the_fail(accepting, monkeypatch):
+@pytest.mark.parametrize("case", [
+    "same_run",
+    pytest.param("restarted", marks=pytest.mark.variant(
+        "After a restart with no connection the link knows no memberships: the fail must still be queued")),
+    pytest.param("teammate", marks=pytest.mark.variant(
+        "A teammate's request is restricted too, but Stop is not offered on it, offline or not")),
+])
+def test_stop_with_no_connection_pauses_the_outside_session_and_queues_the_fail(accepting, monkeypatch, case):
     from brindle.pro import auth
 
     api, _launched, client, repo = accepting
+    if case == "teammate":
+        api.requests["req_1"]["from"] = {"kind": "person", "sub": "usr_maya"}
     db, root, _ws = _accepted(client, repo)
+    if case == "restarted":
+        monkeypatch.setattr(chat_link, "_active", chat_link.ChatLink(api, FakeTransport()))
 
     def offline(*args, **kwargs):
         raise auth.TransportError("this Mac looks offline", network="offline")
+
+    def switched(*args, **kwargs):
+        raise chat_link.ChatError(503, "account_changed")
+
+    if case == "same_run":
+        with monkeypatch.context() as patch:      # another sign-in is a refusal, not a lost connection
+            patch.setattr(api, "request", switched)
+            other = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+        assert other.status_code == 503 and db.get_agent(root).status != "paused"
+
+    if case == "teammate":
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "request", offline)
+            refusal = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+        assert refusal.status_code >= 400 and db.get_agent(root).status != "paused"
+        return
 
     with monkeypatch.context() as patch:
         patch.setattr(api, "request", offline)
@@ -1715,17 +1742,18 @@ def test_a_first_decision_says_so_to_the_server_and_still_finishes_its_own_lost_
     from brindle import chat_cache
 
     api = ProposalsApi()
+    api.log[OTHER], api.members[OTHER] = [], True
     signed_in(monkeypatch, api)
-    server = {"knows": False, "decided": None, "lose": False}
+    server = {"knows": False, "decided": {}, "lose": False}      # decided per channel, as the server keeps it
 
     def decide(method, tail, body=None):
         if "expect_undecided" in body:
             if not server["knows"]:
                 raise chat_link.ChatError(422, "invalid_request", "expect_undecided")
-            if server["decided"]:
-                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+            if server["decided"].get(body["conv"]):
+                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"][body["conv"]]})
         if body["action"] == "add":
-            server["decided"] = f"add:{body['scope']}"
+            server["decided"][body["conv"]] = f"add:{body['scope']}"
         if server["lose"]:
             server["lose"] = False
             raise chat_link.ChatError(503, "unavailable")
@@ -1747,6 +1775,10 @@ def test_a_first_decision_says_so_to_the_server_and_still_finishes_its_own_lost_
 
     server.update(knows=True, lose=True)
     assert client.post("/v1/chat/suggestions/sg_2/decide", json=add).status_code == 503
+    # The same suggestion answered in another channel: this channel's lost add is still this machine's to finish.
+    elsewhere = client.post("/v1/chat/suggestions/sg_2/decide",
+                            json={"action": "not_now", "conv": OTHER, "expect_undecided": True})
+    assert elsewhere.status_code == 200, elsewhere.text
     again = client.post("/v1/chat/suggestions/sg_2/decide", json=add)
     assert again.status_code == 200, again.text
     assert Path(again.json()["committed"]).resolve().is_relative_to(checkout.resolve())

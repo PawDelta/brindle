@@ -925,21 +925,22 @@ class Uploader:
 
 
 # Which request a session works on: an agent mark on its root, until s2's chat_sessions row holds it
-# (section 5.11 names the field ``request`` there). JSON {"request", "conv", "org", "preset", "seq", "sub"}:
-# ``seq`` is the request's root message in ``conv`` (the one thread a restricted session may post in) and
-# ``sub`` the owner who accepted it. A mark written before those two existed has neither.
+# (section 5.11 names the field ``request`` there). JSON {"request", "conv", "org", "preset", "seq", "sub",
+# "from"}: ``seq`` is the request's root message in ``conv`` (the one thread a restricted session may post
+# in), ``sub`` the owner who accepted it and ``from`` the kind of its sender ("agent" or "person"). A mark
+# written before those three existed has none of them.
 REQUEST_MARK = "chat-request"
 PRESET_MISSING = "its restricted preset is missing"
 
 
 def record_request(db: DB, root_id: str, request: str, conv: str, org: str, preset: str | None,
-                   seq: int | None = None, sub: str | None = None) -> None:
+                   seq: int | None = None, sub: str | None = None, sender: str | None = None) -> None:
     db.set_mark(root_id, REQUEST_MARK, json.dumps({"request": request, "conv": conv, "org": org, "preset": preset,
-                                                   "seq": seq, "sub": sub}))
+                                                   "seq": seq, "sub": sub, "from": sender}))
 
 
 def request_of(db: DB, root_id: str) -> dict[str, Any] | None:
-    """The request session ``root_id`` works on ({"request", "conv", "org", "preset", "seq", "sub"}), or None."""
+    """The request session ``root_id`` works on (``REQUEST_MARK``'s JSON), or None."""
     raw = db.mark(root_id, REQUEST_MARK)
     try:
         got = json.loads(raw) if raw else None

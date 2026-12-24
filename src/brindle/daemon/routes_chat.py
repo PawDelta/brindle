@@ -1490,7 +1490,8 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, 
         raise ServiceError("invalid", "adding a rule names its scope")
     if not (want.action == "add" and want.scope == "repo"):
         got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
-        db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # decided another way: the mark of a repo add goes
+        # Decided another way in this channel: the mark of its repo add goes (another channel's stays).
+        db.drop_unconfirmed_chat_intent(org, sub, suggestion, conv=conv)
         if got.get("rule"):
             _refetch_library(org)
         return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
@@ -1505,20 +1506,21 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, 
     # only a mark, never what is written in the checkout.
     reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
     shape = {"repo": address, "text": want.text or "", "reviews": reviews if isinstance(reviews, int) else 0}
-    attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape})
+    attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape, "conv": conv})
     sent = want.model_dump(exclude_none=True)
     try:
         try:
             got = link.api.decide(suggestion, sent)
         except ChatError as e:
-            # Decided as this repo add, with a mark from an earlier try still here: that may be this
-            # machine's own add whose answer was lost, so it is added again for the text.
-            if attempt or e.code != "already_decided" or e.reply.get("decision") != "add:repo":
+            # Decided as this repo add, with this channel's mark from an earlier try still here: that may be
+            # this machine's own add whose answer was lost, so it is added again for the text.
+            if (attempt or e.code != "already_decided" or e.reply.get("decision") != "add:repo"
+                    or (db.chat_intent(org, sub, suggestion) or {}).get("conv") != conv):
                 raise
             got = link.api.decide(suggestion, {k: v for k, v in sent.items() if k != "expect_undecided"})
     except ChatError as e:
         if e.code == "already_decided":
-            db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # decided another way: nothing is owed here
+            db.drop_unconfirmed_chat_intent(org, sub, suggestion, conv=conv)    # nothing is owed here
         elif e.status != 409:
             _abandon_intent(db, org, sub, suggestion, attempt, e)
         raise _refusal(e) from None
@@ -1954,7 +1956,8 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         with db.tx():
             seq = view.get("seq")
             session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset,
-                                       seq if isinstance(seq, int) and not isinstance(seq, bool) else None, sub)
+                                       seq if isinstance(seq, int) and not isinstance(seq, bool) else None, sub,
+                                       (view.get("from") or {}).get("kind"))
             db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
                                                     repo=launch["workspace"], branch=branch), None)
             title, text = str(view.get("title") or ""), str(view.get("text") or "")
@@ -2076,20 +2079,24 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         try:
             view = _server(link.api.request, request).get("request") or {}
         except (TransportError, ServiceError) as e:
-            # Stop works with no connection, never past a refusal: this machine's own mark says the person's
-            # session works on an outside request, so it is paused and the ``fail`` queued.
-            if act.action != "stop" or (isinstance(e, ServiceError) and e.http_status < 500):
+            # Stop works with no connection, never past a refusal (another sign-in is one): this machine's own
+            # mark says the person's session works on an outside agent's request, so it is paused and the
+            # ``fail`` queued.
+            if act.action != "stop" or (isinstance(e, ServiceError)
+                                        and (e.http_status < 500 or e.code == "account_changed")):
                 raise
             root = session_log.session_for_request(db, org, sub, request)
             made = session_log.request_of(db, root) if root else None
-            if not made or not made.get("preset"):
+            if not made or made.get("from") != "agent":
                 raise
             view = {"request": request, "conv": made.get("conv"), "state": "working", "from": {"kind": "agent"},
                     "to": {"sub": sub}}
         conv = str(view.get("conv") or "")
 
         def live() -> bool:
-            return memberships(conv)
+            # Stop needs no membership learned in this run (after a restart there is none until the server is
+            # reached): the server refuses its ``fail`` if the person has left.
+            return act.action == "stop" or memberships(conv)
 
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
@@ -2121,6 +2128,8 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             root = session_log.session_for_request(db, org, sub, request)
             if root is None or (view.get("from") or {}).get("kind") != "agent":
                 raise ServiceError("conflict", "no session on this machine works on this outside request", 409)
+            with conversation_write(db, sub, link, conv, live):
+                pass       # nothing is paused unless its ``fail`` can then be written
             session_log.pause_for_owner(db, root)
             # The server has no stop of its own: the assignee's ``fail``, which tells the sender.
             after = _send_act(db, org, sub, link, view, client_id,

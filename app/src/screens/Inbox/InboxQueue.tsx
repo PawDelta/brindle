@@ -304,7 +304,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   // Opening a PR can remove its row before the person has followed the link.
   const [reviewRoot, setReviewRoot] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
-  const decidedRules = useRef(new Map<string, RuleState>());
+  // What is being done on each rule suggestion's row: a row remounts when it moves. By sign-in and membership
+  // too, so that an answer that can no longer be kept leaves the row as new, not as still saving.
+  const [ruleStates, setRuleStates] = useState<Record<string, RuleState>>({});
+  const ruleDecision = (row: Row) => {
+    const of = row.items[0].chat!;
+    const id = JSON.stringify([account, chat.rejoins.get(of.conv), of.org, of.key]);
+    return { state: ruleStates[id], set: (state: RuleState) => setRuleStates((was) => ({ ...was, [id]: state })) };
+  };
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -512,7 +519,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : x.row.items[0].chat
-        ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} decided={decidedRules.current} />
+        ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} decision={ruleDecision(x.row)} />
         : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} onReviewRoot={setReviewRoot} />

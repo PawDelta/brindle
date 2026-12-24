@@ -6,7 +6,7 @@
    Undo removes a team rule just added here, or reopens a card left with Not now (the server takes a later
    decision); a written file and an agent's rejected proposal have none. */
 
-import { useRef, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { DaemonError, type DaemonClient, type TeamRuleScope, type TeamRuleScopeKind } from "../../api/client";
 import type { Route } from "../../routes";
 import { button, field, main, quiet } from "../../components/ui";
@@ -20,16 +20,19 @@ export interface RuleSuggestionProps {
   /* Opens Team rules once the rule is added (MessageRow's navigation). */
   navigate?(route: Route): void;
   /* The Inbox row's form. Its text is cut short, so it is neither shown nor sent (the server keeps the
-     card's own), and the scope is a select. `decided` runs once a decision is taken. A decided row moves to
-     another part of the Inbox: what was decided is handed to `keep` and comes back as `state`. */
-  inbox?: { decided(): void; state?: RuleState; keep?(state: RuleState): void };
+     card's own), and the scope is a select. `decided` runs once a decision is taken. A row moves to another
+     part of the Inbox whenever it is read again, so the Inbox holds what is being done on it: `state`, set
+     through `set`. */
+  inbox?: { decided(): void; state?: RuleState; set(state: RuleState): void };
 }
 
 /* `rule` is the team rule this card added, as written, for Undo. Each channel's Add writes a rule of its own
    (the server's answer names it), so Undo removes only this card's. */
 type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string; scope: TeamRuleScope }; undoing?: boolean; error?: string };
 /* `decided`: someone had already decided it, so nothing of this person's was taken. */
-export type RuleState = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "decided" } | { kind: "failed"; error: string };
+export type RuleState = ({ kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "decided" } | { kind: "failed"; error: string })
+  /* The person chose to change a decision (Undo, or Change it): the next one is sent as that. */
+  & { again?: boolean };
 
 const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
   { id: "repo", label: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit` },
@@ -47,21 +50,16 @@ const PROPOSED_SCOPE: Record<TeamRuleScopeKind, (repo: string) => string> = {
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleSuggestionProps): ReactElement {
-  const { fresh, requireAccount } = useAccountGuard(conv);
+  const { fresh, current, requireAccount } = useAccountGuard(conv);
   const rule = message.rule ?? {};
   const [text, setText] = useState(rule.text ?? message.text ?? "");
   const [scope, setScope] = useState<TeamRuleScopeKind>(rule.repo || inbox ? "repo" : "channel");
-  const [state, setState] = useState<RuleState>(inbox?.state ?? { kind: "open" });
-  const settle = (next: RuleState) => {
-    inbox?.keep?.(next);
-    setState(next);
-  };
-  // After an Undo (which hands back "open") the next decision changes this person's own, on purpose.
-  const changing = useRef(inbox?.state?.kind === "open");
-  const reopen = () => {
-    changing.current = true;
-    settle({ kind: "open" });
-  };
+  const [own, setOwn] = useState<RuleState>({ kind: "open" });
+  const state: RuleState = inbox ? inbox.state ?? { kind: "open" } : own;
+  const setState = inbox ? inbox.set : setOwn;
+  // An answer is kept for the Inbox's row wherever this card has gone, and only for the account it was for.
+  const still = inbox ? current : fresh;
+  const reopen = () => setState({ kind: "open", again: true });
   /* UC-85: an outside agent's proposed rule or learning is this card, marked with the agent's name (the card's
      `proposed_by`; the message's own sender names the agent by its id alone). Its text and scope are the agent's,
      shown as written and accepted as they are; Not now rejects it. */
@@ -73,9 +71,10 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const id = proposal ?? rule.suggestion;
   const decide = (action: "add" | "not_now") => {
     if (!id || state.kind === "busy") return;                     // the buttons are disabled for both
-    if (!fresh()) return setState({ kind: "failed", error: "The Team chat account changed." });
-    setState({ kind: "busy" });
-    const first = proposal || changing.current ? {} : { expect_undecided: true };
+    const { again } = state;
+    if (!fresh()) return setState({ kind: "failed", error: "The Team chat account changed.", again });
+    setState({ kind: "busy", again });
+    const first = proposal || again ? {} : { expect_undecided: true };
     const body = { ...(proposal ? { action, conv } : action === "add" ? { action, scope, ...(inbox ? {} : { text: text.trim() }), conv } : { action, conv }), ...first };
     const account = requireAccount();
     client.chatDecide(id, body, account).then(
@@ -86,14 +85,14 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
           ? await client.chatRules(account, { fresh: true }).then((r) => r.rules.find((x) => x.name === name), () => undefined)
           : undefined;
         const added = found?.scope ? { name: found.name, text: inbox ? found.text : text.trim(), scope: found.scope } : undefined;
-        if (!fresh()) return;
-        settle(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
+        if (!still()) return;
+        setState(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
         inbox?.decided();
       },
       (e: unknown) => {
-        if (!fresh()) return;
-        if (!(e instanceof DaemonError) || e.code !== "already_decided") return setState({ kind: "failed", error: said(e) });
-        settle({ kind: "decided" });
+        if (!still()) return;
+        if (!(e instanceof DaemonError) || e.code !== "already_decided") return setState({ kind: "failed", error: said(e), again });
+        setState({ kind: "decided" });
         inbox?.decided();                       // the row is read again
       },
     );
@@ -110,10 +109,10 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
       if (now && (now.text !== added.rule.text || JSON.stringify(now.scope) !== JSON.stringify(added.rule.scope))) {
         throw new Error("The rule has been changed since. Remove it under Team rules.");
       }
-      if (now && fresh()) await client.chatDeleteRule(now.name, account, latest.version);
-      if (fresh()) reopen();
+      if (now && still()) await client.chatDeleteRule(now.name, account, latest.version);
+      if (still()) reopen();
     } catch (e) {
-      if (fresh()) setState({ ...added, undoing: false, error: said(e) });
+      if (still()) setState({ ...added, undoing: false, error: said(e) });
     }
   };
   const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", rule.people ? `${rule.people} ${rule.people === 1 ? "person" : "people"}` : ""].filter(Boolean);
@@ -138,7 +137,9 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
           {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="undo" onClick={reopen}>Undo</button>}
         </p>
       ) : state.kind === "decided" ? (
-        <p role="status" className="text-[13.5px] text-ink-2">This was already decided.</p>
+        <p role="status" className="text-[13.5px] text-ink-2">This was already decided.
+          {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="change" onClick={reopen}>Change it</button>}
+        </p>
       ) : proposal ? (
         <>
           {/* The agent's words, as data: nothing applies until a person adds it. */}
