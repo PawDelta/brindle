@@ -1447,7 +1447,7 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
         " ORDER BY id", (p["id"], PERSON, not for_build, TEAMMATE + "%"))]
     for t in rows:
         files = json.loads(t["attachments"])
-        teammate = (t.get("author_name") or "A teammate") if t["author"].startswith(TEAMMATE) else None
+        teammate = _shown_name(t) if t["author"].startswith(TEAMMATE) else None
         if t["kind"] == "reply":
             who = f"{teammate}'s" if teammate else "Their"
             line = f"{who} reply on thread #{t['parent_id']}: {t['body']}"
@@ -1499,9 +1499,14 @@ def _verdict_sent(t: dict) -> bool:
     return t["sent_rev"] is not None and not t["question"]
 
 
+def _shown_name(t: dict) -> str | None:
+    """A thread row's author by name: the one the Library wrote on it, else the member lookup's."""
+    return t.get("written_name") or t.get("author_name") or ("A teammate" if t["author"].startswith(TEAMMATE) else None)
+
+
 def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
     out = {"id": t["id"], "kind": t["kind"], "rev": t["rev"], "author": t["author"], "text": t["body"],
-           "author_name": t.get("author_name") or ("A teammate" if t["author"].startswith(TEAMMATE) else None),
+           "author_name": _shown_name(t),
            "anchor": _where(cur, _followed(replica, json.loads(t["anchor"]), span=True)), "attachments": [f["name"] for f in
                                                                           json.loads(t["attachments"])],
            # A question's sent_rev is its delivery claim (claim_question): no verdict carried it.
@@ -1509,7 +1514,7 @@ def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
            "resolved_by": t["resolved_by"], "resolved_by_name": t["resolved_by_name"], "resolved_at": t["resolved_at"],
            "question": bool(t["question"]),
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
-                        "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
+                        "author_name": _shown_name(r),
                         "sent": _verdict_sent(r), "from_supervisor": bool(r["from_supervisor"]),
                         "question": bool(r["question"]), "failed_question_id": r["failed_question_id"],
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
@@ -1621,8 +1626,12 @@ def revision_dto(db: DB, plan_id: str, rev: Any) -> dict:
 
 
 def teammate_names(db: DB, plan_id: str) -> dict[str, str]:
+    # One read: the member lookup's names first, then the names the Library wrote on threads, which win.
     return {r["sub"]: r["name"] for r in db.conn.execute(
-        "SELECT sub, name FROM plan_teammate_names WHERE plan_id=?", (plan_id,))}
+        "SELECT sub, name, 0 AS o FROM plan_teammate_names WHERE plan_id=?"
+        " UNION ALL SELECT substr(author, ?), written_name, id FROM plan_threads"
+        " WHERE plan_id=? AND author LIKE ? AND written_name IS NOT NULL ORDER BY o",
+        (plan_id, len(TEAMMATE) + 1, plan_id, TEAMMATE + "%"))}
 
 
 def fields(db: DB, p: dict) -> dict:
