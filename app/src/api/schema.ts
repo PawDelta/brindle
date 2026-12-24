@@ -950,6 +950,8 @@ export interface ChatMeDTO {
   told_notify?: string | null;
 }
 /**
+ * A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatMemberDTO".
  */
@@ -959,6 +961,7 @@ export interface ChatMemberDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
+  presence?: string | null;
   size?: number | null;
   sub?: string | null;
 }

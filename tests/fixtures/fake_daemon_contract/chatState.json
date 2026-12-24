@@ -170,7 +170,11 @@
     ]
    },
    "features": {
-    "items": null,
+    "items": {
+     "types": [
+      "string"
+     ]
+    },
     "optional": false,
     "types": [
      "array"

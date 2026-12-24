@@ -39,5 +39,5 @@
     }
   ],
   "delivery": {"mode": "local", "url": "/api/brindle/v1/orgs/org_example/chat/live", "auth": "first_frame"},
-  "features": ["l1", "brindle"]
+  "features": ["l1", "brindle", "presence"]
 }
