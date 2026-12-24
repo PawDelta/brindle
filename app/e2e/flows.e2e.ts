@@ -264,6 +264,6 @@ test("a long Docs list stays inside the window and scrolls to its last doc", asy
   await expect(panel).toBeInViewport({ ratio: 1 });
   await panel.hover();
   await page.mouse.wheel(0, 5000);
-  await expect(panel.locator("button").last()).toBeInViewport({ ratio: 1 });
+  await expect(panel.locator('[data-testid^="visual-row-"]').last()).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: testInfo.outputPath("long-docs-list.png") });
 });

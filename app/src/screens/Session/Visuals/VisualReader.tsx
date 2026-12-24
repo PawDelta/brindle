@@ -174,8 +174,9 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
     );
     return () => { live = false; };
   }, [pageRequest]);
-  // A choice page isn't read until it is there to see.
-  useMarkVisualRead(client, choiceVisual && typeof html !== "string" ? null : visual, onRead);
+  // A choice page isn't read until its frame has loaded it.
+  const [loaded, setLoaded] = useState<typeof pageRequest>(null);
+  useMarkVisualRead(client, choiceVisual && loaded !== pageRequest ? null : visual, onRead);
   if (visual?.kind === "plan" && client.plan && client.decidePlan) {
     // A plan is brindle's own page, rendered here from its markdown: no frame.
     return <PlanReader client={client as VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "attach">>} visual={visual} repo={repo} onBack={onBack} asking={asking} onChanged={onAnswered} />;
@@ -197,7 +198,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
           <button type="button" className={button} onClick={() => setAttempt(current => current + 1)}>Try again</button>
         </div>;
         return <InlineChoices key={key} visual={choiceVisual} html={html} zoom={zoom} snapshotRequest={snapshotRequest}
-          onSnapshot={onSnapshot} onBack={onBack} picks={choiceVisual.answer?.picks ?? picks}
+          onSnapshot={onSnapshot} onLoaded={() => setLoaded(pageRequest)} onBack={onBack} picks={choiceVisual.answer?.picks ?? picks}
           onPick={(group, option) => setGroupPicks(current => ({ key, picks: { ...(current.key === key ? current.picks : {}), [group]: option } }))} />;
       } : undefined}
       repo={repo}

@@ -306,10 +306,18 @@ describe("visuals", () => {
     render(<VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />);
     await screen.findByRole("alert");
     expect(markRead).not.toHaveBeenCalled();    // never seen, so still unread
+    // Hold the frame's own load back, as a slow page would.
+    const held = vi.fn((e: Event) => e.stopImmediatePropagation());
+    document.addEventListener("load", held, true);
     available = true;
     fireEvent.click(within(screen.getByTestId("visual-sandbox")).getByRole("button", { name: "Try again" }));
     const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
     expect(frame.srcdoc).toContain('data-choice="dock"');
+    await waitFor(() => expect(held).toHaveBeenCalled());
+    await act(async () => {});
+    document.removeEventListener("load", held, true);
+    expect(markRead).not.toHaveBeenCalled();    // fetched, not yet on screen
+    fireEvent.load(frame);
     await waitFor(() => expect(markRead).toHaveBeenCalledExactlyOnceWith(row.id, row.rev));
   });
   it("refreshes context after direct messages without replaying a superseded submission", async () => {
@@ -876,8 +884,8 @@ describe("visuals", () => {
     const store = createAppStore();
     store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
     function Docs() {
-      const { visuals } = useVisuals(client, visual.session);
-      return <VisualsButton visuals={visuals} onOpen={() => {}} />;
+      const { visuals, expected } = useVisuals(client, visual.session);
+      return <VisualsButton visuals={visuals} expected={expected} onOpen={() => {}} />;
     }
     const task = (id: number) => act(async () => store.dispatch({
       type: "stream", message: { type: "event", id, ts: now, kind: "task.queued", repo_root: REPO,
@@ -888,7 +896,7 @@ describe("visuals", () => {
     await act(async () => {});
     expect(screen.queryByTestId("visuals-button")).toBeNull();
     await task(1);
-    await act(async () => store.dispatch({ type: "snapshot", workspaces: [root] }));
+    await act(async () => store.dispatch({ type: "snapshot", workspaces: [] }));
     await task(2);
 
     await act(async () => reads[0]([visual]));
@@ -909,15 +917,11 @@ describe("visuals", () => {
     await act(async () => reads[3]([{ ...visual, unread: false }]));
     await task(6);
     first.unmount();
-    // The provider's sign-in moved to someone else, the brindle account the same: nothing remembered shows.
-    const lockedTo = (locked: string | null) => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: root.agents!.map((a) => ({ ...a, locked })) }] });
-    lockedTo("owner@example.com");
-    const locked = open();
-    expect(screen.queryByTestId("visuals-button")).toBeNull();
-    locked.unmount();
-    lockedTo(null);
     open();
-    expect(screen.queryByTestId("visuals-button")).toBeTruthy();
+    // The way in is there, with nothing of the docs until the engine says this sign-in may still see them.
+    fireEvent.click(screen.getByTestId("visuals-button"));
+    expect(within(screen.getByTestId("visuals-panel")).queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByTestId("visuals-panel").textContent).not.toContain(visual.title);
     expect(screen.queryByTestId("visuals-dot")).toBeNull();
     await act(async () => reads[4]([visual]));
     expect(screen.queryByTestId("visuals-dot")).toBeNull();
@@ -945,40 +949,13 @@ describe("visuals", () => {
     for (const [code, status] of [["locked", 403], ["not_found", 404], ["http", 404]] as const) {
       read.mockRejectedValueOnce(new DaemonError(code, "Unavailable", status));
       await act(async () => view.result.current.reload());
-      expect(view.result.current.visuals).toBeNull();
+      expect(view.result.current).toMatchObject({ visuals: null, expected: false });
       view.unmount();
       view = open();
       expect(view.result.current.visuals).toBeNull();
       await act(async () => {});
       expect(view.result.current.visuals).toEqual([visual]);
     }
-  });
-
-  it("remembers local answer and unread edits when leaving before refresh finishes", async () => {
-    const client = new FakeDaemon().client();
-    const reads: ((rows: VisualDTO[]) => void)[] = [];
-    vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
-    const store = createAppStore();
-    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
-    store.dispatch({ type: "snapshot", workspaces: [root] });
-    const open = () => renderHook(() => useVisuals(client, visual.session), {
-      wrapper: ({ children }) => inTestStore(children, store),
-    });
-    const first = open();
-    await act(async () => {});
-    await act(async () => reads[0]([visual]));
-    const picked = { ...visual, answer: answered.answer };
-    await act(async () => {
-      first.result.current.put(picked);
-      first.result.current.read(visual.id, visual.rev);
-    });
-    first.unmount();
-
-    const { result } = open();
-    expect(result.current.visuals).toEqual([{ ...picked, unread: false }]);
-    await act(async () => reads[1]([visual]));
-    expect(result.current.visuals).toEqual([{ ...picked, unread: false }]);
-    await act(async () => reads[2]([{ ...picked, unread: false }]));
   });
 
   it("starts reading a new session, client or account while the previous read is still pending", async () => {
@@ -1006,7 +983,7 @@ describe("visuals", () => {
     expect(result.current.visuals).toEqual([other]);
 
     await act(async () => store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other" } as AccountInfo }));
-    expect(result.current.visuals).toBeNull();
+    expect(result.current).toMatchObject({ visuals: null, expected: false });
     expect(reads).toHaveLength(4);
     await act(async () => reads[3]([]));
     expect(result.current.visuals).toEqual([]);

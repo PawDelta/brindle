@@ -81,7 +81,7 @@ function resetOptionAppearance(button: HTMLButtonElement) {
 
 /* No page code runs in this frame. Only the parent app attaches listeners and owns picks.
    Never accept postMessage choices from the scripted native visual for these groups. */
-export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotRequest, onSnapshot, onBack }: {
+export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotRequest, onSnapshot, onLoaded, onBack }: {
   visual: VisualDTO;
   html: string;
   picks: Record<string, string>;
@@ -89,6 +89,8 @@ export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotReque
   zoom: number;
   snapshotRequest: number;
   onSnapshot(html: string): void;
+  /* The page is on screen. */
+  onLoaded?(): void;
   onBack(): void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -340,5 +342,6 @@ export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotReque
       };
       refresh(true);
       setFrameLoaded(true);
+      onLoaded?.();
     }} />;
 }
