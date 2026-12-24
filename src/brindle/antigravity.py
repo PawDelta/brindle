@@ -391,6 +391,8 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *
     out = agents.handle_hook(db, agent_id, "stop",
                              {**base, "stop_hook_active": bool(agent.stop_blocked),
                               **({agents.TURN_ABORTED: True} if aborted else {})})
+    if agent.mode == "doc_question" and db.pending_count(agent_id):
+        _flush_soon(agent_id)
     if out and out.get("decision") == "block":
         # Typed in as a new turn too: a turn the Stop hook continues has
         # no MCP tools, so the agent couldn't call report_result in it.

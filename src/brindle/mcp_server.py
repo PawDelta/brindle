@@ -499,13 +499,17 @@ def reply_doc_question(doc_id: str, thread_id: int, text: str) -> str:
     """Answer your person's assigned Library design question in its thread.
     Use the document and thread IDs delivered with the question."""
     from brindle.pro import doc_questions
+    from brindle.pro.analysis_docs import Refused
 
     db = DB()
     try:
         caller, _ = _caller(db)
-        doc_questions.reply(db, caller, doc_id, thread_id, text)
-        return "Your answer is on the design's question thread."
-    except Exception:  # provider and transport errors must not expose credentials
+        if doc_questions.reply(db, caller, doc_id, thread_id, text):
+            return "Your answer is on the design's question thread."
+        return "Your reply was recorded. Check the design's question thread for delivery."
+    except Exception as e:  # provider and transport errors must not expose credentials
+        if isinstance(e, Refused) and e.status in (400, 413, 422):
+            return "The Library refused the answer. Try a shorter plain-text reply in the same thread."
         return "The answer could not be posted. Check the question and your account sign-in."
     finally:
         db.conn.close()

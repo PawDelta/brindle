@@ -2283,13 +2283,15 @@ class ClaudeCode(Provider):
         # off from the next launch.
         if not (claude_chrome_chosen(p.env) if ctx.chrome_chosen is None else ctx.chrome_chosen):
             argv.append("--no-chrome")
+        allowed_tools = ["mcp__brindle__reply_doc_question"] if ctx.mode == "doc_question" else [
+            "mcp__brindle", *codemap.ALLOWED_TOOLS, *(p.allowed_tools or []),
+            # `//` makes the path absolute. These directories are read-only.
+            *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or []),
+        ]
         argv += [
             "--settings", json.dumps(settings),
             "--mcp-config", json.dumps(mcp),
-            "--allowedTools", ",".join(["mcp__brindle", *codemap.ALLOWED_TOOLS,
-                                        *(ctx.profile.allowed_tools or []),
-                                        # `//` makes the path absolute; reads only.
-                                        *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or [])]),
+            "--allowedTools", ",".join(allowed_tools),
         ]
         if p.hidden_brindle_tools:
             # The brindle tools a short-lived agent's role doesn't use

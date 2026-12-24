@@ -406,12 +406,12 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
     def launch(db_, a, ws, **kw):
         launches.append((a, ws))
         profile = agents._profile_for(db_, a, ws)
-        assert profile.permission_mode == "plan" and profile.strict_mcp and not profile.add_dirs
+        assert profile.strict_mcp and not profile.add_dirs
+        ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
         if a.provider == "codex":
             import json
             import tomllib
 
-            ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
             command = providers.get_provider("codex").command(ctx)
             flags = dict(arg.split("=", 1) for arg in command if arg.startswith(("default_permissions=", "permissions.")))
             name = json.loads(flags["default_permissions"])
@@ -420,16 +420,23 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
             assert files["~/.aws"] == "deny" and "write" not in files.values()
             assert codex_hook.config_flags()[1] in command and codex_hook.config_flags()[3] in command
         elif a.provider == "claude":
-            ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
             command = providers.get_provider("claude").command(ctx)
             assert command[command.index("--tools") + 1] == ""
+            assert command[command.index("--permission-mode") + 1] == "dontAsk"
+            assert command[command.index("--allowedTools") + 1] == "mcp__brindle__reply_doc_question"
+            assert "--strict-mcp-config" in command
         elif a.provider == "antigravity":
+            command = providers.get_provider("antigravity").command(ctx)
+            assert "--mode" not in command and antigravity.SKIP_FLAG in command
             assert antigravity.pre_tool_decision(db_, a.id, {"toolCall": {"name": "write_to_file"}})["decision"] == "deny"
             assert antigravity.pre_tool_decision(db_, a.id, {"toolCall": {"name": "call_mcp_tool", "args": {
                 "ServerName": "brindle", "ToolName": "reply_doc_question"}}})["decision"] == "allow"
         elif a.provider == "opencode":
-            ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
-            assert opencode.config(ctx, opencode.launch_for(profile, ws.path))["permission"]["*"] == "deny"
+            command = providers.get_provider("opencode").command(ctx)
+            assert "--agent" not in command
+            assert opencode.config(ctx, opencode.launch_for(profile, ws.path))["permission"] == {
+                "*": "deny", "brindle_reply_doc_question": "allow",
+            }
         if failed is True:
             raise RuntimeError("private credential must never reach the thread")
         db_.update_agent(a.id, headless=1)
