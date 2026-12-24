@@ -45,6 +45,38 @@ const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`bu
 const list = () => screen.getByRole("navigation", { name: "Sessions" });
 
 describe("Sidebar", () => {
+  it("names blank direct rows and drops a roster that answers after an account switch", async () => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "one" },
+      conversations: [{ conv: "pair", type: "dm" }, { conv: "pending", type: "dm" }] };
+    let finish!: (response: Response) => void;
+    let started!: () => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const requested = new Promise<void>((resolve) => { started = resolve; });
+    const { daemon, store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
+      members: { pair: [{ sub: "one", name: "Self Person" }, { sub: "maya", name: "Maya Chen" }] },
+    } }, { screen: "new" }, (daemon) => (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/pending/members") && url.searchParams.get("expected_sub") === "one") {
+        started();
+        return pending;
+      }
+      return daemon.fetch(input, init);
+    });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    const list = screen.getByRole("list", { name: "Direct messages" });
+    const pair = await within(list).findByRole("button", { name: "Maya Chen" });
+    expect(within(pair).getByText("MC")).toBeTruthy();
+    expect(within(pair).queryByText("SP")).toBeNull();
+    await requested;
+
+    const switched = { ...state, me: { sub: "two" }, conversations: [{ conv: "pending", type: "dm" }] };
+    daemon.data.chat!.state = switched;
+    await act(async () => store.dispatch({ type: "chat_state", state: switched }));
+    await act(async () => { finish(Response.json({ members: [{ sub: "secret", name: "Private Person" }] })); });
+    expect(screen.queryByRole("button", { name: "Private Person" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Direct message" })).toBeTruthy();
+  });
+
   it("library_actor hides checkout suggestions until the sidebar matches the daemon account", async () => {
     const state = { on: true, org: "team", me: { sub: "new" }, conversations: [] };
     const address = "github.com/team/proj";

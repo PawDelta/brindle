@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import type { ChatConvDTO } from "../../store/chat";
@@ -9,6 +9,27 @@ import { Members } from "./Members";
 import { PersonCard } from "./PersonCard";
 
 afterEach(cleanup);
+
+it("opens a direct conversation from the member's row", async () => {
+  const channel = { conv: "c", type: "channel" };
+  const state = { on: true, org: "org", me: { sub: "one" }, conversations: [channel] };
+  const daemon = new FakeDaemon({ chat: { state, members: { c: [{ sub: "maya", name: "Maya Chen" }] },
+    messages: { c: [] }, threads: {}, pending: [], people: [] } });
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: structuredClone(state) });
+  const navigate = vi.fn();
+  const onClose = vi.fn();
+  render(<StoreContext.Provider value={store}>
+    <Members client={daemon.client()} conv={channel} onClose={onClose} navigate={navigate} />
+  </StoreContext.Provider>);
+  const roster = await screen.findByRole("list", { name: "Members" });
+  await act(async () => { fireEvent.click(within(roster).getByRole("button", { name: "Message" })); });
+  const dm = state.conversations.find((row) => row.type === "dm");
+  expect(dm).toBeDefined();
+  expect(store.getState().chat.convs[dm!.conv]).toMatchObject({ type: "dm" });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(navigate).toHaveBeenCalledWith({ screen: "chat", conv: dm!.conv });
+});
 
 describe("member_account", () => {
   it.each(["add", "remove", "group", "message"] as const)("refuses %s after the daemon switches people", async (action) => {

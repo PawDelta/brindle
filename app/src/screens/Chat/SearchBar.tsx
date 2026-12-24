@@ -11,25 +11,26 @@ import { field } from "../../components/ui";
 import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
 import { convTitle } from "./ChannelHeader";
-import { when } from "./MessageRow";
 import { AiBadge, byName, useDirectoryAccount, usePerson } from "./people";
 
 /* A hit's sender: their avatar and, after it, the line that names them. */
 function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement {
   const name = byName(hit, usePerson(hit.by?.sub));
   const ai = hit.by?.kind === "brindle";
+  const you = useAppState((s) => !!hit.by?.sub && s.chat.me?.sub === hit.by.sub);
+  const date = hit.at ? new Date(hit.at * 1000) : undefined;
   return (
     <>
-      <PersonAvatar name={name} sub={hit.by?.sub} size="sm" kind={ai ? "brindle" : "person"} />
+      <PersonAvatar name={name} sub={hit.by?.sub} size="sm" kind={ai ? "brindle" : "person"} quiet you={you} />
       <span className="min-w-0 flex-1">
-        <span className="flex gap-2 text-[12px] text-ink-3">
-          <b className="font-medium text-ink-2">{name}</b>
+        <span className="flex flex-wrap items-baseline gap-x-2 text-xs text-ink-3">
+          <b className="text-sm font-semibold text-ink">{name}</b>
           {ai && <AiBadge />}
           {where && <span>{where}</span>}
           {hit.root ? <span data-in="thread">in a thread</span> : null}
-          <span>{when(hit.at)}</span>
+          {date && <time title={date.toLocaleString()} className="font-mono text-[11px]">{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>}
         </span>
-        <span className="block truncate text-[13px] text-ink">{hit.snippet}</span>
+        <span className="block truncate text-sm leading-[21px] text-ink">{hit.snippet}</span>
       </span>
     </>
   );
@@ -113,8 +114,8 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   };
 
   return (
-    <div role="search" className="shrink-0 border-b border-line px-5 py-2.5" data-testid="search-bar">
-      <div className="flex flex-wrap items-center gap-2">
+    <div role="search" className="shrink-0 border-b border-line px-7 py-2.5 max-[860px]:px-5" data-testid="search-bar">
+      <div className="flex max-w-[760px] flex-wrap items-center gap-2">
         <input className={`${field} min-w-48 flex-1`} type="search" autoFocus value={q} placeholder="Search messages" aria-label="Search messages"
           onChange={(e) => setQ(e.target.value)} />
         {conv && (
@@ -125,7 +126,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
           </select>
         )}
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="search-filters">
+      <div className="mt-2 flex max-w-[760px] flex-wrap items-center gap-2" data-testid="search-filters">
         <select className={field} aria-label="Channel" value={scope === "here" && conv ? conv : channel}
           onChange={(e) => pickChannel(e.target.value)}>
           <option value="">Any conversation</option>
@@ -144,11 +145,11 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
           <option value="none">Not in threads</option>
         </select>
       </div>
-      <p className="mt-1 text-[11.5px] text-ink-3">Searches the copy of your messages kept on this device.</p>
-      {failed && <p role="alert" data-state="failed" className="mt-1 text-[12.5px] text-sap">Couldn't search just now.</p>}
+      <p className="mt-1 text-xs text-ink-3">Searches the copy of your messages kept on this device.</p>
+      {failed && <p role="alert" data-state="failed" className="mt-1 text-xs text-sap">Couldn't search just now.</p>}
       {hits && (
-        <ul className="mt-2 grid max-h-72 gap-0.5 overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
-          {hits.length === 0 && <li className="text-[12.5px] text-ink-3">Nothing found on this device.</li>}
+        <ul className="mt-2 grid max-h-[260px] max-w-[760px] gap-0.5 overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
+          {hits.length === 0 && <li className="text-xs text-ink-3">Nothing found on this device.</li>}
           {hits.map((h) => {
             const row = h.conv ? names[h.conv] : undefined;
             return (

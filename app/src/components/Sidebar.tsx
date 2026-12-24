@@ -57,8 +57,11 @@ import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
+import { PersonAvatar } from "./PersonAvatar";
 import { Preflight } from "./Preflight";
 import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
+import { personName } from "../screens/Chat/people";
+import { useSidebarPeople } from "../screens/Chat/sidebarPeople";
 import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
@@ -753,7 +756,10 @@ function readDismissed(): string[] {
    opening its conversation, with a create control, and a card suggesting a channel for a project of this
    machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
    (c2, store/chat.ts convMark). */
-function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null }) {
+function ChatGroups({ route, navigate, repos, peopleFor }: Pick<SidebarProps, "route" | "navigate"> & {
+  repos: { name: string; repo_root: string; demo?: boolean }[] | null;
+  peopleFor: ReturnType<typeof useSidebarPeople>;
+}) {
   const client = useContext(DaemonContext);
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
@@ -809,21 +815,29 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
     // c2's marks (UC-60, UC-61): a bold name for unread messages, a small number for a mention or an unread
     // direct message; a muted conversation shows only a mention.
     const mark = convMark(r);
+    const people = r.type === "dm" ? peopleFor(r) : undefined;
+    const names = people?.map((p) => people.length === 1 ? personName(p) : p.name?.trim().split(/\s+/)[0] || personName(p)).filter(Boolean);
+    const label = names?.join(", ") || r.name || (r.type === "channel" ? r.conv : "Direct message");
     return (
       <li key={r.conv}>
         <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
-          className={`mx-1 flex w-[calc(100%-8px)] items-center gap-1.5 rounded-md py-[5px] pl-2 pr-2 text-left text-[12.5px] ${current ? "bg-surface-2 text-ink" : mark.state !== "none" ? "font-semibold text-ink hover:bg-surface-2" : "text-ink-2 hover:bg-surface-2"}`}>
-          {r.type === "channel" ? <span className="font-mono text-ink-3" aria-hidden="true">#</span> : <span className="size-1.5 rounded-full bg-ink-3" aria-hidden="true" />}
-          <span className={`min-w-0 flex-1 truncate ${r.muted && mark.state === "none" ? "opacity-[var(--dim)]" : ""}`}>{r.name || (r.type === "channel" ? r.conv : "Direct message")}</span>
-          {mark.count > 0 && <span className="side-nb scale-[.85]" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
+          className={`mx-1 flex min-h-[30px] w-[calc(100%-8px)] items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-surface-2 font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
+          {r.type === "channel" ? <span className="w-5 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
+            <span className="flex shrink-0 gap-0.5">
+              {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} quiet size="sm" />)}
+            </span>
+          ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
+          <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
+          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
+          {r.muted && r.type === "channel" && <span className="shrink-0 text-ink-3" aria-hidden="true"><BellOffIcon size={14} /></span>}
         </button>
       </li>
     );
   };
   const heading = (label: string, add: string, onAdd: () => void) => (
-    <div className="side-h flex shrink-0 items-center">
+    <div className="flex min-h-6 shrink-0 items-center pb-0.5 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
       {label}
-      {client && org && sub && !unavailable && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
+      {client && org && sub && !unavailable && <button type="button" className="ml-auto inline-flex size-[22px] items-center justify-center rounded-sm text-base font-normal text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
     </div>
   );
   return (
@@ -838,6 +852,7 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
           onDismiss={() => dismiss(unlinked.address!)} />
       )}
       {(!unavailable || direct.length > 0) && <>
+        {channels.length > 0 && <div className="h-3.5 shrink-0" aria-hidden="true" />}
         {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
         <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
       </>}
@@ -932,6 +947,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   }, [onToggleLibrary, libraryOpen, back, navigate]);
   // The Library's folders (see useLibraryFolders); a daemon that can't say shows none.
   const folderClient = useContext(DaemonContext);
+  const peopleFor = useSidebarPeople(folderClient);
   const { folders, create: createFolder, move: moveDoc } = useLibraryFolders(folderClient, libraryOpen);
   // Designs waiting on the person: the plans in the Inbox.
   const plansWaiting = useAppState((s) => s.inbox.filter((item) => item.kind === "plan").length);
@@ -1132,7 +1148,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         </button>
       )}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
-      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
+      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} peopleFor={peopleFor} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">
