@@ -2,7 +2,7 @@
    the root address and linked repositories (or its topic), and the conversation's controls. A channel's
    name can be changed in place. */
 
-import { useState, type ReactElement } from "react";
+import { useState, type MouseEventHandler, type ReactElement } from "react";
 import { BellIcon, BellOffIcon } from "../../components/icons";
 import { field, main, panel, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
@@ -13,7 +13,8 @@ export interface ChannelHeaderProps {
   conv: ChatConvDTO;
   onMembers(): void;
   onSearch(q: string): void;
-  onLibrary?(): void;
+  onPlans?: MouseEventHandler<HTMLButtonElement>;
+  plansOpen?: boolean;
   onMute?(muted: boolean): Promise<unknown>;
   /* A conflict returns the current conversation for the person to review before submitting again. */
   onRename?(name: string, version: number): Promise<ChatConvDTO | null>;
@@ -77,7 +78,7 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
 
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
-export function ChannelHeader({ conv, onMembers, onSearch, onLibrary, onMute, onRename }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, onMute, onRename }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
   const [naming, setNaming] = useState<{ name: string; base: ChatConvDTO; was?: ChatConvDTO } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -119,7 +120,8 @@ export function ChannelHeader({ conv, onMembers, onSearch, onLibrary, onMute, on
         {sub && naming === null && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={sub}>{sub}</p>}
         <nav className="ml-auto flex shrink-0 items-center gap-3.5" aria-label="Conversation">
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
-          {channel && onLibrary && <button type="button" className={action} data-testid="channel-library" onClick={onLibrary}>Library</button>}
+          {channel && onPlans && <button type="button" className="whitespace-nowrap text-xs text-ink-2 hover:text-ink hover:underline"
+            aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
           <button type="button" className={action} onClick={onMembers}>Members</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
           {channel && conv.slack && <SlackMark conv={conv} />}

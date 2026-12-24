@@ -39,7 +39,7 @@ function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement 
 export interface SearchBarProps {
   client: DaemonClient;
   conv?: string;
-  onOpen(hit: ChatHitDTO): void;
+  onOpen(hit: ChatHitDTO, trigger: HTMLButtonElement): void;
 }
 
 const label = (c: ChatConvDTO) => (c.type === "channel" ? `#${convTitle(c)}` : convTitle(c));
@@ -154,7 +154,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
             const row = h.conv ? names[h.conv] : undefined;
             return (
               <li key={`${h.conv}:${h.root ?? 0}:${h.seq}`}>
-                <button type="button" className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface-2" onClick={() => onOpen(h)}>
+                <button type="button" className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface-2" onClick={(e) => onOpen(h, e.currentTarget)}>
                   <Hit hit={h} where={scope === "all" && row ? label(row) : undefined} />
                 </button>
               </li>

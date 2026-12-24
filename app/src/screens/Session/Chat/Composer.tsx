@@ -58,6 +58,7 @@ export interface ComposerProps {
   /* In the drawn session view: prose-size text, the softer edge and its one shadow. */
   native?: boolean;
   compact?: "message" | "reply";
+  autoFocus?: boolean;
   testId?: string;
   /* Whether files can be attached (a channel's message takes them once l2 uploads them). */
   attach?: boolean;
@@ -169,7 +170,7 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
-export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true }: ComposerProps): ReactElement {
+export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus }: ComposerProps): ReactElement {
   const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
@@ -355,6 +356,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const draft = (
     <textarea
       ref={editor}
+      autoFocus={autoFocus}
       rows={1}
       value={text}
       placeholder={dropping ? "Drop to attach…" : placeholder}

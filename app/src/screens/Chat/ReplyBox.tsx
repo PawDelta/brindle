@@ -10,7 +10,7 @@ export interface ReplyBoxProps {
   title?: string;
   count: number;
   at?: number | null;
-  onOpen(): void;
+  onOpen(trigger: HTMLButtonElement): void;
 }
 
 function plainText(nodes: ReactNode): string {
@@ -30,7 +30,7 @@ export function threadTitle(root?: ChatPostDTO): string | undefined {
 export function ReplyBox({ title, count, at, onOpen }: ReplyBoxProps): ReactElement {
   const last = at ? new Date(at * 1000) : undefined;
   return (
-    <button type="button" data-testid="reply-box" data-count={count} onClick={onOpen}
+    <button type="button" data-thread-trigger data-testid="reply-box" data-count={count} onClick={(e) => onOpen(e.currentTarget)}
       className="mt-1.5 inline-flex max-w-full items-baseline gap-1.5 rounded-ctl text-left text-xs text-ink-2 hover:underline focus-visible:outline-2 focus-visible:outline-branch">
       {title && <><span className="min-w-0 truncate font-medium text-branch" title={title}>{title}</span><span>·</span></>}
       <span className="shrink-0">{count} {count === 1 ? "reply" : "replies"}</span>
