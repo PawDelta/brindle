@@ -21,11 +21,11 @@ export interface WorkRequestRowProps {
   onRead?(keys: string[]): void;
 }
 
-function Opened({ client, request, navigate }: { client: DaemonClient; request: string; navigate(route: Route): void }) {
+function Opened({ client, request, passed, navigate }: { client: DaemonClient; request: string; passed: boolean; navigate(route: Route): void }) {
   const got = useWorkRequest(client, request);
   if (got.error) return <p className="text-xs text-ink-3" role="alert">{got.error}</p>;
   if (!got.request) return <p className="text-xs text-ink-3" role="status">Reading the request…</p>;
-  return <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload}
+  return <WorkRequest compact inboxShowsBrindle={passed} request={got.request} client={client} repos={got.repos} onDone={got.reload}
     onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />;
 }
 
@@ -63,7 +63,7 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
             onClick={() => { read(); navigate({ screen: "chat-request", request }); }}>Open</button>
         </div>
       </div>
-      {open && <div className="iq-body px-[46px] pb-2" data-field="body"><Opened client={client} request={request} navigate={navigate} /></div>}
+      {open && <div className="iq-body px-[46px] pb-2" data-field="body"><Opened client={client} request={request} passed={passed} navigate={navigate} /></div>}
     </div>
   );
 }

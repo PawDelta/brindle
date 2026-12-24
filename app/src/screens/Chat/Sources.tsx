@@ -5,7 +5,6 @@
 
 import { useState, type ReactElement } from "react";
 import { Sheet } from "../../components/Sheet";
-import { quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatSourceDTO } from "../../store/chat";
 import { planCardRoute } from "../Library/libraryStages";
@@ -31,7 +30,8 @@ export function SourcesLink({ sources, conv, navigate }: { sources?: ChatSourceD
   };
   return (
     <>
-      <button type="button" className={`${quiet} -ml-1.5 px-1.5 py-0.5 text-xs`} data-testid="sources-link" aria-haspopup="dialog" aria-expanded={open}
+      <button type="button" className="mt-[3px] text-xs text-ink-2 underline-offset-2 hover:text-ink hover:underline focus-visible:underline"
+        data-testid="sources-link" aria-haspopup="dialog" aria-expanded={open}
         onClick={() => setOpen(true)}>↳ Sources</button>
       {open && (
         <Sheet label="Sources" title="Sources" onClose={() => setOpen(false)} fixed testId="sources">
