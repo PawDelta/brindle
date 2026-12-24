@@ -1,0 +1,126 @@
+import json
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from threading import Barrier
+
+import pytest
+
+from brindle import agents, git, memory_index, wake, workspaces
+from brindle.db import Agent, DB, Workspace
+
+
+@pytest.fixture(autouse=True)
+def default_auto_memory_env(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_PROJECT_DIR_NAME", raising=False)
+
+
+def _memory_path(config, project):
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(project))
+    return config / "projects" / slug / "memory" / "MEMORY.md"
+
+
+def _start(db, workspace, config, agent_id, *, cwd=None, parent=None, headless=None):
+    db.add_agent(Agent(agent_id, workspace.id, "supervisor", "claude", parent, "interactive", "starting",
+                       "", None, time.time(), headless=headless))
+    cwd = str(cwd or workspace.path)
+    transcript = _memory_path(config, cwd).parents[1] / f"{agent_id}.jsonl"
+    payload = {"session_id": agent_id, "cwd": cwd, "transcript_path": str(transcript)}
+    reply = agents.hook_main(db, agent_id, "session-start", json.dumps(payload))
+    return json.loads(reply or "{}").get("hookSpecificOutput", {})
+
+
+def test_session_start_asks_once_across_worktrees(db, repo, tmp_path, monkeypatch):
+    checkout = tmp_path / "linked.checkout"
+    git.add_worktree(repo, checkout, "linked", "main")
+    linked = workspaces.adopt_root(db, str(checkout))
+    main = workspaces.adopt_root(db, str(repo))
+    config = tmp_path / "claude-profile"
+    index = _memory_path(config, main.path)
+    index.parent.mkdir(parents=True)
+    original = "- private memory\n" * 180
+    index.write_text(original, encoding="utf-8")
+    now = time.time()
+    monkeypatch.setattr(memory_index, "time", lambda: now)
+    monkeypatch.setattr(wake, "silent", lambda agent: True)
+    wake.arm_poke("first")
+
+    reply = _start(db, linked, config, "first")
+
+    assert reply["watchPaths"] == [str(wake.poke_path("first"))]
+    assert str(index) in reply["additionalContext"]
+    assert "private memory" not in reply["additionalContext"]
+    now += 24 * 60 * 60 - 1
+    assert not _start(db, main, config, "second")
+    now += 1
+    subdir = checkout / "subdir"
+    subdir.mkdir()
+    simultaneous = Barrier(2)
+
+    def claim_time():
+        simultaneous.wait(5)
+        return now
+
+    monkeypatch.setattr(memory_index, "time", claim_time)
+    other = DB(db.path)
+    with closing(other.conn), ThreadPoolExecutor(max_workers=2) as pool:
+        starts = [
+            pool.submit(_start, db, linked, config, "next-day-linked", cwd=subdir),
+            pool.submit(_start, other, main, config, "next-day-main"),
+        ]
+        asks = [context for start in starts if (context := start.result().get("additionalContext"))]
+    assert len(asks) == 1
+    assert str(index) in asks[0]
+    assert index.read_text(encoding="utf-8") == original
+
+
+@pytest.fixture
+def memory_project(db, tmp_path):
+    cwd = tmp_path / "plain.project"
+    cwd.mkdir()
+    workspace = Workspace("plain", str(cwd), "plain", "main", "", None, str(cwd), None, "plain", time.time())
+    db.add_workspace(workspace)
+    config = tmp_path / "claude-profile"
+    index = _memory_path(config, cwd)
+    index.parent.mkdir(parents=True)
+    return workspace, config, index
+
+
+def test_session_start_uses_byte_limit_without_wake(db, memory_project):
+    workspace, config, index = memory_project
+    index.write_bytes(("é" * 11_250).encode())
+
+    reply = _start(db, workspace, config, "chat")
+
+    assert str(index) in reply["additionalContext"]
+    assert "watchPaths" not in reply
+
+
+@pytest.mark.parametrize("excluded", ["small", "worker", "headless", "environment", "user", "project", "local", "directory"])
+def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, excluded):
+    workspace, config, index = memory_project
+    if excluded == "directory":
+        index.mkdir()
+    else:
+        index.write_text("- topic\n" * (179 if excluded == "small" else 180), encoding="utf-8")
+    if excluded == "environment":
+        monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    if excluded == "user":
+        (config / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
+    if excluded in ("project", "local"):
+        settings = Path(workspace.path) / ".claude"
+        settings.mkdir()
+        if excluded == "project":
+            (settings / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
+        else:
+            (settings / "settings.local.json").write_text(
+                json.dumps({"autoMemoryDirectory": str(config / "custom")}), encoding="utf-8")
+
+    if excluded == "worker":
+        db.add_agent(Agent("parent", workspace.id, "supervisor", "claude", None, "interactive",
+                           "idle", "", None, time.time()))
+    assert not _start(db, workspace, config, "chat", parent="parent" if excluded == "worker" else None,
+                      headless=True if excluded == "headless" else None)

@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS review_cap_notices (
 );
 CREATE TABLE IF NOT EXISTS review_stall_notices (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS memory_index_asks (
+    path TEXT PRIMARY KEY,
+    asked_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
@@ -2820,6 +2824,7 @@ _set_up: dict[str, int] = {}
 
 
 _BUSY_WAIT = 30.0     # seconds a statement waits for another connection's lock
+_NO_BUSY_WAIT = 0.0
 
 
 class _Connection(sqlite3.Connection):
@@ -3714,6 +3719,23 @@ class DB:
         with self.tx() as c:
             return c.execute(f"INSERT OR IGNORE INTO {table} (workspace_id) VALUES (?)",
                              (workspace_id,)).rowcount == 1
+
+    def claim_memory_index_ask(self, path: Path, now: float, last_allowed: float) -> bool:
+        """One reminder per index across sessions. A busy DB can skip this optional write."""
+        connection = (nullcontext(self.conn) if self.path == ":memory:" else
+                      closing(sqlite3.connect(self.path, timeout=_NO_BUSY_WAIT, isolation_level=None)))
+        try:
+            with connection as c:
+                return c.execute(
+                    "INSERT INTO memory_index_asks (path, asked_at) VALUES (?, ?) "
+                    "ON CONFLICT(path) DO UPDATE SET asked_at=excluded.asked_at "
+                    "WHERE memory_index_asks.asked_at <= ?",
+                    (paths.key(path), now, last_allowed),
+                ).rowcount == 1
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                return False
+            raise
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
