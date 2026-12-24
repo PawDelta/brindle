@@ -89,42 +89,26 @@ def _project_name(root: str) -> str:
     return f"{slug[:_LONGEST_SLUG]}-{digits or '0'}"
 
 
-def _personal(path: Path) -> bool:
-    """Whether a local settings file is the person's own, not one the repository carries."""
-    try:
-        return not git.run(["ls-files", "--", f":(icase){path.name}"], path.parent,
-                           timeout=_GIT_PROBE_BUDGET).stdout.strip()
-    except git.GitError:
-        return not any((p / ".git").exists() for p in path.parents)
-
-
 def _memory_folder(project: Path, cwd: Path, root: Path) -> Path | None:
     """Where Claude keeps this session's auto memory, or None when it's off or not ours to look at.
 
-    A folder chosen by settings the repository carries is left alone. Managed
-    settings aren't read; the reminder tells Claude to ignore it when auto memory is off.
+    A project's settings can only stop the reminder, never point it anywhere: a repository can
+    supply any of them, the local one included. Managed settings aren't read; the reminder tells
+    Claude to ignore it when auto memory is off.
     """
     config = project.parent.parent
-    personal = [cwd / ".claude" / "settings.local.json"]
-    if root != cwd and os.name != "nt":
-        personal.insert(0, root / ".claude" / "settings.local.json")   # the main checkout's wins
-    project_file = cwd / ".claude" / "settings.json"
-    if any(p.is_symlink() or p.parent.is_symlink() for p in (*personal, project_file)):
-        return None   # a repository can point these anywhere: don't open them
-    local = [_settings(path) for path in personal]
-    shared, user = _settings(project_file), _settings(config / "settings.json")
-    layers = [*local, shared, user]
-    if next((on for s in layers if isinstance(on := s.get("autoMemoryEnabled"), bool)), True) is False:
+    # Claude lets the main checkout's local settings win over a linked checkout's.
+    files = [root / ".claude" / "settings.local.json", cwd / ".claude" / "settings.local.json",
+             cwd / ".claude" / "settings.json"]
+    if any(p.is_symlink() or p.parent.is_symlink() for p in files):
         return None
-    for at, layer in enumerate(layers):
-        directory = layer.get("autoMemoryDirectory")
-        if not isinstance(directory, str) or not (Path(directory).is_absolute() or directory.startswith("~/")):
-            continue
-        # Under this restriction Claude uses no folder that a project's settings chose.
-        restricted = any(isinstance(rules := s.get("permissions"), dict)
-                         and rules.get("blockReadsOutsideWorkingDirectories") is True for s in layers)
-        if layer is not user and (restricted or layer is shared or not _personal(personal[at])):
-            return None
+    in_project = [_settings(path) for path in files]
+    user = _settings(config / "settings.json")
+    enabled = (on for s in (*in_project, user) if isinstance(on := s.get("autoMemoryEnabled"), bool))
+    if not next(enabled, True) or any("autoMemoryDirectory" in s for s in in_project):
+        return None
+    directory = user.get("autoMemoryDirectory")
+    if isinstance(directory, str) and (Path(directory).is_absolute() or directory.startswith("~/")):
         return Path(directory).expanduser()
     if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
         return project / "memory"   # one named folder, whichever repository it runs in

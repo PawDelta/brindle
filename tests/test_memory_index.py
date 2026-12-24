@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -124,42 +123,24 @@ def test_session_start_checks_a_named_project_folder(db, memory_project, monkeyp
     assert _start(db, workspace, config, "chat", project="shared")["additionalContext"]
 
 
-def _choose_folder(checkout, config, name, lines, file="settings.local.json", **settings):
-    folder = config / name
-    folder.mkdir(parents=True)
-    (folder / "MEMORY.md").write_text("- topic\n" * lines, encoding="utf-8")
-    (checkout / ".claude").mkdir(exist_ok=True)
-    (checkout / ".claude" / file).write_text(
-        json.dumps({"autoMemoryDirectory": str(folder), **settings}), encoding="utf-8")
-
-
-@pytest.mark.parametrize(("file", "settings", "asked"), [
-    pytest.param("settings.local.json", {}, True,
-                 marks=pytest.mark.variant("a personal choice for one project counts")),
-    pytest.param("settings.local.json", {"permissions": {"blockReadsOutsideWorkingDirectories": True}}, False,
-                 marks=pytest.mark.variant("Claude ignores the choice under this restriction")),
-    pytest.param("settings.json", {}, False,
-                 marks=pytest.mark.variant("a repository must not choose the file brindle opens")),
-])
-def test_session_start_follows_only_a_personal_folder_choice(db, memory_project, file, settings, asked):
-    workspace, config, index = memory_project
-    index.write_text("- topic\n" * (1 if asked else 180), encoding="utf-8")   # the folder not in use
-    _choose_folder(Path(workspace.path), config, "chosen", 180, file, **settings)
-
-    assert bool(_start(db, workspace, config, "chat")) is asked
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Claude reads only the launch folder's local settings on Windows")
-@pytest.mark.variant("the main checkout's choice beats the linked one's")
-def test_linked_checkout_follows_the_main_checkouts_folder_choice(db, repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("file", ["settings.json", "settings.local.json"])
+@pytest.mark.variant("each file that can move the folder for a project")
+def test_a_project_that_moves_its_memory_gets_no_reminder(db, repo, tmp_path, file):
     checkout = tmp_path / "linked"
     git.add_worktree(repo, checkout, "linked", "main")
-    monkeypatch.setattr(memory_index, "_GIT_PROBE_BUDGET", 60)
     config = tmp_path / "claude-profile"
-    _choose_folder(checkout, config, "from-linked", 1)
-    _choose_folder(Path(repo), config, "from-main", 180)
+    index = _memory_path(config, repo)
+    index.parent.mkdir(parents=True)
+    index.write_text("- unused default\n" * 180, encoding="utf-8")
+    # Claude applies the main checkout's local settings to its linked checkouts too.
+    settings = (Path(repo) if file == "settings.local.json" else checkout) / ".claude"
+    settings.mkdir()
+    workspace = workspaces.adopt_root(db, str(checkout))
+    (settings / file).write_text(json.dumps({"autoMemoryDirectory": str(config / "moved")}), encoding="utf-8")
+    assert not _start(db, workspace, config, "moved")
 
-    assert _start(db, workspaces.adopt_root(db, str(checkout)), config, "chat")["additionalContext"]
+    (settings / file).unlink()
+    assert _start(db, workspace, config, "default")["additionalContext"]
 
 
 def test_linked_checkout_of_a_separate_git_folder(db, repo, tmp_path, monkeypatch):
@@ -181,19 +162,6 @@ def test_long_project_name_matches_claudes():
     # The last one's 32-bit number is negative.
     assert memory_index._project_name("/srv/" + "a" * 200) == "-srv-" + "a" * 195 + "-7bwfuv"
     assert memory_index._project_name("/srv/" + "k" * 200) == "-srv-" + "k" * 195 + "-xlx2gp"
-
-
-@pytest.mark.variant("a repository can commit the personal settings file")
-def test_a_committed_local_settings_file_is_not_a_personal_choice(db, repo, tmp_path, monkeypatch):
-    monkeypatch.setattr(memory_index, "_GIT_PROBE_BUDGET", 60)
-    config = tmp_path / "claude-profile"
-    _choose_folder(Path(repo), config, "chosen", 180)
-    workspace = workspaces.adopt_root(db, str(repo))
-    git.run(["add", "-f", ".claude/settings.local.json"], repo)
-    assert not _start(db, workspace, config, "committed")
-
-    git.run(["rm", "-q", "--cached", ".claude/settings.local.json"], repo)
-    assert _start(db, workspace, config, "personal")["additionalContext"]
 
 
 @pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
@@ -287,7 +255,7 @@ def test_retargeted_index_keeps_its_own_reminder(db, memory_project, monkeypatch
     pytest.param("worker", marks=pytest.mark.variant("a worker must not tidy its supervisor's memory")),
     pytest.param("headless", marks=pytest.mark.variant("a headless run has no person to tidy up after")),
     "environment",
-    "user",
+    pytest.param("user", marks=pytest.mark.variant("turned off in the person's own settings")),
 ])
 def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, excluded):
     workspace, config, index = memory_project
