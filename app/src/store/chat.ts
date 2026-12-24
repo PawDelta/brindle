@@ -225,7 +225,9 @@ export interface ChatPrincipalDTO {
   ai?: boolean;           // @brindle
 }
 
-export type ChatMemberDTO = ChatPrincipalDTO;
+export interface ChatMemberDTO extends ChatPrincipalDTO {
+  presence?: "active" | "away" | null;      // null or missing: not known (an older server, a former member)
+}
 
 /* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
 export interface ChatRepoDTO {

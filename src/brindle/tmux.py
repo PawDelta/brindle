@@ -1190,14 +1190,18 @@ def client_activity(session: str) -> float | None:
     return max(times) if times else None
 
 
-def last_input() -> float | None:
+def last_input(*, typed: bool = False) -> float | None:
     """When anyone last typed in any brindle session: the latest input of any
-    client attached to brindle's server, or None with nobody attached."""
-    proc = _tmux("list-clients", "-F", "#{client_activity}", check=False)
+    client attached to brindle's server, or None with nobody attached.
+    ``typed``: keys and mouse only. Attaching sets a client's activity to when
+    it attached, and the app attaches its views by itself, so a client with
+    nothing since then is left out."""
+    proc = _tmux("list-clients", "-F", "#{client_activity} #{client_created}", check=False)
     if proc.returncode != 0:
         return None
-    times = [float(t) for t in proc.stdout.split() if t.isdigit()]
-    if times and isinstance(DIALECT, Psmux):
+    rows = [row for row in map(str.split, proc.stdout.splitlines()) if row and row[0].isdigit()]
+    times = [float(row[0]) for row in rows if not (typed and row[1:] == row[:1])]
+    if rows and isinstance(DIALECT, Psmux):
         times += DIALECT.view_typed("-a")
     return max(times) if times else None
 

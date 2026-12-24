@@ -287,6 +287,8 @@ const chatPartyOut = (party: object | undefined) =>
   filled({ kind: "person", sub: null, agent: null, session: null, handle: null, name: null }, party ?? {});
 const chatPrincipalOut = (p: ChatPrincipalDTO) =>
   filled({ kind: "person", sub: null, handle: null, name: null, member: null, size: null, ai: false }, p);
+/* As the server says it: every current member is "active" or "away", a former one neither. */
+const chatMemberOut = (p: ChatMemberDTO) => filled({ ...chatPrincipalOut(p), presence: p.member === false ? null : "away" }, p);
 const chatPendingOut = (p: ChatPendingDTO) => filled({ root: null, text: "", state: "waiting", code: null, at: null }, p);
 const chatGrantsOut = (g: ChatGrantsDTO | undefined) =>
   filled({ channels: [], chat: false, work_requests: false, library: "none", rules: "none", learnings: "none" }, g ?? {});
@@ -4118,6 +4120,8 @@ export class FakeDaemon {
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions. */
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
+  /* Presence: how often the app said the person is using it (POST /chat/presence). */
+  chatPresenceSent = 0;
   /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
   chatAsks: { conv: string; to: string; doc: string; title: string; client_id: string }[] = [];
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
@@ -4222,6 +4226,10 @@ export class FakeDaemon {
       chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person" as const, sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
         ...named.map((w) => ({ kind: "person" as const, sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
       return asConv(row);
+    }
+    if (path === "/chat/presence" && method === "POST") {
+      this.chatPresenceSent++;
+      return json({});
     }
     // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
     if (path === "/chat/me" && method === "PUT") {
@@ -4626,7 +4634,7 @@ export class FakeDaemon {
       // The server's members rows: each person with their handle and name.
       const out = (rows: ChatMemberDTO[]) => ({ members: rows.map((p) => {
         const known = chat.people.find((x) => x.sub === p.sub);
-        return chatPrincipalOut({ ...p, handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
+        return chatMemberOut({ ...p, handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
       }) });
       if (method === "GET" && !item) return json(out(list));
       if (method === "POST" && !item) {

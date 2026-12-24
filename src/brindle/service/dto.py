@@ -2160,7 +2160,8 @@ class ChatPrincipalDTO(_DTO):
 
 
 class ChatMemberDTO(ChatPrincipalDTO):
-    pass
+    """A member's row. ``presence``: ``active`` or ``away``; None where the server says neither."""
+    presence: str | None = None
 
 
 class ChatRepoDTO(_DTO):

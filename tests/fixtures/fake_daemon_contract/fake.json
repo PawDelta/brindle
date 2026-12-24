@@ -79,7 +79,8 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      },
      {
       "kind": "person",
@@ -88,7 +89,8 @@
       "name": "Maya",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      },
      {
       "kind": "person",
@@ -97,7 +99,8 @@
       "name": "Jon",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      }
     ]
    }
@@ -388,7 +391,8 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      },
      {
       "kind": "person",
@@ -397,7 +401,8 @@
       "name": "Maya",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      }
     ]
    }
@@ -917,6 +922,13 @@
    }
   }
  ],
+ "chatPresence": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {}
+  }
+ ],
  "chatProposals": [
   {
    "status": 200,
@@ -1059,7 +1071,8 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      },
      {
       "kind": "person",
@@ -1068,7 +1081,8 @@
       "name": "Jon",
       "member": true,
       "size": null,
-      "ai": false
+      "ai": false,
+      "presence": "away"
      }
     ]
    }

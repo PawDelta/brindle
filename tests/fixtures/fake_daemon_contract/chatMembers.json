@@ -39,6 +39,12 @@
           "string"
          ]
         },
+        "presence": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
         "size": {
          "optional": false,
          "types": [
