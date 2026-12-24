@@ -1702,13 +1702,14 @@ class ChatLink:
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
             self._publish(db, "message", conv=conv, seq=row.get("have"))
-            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. What was there
-            # before the person joined is history; with no join date, so is all of a first read (``have`` 0).
+            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. History is what was
+            # there before the person joined, or before chat came on here (a wiped cache reads it all again);
+            # with no join date, so is all of a first read (``have`` 0).
             joined = json.loads(before.get("row") or "{}").get("joined_at")
+            since = max(joined or 0, chat_cache.person(db, self.org, "on_since") or 0)
             for e in new if have or joined is not None else ():
                 by = e.get("by") if isinstance(e.get("by"), dict) else {}
-                if (by.get("sub") == self.me.get("sub") or e.get("deleted")
-                        or (joined is not None and (e.get("at") or 0) < joined)):
+                if by.get("sub") == self.me.get("sub") or e.get("deleted") or (e.get("at") or 0) < since:
                     continue
                 if e.get("t") == "thread" and e.get("here") is True and isinstance(e.get("thread_seq"), int):
                     self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"),

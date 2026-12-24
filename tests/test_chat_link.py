@@ -955,7 +955,7 @@ def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_poi
                 for e in bus.tail(db, kinds=("chat.changed",)) if e["payload"]["what"] == "here"]
 
     def pointer(seq, reply, **extra):
-        return {"t": "thread", "seq": seq, "at": seq, "by": by, "root": 1, "thread_seq": reply, **extra}
+        return {"t": "thread", "seq": seq, "at": 1765238400 + seq, "by": by, "root": 1, "thread_seq": reply, **extra}
 
     assert announced() == []                                # what was there at the first read is history
     api.log["c_new"] += [message("c_new", 1, "welcome", to=here)]
@@ -985,8 +985,8 @@ def test_an_at_here_missed_while_the_link_was_down_is_announced_but_not_one_from
     api.joined[conv] = 1765238402
     db = DB()
 
-    def run_link(*convs):
-        link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    def run_link(*convs, clock=None):
+        link = ChatLink(api, FakeTransport(), clock=clock or FakeClock())
         asyncio.run(link.refresh())
         for each in convs:
             asyncio.run(link.catch_up(each))
@@ -999,8 +999,15 @@ def test_an_at_here_missed_while_the_link_was_down_is_announced_but_not_one_from
     api.joined["c_made"] = 1765238402
     run_link(conv, "c_made")
 
-    assert [(e["payload"]["conv"], e["payload"]["seq"]) for e in bus.tail(db, kinds=("chat.changed",))
-            if e["payload"]["what"] == "here"] == [(conv, 2), ("c_made", 2)]
+    def announced():
+        return [(e["payload"]["conv"], e["payload"]["seq"]) for e in bus.tail(db, kinds=("chat.changed",))
+                if e["payload"]["what"] == "here"]
+
+    assert announced() == [(conv, 2), ("c_made", 2)]
+    # The cache is wiped (chat off and on, another sign-in) and everything is read again: all of it is history.
+    chat_cache.forget_org(db, api.org)
+    run_link(conv, "c_made", clock=FakeClock(1765238500.0))
+    assert announced() == [(conv, 2), ("c_made", 2)]
 
 
 @pytest.mark.parametrize("leave", [
