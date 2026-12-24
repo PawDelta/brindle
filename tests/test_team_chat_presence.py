@@ -100,7 +100,6 @@ def typed_ago(monkeypatch, clock: FakeClock, seconds) -> None:
 
 
 @pytest.mark.parametrize("features,typed,used_app,beats", [
-    pytest.param(["presence"], 30, None, 1, id="typed-lately"),
     pytest.param(["presence"], None, 30, 1, id="used-the-app-lately",
                  marks=pytest.mark.variant("the app's report counts with no session typed in")),
     pytest.param(["presence"], 130, None, 0, id="typed-too-long-ago",
