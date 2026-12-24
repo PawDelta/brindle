@@ -20,13 +20,17 @@ export interface ChatRowsProps {
   onRead(keys: string[]): void;
 }
 
-/* Who sent it, as the row names them: @handle, a teammate's session (an earlier message), or brindle. */
+function senderName(item: InboxItemDTO): string {
+  const sender = item.chat?.sender;
+  if (sender?.kind === "brindle") return "brindle";
+  return item.from_person?.name || (sender?.handle ? `@${sender.handle}` : "");
+}
+
+/* Who sent it, as the row names them: a person, their session, or brindle. */
 export function senderOf(item: InboxItemDTO): string {
-  const s = item.chat?.sender;
-  if (!s) return "Someone";
-  if (s.kind === "brindle") return "brindle";
-  if (s.kind === "supervisor") return s.handle ? `@${s.handle}'s session` : "A session";
-  return s.handle ? `@${s.handle}` : "Someone";
+  const name = senderName(item);
+  if (item.chat?.sender?.kind === "supervisor") return name ? `${name}'s session` : "A session";
+  return name || "Someone";
 }
 
 /* Where the row opens (spec.md 5.9's "Opens"). A told message, a work request and a permission open the
@@ -45,6 +49,26 @@ export function routeOf(item: InboxItemDTO): Route | null {
 }
 
 const AVATAR = new Set(["person", "supervisor", "agent", "slack", "brindle"]);
+
+export function ChatSenderAvatar({ item }: { item: InboxItemDTO }): ReactElement {
+  const sender = item.chat?.sender;
+  const kind = sender?.kind && AVATAR.has(sender.kind) ? sender.kind as PersonAvatarProps["kind"] : "person";
+  return <PersonAvatar name={senderName(item) || senderOf(item)} sub={sender?.sub ?? undefined} kind={kind} quiet />;
+}
+
+/* The Inbox feed carries excerpts without mention spans. Match stand-alone handles outside links and email addresses. */
+function excerptWithMentions(text: string) {
+  const tokens = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@+.-])(@[\p{L}\p{N}_][\p{L}\p{N}_.-]*)(?![\p{L}\p{N}_.@-])/giu;
+  const parts = [];
+  let last = 0;
+  for (const match of text.matchAll(tokens)) {
+    if (!match[1]) continue;
+    const handle = match[1].replace(/\.+$/, "");
+    parts.push(text.slice(last, match.index), <span className="font-medium text-pass" data-mention key={match.index}>{handle}</span>);
+    last = match.index + handle.length;
+  }
+  return last ? [...parts, text.slice(last)] : text;
+}
 
 type ThreadProps = { client: DaemonClient; chat: NonNullable<InboxItemDTO["chat"]>; read(): void };
 
@@ -106,7 +130,6 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
     if (isUnread && keys.length) onRead(keys);
   };
   const go = routeOf(item);
-  const kind = (chat.sender?.kind && AVATAR.has(chat.sender.kind) ? chat.sender.kind : "person") as PersonAvatarProps["kind"];
   const count = chat.count && chat.count > 1 ? chat.count : 0;
   const passed = useChatFeature("brindle") && chat.via === "brindle";
   const followed = item.kind === "chat_thread_reply" && !!chat.root;
@@ -120,11 +143,11 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
       aria-label={`${who}${where ? ` in ${where}` : ""}`}>
       <div className="iq-r">
         <span className="iq-u" />
-        <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} quiet />
+        <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt || item.reason}</div>
+          <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}</div>
           <div className="iq-m">
-            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
+            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
             {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
           </div>
         </div>

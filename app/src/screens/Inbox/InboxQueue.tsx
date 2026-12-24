@@ -276,27 +276,54 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
 }
 
 export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
+  const store = useStore();
+  const chat = useAppState((s) => s.chat);
+  const { org, me, gen, on } = chat;
+  const account = useMemo(() => verifiedChatAccount({ org, me, gen, on }), [org, me, gen, on]);
   const [members, setMembers] = useState<{ client: DaemonClient; people: LibraryPerson[] } | null>(null);
   useEffect(() => {
     let active = true;
     client.libraryPeople().then((got) => { if (active) setMembers({ client, people: got.people }); }, () => {});
     return () => { active = false; };
   }, [client]);
+  const [chatNames, setChatNames] = useState<{ client: DaemonClient; account: ChatAccount; names: Map<string, string> } | null>(null);
+  const hasChatSenders = items.some((item) => item.chat?.org === org && !!item.chat?.sender?.sub);
+  useEffect(() => {
+    if (!account || !hasChatSenders) return;
+    let active = true;
+    client.chatPeople("", undefined, account).then(({ people }) => {
+      if (!active || !chatAccountFresh(store.getState().chat, account)) return;
+      const names = new Map<string, string>();
+      for (const person of people) {
+        if (person.kind === "person" && person.sub && person.name?.trim()) names.set(person.sub, person.name.trim());
+      }
+      setChatNames({ client, account, names });
+    }, () => {});
+    return () => { active = false; };
+  }, [account, client, hasChatSenders, store]);
+  const knownNames = chatNames?.client === client && chatAccountFresh(chat, chatNames.account) ? chatNames.names : undefined;
   const directory = members?.client === client ? members.people : [];
   const namedPerson = (person: PersonDTO | null | undefined) => {
     if (!person) return person;
     const member = directory.find((p) => p.sub === person.sub);
     return { ...person, name: displayName(member && { ...member, email: null }) || (person.name !== "A teammate" && person.name) || member?.email || null };
   };
+  const sender = (item: InboxItemDTO) => {
+    const sub = item.chat?.sender?.sub;
+    if (!item.chat || !sub) return namedPerson(item.from_person);
+    const member = directory.find((p) => p.sub === sub);
+    const name = (item.chat.org === org && knownNames?.get(sub)) || displayName(member && { ...member, email: null }) || item.from_person?.name;
+    return { sub, name: name === "A teammate" ? null : name };
+  };
   const withNames = (row: Row): Row => ({
     ...row,
-    items: row.items.map((item) => ({ ...item, from_person: namedPerson(item.from_person), to_person: namedPerson(item.to_person),
+    items: row.items.map((item) => ({ ...item, from_person: sender(item), to_person: namedPerson(item.to_person),
       signoff: item.signoff && { ...item.signoff, waiting: item.signoff.waiting?.map((person) => namedPerson(person)!) } })),
   });
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onTriage(redraw), []);
   const [tab, setTab] = useState("all");
-  /* undefined: not chosen yet (the first waiting row opens once the inbox is read). */
+  /* Until the person chooses a row, show a waiting work request or the first waiting row. */
   const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
   // Opening a PR can remove its row before the person has followed the link.
   const [reviewRoot, setReviewRoot] = useState<string | null>(null);
@@ -326,10 +353,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
   const prefs = useAppState(chatPrefs);
   // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
-  const store = useStore();
-  const chat = useAppState((s) => s.chat);
-  const person = chat.me?.sub ?? null;
-  const account = verifiedChatAccount(chat);
+  const person = me?.sub ?? null;
   // A feed update can remove the open request before its act response arrives.
   const [heldWork, setHeldWork] = useState<{ client: DaemonClient; account: ChatAccount; row: Row; rejoins: typeof chat.rejoins } | null>(null);
   const heldConv = heldWork?.row.items[0].chat?.conv;
@@ -358,7 +382,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const drawnLines = lines.filter((l) => !rowKeys.has(l.key));
 
   useEffect(() => {
-    if (synced && openKey === undefined) setOpenKey(waitRows[0]?.key ?? null);
+    if (!synced || openKey !== undefined) return;
+    const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
+    setOpenKey((request ?? waitRows[0])?.key ?? null);
   }, [synced, openKey, waitRows]);
 
   /* Read for this person in the Library; false, with the reason on the row, when the Library didn't take it. */
@@ -540,7 +566,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       <div className="iq" aria-busy="true" data-testid="inbox-loading">
         {(["Waiting on you", "From the team"] as const).map((name, s) => (
           <section key={name} aria-label={name}>
-            <h2 className="iq-sec-h"><i className="iq-dot" />{name}</h2>
+            <h2 className={`iq-sec-h${s === 0 ? " text-ink!" : ""}`}>{name}</h2>
             {[[62, 38], [34, 46]].map(([a, b], i) => (
               <div key={i} className="iq-item"><div className="iq-r"><span className="iq-u" /><span className="iq-sk av" />
                 <div className="iq-sk-tx"><span className="iq-sk" style={{ width: `${a - s * 8 + i * 6}%` }} /><span className="iq-sk" style={{ width: `${b + s * 6}%` }} /></div>
@@ -594,7 +620,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         ) : (
           <>
             <section aria-label="Waiting on you" data-testid="inbox-waiting">
-              <h2 className="iq-sec-h"><i className={`iq-dot ${waitCount > 0 ? "wait" : ""}`} />Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span>
+              <h2 className="iq-sec-h text-ink!">Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span>
                 {waitCount > 0 && <span className="aside">what's stopped comes first</span>}</h2>
               {extraHere && waitingExtra}
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
@@ -604,7 +630,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             </section>
             {(teamRows.length > 0 || teamLines) && (
               <section aria-label="From the team" data-testid="inbox-team">
-                <h2 className="iq-sec-h"><i className="iq-dot" />From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
+                <h2 className="iq-sec-h">From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
                   {unreadTeam.length > 0 && waitCount === 0
                     ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
                     : <span className="aside">nothing here is waiting on you</span>}</h2>

@@ -593,7 +593,7 @@ describe("the Inbox queue", () => {
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
     });
     const items = [
-      chat("chat_mention", "chat:c_general:4"),
+      { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" },
       chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
       chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
@@ -603,7 +603,8 @@ describe("the Inbox queue", () => {
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
-    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    const people = [{ sub: "u_jon", handle: "jon", name: "Jon Park", kind: "person" as const }];
+    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people } });
     act(() => store.dispatch({ type: "chat_state", state }));
     await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
@@ -613,6 +614,9 @@ describe("the Inbox queue", () => {
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
       ["chat_question", "waiting"], ["chat_work_request", "waiting"], ["permission", "waiting"]]);
     expect(chatRow("chat_mention").dataset.state).toBe("unread");
+    await waitFor(() => expect(chatRow("chat_mention").querySelector("[data-avatar]")?.textContent).toBe("JP"));
+    expect(within(chatRow("chat_mention")).getByText(people[0].name)).toBeTruthy();
+    expect([...chatRow("chat_mention").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
 
     // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
     fireEvent.click(within(chatRow("chat_mention")).getByTestId("row-go"));
@@ -779,7 +783,7 @@ describe("the Inbox queue", () => {
     const addedSession = { ...session, id: "req-wr_1" };
     let finish!: () => void;
     const reply = new Promise<void>((resolve) => { finish = resolve; });
-    const signed = mount([item], { sessions: [session, addedSession], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } }, (daemon, client) => {
+    const signed = mount([asked, item], { sessions: [session, addedSession], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } }, (daemon, client) => {
       const actRequest = client.chatAct.bind(client);
       client.chatAct = async (...args) => {
         if (answer === "failed") {
@@ -797,8 +801,8 @@ describe("the Inbox queue", () => {
     // The request is read for the person signed in to Team chat.
     const { client, daemon, store, sync, onNavigate } = signed;
     act(() => { store.dispatch({ type: "chat_state", state }); });
-    render(inTestContext(<WorkRequestCard client={client} request={request.request} title={request.title} navigate={onNavigate} />, { client, store }));
-    const channel = await screen.findByTestId("work-request");
+    const channelView = render(inTestContext(<WorkRequestCard client={client} request={request.request} title={request.title} navigate={onNavigate} />, { client, store }));
+    const channel = await within(channelView.container).findByTestId("work-request");
     const line = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-kind="chat_work_request"]');
       expect(found?.dataset.state).toBe("waiting");
@@ -818,7 +822,7 @@ describe("the Inbox queue", () => {
     }
     if (answer === "accept" || answer === "failed") {
       await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Accept" })); });
-      await waitFor(() => expect(store.getState().inbox).toHaveLength(0));
+      await waitFor(() => expect(store.getState().inbox.some((row) => row.kind === item.kind)).toBe(false));
       await act(async () => sync.idle());
       expect(line.isConnected).toBe(true);
       await act(async () => finish());
