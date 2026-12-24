@@ -861,6 +861,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       )}
       {boardShown && (
         <LibraryBoard docs={shown} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+          takes={ask && "chatRequests" in client && "chatAct" in client ? client as unknown as DaemonClient : null}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={"chatOrder" in client ? boardChannelOf : null}
           proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}

@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { ChatProposalDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -19,6 +20,27 @@ it("points to @brindle on a channel's board, on a server that has it", async () 
     </StoreContext.Provider>);
   });
   expect(screen.getByTestId("board-ask-brindle")).toBeTruthy();
+});
+
+it("answers a request to take a plan on its board card, and deletes your own there", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "a" }, conversations: [] } });
+  const asked = { request: "wr_in", state: "submitted", from: { kind: "person", sub: "b" }, about: { plan: "doc_in" }, actions: ["accept", "reject"] };
+  const sent = { request: "wr_out", state: "submitted", to: { sub: "b" }, about: { plan: "doc_out" }, actions: ["delete"] };
+  const chatRequests = vi.fn(async ({ role }: { role?: string }) => ({ requests: role === "assignee" ? [asked] : [sent], more: false }));
+  const chatAct = vi.fn(async () => ({ request: asked }));
+  const takes = { chatRequests, chatAct } as unknown as DaemonClient;
+  const docs = [{ id: "doc_in", title: "In" }, { id: "doc_out", title: "Out" }] as unknown as AnalysisDoc[];
+  await act(async () => {
+    render(<StoreContext.Provider value={store}>
+      <LibraryBoard docs={docs} queue={docQueue([])} records={new Map()} folderOf={() => undefined} onOpen={vi.fn()} takes={takes} />
+    </StoreContext.Provider>);
+  });
+  const card = (doc: string) => within(document.querySelector<HTMLElement>(`[data-card=${doc}]`)!);
+  await act(async () => { fireEvent.click(card("doc_in").getByRole("button", { name: "Accept" })); });
+  expect(chatAct).toHaveBeenLastCalledWith("wr_in", { action: "accept" }, expect.anything());
+  await act(async () => { fireEvent.click(card("doc_out").getByRole("button", { name: "Delete the request" })); });
+  expect(chatAct).toHaveBeenLastCalledWith("wr_out", { action: "delete" }, expect.anything());
 });
 
 it("continues past an empty proposal page to an older refused publication", async () => {

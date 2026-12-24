@@ -1,54 +1,35 @@
 /* The sidebar's restricted sessions: those on this machine working on an outside agent's accepted
    request, each tagged and stoppable from its row (Team chat card a3). */
 
-import { createContext, useContext, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
-import { CHAT_CHANGED } from "../../api/events";
 import { alert } from "../../components/ui";
 import type { ChatRequestDTO } from "../../store/chat";
-import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
-import { useAppState, useStore } from "../../store/useStore";
+import { verifiedChatAccount } from "../../store/chatAccount";
+import { useStore } from "../../store/useStore";
 import { StopRequest } from "./StopRequest";
+import { useOpenRequests } from "./useOpenRequests";
 import { senderName } from "./WorkRequest";
 
 interface Outside { requests: Map<string, ChatRequestDTO>; stop(request: string): Promise<void> }
 
 const OutsideContext = createContext<Outside>({ requests: new Map(), stop: async () => undefined });
 
-const NONE = new Map<string, ChatRequestDTO>();
+const ASSIGNEE = ["assignee"] as const;
 
 export function OutsideSessions({ client, children }: { client: DaemonClient | null; children: ReactNode }): ReactElement {
   const store = useStore();
-  const access = useAppState((s) => { const a = verifiedChatAccount(s.chat); return a && JSON.stringify(a); });
-  const [read, setRead] = useState<{ access: string; requests: Map<string, ChatRequestDTO> } | null>(null);
-  const [turn, setTurn] = useState(0);
-
-  useEffect(() => {
-    const account = verifiedChatAccount(store.getState().chat);
-    if (!client || !access || !account) return;
-    let live = true;
-    client.chatRequests({ role: "assignee", open: true }, account).then((got) => {
-      if (!live || !chatAccountFresh(store.getState().chat, account)) return;
-      setRead({ access, requests: new Map(got.requests.flatMap((r) => (r.session && r.actions?.includes("stop") ? [[r.session, r]] : []))) });
-    }, () => undefined);      // the rows stay as they were last read
-    return () => { live = false; };
-  }, [client, access, store, turn]);
-
-  useEffect(() => {
-    if (!client || !access) return;
-    return client.onBus((e) => {
-      if (e.kind === "resnapshot" || (e.kind === CHAT_CHANGED && e.payload.what === "request")) setTurn((t) => t + 1);
-    });
-  }, [client, access]);
+  const { requests: open, reload } = useOpenRequests(client, ASSIGNEE);
+  const requests = useMemo(() => new Map(open.flatMap((r) => (r.session && r.actions?.includes("stop") ? [[r.session, r] as const] : []))), [open]);
 
   const stop = async (request: string) => {
     const account = verifiedChatAccount(store.getState().chat);
     if (!client || !account) return;
     await client.chatAct(request, { action: "stop", expect: "working" }, account);
-    setTurn((t) => t + 1);
+    reload();
   };
 
-  return <OutsideContext.Provider value={{ requests: read && read.access === access ? read.requests : NONE, stop }}>{children}</OutsideContext.Provider>;
+  return <OutsideContext.Provider value={{ requests, stop }}>{children}</OutsideContext.Provider>;
 }
 
 /* Under session `root`'s row; nothing for any other session. */

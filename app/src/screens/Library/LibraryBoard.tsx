@@ -12,6 +12,8 @@ import { sharedOrder } from "../../api/libraryReads";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { useChatFeature } from "../Chat/people";
+import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
+import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
@@ -333,6 +335,8 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
   ownership?: Ownership | null;
   /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
   ask?: Omit<AskTeammateProps, "docId" | "title"> | null;
+  /* The open requests to take a plan, answered or withdrawn on its card (absent while Team chat is off). */
+  takes?: (RequestsClient & PlanRequestClient) | null;
   /* r2: the channel's stored order (absent without a channel: newest first); a card to bring into view and
      light (a plan @brindle named). */
   order?: BoardOrderProps | null; card?: string };
@@ -349,8 +353,11 @@ export function LibraryBoard(props: LibraryBoardProps) {
     chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+const BOTH = ["assignee", "sender"] as const;
+
+function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
+  const taking = useOpenRequests(takes, BOTH);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
   const brindle = useChatFeature("brindle");
@@ -454,7 +461,9 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
                 const index = positions[i];
                 const arrows = key && board.order && !local.has(d.id)
                   ? <OrderArrows key="order" title={d.title || d.id} first={index === 0} last={index === ids.length - 1} onMove={(by) => move(key, ids, d.id, index + by)} /> : null;
-                const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, arrows);
+                const asked = takes ? planRequests(taking.requests, d.id).map((r) =>
+                  <PlanRequest key={r.request} request={r} client={takes} onDone={taking.reload} />) : [];
+                const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, ...asked, arrows);
                 return (
                   <div key={d.id} draggable={!!arrows} data-card={d.id} data-focused={focus === d.id || undefined}
                     className="rounded-md data-[focused]:outline data-[focused]:outline-2 data-[focused]:outline-offset-2 data-[focused]:outline-branch"

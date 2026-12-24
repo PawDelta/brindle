@@ -1,0 +1,62 @@
+/* A request to take a plan, on the plan's board card (UC-48, UC-49): yours to Accept or Reject, or your
+   own to Delete. It is the answer only, as on the request's page: the plan's owner does not change. */
+
+import { useContext, useState, type ReactElement } from "react";
+import type { DaemonClient } from "../../api/client";
+import { ReasonForm } from "../../components/ReasonForm";
+import { alert, main, quiet } from "../../components/ui";
+import type { ChatRequestDTO } from "../../store/chat";
+import { verifiedChatAccount } from "../../store/chatAccount";
+import { StoreContext } from "../../store/useStore";
+import { personName, usePerson } from "../Chat/people";
+import { changedAgo } from "./libraryStages";
+
+export type PlanRequestClient = Pick<DaemonClient, "chatAct">;
+
+/* The requests on plan `doc` that can be answered or withdrawn here. What @brindle passed on is work. */
+export const planRequests = (requests: ChatRequestDTO[], doc: string) => requests.filter((r) =>
+  r.about?.plan === doc && (r as ChatRequestDTO & { via?: string }).via !== "brindle" &&
+  !!r.actions?.some((a) => a === "accept" || a === "delete"));
+
+export function PlanRequest({ request, client, onDone }: { request: ChatRequestDTO; client: PlanRequestClient; onDone(): void }): ReactElement {
+  const store = useContext(StoreContext);
+  const [rejecting, setRejecting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mine = !!request.actions?.includes("delete");
+  const other = usePerson(mine ? request.to?.sub : request.from?.sub);
+  const name = personName(other)?.split(" ")[0] || (mine ? "a teammate" : request.from?.handle || "A teammate");
+  const age = changedAgo(request.created_at);
+
+  const act = (body: { action: "accept" | "reject" | "delete"; reason?: string }) => {
+    const account = store && verifiedChatAccount(store.getState().chat);
+    if (!account) return;
+    setBusy(true);
+    setError(null);
+    client.chatAct(request.request, body, account).then(onDone, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="flex basis-full flex-wrap items-center gap-1.5 text-xs text-ink-2" data-testid="plan-request" data-request={request.request}>
+      <span className="basis-full">
+        {mine ? `You asked ${name} to take this · waiting` : `${name} asked you to take this · ${/\d[mhd]$/.test(age) ? `${age} ago` : age}`} · it does not expire
+      </span>
+      {mine ? (
+        <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} data-action="request-delete"
+          onClick={() => act({ action: "delete" })}>Delete the request</button>
+      ) : rejecting ? (
+        <ReasonForm label="Why are you rejecting it?" placeholder={`Why? ${name} gets this with the rejection`} max={2000}
+          submit="Reject" action="plan-reject-confirm" disabled={busy} busy={busy}
+          onSubmit={(reason) => act({ action: "reject", reason })} onCancel={() => setRejecting(false)} />
+      ) : (
+        <>
+          <button type="button" className={`${main} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act({ action: "accept" })}>Accept</button>
+          {request.actions?.includes("reject") && <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
+          <span className="basis-full text-ink-3">Accepting sends your answer. The plan's owner does not change.</span>
+        </>
+      )}
+      {error && <p className={alert} role="alert">{error}</p>}
+    </div>
+  );
+}
