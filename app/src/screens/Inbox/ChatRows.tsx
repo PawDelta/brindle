@@ -136,7 +136,7 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
           {item.kind === "chat_thread_reply" && chat.root && <Unfollow client={client} chat={chat} read={read} />}
           {go && (
             <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
-              onClick={() => { read(); navigate(go); }}>Open</button>
+              onClick={() => { read(); navigate(go); }}>{item.kind === "chat_mention" && chat.conv_name ? `Answer in # ${chat.conv_name}` : "Open"}</button>
           )}
         </div>
       </div>

@@ -59,6 +59,28 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("suggested-channel").dataset.address).toBe(address);
   });
 
+  it.each([[false, 1], [true, 0]])("tags a session no channel holds, the company channel aside (addresses refused: %s)", async (refused, tagged) => {
+    const address = "github.com/team/proj";
+    const company = { conv: "c_all", type: "channel", name: "everyone", company: true, links: [{ address }] };
+    const state = { on: true, org: "team", me: { sub: "me" }, conversations: [company] };
+    let asked = 0;
+    const { store } = mount({ chat: { state, addresses: { [REPO]: address }, messages: {}, threads: {}, pending: [], members: {}, people: [] } },
+      undefined, (daemon) => async (input, init) => {
+        if (String(input).includes("/chat/repos")) {
+          asked++;
+          if (refused) return new Response("{}", { status: 500 });
+        }
+        return daemon.fetch(input, init);
+      });
+    const tags = () => screen.queryAllByTestId("no-channel");
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    await waitFor(() => expect(sessionRow("sup1")).not.toBeNull());
+    await waitFor(() => expect(tags()).toHaveLength(tagged));
+    await act(async () => store.dispatch({ type: "chat_state", state: { ...state, conversations: [company, { conv: "c_s", type: "channel", name: "search", links: [{ address }] }] } }));
+    expect(tags()).toHaveLength(0);
+  });
+
   it("lists the company channel first among channels, whatever its name", async () => {
     const state = { on: true, org: "team", me: { sub: "me" }, conversations: [
       { conv: "c_alpha", type: "channel", name: "alpha" },

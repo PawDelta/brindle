@@ -285,6 +285,45 @@ describe("Chat draft_isolation", () => {
     expect(result.current.map((hold) => hold.window?.messages)).toEqual([[], []]);
   });
 
+  const suggested = async (client: DaemonClient, store: ReturnType<typeof createAppStore>) => {
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    return screen.findAllByTestId("rule-suggestion");
+  };
+  const press = (card: HTMLElement, name: string) => act(async () => { fireEvent.click(within(card).getByRole("button", { name })); });
+
+  it("starts a suggestion at its repository, and Undo takes the team rule it added out again", async () => {
+    const { store, chat, client } = sender();
+    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1", repo: "github.com/acme/api" } }));
+    const [card] = await suggested(client, store);
+    const scopes = within(card).getAllByRole("radio") as HTMLInputElement[];
+    expect(scopes.find((r) => r.checked)?.value).toBe("repo");
+    fireEvent.click(scopes.find((r) => r.value === "org")!);
+    await press(card, "Add as a team rule");
+    expect((await client.chatRules()).rules).toHaveLength(1);
+    await press(card, "Undo");
+    await waitFor(() => expect(card.dataset.state).toBe("open"));
+    expect((await client.chatRules()).rules).toEqual([]);
+  });
+
+  it("a failed undo keeps the rule added, and Not now's undo lets Add send the add", async () => {
+    const { store, chat, daemon, client } = sender();
+    client.chatDeleteRule = async () => { throw new Error("library unavailable"); };
+    chat.messages.c_general.push(
+      message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }),
+      message(2, "Pin dependencies", { id: "c_general:2", kind: "suggestion", rule: { suggestion: "sg_2" } }),
+    );
+    const [added, declined] = await suggested(client, store);
+    await press(added, "Add as a team rule");
+    await press(added, "Undo");
+    await waitFor(() => expect(within(added).getByRole("alert")).toBeTruthy());
+    expect(added.dataset.state).toBe("added");
+    await press(declined, "Not now");
+    await press(declined, "Undo");
+    await press(declined, "Add as a team rule");
+    expect(daemon.chatDecisions.filter((d) => d.suggestion === "sg_2").map((d) => d.action)).toEqual(["not_now", "add"]);
+    expect((await client.chatRules()).rules).toHaveLength(2);
+  });
+
   it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {
     const { store, chat, daemon, client } = sender();
     chat.messages.c_general.push(

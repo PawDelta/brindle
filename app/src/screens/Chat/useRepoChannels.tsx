@@ -1,0 +1,59 @@
+/* Which channels hold this machine's checkouts (UC-70): each one's chat address, asked while chat is on and
+   again when the projects change, and whether a channel links it. The company channel's links don't count
+   (chat_cache.linked_channels). */
+
+import { useEffect, useState } from "react";
+import type { DaemonClient } from "../../api/client";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
+
+const NONE: Record<string, string> = {};
+
+export interface RepoChannels {
+  addresses: Record<string, string>;
+  /* "none" only once it is known: chat on and the checkout's address read. null otherwise. */
+  linkOf(repo: string): "linked" | "none" | null;
+}
+
+export function useRepoChannels(client: DaemonClient | null, roots: readonly string[]): RepoChannels {
+  const store = useStore();
+  const account = useAppState((s) => {
+    const a = verifiedChatAccount(s.chat);
+    return a ? JSON.stringify(a) : "";
+  });
+  const unavailable = useAppState((s) => s.chat.link === "unavailable");
+  const convs = useAppState((s) => s.chat.convs);
+  const listed = roots.join("\n");
+  // An answer for an earlier list stays shown until the next one arrives; it says nothing of a new checkout.
+  const [read, setRead] = useState<{ account: string; roots: string[]; addresses: Record<string, string> } | null>(null);
+  useEffect(() => {
+    if (!client || !account) return;
+    const who = JSON.parse(account) as ChatAccount;
+    let current = true;
+    const keep = (addresses: Record<string, string> | null) => {
+      if (!current || !chatAccountFresh(store.getState().chat, who)) return;
+      setRead(addresses && { account, roots: listed.split("\n"), addresses });
+    };
+    client.chatRepos(who).then(
+      (got) => keep(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))),
+      () => keep(null));
+    return () => { current = false; };
+  }, [client, account, listed, store]);
+  const mine = read && read.account === account ? read : null;
+  const linked = new Set(Object.values(convs)
+    .filter((c) => c.type === "channel" && !c.company && !c.ended_at && c.state !== "archived")
+    .flatMap((c) => (c.links ?? []).flatMap((l) => [l.address, l.repo_root])));
+  const addresses = mine?.addresses ?? NONE;
+  return {
+    addresses,
+    linkOf: (repo) => linked.has(repo) || (!!addresses[repo] && linked.has(addresses[repo])) ? "linked"
+      : mine && !unavailable && mine.roots.includes(repo) ? "none" : null,
+  };
+}
+
+export function NoChannelTag() {
+  return (
+    <span className="shrink-0 whitespace-nowrap rounded-sm border border-line px-1 text-[10.5px] font-normal text-ink-3" data-testid="no-channel"
+      title="Its repository is not linked to any channel">no channel</span>
+  );
+}

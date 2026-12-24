@@ -60,6 +60,7 @@ import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
 import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
 import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
+import { NoChannelTag, useRepoChannels } from "../screens/Chat/useRepoChannels";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
@@ -548,7 +549,7 @@ function PrLine({ goal, working = false, openUrl }: { goal: GoalDTO | null | und
 }
 
 /* The session row is its supervisor; workers branch directly from it. */
-function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl, noChannel }: { noChannel: boolean; session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -590,6 +591,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
             navigate({ screen: "session", root, repo, agent: root });
           }}
         >
+          {noChannel && <NoChannelTag />}
           <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-3">No goal set</span>}</span>
           <span className="shrink-0 text-[11px] text-ink-3" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
           <SessionStatus word={word} />
@@ -650,7 +652,7 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
 }
 
 /* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus, "Done · Close" once its goal is Done. */
-function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl, noChannel }: { noChannel: boolean; session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -681,7 +683,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
         <span className="min-w-0 flex-1">
           <span title={session.name || session.goal || undefined} className="block truncate text-[13px] leading-[1.35] text-ink-3">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
           <span className="block truncate text-[11.5px] text-ink-3">
-            <span className="font-mono text-[11px]">{root}</span> · {session.status}
+            {noChannel && <><NoChannelTag />{" "}</>}<span className="font-mono text-[11px]">{root}</span> · {session.status}
             {age !== "just now" && ` ${age}`}
           </span>
         </span>
@@ -753,7 +755,7 @@ function readDismissed(): string[] {
    opening its conversation, with a create control, and a card suggesting a channel for a project of this
    machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
    (c2, store/chat.ts convMark). */
-function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null }) {
+function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null; addresses: Record<string, string> }) {
   const client = useContext(DaemonContext);
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
@@ -775,18 +777,6 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
     return () => { activeSheet.current = null; };
   }, [creating]);
   const [dismissed, setDismissed] = useState(readDismissed);
-  // Each checkout's chat address (UC-70 suggests per root Git address): asked while chat is on, and again
-  // when the projects change; an answer for an earlier list is dropped.
-  const [addresses, setAddresses] = useState<Record<string, string>>({});
-  const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
-  useEffect(() => {
-    if (!on || !client || !org || !sub || !currentAccount()) return;
-    let current = true;
-    client.chatRepos({ org, sub }).then(
-      (got) => { if (current && currentAccount()) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
-      () => { if (current && currentAccount()) setAddresses({}); });
-    return () => { current = false; };
-  }, [client, on, roots, org, sub, currentAccount]);
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
   // A server with no Team chat: only what this machine already holds is listed, and nothing can be made.
   if (!on || (unavailable && rows.length === 0)) return null;
@@ -941,6 +931,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
   const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
+  const repoChannels = useRepoChannels(folderClient, (repos ?? []).map((r) => r.repo_root));
   const [cursor, setCursor] = useState<string | null>(null);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [split, setSplit] = useState(readSplit);
@@ -1132,7 +1123,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         </button>
       )}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
-      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
+      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} addresses={repoChannels.addresses} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">
@@ -1184,6 +1175,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                 <ul className="flex flex-col gap-px">
                   {here.map(({ session }) => (
                     <SessionRows
+                      noChannel={!repo.demo && repoChannels.linkOf(repo.repo_root) === "none"}
                       key={session.id}
                       session={session}
                       repo={repo.repo_root}
@@ -1219,7 +1211,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                   {rested
                     .filter(({ session }) => pausedOpen.has(repo.repo_root) || session.id === selected?.root)
                     .map(({ session }) => (
-                      <PausedRow key={session.id} session={session} repo={repo.repo_root} route={route} navigate={navigate} refresh={refresh ?? noRefresh} cursor={cursor} setCursor={setCursor} onClose={closeRow} list={list} openUrl={openUrl ?? openExternal} />
+                      <PausedRow noChannel={!repo.demo && repoChannels.linkOf(repo.repo_root) === "none"} key={session.id} session={session} repo={repo.repo_root} route={route} navigate={navigate} refresh={refresh ?? noRefresh} cursor={cursor} setCursor={setCursor} onClose={closeRow} list={list} openUrl={openUrl ?? openExternal} />
                     ))}
                 </ul>
               </div>

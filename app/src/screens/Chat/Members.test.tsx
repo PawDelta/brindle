@@ -121,7 +121,9 @@ describe("who_is_listed", () => {
   async function open(row: ChatConvDTO) {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, org: "org", me: { sub: "a" }, conversations: [row] } });
+    const remove = vi.fn(async () => ({ members: [] }));
     const client = {
+      chatRemoveMember: remove,
       chatMembers: async () => ({ members: [{ sub: "a", name: "Alice" }, { sub: "b", name: "Bo" },
         { sub: "c", name: "Cy", member: false }] }),
       chatPeople: async () => ({ people: [] }),
@@ -133,8 +135,18 @@ describe("who_is_listed", () => {
       <Members client={client} conv={row} onClose={vi.fn()} navigate={navigate} />
     </StoreContext.Provider>);
     const list = await screen.findByRole("list", { name: "Members" });
-    return { navigate, list };
+    return { navigate, list, remove };
   }
+
+  const leave = () => document.querySelector<HTMLButtonElement>('[data-action="leave"]');
+
+  it("leaves a channel as yourself, not by Remove, and goes to the Inbox", async () => {
+    const { navigate, list, remove } = await open({ conv: "c", type: "channel", name: "search" });
+    expect(within(list).queryByRole("button", { name: "Remove Alice" })).toBeNull();
+    await act(async () => { fireEvent.click(leave()!); });
+    expect(remove).toHaveBeenCalledWith("c", "a", expect.anything());
+    expect(navigate).toHaveBeenCalledWith({ screen: "inbox" });
+  });
 
   it("lists a person who left under Former, with nothing to do to them, and messages a current one", async () => {
     const { navigate, list } = await open({ conv: "c", type: "channel", name: "search" });
@@ -152,6 +164,7 @@ describe("who_is_listed", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Linked repositories" })).toBeNull();
+    expect(leave()).toBeNull();
   });
 });
 

@@ -44,7 +44,7 @@ import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
 import { useChatFeature } from "../Chat/people";
-import { boardChannels } from "../Library/libraryStages";
+import { NoChannelTag, useRepoChannels } from "../Chat/useRepoChannels";
 import { useVisuals } from "./Visuals/useVisuals";
 import { useSpareVisual } from "./Visuals/NativeFrame";
 
@@ -95,11 +95,14 @@ export function findNode(node: AgentNode | null, id: string): AgentNode | null {
   return null;
 }
 
-/* Your own session, in a repository a channel links: what teammates can and cannot do with it. */
-function PrivateNote({ repo }: { repo: string }) {
+/* Your own session, in a repository a channel links: what teammates can and cannot do with it. In one no
+   channel links: that nobody else can read it. */
+function PrivateNote({ link }: { link: "linked" | "none" | null }) {
   const brindle = useChatFeature("brindle");
-  const linked = useAppState((s) => boardChannels(s.chat.convs, s.chat.order, repo).length > 0);
-  if (!brindle || !linked) return null;
+  if (link === "none") {
+    return <p className="mx-auto w-full max-w-[736px] text-xs text-ink-3" data-testid="session-no-channel">Its repository is not linked to any channel, so it shows in none and nobody else can read it. There is no channel setting on a session: it reaches a channel only through its repository.</p>;
+  }
+  if (!brindle || link !== "linked") return null;
   return (
     <dl className="mx-auto grid w-full max-w-[736px] grid-cols-[auto_minmax(0,1fr)] gap-x-s2 gap-y-0.5 text-xs text-ink-3" data-testid="session-private">
       <dt className="font-semibold text-ink-2">Private</dt>
@@ -110,7 +113,11 @@ function PrivateNote({ repo }: { repo: string }) {
   );
 }
 
-export function SessionScreen({ client, root, repo, launched, refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
+/* What your own supervisor's box says while empty; a session no channel holds keeps to itself. */
+const supervisorPlaceholder = (link: "linked" | "none" | null) =>
+  link === "none" ? "Message this session" : "Message your supervisor · what you write here is an instruction";
+
+export function SessionScreen({ client, root, repo, launched,refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
   const workspaces = useAppState((s) => s.workspaces);
   const inbox = useAppState((s) => s.inbox);
   const alive = useAppState((s) => s.alive);
@@ -242,6 +249,8 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const recovery = useContinue(client, root, reload);
   // A practice run (the demo's practice repo): its steps over the terminal, and its own actions in the bar.
   const practice = usePractice(client, repo, root, tree?.children.length ?? 0);
+  const repoChannels = useRepoChannels(client, [repo]);
+  const channelLink = practice ? null : repoChannels.linkOf(repo);
   // Opening a session the engine hasn't brought back yet asks it to do this one next; no answer matters.
   const comingBack = pendingHere;
   useEffect(() => {
@@ -396,6 +405,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         )}
         hidePause={starting || practice?.done}
         name={shownName}
+        noChannel={channelLink === "none"}
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
@@ -424,7 +434,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         ) : (
           // Files dragged over a Claude Code session land in its message box; any other session's drags stay the terminal's.
           <ChatDrop enabled={!!chatId} onFiles={dropFiles} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col gap-3">
-            <PrivateNote repo={repo} />
+            <PrivateNote link={channelLink} />
             {/* In the terminal's card (TerminalFrame) for a pane; the drawn view sits on the page itself. */}
             <ProviderSurface
               // A sidebar Resume also needs a fresh pane when this session was already selected.
@@ -458,6 +468,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
                 onFilesConsumed={() => setDropped(undefined)}
                 onChanged={refresh}
                 recipient={shownName}
+                placeholder={roleOf(nativeAgent, root) === "supervisor" ? supervisorPlaceholder(channelLink) : undefined}
                 agent={shownName}
                 asking={nativeAgent.status === "waiting"}
                 onStop={() => client.stopAgent(nativeAgent.id)}
@@ -478,6 +489,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
                 onFilesConsumed={() => setDropped(undefined)}
                 onChanged={refresh}
                 recipient={roleOf(chatAgent, root) === "supervisor" ? "brindle" : agentName(workspaces, chatAgent.id)}
+                placeholder={roleOf(chatAgent, root) === "supervisor" ? supervisorPlaceholder(channelLink) : undefined}
                 dropping={dropping}
                 typing={typing}
               />
@@ -512,8 +524,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, noChannel = false }: {
   client: DaemonClient;
+  /* Its repository is linked to no channel. */
+  noChannel?: boolean;
   /* What the drawn view's header calls the agent shown ("developer"). */
   name?: string;
   /* A drawn agent's "Show raw" (its ⋯ menu): with it the bar is the drawn view's header. */
@@ -601,6 +615,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
     return (
       <>
         <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} since={status.style !== "dim" ? ago : null}>
+          {noChannel && <NoChannelTag />}
           {actions}
         </NativeHeader>
         {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
@@ -610,6 +625,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   return (
     <header className="flex flex-wrap items-center gap-x-s2 gap-y-1 border-b border-line px-s2 py-1" data-testid="session-bar">
       <div className="flex min-w-0 items-center gap-s1">
+        {noChannel && <NoChannelTag />}
         <span className="flex min-w-0 items-center gap-1 text-sm font-semibold" data-testid="surface-title">
           <span className="truncate" data-role={node ? role : undefined} data-model-display={node?.agent.model_display ?? undefined}>
             {node ? `${isBrindle ? "brindle" : role} · ${model || providerName(node.agent.provider)}` : "Session"}

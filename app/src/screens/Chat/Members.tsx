@@ -1,7 +1,8 @@
 /* A conversation's members, from Members in its header (Team chat card c1; docs/design/team-chat/spec.md,
    section 5.8; UC-12, UC-35): who is in it, who was (Former), adding a person or a team (any member may),
-   taking someone off, messaging one of them, and for a channel the repositories linked to it. The company
-   channel holds the whole organization, so nobody is added or removed there and no repository is linked.
+   taking someone off, leaving, messaging one of them, and for a channel the repositories linked to it. The
+   company channel holds the whole organization, so nobody is added, removed or leaves, and no repository is
+   linked.
    A member of a kind this app does not know (a role, an author) is listed by name, generically. A change
    of links that lost to another member's shows what changed and is not sent again. */
 
@@ -133,6 +134,24 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
     setAdding([]);
   });
   const remove = (sub: string) => change((actor) => client.chatRemoveMember(conv.conv, sub, actor), (got) => applyRoster(got.members));
+  // Leaving is removing yourself. The channel can leave the cache, and close this sheet, before the reply does.
+  const leave = () => {
+    const row = captureSource();
+    if (!account || !chatAccountFresh(store.getState().chat, account)) return;
+    setBusy(true);
+    setError(null);
+    client.chatRemoveMember(conv.conv, account.sub, account).then(() => {
+      const now = store.getState().chat;
+      // A sheet closed by hand, with the channel still listed, doesn't take the screen.
+      if (!chatAccountFresh(now, account) || (!row() && now.convs[conv.conv])) return;
+      onClose();
+      navigate?.({ screen: "inbox" });
+    }, (e: unknown) => {
+      if (!row()) return;
+      setError(said(e));
+      setBusy(false);
+    });
+  };
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
@@ -149,6 +168,8 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
               </button>
             )}</div>
           )}
+          {channel && <div><button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} data-action="leave" onClick={leave}>Leave # {conv.name ?? conv.conv}</button></div>}
+          {channel && conv.visibility === "private" && <p className="text-[12.5px] text-ink-3" data-testid="leave-private">This channel is private: once you leave, you need an invite to come back.</p>}
         </section>}
         {active && channel && !company && brindle && <p className="text-[12.5px] text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
         {active && (error ?? dm.error) && <p role="alert" className="text-[12.5px] text-sap">{error ?? dm.error}</p>}
@@ -181,7 +202,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
                     <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={dm.busy} aria-label={`Message ${name}`}
                       onClick={() => dm.message(m.sub!)}>Message</button>
                   )}
-                  {!company && m.sub && KNOWN.has(kind) && (
+                  {!company && m.sub && KNOWN.has(kind) && !(channel && m.sub === account.sub) && (
                     <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
                       onClick={() => remove(m.sub!)}>Remove</button>
                   )}

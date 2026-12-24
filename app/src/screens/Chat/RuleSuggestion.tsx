@@ -2,7 +2,9 @@
    docs/design/team-chat/spec.md, section 5.8, UC-54, UC-85). The server posts the card once findings from the
    team's machines recur; an outside agent's proposed rule is the same card, marked with the agent's name.
    Nothing applies until a person decides. Scope `repo` writes the rule into this machine's checkout of the
-   repository as a learned rule, for the person to commit; `channel` and `org` add it to the org's team rules. */
+   repository as a learned rule, for the person to commit; `channel` and `org` add it to the org's team rules.
+   Undo removes a team rule just added here, or reopens a card left with Not now (the server takes a later
+   decision); a written file and an agent's rejected proposal have none. */
 
 import { useState, type ReactElement } from "react";
 import type { DaemonClient, TeamRuleScopeKind } from "../../api/client";
@@ -14,12 +16,14 @@ import { useAccountGuard } from "./Pending";
 export interface RuleSuggestionProps {
   message: ChatPostDTO;
   conv: string;
-  client: Pick<DaemonClient, "chatDecide">;
+  client: Pick<DaemonClient, "chatDecide" | "chatRules" | "chatDeleteRule">;
   /* Opens Team rules once the rule is added (MessageRow's navigation). */
   navigate?(route: Route): void;
 }
 
-type State = { kind: "open" } | { kind: "busy" } | { kind: "added"; committed?: string | null } | { kind: "not_now" } | { kind: "failed"; error: string };
+/* `rule` is the team rule this card added, for Undo. */
+type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string }; undoing?: boolean; error?: string };
+type State = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "failed"; error: string };
 
 const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
   { id: "repo", label: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit` },
@@ -34,11 +38,13 @@ const PROPOSED_SCOPE: Record<TeamRuleScopeKind, (repo: string) => string> = {
   org: () => "Every repository the team works in",
 };
 
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggestionProps): ReactElement {
   const { fresh, requireAccount } = useAccountGuard(conv);
   const rule = message.rule ?? {};
   const [text, setText] = useState(rule.text ?? message.text ?? "");
-  const [scope, setScope] = useState<TeamRuleScopeKind>("channel");
+  const [scope, setScope] = useState<TeamRuleScopeKind>(rule.repo ? "repo" : "channel");
   const [state, setState] = useState<State>({ kind: "open" });
   /* UC-85: an outside agent's proposed rule or learning is this card, marked with the agent's name (the card's
      `proposed_by`; the message's own sender names the agent by its id alone). Its text and scope are the agent's,
@@ -54,9 +60,27 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
     setState({ kind: "busy" });
     const body = proposal ? { action, conv } : action === "add" ? { action, scope, text: text.trim(), conv } : { action, conv };
     client.chatDecide(id, body, requireAccount()).then(
-      (got) => fresh() && setState(action === "add" ? { kind: "added", committed: got.committed } : { kind: "not_now" }),
-      (e: unknown) => fresh() && setState({ kind: "failed", error: e instanceof Error ? e.message : String(e) }),
+      (got) => {
+        const name = proposal ? null : got.rule?.name;
+        if (fresh()) setState(action === "add" ? { kind: "added", committed: got.committed, rule: typeof name === "string" ? { name, text: text.trim() } : undefined } : { kind: "not_now" });
+      },
+      (e: unknown) => fresh() && setState({ kind: "failed", error: said(e) }),
     );
+  };
+  // Removes the rule only as this card added it, checked against the server's current list.
+  const undo = async (added: Added & { rule: NonNullable<Added["rule"]> }) => {
+    if (added.undoing || !fresh()) return;
+    setState({ ...added, undoing: true, error: undefined });
+    try {
+      const account = requireAccount();
+      const latest = await client.chatRules(account, { fresh: true });
+      const now = latest.rules.find((r) => r.name === added.rule.name);
+      if (now && now.text !== added.rule.text) throw new Error("The rule has been changed since. Remove it under Team rules.");
+      if (now && fresh()) await client.chatDeleteRule(now.name, account, latest.version);
+      if (fresh()) setState({ kind: "open" });
+    } catch (e) {
+      if (fresh()) setState({ ...added, undoing: false, error: said(e) });
+    }
   };
   const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", rule.people ? `${rule.people} ${rule.people === 1 ? "person" : "people"}` : ""].filter(Boolean);
   const busy = state.kind === "busy";
@@ -71,10 +95,14 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
       {state.kind === "added" ? (
         <p role="status" className="text-[13.5px] text-ink">
           {state.committed ? <>Written to <code className="font-mono text-xs">{state.committed}</code>. Commit it to share it with the repository.</> : "Added as a team rule."}
+          {state.rule && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} disabled={state.undoing} data-action="undo" onClick={() => void undo({ ...state, rule: state.rule! })}>Undo</button>}
           {!state.committed && navigate && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "knowledge", view: "rules" })}>Open Team rules</button>}
+          {state.error && <span role="alert" className="block text-[12.5px] text-sap">{state.error}</span>}
         </p>
       ) : state.kind === "not_now" ? (
-        <p role="status" className="text-[13.5px] text-ink-2">{proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}</p>
+        <p role="status" className="text-[13.5px] text-ink-2">{proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}
+          {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="undo" onClick={() => setState({ kind: "open" })}>Undo</button>}
+        </p>
       ) : proposal ? (
         <>
           {/* The agent's words, as data: nothing applies until a person adds it. */}
