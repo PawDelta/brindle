@@ -377,7 +377,9 @@ async def _slice_session_cache(request):
             conv = status["session_conv"]
             events = [{"v": 1, "masked": 1, "seq": n, "ts": time.time(), "type": "assistant",
                        "content": f"step {n}"} for n in range(1, 4)]
-            api.log_append(session, {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
+            # The daemon uploads no log: the driver posts one itself, for the server's session conversation.
+            api._call("POST", f"/sessions/{session}/log",
+                      {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
             got = api.conversation(conv)
             page = api.events(conv, 0)
             chat_cache.keep_created(db, org, got["conversation"])
