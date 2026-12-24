@@ -37,13 +37,19 @@ export function JoinChannel({ client, account, currentAccount, onJoined, onClose
 
   const join = async (conv: string) => {
     if (joining || !currentAccount()) return;
-    const { rejoins } = store.getState().chat;
+    const { rejoins, removed } = store.getState().chat;
+    const left = !!removed.get(org)?.has(conv);
     setJoining(conv);
     setError(null);
     try {
       const row = await client.chatJoin(conv, account);
+      // A channel left before the press is still marked lost, or this join has just cleared that; neither
+      // counts. A loss after the press does.
+      const chat = store.getState().chat;
+      const fresh = !left ? chatCreationFresh(chat, rejoins, row.conv)
+        : chat.rejoins.get(row.conv) === (chat.removed.get(org)?.has(row.conv) ? rejoins.get(row.conv) : (rejoins.get(row.conv) ?? 0) + 1);
       // A dismissed sheet still joined: the channel is handed on.
-      if (currentAccount() && chatCreationFresh(store.getState().chat, rejoins, row.conv)) onJoined(row);
+      if (currentAccount() && fresh) onJoined(row);
     } catch (e) {
       if (currentAccount()) setError(said(e));
     } finally {

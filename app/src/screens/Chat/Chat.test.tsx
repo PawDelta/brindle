@@ -953,9 +953,11 @@ describe("Chat screens", () => {
     expect(groups()).toBeNull();
   });
 
-  it("an open channel is joined from under the channel list and opens", async () => {
-    const { daemon } = chatApp();
+  it("an open channel is joined from under the channel list and opens, one left earlier too", async () => {
+    const { daemon, store } = chatApp();
     daemon.chatOpen = [channelRow("c_lunch", { name: "lunch" })];
+    await screen.findByText("Join a channel");
+    act(() => store.dispatch({ type: "chat_conv", conv: "c_lunch", row: null }));
     fireEvent.click(await screen.findByText("Join a channel"));
     const sheet = within(await screen.findByTestId("join-channel"));
     fireEvent.click(await sheet.findByText("Join"));
