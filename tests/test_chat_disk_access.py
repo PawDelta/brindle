@@ -60,7 +60,7 @@ def _cached_file(db):
 
 
 @pytest.mark.parametrize("state", [
-    None,
+    pytest.param(None, marks=pytest.mark.variant("without Team chat the command is not chat storage's to refuse")),
     pytest.param(lambda db: chat_cache.set_person(db, "org", "on_since", 1.0),
                  marks=pytest.mark.variant("chat on for an account")),
     pytest.param(_unsent, marks=pytest.mark.variant("words left in the outbox after chat went off")),
