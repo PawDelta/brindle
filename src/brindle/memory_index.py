@@ -20,6 +20,7 @@ _BYTE_TRIGGER = _BYTE_LIMIT * 9 // 10
 _COOLDOWN = 24 * 60 * 60
 _MAX_SETTINGS_BYTES = 1024 * 1024
 _GIT_PROBE_BUDGET = 0.25
+_LONGEST_SLUG = 200   # Claude cuts a longer project folder name here and adds a hash
 
 
 def _open_nonblocking(path, flags):
@@ -66,7 +67,13 @@ def _memory_folder(project: Path, root: Path) -> Path | None:
         return Path(directory).expanduser()
     if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
         return project / "memory"   # one named folder, whichever repository it runs in
-    return config / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(root)) / "memory"
+    projects = config / "projects"
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
+    if len(slug) <= _LONGEST_SLUG:
+        return projects / slug / "memory"
+    # The hash isn't ours to compute; two folders alike up to the cut can't be told apart.
+    found = [index.parent for index in projects.glob(f"{slug[:_LONGEST_SLUG]}-*/memory/MEMORY.md")]
+    return found[0] if len(found) == 1 else None
 
 
 def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
