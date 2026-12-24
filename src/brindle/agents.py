@@ -690,7 +690,11 @@ def _definition_fingerprint(profile, packs, org_version, policy):
 def _shipped_definition(repo, name, profile) -> bool:
     """Whether ``profile``, agent ``name`` on it, is brindle's own definition: the agent is
     built in, and nothing (the file of the model it runs on included, which may be the
-    person's own) added to it. There is nothing of anyone else's to review."""
+    person's own) added to it. There is nothing of anyone else's to review.
+
+    Rule packs are compared by name, not content: the repo's learned rules and local
+    overrides of a built-in's own packs reach built-in agents unreviewed. That is a
+    deliberate choice (built-in agents stay as they are for now), not an oversight."""
     from brindle import guardrails
 
     def shipped():    # every way brindle's own files give this agent
@@ -711,7 +715,7 @@ def _shipped_definition(repo, name, profile) -> bool:
 
 def _check_launch_definition(repo, name, profile, packs=None):
     """Where the org requires definition review, launch only what passed one.
-    Built-in agents ship with brindle and need none.
+    Built-in agents ship with brindle and need none, rule packs they carry included.
 
     ``profile`` is the definition on its final route, before session context.
     The model and managed-route gates judge access; this never repeats them."""

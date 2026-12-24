@@ -85,6 +85,14 @@ def test_builtin_agents_need_no_review(db, review_required, profile, agent, mode
     assert _launch(db, review_required, profile, agent, mode).prompt
 
 
+@pytest.mark.variant("Rule packs a repo adds to every agent are exempt on built-ins by decision; gating them stops every session")
+def test_builtin_agent_with_repo_rule_packs_needs_no_review(db, review_required, tmp_path):
+    learned = tmp_path / ".brindle" / "rules" / "learned.md"
+    learned.parent.mkdir(parents=True)
+    learned.write_text("Quote the brief back first.\n")
+    assert "Quote the brief back first." in _launch(db, review_required, "supervisor", None, "interactive").prompt
+
+
 def _own_model(name, text):
     path = config.user_profiles_dir() / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
