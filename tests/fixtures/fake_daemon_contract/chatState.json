@@ -169,6 +169,13 @@
      "array"
     ]
    },
+   "features": {
+    "items": null,
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
    "link": {
     "optional": false,
     "types": [

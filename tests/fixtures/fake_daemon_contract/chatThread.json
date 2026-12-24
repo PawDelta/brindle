@@ -189,6 +189,13 @@
         "null"
        ]
       },
+      "sources": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
       "text": {
        "optional": false,
        "types": [

@@ -31,6 +31,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from functools import reduce
 from pathlib import Path
@@ -80,11 +81,8 @@ ROUTES: dict[str, tuple[str, str]] = {
     "chatPatchAgent": ("PATCH", "/chat/agents/{agent}"),
     "chatRevokeAgent": ("DELETE", "/chat/agents/{agent}"),
     "chatRotateAgent": ("POST", "/chat/agents/{agent}/rotate"),
-    "chatWork": ("GET", "/chat/conversations/{conv}/work"),
     "chatSessionLog": ("GET", "/chat/sessions/{owner}/{device}/{session}/log"),
-    "chatSessionTag": ("PATCH", "/chat/sessions/{root}/tag"),
     "chatSessionPrivate": ("PUT", "/chat/sessions/{root}/private"),
-    "chatSessionTell": ("POST", "/chat/sessions/{root}/tell"),
     "chatSlack": ("GET", "/chat/slack"),
     "chatSlackConnect": ("POST", "/chat/slack/connect"),
     "chatSlackDisconnect": ("DELETE", "/chat/slack"),
@@ -481,7 +479,7 @@ class Recorder:
         self.call(self.member, "chatDecide", f"/chat/suggestions/{proposal}/decide", {"action": "add", "conv": self.conv})
         self.call(self.owner, "chatRevokeAgent", f"/chat/agents/{agent}")
 
-    def work_and_sessions(self) -> None:
+    def sessions(self) -> None:
         settings = self.server("owner", "GET", "/settings")
         if not (settings.get("settings") or {}).get("transcripts"):
             self.server("owner", "PUT", "/settings", {"transcripts": True, "if_version": settings.get("version", 0)})
@@ -494,28 +492,18 @@ class Recorder:
                    "stop_reason": "end_turn"}]
         self.server("owner", "POST", f"/sessions/{session}/log",
                     {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
-
-        def ours():
-            got = self.member.api("GET", f"/chat/conversations/{self.conv}/work")
-            return next((s for p in got.get("people") or [] for s in p.get("sessions") or [] if s.get("session") == session), None)
-
-        row = self.look("the owner's session in the member's Active work", ours, server=True)
-        self.call(self.member, "chatWork", f"/chat/conversations/{self.conv}/work")
-        path = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
-        self.call(self.member, "chatSessionLog", f"/chat/sessions/{path}/log", query={"via": self.conv})
+        # A person reads only their own log; the device is the one ``server`` sent it as.
+        owner = self.owner.api("GET", "/chat")["me"]["sub"]
+        path = "/".join(urllib.parse.quote(p, safe="") for p in (owner, "team-chat-e2e-owner", session))
+        self.call(self.owner, "chatSessionLog", f"/chat/sessions/{path}/log", query={"via": self.conv})
         self.server("owner", "PUT", f"/sessions/{session}",
                     {"repo": "github.com/acme/search", "branch": "feat/cache", "tag": "cache", "goal": "Cache the search index",
                      "state": "finished", "conv": self.conv, "event": "finish"})
-        self.look("the finished session in Active work", lambda: self.member.api(
-            "GET", f"/chat/conversations/{self.conv}/work").get("finished"), server=True)
-        self.call(self.member, "chatWork", f"/chat/conversations/{self.conv}/work")
         # The person's own session on this machine: a root agent in the owner's database (no model runs).
         root = f"contract{uuid.uuid4().hex[:8]}"
         subprocess.run([sys.executable, "-c", ADD_SESSION, str(self.repo), root], env=self.owner.env(),
                        check=True, capture_output=True, cwd=str(self.owner.home))
-        self.call(self.owner, "chatSessionTag", f"/chat/sessions/{root}/tag", {"tag": "contract"})
         self.call(self.owner, "chatSessionPrivate", f"/chat/sessions/{root}/private", {"private": True})
-        self.call(self.owner, "chatSessionTell", f"/chat/sessions/{root}/tell", {"conv": self.conv, "seq": self.first})
 
     def slack(self) -> None:
         fake = self.seed.get("slack") if isinstance(self.seed.get("slack"), dict) else None
@@ -523,11 +511,13 @@ class Recorder:
             raise self.e2e.Failed("the local backend's seed has no fake Slack workspace (seed['slack'])")
 
         def finish(url: str, callback: str, code: str) -> None:
+            """The browser's part, as the e2e run's b2 section does it: confirm, then Slack's redirect back."""
+            url, cookie = self.e2e._slack_continue(self.seed["base"], url)
             state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("state", [""])[0]
-            status, got = self.e2e.http("GET", f"{self.seed['base']}{callback}?"
-                                        + urllib.parse.urlencode({"code": code, "state": state}), "")
-            if status != 200:
-                raise self.e2e.Failed(f"the server's {callback}: HTTP {status} {got}")
+            query = urllib.parse.urlencode({"code": code, "state": state})
+            req = urllib.request.Request(f"{self.seed['base']}{callback}?{query}", headers={"Cookie": cookie})
+            with urllib.request.urlopen(req, timeout=self.e2e.HTTP_TIMEOUT) as resp:
+                resp.read()
 
         self.call(self.owner, "chatSlack", "/chat/slack")
         started = self.call(self.owner, "chatSlackConnect", "/chat/slack/connect")
@@ -548,7 +538,7 @@ class Recorder:
 
     def record(self) -> dict[str, dict]:
         for step in (self.conversations, self.messages, self.files_and_library, self.board_and_rules,
-                     self.agents_and_requests, self.work_and_sessions, self.slack, self.leave):
+                     self.agents_and_requests, self.sessions, self.slack, self.leave):
             step()
         missing = sorted(set(ROUTES) - set(self.answers))
         if missing:
