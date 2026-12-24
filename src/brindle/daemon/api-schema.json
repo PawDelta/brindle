@@ -2056,20 +2056,24 @@
       "type": "object"
     },
     "ChatActDTO": {
-      "description": "``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)\nor reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the\nstate ``expect`` the person saw.",
+      "description": "``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)\nor reject (``reason``), the assignee's; or delete, its sender's; or stop, the assignee's for the\nsession working on an outside request here. If the request is still in the state ``expect`` the\nperson saw.",
       "properties": {
         "action": {
           "enum": [
             "accept",
             "reject",
-            "delete"
+            "delete",
+            "stop"
           ],
           "title": "Action",
           "type": "string"
         },
         "expect": {
-          "const": "submitted",
           "default": "submitted",
+          "enum": [
+            "submitted",
+            "working"
+          ],
           "title": "Expect",
           "type": "string"
         },
@@ -2226,7 +2230,8 @@
                 "enum": [
                   "accept",
                   "reject",
-                  "delete"
+                  "delete",
+                  "stop"
                 ],
                 "type": "string"
               },
@@ -6673,7 +6678,8 @@
             "enum": [
               "accept",
               "reject",
-              "delete"
+              "delete",
+              "stop"
             ],
             "type": "string"
           },
@@ -6995,7 +7001,8 @@
                 "enum": [
                   "accept",
                   "reject",
-                  "delete"
+                  "delete",
+                  "stop"
                 ],
                 "type": "string"
               },

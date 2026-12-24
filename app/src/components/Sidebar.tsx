@@ -61,6 +61,7 @@ import { Preflight } from "./Preflight";
 import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
 import { JoinChannel } from "../screens/Chat/JoinChannel";
 import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
+import { OutsideRow, OutsideSessions } from "../screens/Chat/OutsideSessions";
 import { NoChannelTag, useRepoChannels } from "../screens/Chat/useRepoChannels";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
@@ -599,6 +600,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
       </div>
+      <OutsideRow root={root} />
       <PrLine goal={goal} working={working} openUrl={openUrl} />
       {folded ? null : tree ? (
         <ul className="session-tree mb-1">
@@ -692,6 +694,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
       </button>
       {client && <ResumeButton client={client} root={root} repo={repo} navigate={navigate} refresh={refresh} />}
       <RowClose root={root} done={done} onClose={onClose} list={list} />
+      <OutsideRow root={root} />
       <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} /></div>
     </li>
   );
@@ -1146,6 +1149,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           </span>
         )}
       </div>
+      <OutsideSessions client={folderClient}>
       <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-branch" tabIndex={0} onKeyDown={keys}>
         {/* A close the engine refused: the session is back in its place, and this says why. */}
         {closeError && (
@@ -1227,6 +1231,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         )}
         {repos && repos.length > 0 && live.length === 0 && <p className="px-s1 text-xs text-ink-3">Nothing running. Start a session, or continue a recent one.</p>}
       </nav>
+      </OutsideSessions>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
         <div className="@container/foot relative flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">

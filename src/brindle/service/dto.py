@@ -2256,7 +2256,7 @@ class ChatRequestDTO(_DTO):
     via: str | None = None      # "brindle": the sender asked @brindle to send it
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
-    actions: list[Literal["accept", "reject", "delete"]] = []
+    actions: list[Literal["accept", "reject", "delete", "stop"]] = []
     pending_decision: Literal["accept", "reject"] | None = None
     # This account's latest act on the request that the server refused, with its code.
     refused_action: str | None = None
@@ -2279,10 +2279,11 @@ class ChatRequestsDTO(_DTO):
 
 class ChatActDTO(_DTO):
     """``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
-    or reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the
-    state ``expect`` the person saw."""
-    action: Literal["accept", "reject", "delete"]
-    expect: Literal["submitted"] = "submitted"
+    or reject (``reason``), the assignee's; or delete, its sender's; or stop, the assignee's for the
+    session working on an outside request here. If the request is still in the state ``expect`` the
+    person saw."""
+    action: Literal["accept", "reject", "delete", "stop"]
+    expect: Literal["submitted", "working"] = "submitted"
     reason: str = Field("", max_length=2000)
     repo: str | None = None
 

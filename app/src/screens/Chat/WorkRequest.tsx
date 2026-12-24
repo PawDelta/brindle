@@ -13,6 +13,7 @@ import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
 import { personName, useChatFeature, usePerson } from "./people";
+import { StopRequest } from "./StopRequest";
 
 export interface WorkRequestProps {
   request: ChatRequestDTO;
@@ -97,7 +98,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
     return () => { generation.current++; };
   }, [client, request.request]);
 
-  const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
+  const act = (body: { action: "accept" | "reject" | "delete" | "stop"; expect?: "working"; reason?: string; repo?: string }) => {
     const current = generation.current;
     const fresh = () => current === generation.current && (!store || (account && chatAccountFresh(store.getState().chat, account)));
     if (!fresh()) return;
@@ -185,9 +186,15 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
           )}
           <button type="button" className={main} disabled={busy || (chooseCheckout && !repo)}
             onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
-          {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
+          {/* Passed on by @brindle: declined in one click. An outside agent's may say why; a teammate's does. */}
+          {actions.includes("reject") && <button type="button" className={quiet} disabled={busy}
+            onClick={() => (passed ? act({ action: "reject" }) : setRejecting(true))}>{no}</button>}
           {shown && <span className="text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
+      )}
+      {actions.includes("stop") && (
+        <StopRequest label="Stop this session" sender={sender} busy={busy}
+          onStop={() => act({ action: "stop", expect: "working" })} />
       )}
       {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
       {actions.includes("delete") && (
@@ -199,7 +206,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       {rejecting && actions.includes("reject") && (!passed || mine) && (
         <div className="grid gap-1 text-[13px] text-ink-2" data-testid="request-reject">
           {why}
-          <ReasonForm label={why} placeholder="Your reason goes back to the sender" required max={2000}
+          <ReasonForm label={why} placeholder="Your reason goes back to the sender" required={request.from?.kind !== "agent"} max={2000}
             submit={no} field="request-reject-form" action="request-reject-confirm" disabled={busy} busy={busy}
             onSubmit={(reason) => act({ action: "reject", reason })} onCancel={() => setRejecting(false)} />
         </div>

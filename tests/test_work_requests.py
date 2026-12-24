@@ -842,6 +842,21 @@ def _accepted(client, repo):
     return db, root, db.get_workspace(db.get_agent(root).workspace_id)
 
 
+@pytest.mark.usefixtures("existing_checkout")
+def test_a3_the_owner_stops_an_outside_requests_session_which_keeps_its_work_and_tells_the_sender(accepting):
+    api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    assert client.get("/v1/chat/requests/req_1").json()["actions"] == ["stop"]
+
+    stopped = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+
+    assert stopped.status_code == 200, stopped.text
+    assert db.get_agent(root).status == "paused" and db.get_workspace(ws.id)     # the work is kept
+    assert api.acts[-1] == ("req_1", {"action": "fail", "expect": "working", "reason": session_log.STOPPED_BY_OWNER})
+    assert (stopped.json()["request"]["state"], stopped.json()["request"]["actions"]) == ("failed", [])
+    assert session_log.request_of(db, root)["stopped"]      # the preset sweep leaves it alone
+
+
 @pytest.mark.parametrize("tool,args", [
     pytest.param("Bash", {"command": "git push origin main"}, marks=pytest.mark.variant(
         "A native lead with the repo policy off must be denied a push its preset forbids")),

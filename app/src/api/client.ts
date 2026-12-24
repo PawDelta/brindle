@@ -2577,7 +2577,7 @@ export class DaemonClient {
     return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`, expectedAccount(account));
   }
 
-  chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }, account?: ChatAccount) {
+  chatAct(request: string, act: { action: "accept" | "reject" | "delete" | "stop"; expect?: "submitted" | "working"; reason?: string; repo?: string }, account?: ChatAccount) {
     return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act }, expectedAccount(account));
   }
 

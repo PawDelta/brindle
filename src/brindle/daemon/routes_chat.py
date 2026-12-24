@@ -1675,6 +1675,9 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
         actions = ["accept", "reject"]
     elif mine == "sender" and waiting:
         actions = ["delete"]
+    elif (assignee and view.get("state") == "working" and (view.get("from") or {}).get("kind") == "agent"
+          and session is not None and not (session_log.request_of(db, session) or {}).get("stopped")):
+        actions = ["stop"]      # the session is on this machine, to stop it here
     refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
     if refused and refused["body"].get("expect") not in (None, view.get("state")):
         refused = None      # the request has moved on since: that refusal says nothing about it now
@@ -2076,6 +2079,17 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         recovering = act.action == "accept" and view.get("state") == "working" and (sent or {}).get("state") == "sent"
         if view.get("state") != act.expect and not recovering:
             raise ServiceError("request_settled", f"the request is {view.get('state')}", 409, state=view.get("state"))
+        if act.action == "stop":
+            root = session_log.session_for_request(db, org, sub, request)
+            if root is None or (view.get("from") or {}).get("kind") != "agent":
+                raise ServiceError("conflict", "no session on this machine works on this outside request", 409)
+            session_log.pause_for_owner(db, root)
+            # The server has no stop of its own: the assignee's ``fail``, which tells the sender.
+            after = _send_act(db, org, sub, link, view, client_id,
+                              {"action": "fail", "expect": "working", "reason": session_log.STOPPED_BY_OWNER}, live=live)
+            session_log.mark_stopped(db, root)
+            _publish(db, org, "request", request=request)
+            return _acted(db, org, sub, after or view, root, None, pending=after is None)
         if act.action in ("reject", "delete"):
             after = _send_act(db, org, sub, link, view, client_id,
                               {"action": act.action, "expect": act.expect, "reason": act.reason}, live=live)

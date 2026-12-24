@@ -970,6 +970,27 @@ def session_for_request(db: DB, org: str, sub: str, request: str) -> str | None:
     return None
 
 
+STOPPED_BY_OWNER = "Stopped by the owner. The branch is kept; nothing was merged."
+
+
+def pause_for_owner(db: DB, root_id: str) -> None:
+    """The owner's Stop of a session working on their request: the existing pause, its worktree and branch
+    kept. The route then sends ``fail`` and marks it (``mark_stopped``)."""
+    from brindle import agents
+
+    with agents.resume_lock(root_id):
+        root = db.get_agent(root_id)
+        if root is not None and root.status not in ("paused", "done", "failed"):
+            agents.pause(db, root_id)
+
+
+def mark_stopped(db: DB, root_id: str) -> None:
+    """The request's ``fail`` is sent or queued: neither Stop nor the preset sweep acts on it again."""
+    made = request_of(db, root_id)
+    if made:
+        db.set_mark(root_id, REQUEST_MARK, json.dumps({**made, "stopped": True}))
+
+
 def stop_without_preset(db: DB, root_id: str) -> bool:
     """A session working on a request whose preset entry is missing from the permission store is
     stopped, ``fail`` is queued and its owner is told; nothing is written back (section 5.12). True

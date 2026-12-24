@@ -9,6 +9,7 @@ import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { FakeDaemon } from "../../test/fakeDaemon";
+import { OutsideRow, OutsideSessions } from "./OutsideSessions";
 import { WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
 
 afterEach(cleanup);
@@ -37,6 +38,40 @@ it("UC-49 a teammate's request to take a plan is accepted with no checkout, or r
   fireEvent.change(within(form).getByRole("textbox"), { target: { value: "I'm on the parser this sprint" } });
   fireEvent.keyDown(within(form).getByRole("textbox"), { key: "Enter" });
   await waitFor(() => expect(rejecting.chatAct).toHaveBeenCalledWith("wr_take", { action: "reject", reason: "I'm on the parser this sprint" }));
+});
+
+it("a request @brindle passed on is declined in one click, and an outside agent's needs no reason", async () => {
+  const passed = mount({ ...waiting, from: { kind: "person", sub: "u_maya" }, via: "brindle" });
+  fireEvent.click(within(passed.card).getByRole("button", { name: /^(Decline|Reject)$/ }));
+  await waitFor(() => expect(passed.chatAct).toHaveBeenCalledWith("wr_live", { action: "reject" }));
+  cleanup();
+
+  const outside = mount(waiting);
+  fireEvent.click(within(outside.card).getByRole("button", { name: "Reject" }));
+  fireEvent.click(outside.card.querySelector<HTMLButtonElement>("[data-action=request-reject-confirm]")!);
+  await waitFor(() => expect(outside.chatAct).toHaveBeenCalledWith("wr_live", { action: "reject", reason: "" }));
+});
+
+it("an outside request's session is stopped after a confirm, from its page and from its tagged sidebar row", async () => {
+  const working: ChatRequestDTO = { ...waiting, state: "working", session: "s_1", actions: ["stop"] };
+  const page = mount(working);
+  fireEvent.click(page.card.querySelector<HTMLButtonElement>("[data-action=request-stop]")!);
+  expect(page.chatAct).not.toHaveBeenCalled();
+  fireEvent.click(page.card.querySelector<HTMLButtonElement>("[data-action=request-stop-confirm]")!);
+  await waitFor(() => expect(page.chatAct).toHaveBeenCalledWith("wr_live", { action: "stop", expect: "working" }));
+  cleanup();
+
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] } });
+  const chatRequests = vi.fn(async () => ({ requests: [working], more: false }));
+  const chatAct = vi.fn(async () => { chatRequests.mockResolvedValue({ requests: [], more: false }); return { request: working }; });
+  const client = { chatRequests, chatAct, onBus: () => () => undefined } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={store}><OutsideSessions client={client}><OutsideRow root="s_1" /><OutsideRow root="s_other" /></OutsideSessions></StoreContext.Provider>);
+  const row = await screen.findByTestId("session-restricted");        // that session's row only
+  fireEvent.click(row.querySelector<HTMLButtonElement>("[data-action=request-stop]")!);
+  fireEvent.click(row.querySelector<HTMLButtonElement>("[data-action=request-stop-confirm]")!);
+  await waitFor(() => expect(chatAct).toHaveBeenCalledWith("wr_live", { action: "stop", expect: "working" }, expect.anything()));
+  await waitFor(() => expect(screen.queryByTestId("session-restricted")).toBeNull());
 });
 
 /* A daemon serving one request as the server now has it, and the bus that says when it changed. */
