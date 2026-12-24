@@ -138,14 +138,14 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
     work().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
   };
   return (
-    <div className={`flex gap-3 px-4 py-2 ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
-      <span className="size-6 flex-none" aria-hidden />
+    <div className={`flex gap-3 ${removed ? "px-4 py-2" : ""} ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
+      <span className={`flex-none ${removed ? "size-6" : "size-7"}`} aria-hidden />
       <div className="min-w-0 flex-1">
         {operation === "request" && <p className="text-[12.5px] font-medium text-ink-2">Work request</p>}
         {action && <p className="text-[12.5px] font-medium text-ink-2">
           {action} {root ? "reply" : "message"}{seq != null && ` #${seq}`}
         </p>}
-        {content && <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink">{content}</p>}
+        {content && <p className={`whitespace-pre-wrap text-sm text-ink [overflow-wrap:anywhere] ${removed ? "leading-[22px]" : "leading-[21px]"}`}>{content}</p>}
         {refused ? (
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>

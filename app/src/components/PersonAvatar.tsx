@@ -17,10 +17,11 @@ export interface PersonAvatarProps {
   you?: boolean;
 }
 
-/* A name's initials: the first and last word's ("Maya Chen" → MC), one word's first letter; an email
-   with no name behind it gives its first letter only, and an id (digits, no @) gives "?". */
+/* A name's initials: the first and last word's ("Maya Chen" → MC), one word's first letter.
+   An email or @handle gives one character, and an id (digits, no @) gives "?". */
 export function initials(who: string): string {
   const name = who.trim();
+  if (name.startsWith("@")) return name.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "?";
   if (!name || (/\d/.test(name) && !name.includes("@"))) return "?";
   if (name.includes("@")) return /^\p{L}/u.test(name) ? name[0].toUpperCase() : "?";
   const words = name.split(/\s+/).filter(Boolean);
@@ -58,7 +59,7 @@ export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = 
     return (
       <span aria-hidden="true" title={name || sub} data-avatar={kind} data-you={you || undefined}
         className={`inline-grid flex-none place-items-center leading-none ${shape} ${tone} ${size === "sm" ? "size-5 text-[10px] tracking-tighter" : "size-7 text-[11px]"}`}>
-        {letters === "?" && /^\p{L}/u.test(name.trim()) ? name.trim()[0].toUpperCase() : letters}
+        {letters}
       </span>
     );
   }

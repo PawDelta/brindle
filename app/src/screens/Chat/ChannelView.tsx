@@ -74,7 +74,7 @@ const LINK_SAYS = {
 };
 
 /* Above a conversation whose messages may not all be there: why. */
-export function LinkNotice({ conv }: { conv: string }) {
+export function LinkNotice({ conv, thread = false }: { conv: string; thread?: boolean }) {
   const state = useAppState((s) => s.chat.link !== "live" ? s.chat.link : s.chat.convs[conv]?.behind ? "behind" : null);
   const passing = state === "connecting" || state === "behind";
   const [lasted, setLasted] = useState(false);
@@ -88,7 +88,7 @@ export function LinkNotice({ conv }: { conv: string }) {
   }, [passing]);
   if (!state || (passing && !lasted)) return null;
   return (
-    <p role="status" data-testid="link-notice" data-state={state} className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-[12.5px] text-ink-2">
+    <p role="status" data-testid="link-notice" data-state={state} className={`shrink-0 border-b border-line bg-surface-2 py-1.5 text-xs text-ink-2 ${thread ? "px-5" : "px-7"}`}>
       {LINK_SAYS[state]}
     </p>
   );
@@ -218,7 +218,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           onMute={mute} onLibrary={() => navigate({ screen: "knowledge", view: "docs", conv })} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         <LinkNotice conv={conv} />
-        {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
+        {hold.failed && <p role="alert" data-state="failed" className="px-7 py-1.5 text-xs text-sap">Couldn't read this conversation just now.</p>}
         <MessageList
           label="Messages"
           messages={w?.messages ?? []}
@@ -241,7 +241,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
           empty={w && !w.stale && !row.behind && <p className="py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
         />
-        <div className="shrink-0 px-4 pb-4">
+        <div className="w-full max-w-[816px] shrink-0 px-7 pb-5 pt-2">
           <Composer value={text} onText={setText} onSend={send}
             placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}${brindle && row.type === "channel" ? " · type @ for a person or @brindle" : ""}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}

@@ -43,26 +43,26 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   const send = useChatSend(client, conv, root);
   const { requireAccount } = useAccountGuard(conv);
   const w = hold.window;
-  const title = threadTitle(first);
+  const title = threadTitle(first) || "Thread";
   // The thread's own marker (the root goes with it), kept apart from the channel's.
   const markRead = useReadMarker(client, { conv }, root);
   return (
     <RailShell label="Thread" testId="thread-panel" folded={folded} railStyle="w-[380px] bg-canvas-2">
       <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line px-5">
-        {title && <h2 className="min-w-0 truncate text-base font-semibold text-ink" title={title}>{title}</h2>}
+        <h2 className="min-w-0 truncate text-base font-semibold text-ink" title={title}>{title}</h2>
         <button type="button" className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close thread" onClick={onClose}>
           <CloseIcon size={13} />
         </button>
       </div>
-      <LinkNotice conv={conv} />
+      <LinkNotice conv={conv} thread />
       {w?.unconfirmed && (
-        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-[12.5px] text-ink-2">
+        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-5 py-1.5 text-xs text-ink-2">
           These replies may be out of date: the server couldn't be asked just now.
         </p>
       )}
-      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-4 py-1.5 text-[12.5px] text-sap">Couldn't read this thread just now.</p>}
+      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-5 py-1.5 text-xs text-sap">Couldn't read this thread just now.</p>}
       {first && <div className="shrink-0 px-5 pt-4">
-        <div className="border-b border-line pb-4"><MessageRow message={first} me={me} client={client} navigate={navigate} /></div>
+        <div className="border-b border-line pb-4"><MessageRow message={first} me={me} client={client} navigate={navigate} thread /></div>
       </div>}
       <MessageList
         label="Replies"
@@ -78,7 +78,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         watermark={w?.watermark}
         at={scrollTarget}
         renderRow={(m) => (
-          <MessageRow message={m} me={me} client={client} navigate={navigate}
+          <MessageRow message={m} me={me} client={client} navigate={navigate} thread
             onEdit={(t) => client.chatEdit(conv, m.seq, t, root, requireAccount())}
             onDelete={() => client.chatDelete(conv, m.seq, root, requireAccount())} />
         )}

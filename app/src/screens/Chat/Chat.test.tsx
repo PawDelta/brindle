@@ -68,7 +68,7 @@ describe("Chat", () => {
     const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
     });
-    const { client } = fakeChat([message(1, "the question is about cached reads", { replies: 1 }), answer, message(2, "another post")]);
+    const { client } = fakeChat([message(1, "## the [question](https://example.org) is about **cached** reads", { replies: 1 }), answer, message(2, "another post")]);
     render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
     fireEvent.click(await screen.findByTestId("reply-box"));
     const panel = await screen.findByTestId("thread-panel");
@@ -78,7 +78,12 @@ describe("Chat", () => {
     expect(within(panel).getByRole("heading", { name: "the question is about cached" })).toBeTruthy();
     const summary = screen.getByTestId("reply-box");
     expect(summary.textContent).toContain("the question is about cached");
-    expect(summary.querySelector("time")?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
+    const replyTime = summary.querySelector("time");
+    expect(replyTime?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
+    expect(replyTime?.textContent).toMatch(/.+ \d{2}:\d{2}$/);
+    expect([...panel.querySelectorAll("time")].map((time) => time.textContent)).toEqual([
+      expect.stringMatching(/.+ \d{2}:\d{2}$/), expect.stringMatching(/.+ \d{2}:\d{2}$/),
+    ]);
   });
 
   it("says why a channel's messages may be missing, and does not call it empty while it is unfilled", async () => {
@@ -1255,15 +1260,15 @@ describe("Chat screens", () => {
     const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
     daemon.data.chat!.messages.c_search.push({ id: "c_search:1", seq: 1, at: Date.now() / 1000 - 4 * 60 - 5,
       by: { kind: "person", sub: "u_me", handle: "me" }, kind: "message",
-      text: "the cache is warm **@me** [@jon](https://example.org/@me) @me-other @unknown",
-      mentions: [{ handle: "me", sub: "u_me" }, { handle: "jon", sub: "u_jon" }] });
+      text: "the cache is warm **@me** [@jon.](https://example.org/@me) @me-other @unknown https://example.org/@me",
+      mentions: [{ handle: "me", sub: "u_me" }, { handle: "jon.", sub: "u_jon" }] });
     const confirm = vi.spyOn(window, "confirm");
     fireEvent.click(await sidebarRow("c_search"));
     const row = await screen.findByTestId("message-row");
     expect(row.querySelector("time")!.textContent).toMatch(/^\d{2}:\d{2}$/);
     expect(row.querySelector("time")!.title).toBeTruthy();
     expect(row.querySelector('strong [data-mention="you"]')?.textContent).toBe("@me");
-    expect(row.querySelector('[title="https://example.org/@me"] [data-mention="person"]')?.textContent).toBe("@jon");
+    expect(row.querySelector('[title="https://example.org/@me"] [data-mention="person"]')?.textContent).toBe("@jon.");
     expect(row.querySelectorAll("[data-mention]")).toHaveLength(2);
 
     // The message box grows with its text.
@@ -1329,15 +1334,17 @@ describe("Chat screens", () => {
   it("c1 a person's name on a message opens the person card, and Message opens a direct conversation with them (UC-71)", async () => {
     const { daemon, created } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
     daemon.data.chat!.messages.c_search.push(message(1, "who wrote this"));
+    daemon.data.chat!.people = PEOPLE.map((person) => person.sub === "u_maya" ? { ...person, name: undefined } : person);
     daemon.data.chat!.members.c_search = [{ kind: "person", sub: "u_maya", member: true }];
     fireEvent.click(await sidebarRow("c_search"));
-    fireEvent.click(await within(await screen.findByTestId("message-row")).findByRole("button", { name: "Maya" }));
-    const card = await screen.findByRole("dialog", { name: "Maya" });
+    fireEvent.click(await within(await screen.findByTestId("message-row")).findByRole("button", { name: "@maya" }));
+    const card = await screen.findByRole("dialog", { name: "@maya" });
+    expect(card.querySelector("[data-avatar]")?.textContent).toBe("M");
     expect(card.textContent).toContain("@maya · member of # search");
     fireEvent.click(within(card).getByRole("button", { name: "Message" }));
     await waitFor(() => expect(created()).toEqual([{ type: "dm", members: [{ kind: "person", id: "u_maya" }] }]));
     await waitFor(() => expect(screen.getByTestId("channel-view").querySelector("section")!.getAttribute("aria-label")).not.toBe("#search"));
-    expect(screen.queryByRole("dialog", { name: "Maya" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "@maya" })).toBeNull();
   });
 
   it("l2 the composer links a Library document and resolves mentions before sentence punctuation", async () => {

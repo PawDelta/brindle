@@ -15,6 +15,7 @@ import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { MessageAttachments } from "./MessageAttachments";   // l2
+import { clockTime, datedTime } from "./messageTime";
 import { AiBadge, byName, sessionHandle, useChatFeature, useChatPeople, usePerson } from "./people";
 import { PersonCard } from "./PersonCard";
 import { SourcesLink } from "./Sources";
@@ -25,6 +26,7 @@ import { ProposalCard } from "../Library/ProposalCard";   // UC-84
 export interface MessageRowProps {
   message: ChatPostDTO;
   me: string;
+  thread?: boolean;
   onReply?(): void;
   onEdit?(text: string): unknown;
   onDelete?(): unknown;
@@ -46,25 +48,26 @@ const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
 
 export const when = (at?: number) => (at ? ageOf(Date.now() - at * 1000) : "");
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-export const clockTime = (at: Date) => clock.format(at);
-
 function mentionText(mentions: ChatMention[] | undefined, me: string) {
   const people = new Map(mentions?.filter((m) => m.handle && !m.session).map((m) => [m.handle.toLowerCase(), m.sub]));
   if (!people.size) return;
-  // A terminal period is punctuation, while the dot in a handle belongs to the token.
-  const handles = /(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*)(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}_-])/gu;
+  const handles = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)(?![\p{L}\p{N}_.@-])/giu;
   return (text: string, key: string): ReactNode => {
     const parts: ReactNode[] = [];
     let last = 0;
     for (const match of text.matchAll(handles)) {
-      const sub = people.get(match[1].toLowerCase());
+      if (!match[1]) continue;
+      let handle = match[1];
+      // Keep a final period when it belongs to a resolved handle.
+      while (handle.endsWith(".") && !people.has(handle.toLowerCase())) handle = handle.slice(0, -1);
+      const sub = people.get(handle.toLowerCase());
       if (sub === undefined) continue;
       const you = !!me && sub === me;
       parts.push(text.slice(last, match.index));
+      const end = match.index + 1 + handle.length;
       parts.push(<span key={match.index} data-mention={you ? "you" : "person"}
-        className={you ? "rounded-sm bg-sap-soft px-[3px] font-semibold text-sap" : "font-medium text-branch"}>{match[0]}</span>);
-      last = match.index + match[0].length;
+        className={you ? "rounded-sm bg-sap-soft px-[3px] font-semibold text-sap" : "font-medium text-branch"}>{text.slice(match.index, end)}</span>);
+      last = end;
     }
     return last ? <Fragment key={key}>{parts}{text.slice(last)}</Fragment> : text;
   };
@@ -105,7 +108,7 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
   );
 }
 
-export function MessageRow({ message, me, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
+export function MessageRow({ message, me, thread = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
   const by = message.by;
   const person = usePerson(by?.sub);
@@ -149,7 +152,7 @@ export function MessageRow({ message, me, onReply, onEdit, onDelete, onNotice, f
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.via === "slack" ? <span className="rounded-sm bg-surface-2 px-1.5 font-mono text-[11px] font-medium text-ink-2" data-testid="via-slack" title="Written in Slack">via Slack</span>
         : message.via && <span className="text-[11.5px] text-ink-3">via {message.via}</span>}
-      {at && <time className="font-mono text-[11px] text-ink-3" dateTime={at.toISOString()} title={at.toLocaleString()}>{clockTime(at)}</time>}
+      {at && <time className="font-mono text-[11px] text-ink-3" dateTime={at.toISOString()} title={at.toLocaleString()}>{thread ? datedTime(at) : clockTime(at)}</time>}
       {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
     </div>
   );
@@ -238,7 +241,7 @@ export function MessageRow({ message, me, onReply, onEdit, onDelete, onNotice, f
     <div className="group/message relative flex items-start gap-3"
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
-      <PersonAvatar name={by?.kind === "supervisor" ? name : by?.name || person?.name || handle || name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />
+      <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />
       <div className="min-w-0 flex-1">
         {head}
         {body}

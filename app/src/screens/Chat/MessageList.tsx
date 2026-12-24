@@ -6,6 +6,7 @@
 import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
 import type { ChatPendingDTO, ChatPostDTO } from "../../store/chat";
+import { dayLabel } from "./messageTime";
 
 export interface MessageListProps {
   messages: ChatPostDTO[];
@@ -36,15 +37,6 @@ export interface MessageListProps {
 export interface Chosen { seq: number }
 
 const dayOf =(at?: number) => (at ? new Date(at * 1000).toDateString() : "");
-
-function dayLabel(at: number): string {
-  const day = new Date(at * 1000);
-  const today = new Date();
-  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (day.toDateString() === today.toDateString()) return "Today";
-  if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return day.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
-}
 
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
@@ -99,7 +91,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
         const day = dayOf(m.at);
         const divider = !thread && day && day !== lastDay ? (
           <div className="flex items-center gap-3 text-[11px] font-semibold uppercase leading-none tracking-[0.08em] text-ink-3" role="separator">
-            {dayLabel(m.at!)}<span className="h-px flex-1 bg-line" />
+            {dayLabel(new Date(m.at! * 1000))}<span className="h-px flex-1 bg-line" />
           </div>
         ) : null;
         if (day) lastDay = day;
