@@ -42,20 +42,23 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
     const keys = teamKeys(row);
     if (isUnread && keys.length) onRead?.(keys);
   };
+  // Not waiting: news of a settled request, the person's own or one sent to them.
+  const waiting = !!chat.waiting;
+  const what = waiting ? "asks for work" : "· a work request";
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
-      data-part={row.part} data-state="waiting" data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} asks for work`}>
+      data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${what}`}>
       <div className="iq-r">
         <span className="iq-u" />
         <PersonAvatar name={passed ? "brindle" : chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined}
           kind={passed ? "brindle" : chat.sender?.kind === "person" ? "person" : "agent"} />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title"><b>{who}</b> <span className="text-ink-2">asks for work{passed && <span data-via="brindle"> · via @brindle</span>}</span>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
+          <div className="iq-t" data-field="title"><b>{who}</b> <span className="text-ink-2">{what}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
           {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
-          {passed && <div className="iq-m" data-field="only-you">Only you can accept it: your session would run the work</div>}
+          {passed && waiting && <div className="iq-m" data-field="only-you">Only you can accept it: your session would run the work</div>}
         </div>
         <div className="iq-end">
-          <span className="iq-pill" data-state="waiting">waiting</span>
+          {waiting && <span className="iq-pill" data-state="waiting">waiting</span>}
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
           <button type="button" className="btn btn-quiet sm iq-x text-xs" aria-expanded={open} data-testid="chat-row-show"
             onClick={() => { setOpen((o) => !o); read(); }}>{open ? "Hide" : "Show"}</button>

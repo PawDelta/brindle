@@ -816,7 +816,10 @@ describe("the Inbox queue", () => {
     const request = { request: "wr_1", kind: "work" as const, state: "submitted", from: { kind: "agent" as const, agent: "ag_1" }, to: { sub: "u_me" },
       title: "Add a changelog entry", text: "Please add an entry for 0.7.", mine: "assignee" as const, actions: ["accept", "reject"] };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const signed = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
+    // What became of a request the person sent: news from the team, which asks nothing of them.
+    const settled: InboxItemDTO = { ...item, inbox_group: "from_team", item_key: "chat-req:wr_2",
+      chat: { ...item.chat!, key: "chat-req:wr_2", request: "wr_2", seq: 4, waiting: false, sender: { kind: "person", sub: "u_maya", handle: "maya" }, sender_kind: "person" } };
+    const signed = mount([item, settled], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
     // The request is read for the person signed in to Team chat.
     const { store, onNavigate } = signed;
     act(() => { store.dispatch({ type: "chat_state", state }); });
@@ -825,6 +828,8 @@ describe("the Inbox queue", () => {
       expect(found?.dataset.state).toBe("waiting");
       return found!;
     });
+    const news = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-request="wr_2"]')!;
+    expect([news.dataset.part, news.dataset.state, news.querySelector("[data-state=waiting]")]).toEqual(["team", "unread", null]);
     fireEvent.click(within(line).getByTestId("chat-row-show"));
     const card = await within(line).findByTestId("work-request");
     expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
