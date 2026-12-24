@@ -857,11 +857,14 @@ def active_channel(conv: dict[str, Any] | None) -> bool:
     return isinstance(got, dict) and got.get("state", "active") == "active"
 
 
-def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
+def linked_channels(db: DB, org: str, address: str | None, *, company: bool = False) -> list[str]:
     """The active channels of ``org`` the person is in (:func:`active_channel`), as cached here, whose links
     name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address.
     A channel owed a read since a ``conv`` event (``CONV_REREAD``) is left out: its links may have changed
-    and the cached ones are unknown until the read succeeds, a restart included."""
+    and the cached ones are unknown until the read succeeds, a restart included.
+
+    The organization's company channel (``company`` on its row, everyone is in it) is left out, so no
+    session's progress goes there; only :func:`repo_linked` asks for it."""
     if not address or not ADDRESS.match(address):
         return []
     owed = {r[0] for r in db.conn.execute("SELECT DISTINCT conv FROM chat_rereads WHERE org=? AND root=?",
@@ -871,8 +874,11 @@ def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
         if not active_channel(conv) or conv["conv"] in owed:
             continue
         try:
-            links = json.loads(conv.get("row") or "{}").get("links") or []
+            got = json.loads(conv.get("row") or "{}")
+            links = got.get("links") or []
         except (ValueError, AttributeError):
+            continue
+        if got.get("company") and not company:
             continue
         if isinstance(links, list) and address in links:
             found.append(conv["conv"])
@@ -890,7 +896,7 @@ def repo_linked(db: DB, org: str | None, address: str | None) -> bool:
     try:
         if person(db, org, "on_since") is None or not (person(db, org, "me") or {}).get("sub"):
             return False
-        return bool(linked_channels(db, org, address))
+        return bool(linked_channels(db, org, address, company=True))
     except (sqlite3.Error, ValueError, AttributeError):
         return False
 

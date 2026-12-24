@@ -791,6 +791,22 @@ def test_private_boundary_consent_does_not_outlive_its_organization_or_activatio
     assert session_log.row(db, "root_1")["private"]
 
 
+@pytest.mark.variant("A company channel linking the repository, and listed first, never gets the session")
+def test_progress_never_goes_to_a_linked_company_channel(tmp_path, monkeypatch):
+    db = DB()
+    root_session(db, tmp_path, monkeypatch)
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")})
+    uploader.org = "org_1"
+    company = {"conv": "a" * 32, "type": "channel", "company": True, "links": ["github.com/acme/search"]}
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [company]})
+    uploader.tick(1)
+    assert _waiting_status_events(db) == [] and not session_log.offered(db, "root_1")
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        company, {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    uploader.tick(2)
+    assert session_log.offered_channel(db, "root_1") == ("org_1", CONV)
+
+
 def _link(db: DB, org: str, conv: str | None) -> None:
     """The channels of ``org`` the person is in: ``conv`` links the session's repository, or none does."""
     chat_cache.save_bootstrap(db, org, {"me": {"sub": "usr_me"}, "conversations": [

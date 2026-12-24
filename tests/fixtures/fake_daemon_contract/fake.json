@@ -166,6 +166,7 @@
     "version": 1,
     "unread": false,
     "behind": false,
+    "company": false,
     "conv": "c_contract",
     "links": []
    }
@@ -191,6 +192,7 @@
     "version": 1,
     "unread": false,
     "behind": false,
+    "company": false,
     "conv": "c_dm5",
     "links": []
    }
@@ -348,6 +350,7 @@
     "version": 2,
     "unread": true,
     "behind": false,
+    "company": false,
     "conv": "c_general",
     "links": [
      {
@@ -744,6 +747,7 @@
     "version": 2,
     "unread": false,
     "behind": false,
+    "company": false,
     "conv": "c_contract",
     "links": []
    }
@@ -871,6 +875,7 @@
     "version": 1,
     "unread": true,
     "behind": false,
+    "company": false,
     "conv": "c_member",
     "links": [
      {
@@ -901,6 +906,7 @@
     "version": 1,
     "unread": true,
     "behind": false,
+    "company": false,
     "conv": "c_member",
     "links": [
      {
@@ -1029,6 +1035,7 @@
     "version": 1,
     "unread": true,
     "behind": false,
+    "company": false,
     "conv": "c_member",
     "links": [
      {
@@ -1487,6 +1494,7 @@
     "version": 3,
     "unread": true,
     "behind": false,
+    "company": false,
     "conv": "c_general",
     "links": [
      {
@@ -1528,6 +1536,7 @@
     "version": 4,
     "unread": true,
     "behind": false,
+    "company": false,
     "conv": "c_general",
     "links": [
      {
@@ -1596,6 +1605,7 @@
       "version": 3,
       "unread": true,
       "behind": false,
+      "company": false,
       "conv": "c_general",
       "links": [
        {
@@ -1622,6 +1632,7 @@
       "version": 1,
       "unread": true,
       "behind": false,
+      "company": false,
       "conv": "c_member",
       "links": [
        {
@@ -1648,6 +1659,7 @@
       "version": 1,
       "unread": false,
       "behind": false,
+      "company": false,
       "conv": "c_dm1",
       "links": []
      },
@@ -1669,6 +1681,7 @@
       "version": 2,
       "unread": false,
       "behind": false,
+      "company": false,
       "conv": "c_contract",
       "links": []
      },
@@ -1690,6 +1703,7 @@
       "version": 1,
       "unread": false,
       "behind": false,
+      "company": false,
       "conv": "c_dm5",
       "links": []
      }

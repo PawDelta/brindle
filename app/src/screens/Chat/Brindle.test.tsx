@@ -53,19 +53,31 @@ it("Sources groups what an answer came from, opens what the reader may see and l
     { kind: "plan", id: "adoc_2", title: "Cut-over runbook", detail: "", linked: false },
     { kind: "message", id: "c_general:7:2", title: "Maya in # general", detail: "Lock work", linked: true },
     { kind: "a_later_kind", id: "x", title: "Unknown", detail: "", linked: true },
+    { kind: "doc", id: "adoc_3", title: "Search design", detail: "Design", linked: true },
+    { kind: "rule", id: "rule_1", title: "Lock before merge", detail: "", linked: true },
+    { kind: "learning", id: "l_1", title: "Merges race", detail: "Seen twice", linked: true },
+    { kind: "request", id: "wr_1", title: "Add a changelog entry", detail: "", linked: true },
   ]} />);
   const open = () => {
     fireEvent.click(screen.getByTestId("sources-link"));
     return screen.getByTestId("sources");
   };
   const sheet = open();
-  expect([...sheet.querySelectorAll<HTMLElement>("[data-source-kind]")].map((s) => s.dataset.sourceKind)).toEqual(["plan", "message"]);
-  expect(within(sheet).getAllByTestId("source")).toHaveLength(3);
+  expect([...sheet.querySelectorAll<HTMLElement>("[data-source-kind]")].map((s) => s.dataset.sourceKind)).toEqual(["plan", "message", "doc", "rule", "learning", "request"]);
+  expect(within(sheet).getAllByTestId("source")).toHaveLength(7);
   expect(within(sheet.querySelector<HTMLElement>('[data-linked="false"]')!).queryByRole("button")).toBeNull();
+  expect(within(sheet.querySelector<HTMLElement>('[data-source-kind="learning"]')!).queryByRole("button")).toBeNull();
   fireEvent.click(within(sheet).getByRole("button", { name: /Maya/ }));
   expect(navigate).toHaveBeenLastCalledWith({ screen: "chat", conv: "c_general", thread: 7, at: 2 });
-  fireEvent.click(within(open()).getByRole("button", { name: /Index rebuild/ }));
-  expect(navigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", conv: "c_general", card: "adoc_1" });
+  for (const [title, route] of [
+    [/Index rebuild/, { screen: "knowledge", view: "docs", conv: "c_general", card: "adoc_1" }],
+    [/Search design/, { screen: "knowledge", view: "docs", doc: "adoc_3" }],
+    [/Lock before merge/, { screen: "knowledge", view: "rules" }],
+    [/changelog/, { screen: "chat-request", request: "wr_1" }],
+  ] as const) {
+    fireEvent.click(within(open()).getByRole("button", { name: title }));
+    expect(navigate).toHaveBeenLastCalledWith(route);
+  }
 });
 
 const PEOPLE = [

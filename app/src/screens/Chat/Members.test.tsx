@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import type { ChatConvDTO } from "../../store/chat";
@@ -114,6 +114,44 @@ describe("link_version", () => {
     await save();
     expect(row.links).toEqual([link("A")]);
     expect(screen.getByRole("alert")).toBeTruthy();
+  });
+});
+
+describe("who_is_listed", () => {
+  async function open(row: ChatConvDTO) {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "org", me: { sub: "a" }, conversations: [row] } });
+    const client = {
+      chatMembers: async () => ({ members: [{ sub: "a", name: "Alice" }, { sub: "b", name: "Bo" },
+        { sub: "c", name: "Cy", member: false }] }),
+      chatPeople: async () => ({ people: [] }),
+      repos: async () => [{ repo_root: "/project", name: "project" }],
+      chatCreate: async () => ({ conv: "dm_b", type: "dm" }),
+    } as unknown as DaemonClient;
+    const navigate = vi.fn();
+    render(<StoreContext.Provider value={store}>
+      <Members client={client} conv={row} onClose={vi.fn()} navigate={navigate} />
+    </StoreContext.Provider>);
+    const list = await screen.findByRole("list", { name: "Members" });
+    return { navigate, list };
+  }
+
+  it("lists a person who left under Former, with nothing to do to them, and messages a current one", async () => {
+    const { navigate, list } = await open({ conv: "c", type: "channel", name: "search" });
+    const former = screen.getByRole("list", { name: "Former" });
+    expect(within(former).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(former).queryByRole("button")).toBeNull();
+    expect(within(list).queryByText("Cy")).toBeNull();
+    expect(within(list).queryByRole("button", { name: "Message Alice" })).toBeNull();
+    await act(async () => { fireEvent.click(within(list).getByRole("button", { name: "Message Bo" })); });
+    expect(navigate).toHaveBeenCalledWith({ screen: "chat", conv: "dm_b" });
+  });
+
+  it("offers no add, remove or repository link in the company channel", async () => {
+    await open({ conv: "c", type: "channel", name: "everyone", company: true });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Linked repositories" })).toBeNull();
   });
 });
 

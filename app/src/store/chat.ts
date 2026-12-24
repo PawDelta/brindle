@@ -63,6 +63,7 @@ export interface ChatConvDTO {
   version?: number | null;                   // the version a change names (if_version), once known
   unread?: boolean;
   behind?: boolean;
+  company?: boolean;                         // the organization's company channel: everyone is in it
 }
 
 export interface ChatStateDTO {
@@ -463,10 +464,11 @@ export function convMark(row: ChatConvDTO): ConvMark {
   return { state: "unread", count: 0 };
 }
 
-/* Channels by name, then the rest (direct messages) in the daemon's order, newest first. */
+/* The company channel, then channels by name, then the rest (direct messages) in the daemon's order,
+   newest first. */
 function sidebarOrder(rows: ChatConvDTO[]): string[] {
   const channels = rows.filter((r) => r.type === "channel")
-    .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.conv.localeCompare(b.conv));
+    .sort((a, b) => Number(!!b.company) - Number(!!a.company) || (a.name ?? "").localeCompare(b.name ?? "") || a.conv.localeCompare(b.conv));
   return [...channels, ...rows.filter((r) => r.type !== "channel")].map((r) => r.conv);
 }
 

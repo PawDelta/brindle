@@ -1,8 +1,9 @@
 /* A conversation's members, from Members in its header (Team chat card c1; docs/design/team-chat/spec.md,
-   section 5.8; UC-12, UC-35): who is in it, adding a person or a team (any member may), taking someone off,
-   and for a channel the repositories linked to it. A member of a kind this app does not know (a role, an
-   author) is listed by name, generically. A change of links that lost to another member's shows what
-   changed and is not sent again. */
+   section 5.8; UC-12, UC-35): who is in it, who was (Former), adding a person or a team (any member may),
+   taking someone off, messaging one of them, and for a channel the repositories linked to it. The company
+   channel holds the whole organization, so nobody is added or removed there and no repository is linked.
+   A member of a kind this app does not know (a role, an author) is listed by name, generically. A change
+   of links that lost to another member's shows what changed and is not sent again. */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient, Repo } from "../../api/client";
@@ -16,7 +17,7 @@ import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAcco
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 import { AiBadge, useChatFeature } from "./people";
-import { PersonCard } from "./PersonCard";
+import { PersonCard, useDirectMessage } from "./PersonCard";
 import type { Route } from "../../routes";
 
 export interface MembersProps {
@@ -51,6 +52,7 @@ function useSourceRow(client: DaemonClient, conv: string) {
 export function Members({ client, conv, onClose, onGroup, navigate }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
+  const company = !!conv.company;
   // The person card open from a name, and the name it sits under.
   const [card, setCard] = useState<{ sub: string; name: string; handle?: string; ai?: boolean; at: HTMLElement } | null>(null);
   const named = (who: Omit<NonNullable<typeof card>, "at">) => (
@@ -104,8 +106,11 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
   };
 
   const brindle = useChatFeature("brindle");
+  const dm = useDirectMessage(client, account, (route) => { onClose(); navigate?.(route); });
   // @brindle is in every channel (never a direct conversation), and is listed only where the server has it.
   const current = (members ?? []).filter((m) => m.member !== false && (!m.ai || (channel && brindle)));
+  // Who has left, or was taken off: the server keeps their rows.
+  const former = (members ?? []).filter((m) => m.member === false && !m.ai);
   // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
   // server answers the one that exists for that set of people).
   const group = () => {
@@ -125,7 +130,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
-        {active && <section className="grid gap-2">
+        {active && !company && <section className="grid gap-2">
           <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} />
           {adding.length > 0 && (
             <div>{channel ? (
@@ -139,8 +144,8 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
             )}</div>
           )}
         </section>}
-        {active && channel && brindle && <p className="text-[12.5px] text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
-        {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {active && channel && !company && brindle && <p className="text-[12.5px] text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
+        {active && (error ?? dm.error) && <p role="alert" className="text-[12.5px] text-sap">{error ?? dm.error}</p>}
         {active && members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
         {active && members !== null && (
           <ul className="grid gap-1" aria-label="Members">
@@ -166,7 +171,11 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
                     : <span className="truncate">{name}</span>}</span>
                   {!KNOWN.has(kind) && <span className="text-xs text-ink-3">{kind}</span>}
                   {kind === "team" && <span className="text-xs text-ink-3">team</span>}
-                  {m.sub && KNOWN.has(kind) && (
+                  {kind === "person" && m.sub && m.sub !== account.sub && (
+                    <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={dm.busy} aria-label={`Message ${name}`}
+                      onClick={() => dm.message(m.sub!)}>Message</button>
+                  )}
+                  {!company && m.sub && KNOWN.has(kind) && (
                     <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
                       onClick={() => remove(m.sub!)}>Remove</button>
                   )}
@@ -175,7 +184,26 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
             })}
           </ul>
         )}
-        {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
+        {active && former.length > 0 && (
+          <section className="grid gap-2">
+            <h3 className="text-[13px] font-semibold text-ink">Former</h3>
+            <ul className="grid gap-1" aria-label="Former">
+              {former.map((m) => {
+                const name = principalName(m);
+                return (
+                  <li key={`${m.kind ?? "person"}:${m.sub ?? name}`} className="flex items-center gap-2.5 rounded-md px-1 py-1">
+                    <PersonAvatar name={name} sub={m.sub} kind="person" />
+                    <span className="grid min-w-0 flex-1 gap-0.5">
+                      <span className="truncate text-[13.5px] text-ink">{name}</span>
+                      <small className="text-[12px] text-ink-3">Can no longer read {channel ? `# ${conv.name ?? conv.conv}` : "this conversation"}; the messages they wrote stay.</small>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+        {channel && !company && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
       </div>
       {active && card && <PersonCard key={card.sub} client={client} navigate={(route) => { onClose(); navigate?.(route); }}
         sub={card.sub} name={card.name} handle={card.handle} ai={card.ai} anchor={card.at} onClose={() => setCard(null)}

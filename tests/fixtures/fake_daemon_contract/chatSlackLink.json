@@ -10,6 +10,12 @@
      "boolean"
     ]
    },
+   "company": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
    "conv": {
     "optional": false,
     "types": [

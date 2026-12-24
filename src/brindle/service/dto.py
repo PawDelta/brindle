@@ -1923,7 +1923,8 @@ class ChatSlackChannelDTO(_DTO):
 class ChatConvDTO(_DTO):
     """A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
     (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
-    a Slack channel, ``slack_channel`` (b2)."""
+    a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
+    everyone in it: nobody leaves it, or is added or removed by hand."""
     conv: str
     type: str | None = None
     visibility: str | None = None
@@ -1943,6 +1944,7 @@ class ChatConvDTO(_DTO):
     version: int | None = None
     unread: bool = False
     behind: bool = False
+    company: bool = False
 
 
 class ChatStateDTO(_DTO):

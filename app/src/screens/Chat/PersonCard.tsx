@@ -8,7 +8,7 @@ import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { button } from "../../components/ui";
 import type { Route } from "../../routes";
-import { chatAccountFresh, chatCreationFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 
 export interface PersonCardProps {
@@ -28,14 +28,48 @@ export interface PersonCardProps {
 
 const WIDTH = 300;
 
-export function PersonCard({ client, navigate, sub, name, handle, role, ai, anchor, onClose }: PersonCardProps): ReactElement {
+/* Message: opens the direct conversation with a person, for the account that asked. `opened` takes the
+   screen there, and isn't called once what asked has closed. */
+export function useDirectMessage(client: DaemonClient, account: ChatAccount | null, opened: (route: Route) => void) {
   const store = useStore();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // A conversation made after the asker closed is listed, but doesn't take the screen.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
+
+  const message = (sub: string) => {
+    const before = store.getState().chat;
+    if (!account || !chatAccountFresh(before, account)) return;
+    setBusy(true);
+    setError(null);
+    client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
+      const current = store.getState().chat;
+      if (!chatAccountFresh(current, account)) return;
+      if (!chatCreationFresh(current, before.rejoins, made.conv)) {
+        if (open.current) setBusy(false);
+        return;
+      }
+      store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
+      if (!open.current) return;
+      opened({ screen: "chat", conv: made.conv });
+    }, (e: unknown) => {
+      if (!open.current || !chatAccountFresh(store.getState().chat, account)) return;
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    });
+  };
+  return { message, busy, error };
+}
+
+export function PersonCard({ client, navigate, sub, name, handle, role, ai, anchor, onClose }: PersonCardProps): ReactElement {
   const chat = useAppState((s) => s.chat);
   const [account] = useState(() => verifiedChatAccount(chat));
   const active = account && chatAccountFresh(chat, account);
   const card = useRef<HTMLDivElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const close = useRef(onClose);
   close.current = onClose;
@@ -59,35 +93,7 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, anch
     };
   }, [anchor]);
 
-  // A conversation made after the card closed is listed, but doesn't take the screen.
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => { open.current = false; };
-  }, []);
-
-  const message = () => {
-    const before = store.getState().chat;
-    if (!account || !chatAccountFresh(before, account)) return;
-    setBusy(true);
-    setError(null);
-    client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
-      const current = store.getState().chat;
-      if (!chatAccountFresh(current, account)) return;
-      if (!chatCreationFresh(current, before.rejoins, made.conv)) {
-        if (open.current) setBusy(false);
-        return;
-      }
-      store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
-      if (!open.current) return;
-      close.current();
-      navigate({ screen: "chat", conv: made.conv });
-    }, (e: unknown) => {
-      if (!open.current || !chatAccountFresh(store.getState().chat, account)) return;
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    });
-  };
+  const dm = useDirectMessage(client, account, (route) => { close.current(); navigate(route); });
 
   // Under the name, or above it near the window's foot.
   const at = anchor.getBoundingClientRect();
@@ -110,8 +116,8 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, anch
           </small>
         </div>
       </div>
-      {!ai && active && account.sub !== sub && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={message}>Message</button></div>}
-      {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      {!ai && active && account.sub !== sub && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={dm.busy} onClick={() => dm.message(sub)}>Message</button></div>}
+      {active && dm.error && <p role="alert" className="text-[12.5px] text-sap">{dm.error}</p>}
     </div>,
     document.body,
   );

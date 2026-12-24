@@ -2974,11 +2974,16 @@
           "type": "object"
         }
       },
-      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2).",
+      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
       "properties": {
         "behind": {
           "default": false,
           "title": "Behind",
+          "type": "boolean"
+        },
+        "company": {
+          "default": false,
+          "title": "Company",
           "type": "boolean"
         },
         "conv": {
@@ -7741,11 +7746,16 @@
     "ChatStateDTO": {
       "$defs": {
         "ChatConvDTO": {
-          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2).",
+          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
           "properties": {
             "behind": {
               "default": false,
               "title": "Behind",
+              "type": "boolean"
+            },
+            "company": {
+              "default": false,
+              "title": "Company",
               "type": "boolean"
             },
             "conv": {

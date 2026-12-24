@@ -4144,7 +4144,7 @@ export class FakeDaemon {
     const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
     return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
       mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
-      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false }, {
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false, company: false }, {
       ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
   }
 

@@ -59,6 +59,16 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("suggested-channel").dataset.address).toBe(address);
   });
 
+  it("lists the company channel first among channels, whatever its name", async () => {
+    const state = { on: true, org: "team", me: { sub: "me" }, conversations: [
+      { conv: "c_alpha", type: "channel", name: "alpha" },
+      { conv: "c_all", type: "channel", name: "zeta", company: true },
+    ] };
+    const { store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    expect(store.getState().chat.order).toEqual(["c_all", "c_alpha"]);
+  });
+
   it("uses the open session supervisor's provider even before its model is known", async () => {
     const { sync } = mount({
       workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],
