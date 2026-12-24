@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient, MediaServerSession } from "../../api/client";
 import { syncMediaEnabled } from "../enabled";
+import { officialConnectSessionChanged } from "../connect/officialConnect";
 import { signInToMedia } from "../serverSignIn";
 
 const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
@@ -43,13 +44,14 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
         setPhase("saving");
         return client.exchangeMediaSession(code, verifier);
       }, current.signal);
+      officialConnectSessionChanged();
       if (attempt.current === current) {
         setLoaded({ client, session: next });
         await syncMediaEnabled(client);
       }
     } catch (failure) {
       if (attempt.current === current && !current.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : "Could not update the Media connection.");
+        setError(failure instanceof Error ? failure.message : "Could not update the Encore connection.");
       }
     } finally {
       if (attempt.current === current) {
@@ -63,12 +65,12 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
     <div className="space-y-s2 border-t border-line px-s2 py-s2">
       <div className="flex flex-wrap items-center justify-between gap-s2">
         <div>
-          <div>Media server</div>
-          <p className="text-sm text-ink-3">{session.connected ? "Connected" : "Using the local Media engine."}</p>
+          <div>Encore server</div>
+          <p className="text-sm text-ink-3">{session.connected ? "Connected" : "Using the local Encore engine."}</p>
         </div>
         <div className="flex flex-wrap gap-s2">
           {session.available && <button type="button" className={button} disabled={phase !== "idle"}
-            onClick={() => void update(false)}>{session.connected ? "Reconnect" : "Connect to Media"}</button>}
+            onClick={() => void update(false)}>{session.connected ? "Reconnect" : "Connect to Encore"}</button>}
           {session.connected && <button type="button" className={button} disabled={phase !== "idle"}
             onClick={() => void update(true)}>Disconnect</button>}
           {phase === "browser" && <button type="button" className={button} onClick={() => attempt.current?.abort()}>Cancel</button>}

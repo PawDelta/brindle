@@ -370,6 +370,11 @@ body {
 .logo { display: inline-flex; align-items: center; gap: 0.5em; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; line-height: 24px; }
 .logo-mark { flex: none; display: block; width: 1.98em; height: 1.375em; }
 .logo-word { letter-spacing: -0.02em; }
+/* The product menu's tiles (components/ProductSwitch.tsx): the braid in one product's colour, on its own dark ground in either theme. */
+.product-tile { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; }
+.product-dev { background: #123c2d; } .product-encore { background: #43261a; }
+.product-dev .logo { --thread-in: #2f8f68; --thread-top: #7fe3b8; --thread-mid: #4fbf92; --thread-out: #34d399; }
+.product-encore .logo { --thread-in: #a8603d; --thread-top: #f6b08d; --thread-mid: #d9855c; --thread-out: #ee8a5c; }
 .logo .lm-in { stroke: var(--thread-in); } .logo .lm-top { stroke: var(--thread-top); } .logo .lm-mid { stroke: var(--thread-mid); } .logo .lm-bot { stroke: var(--thread-out); }
 
 /* The sidebar (components/Sidebar.tsx, SessionContext.tsx) uses canvas-2,

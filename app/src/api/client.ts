@@ -3898,6 +3898,18 @@ export class DaemonClient {
     return this.get<{ accounts: MediaAccount[] }>("/media/accounts");
   }
 
+  mediaOfficialAccounts() {
+    return this.get<{ accounts: import("../media/connect/officialConnect").OfficialAccount[] }>("/media/connect/accounts");
+  }
+
+  startMediaConnect(platform: string) {
+    return this.post<{ authorize_url: string; expires_at: number; state: string; session: string }>(`/media/connect/${encodeURIComponent(platform)}`);
+  }
+
+  finishMediaConnect(body: { state: string; code: string; timezone: string; session: string }) {
+    return this.post<{ account: import("../media/connect/officialConnect").OfficialAccount }>("/media/connect/finish", body);
+  }
+
   /* Set up, saved whole: the reply is what the engine now holds, and `done` is true only once all of it is. */
   mediaSetup() {
     return this.get<SavedSetup>("/media/setup");

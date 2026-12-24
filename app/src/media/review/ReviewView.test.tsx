@@ -459,7 +459,7 @@ it("opens a story with a tab per platform, fitted to each, and approving it move
   expect(document.querySelector("[data-avatar=account]")!.textContent).toBe(ACCOUNTS[0].name[0]);
   // with the picture it was drafted with, and Ask Media to change it under it
   expect(document.querySelector("[data-media-item=image]")).not.toBeNull();
-  expect(screen.getByRole("textbox", { name: "Ask Media to change it" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Ask Encore to change it" })).toBeTruthy();
   expect(within(screen.getByRole("group", { name: "Suggestions" })).getAllByRole("button")).toHaveLength(3);
   // the link the words end with is drawn as its card, not left in the words
   expect(document.querySelector("[data-link-card]")).not.toBeNull();

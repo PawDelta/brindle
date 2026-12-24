@@ -1,9 +1,10 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
 import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
+import { accountIdentity, connectedLoginAccount, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -28,36 +29,48 @@ import { LaunchForm } from "./launch/LaunchForms";
 import { blankLaunch, LaunchesView } from "./launch/LaunchesPage";
 import type { LaunchFields, LaunchOffer } from "./launch/made";
 import { InsightsArea } from "./insights/InsightsArea";
+import { quiet } from "./parts";
 import { PLATFORM_NAMES, type MediaAccount, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
 import "./palette.css";
 
-/* brindle Media's screens. Nothing here shows unless the person has turned Media on: `enabled` is that
+/* brindle Encore's screens. Nothing here shows unless the person has turned Encore on: `enabled` is that
    switch (media/enabled.ts; the engine's own setting, read through the DaemonClient; the views read the engine's data too, and the
    fixtures only when there is no client). The view is the route's, and Media's own sidebar (MediaSidebar.tsx, which the app shows
    in the Dev sidebar's place) is what changes it. Set up, Pause and Team keep what they change in the engine's store, and show
    it done only once the engine has saved it. */
 
 /* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
-   until it answers; `failed` says it could not. */
-function useLoaded<T>(load: (() => Promise<T>) | null, key = 0): { data: T | null; failed: boolean; again(): void } {
+   until it answers; `failed` says it could not. `stale` says the latest read failed, so `data` is the last one that
+   worked. Only the newest read counts, whichever asked for it. */
+function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): Promise<void> } {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
+  const newest = useRef(0);
+  const again = async () => {
     if (!load) return;
-    let live = true;
-    setFailed(false);
-    load().then((d) => { if (live) setData(d); }, () => { if (live) setFailed(true); });
-    return () => { live = false; };
+    const read = ++newest.current;
+    if (data === null) setFailed(false);
+    try {
+      const answer = await load();
+      if (read !== newest.current) return;
+      setData(answer);
+      setFailed(false);
+    } catch {
+      if (read === newest.current) setFailed(true);
+    }
+  };
+  useEffect(() => {
+    void again();
+    return () => { newest.current++; };
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tries]);
-  return { data: load ? data : null, failed: failed && data === null, again: () => setTries((n) => n + 1) };
+  }, [key, client]);
+  return { data: load ? data : null, failed: failed && data === null, stale: failed && data !== null, again };
 }
 
 /* A view's title over what stands in for it until what it shows has been read. */
-function Waiting({ title, load }: { title: string; load: { failed: boolean; again(): void } }) {
-  return <ScreenState title={title} failed={load.failed} loading={!load.failed} onAgain={load.again} />;
+function Waiting({ title, load }: { title: string; load: { failed: boolean; again(): Promise<void> } }) {
+  return <ScreenState title={title} failed={load.failed} loading={!load.failed} onAgain={() => void load.again()} />;
 }
 
 /* Each view's own loader, so it reads its data once, when it opens. Without a client (the demo) the
@@ -256,16 +269,42 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 
 const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook", "youtube", "tiktok"];
 
-/* What Set up shows against a real engine: network by network, the accounts it already holds, or a blank to type in
-   where it has none. None of the demo's accounts, sources, posts or preview. */
-function ownSetup(saved: SavedSetup, reconnect?: Extract<TodayIssue, { kind: "account" }>): SetupData {
-  const row = (id: string, platform: Platform, handle: string, connected = !!handle) =>
-    ({ id, platform, handle, name: PLATFORM_NAMES[platform], group: PLATFORM_NAMES[platform], connected });
+/* The engine's accounts with what the server says of each, then the ones only the server holds. When the server couldn't
+   be asked again (`stale`), the accounts it last listed stay, but not as connected: only `justConnected` are sure. */
+function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[], stale: boolean): MediaAccount[] {
+  const older = (listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id));
+  // Each server account is one row, matched to at most one of the engine's: two can share a handle.
+  const known = new Set([...older, ...justConnected]);
+  const state = (a: OfficialAccount): MediaAccount["state"] =>
+    stale && !justConnected.includes(a) ? "unknown" : a.status === "connected" ? "connected" : "reconnect";
+  const merged = accounts.map((a): MediaAccount => {
+    const identity = accountIdentity(a.platform, a.handle);
+    const match = [...known].find((o) => accountIdentity(o.platform, o.handle) === identity);
+    if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null || stale ? "unknown" : "not-connected" };
+    known.delete(match);
+    // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
+    // the account, which signing in again ends.
+    return { ...a, serverId: match.account_id, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
+  });
+  for (const a of known) {
+    if (!NETWORKS.includes(a.platform)) continue;
+    merged.push({ id: a.account_id, serverId: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
+      handle: a.handle, state: state(a), settings: [] });
+  }
+  return merged;
+}
+
+/* What Set up shows against a real engine: the accounts it holds, or Connect for a network with none. */
+function ownSetup(saved: SavedSetup, accounts: MediaAccount[], reconnect?: Extract<TodayIssue, { kind: "account" }>): SetupData {
+  const row = (id: string, platform: Platform, handle: string, connected = false, serverId?: string) =>
+    ({ id, serverId, platform, handle, name: PLATFORM_NAMES[platform], group: PLATFORM_NAMES[platform], connected });
   return {
     typed: true,
     accounts: NETWORKS.flatMap((platform) => {
-      const held = saved.accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle));
-      if (reconnect?.platform === platform) held.unshift(row(reconnect.accountId, platform, reconnect.handle, false));
+      const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused", a.serverId));
+      if (reconnect?.platform === platform && !held.some((a) => a.connected && accountIdentity(platform, a.handle) === accountIdentity(platform, reconnect.handle))) {
+        held.unshift(row(reconnect.accountId, platform, reconnect.handle));
+      }
       return held.length ? held : [row(`new-${platform}`, platform, "")];
     }),
     sources: saved.sources.map((s) => ({ ...s, detail: "" })),
@@ -309,42 +348,63 @@ type BodyProps = MediaProps & { review: ReviewState; dispatch: ReviewDispatch };
 
 function MediaBody(props: BodyProps) {
   const { view, visit = 0, onView } = props;
+  const connect = useOfficialConnect();
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
       {/* Back never opens the screen that failed: the calendar stands in for Today. */}
       <ScreenBoundary resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
-        <Screens {...props} />
+        <Screens key={connect.sessionRevision} {...props} connect={connect} />
       </ScreenBoundary>
     </div>
   );
 }
 
-function Screens({ client, view, item, visit = 0, onView, onSettings, review, dispatch, calendar }: BodyProps) {
+function Screens({ client, view, item, visit = 0, onView, onSettings, review, dispatch, calendar, connect }: BodyProps & { connect: ReturnType<typeof useOfficialConnect> }) {
   const [rev, setRev] = useState(0);
-  const [fresh, setFresh] = useState<MediaAccount[] | null>(null);
   const [reconnect, setReconnect] = useState<Extract<TodayIssue, { kind: "account" }>>();
-  const accountsLoad = useLoaded<{ accounts: MediaAccount[] }>(client ? () => client.mediaAccounts() : null);
-  const first = accountsLoad.data?.accounts ?? (client ? null : ACCOUNTS);
-  const accounts = fresh ?? first;
+  // Read again after a login, and on each visit to a page that offers one: an account can be disconnected meanwhile.
+  const accountsKey = `${connect.revision}:${view === "accounts" || view === "setup" ? `${view}:${visit}` : ""}`;
+  const accountsLoad = useLoaded(client ? () => client.mediaAccounts() : null, accountsKey, client);
+  const officialLoad = useLoaded(client ? async () => ({ ...await client.mediaOfficialAccounts(), revision: connect.revision }) : null,
+    accountsKey, client);
+  const engineAccounts = accountsLoad.data?.accounts;
+  const accounts = useMemo(() => {
+    if (!engineAccounts) return client ? null : ACCOUNTS;
+    // A login already confirmed these. They show until a list asked for since then answers. The server saves an account
+    // before it confirms the login, so one missing from that later list has been disconnected and must go.
+    const confirmed = connect.confirmed.filter((c) => c.revision > (officialLoad.data?.revision ?? -1)).map((c) => c.account);
+    return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed, officialLoad.stale);
+  }, [client, engineAccounts, officialLoad.data, officialLoad.stale, connect.confirmed]);
+  const listed = officialLoad.data;
+  useEffect(() => { if (listed) officialAccountsListed(listed.revision); }, [listed]);
+  // A finished login says so only while the lists agree.
+  const login = connect.phase !== "connected" || !accounts || connectedLoginAccount(accounts, connect.account)?.state === "connected"
+    ? connect : { ...connect, phase: "idle" as const, target: undefined, account: undefined };
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
   const saved = savedLoad.data;
-  /* After a change the engine has saved: the accounts as it now lists them, read before the page moves on. */
+  const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;
+  const connecting = connect.phase === "starting" || connect.phase === "finishing";
+  const connectionWarning = client && (officialLoad.failed || officialLoad.stale) && (
+    <div className="mt-s2 flex items-center gap-s2 rounded-xl bg-surface-2 px-s2 py-2 text-sm text-ink-2">
+      <p role="alert">Couldn't check which accounts are connected.</p>
+      <button type="button" className={quiet} onClick={() => void officialLoad.again()}>Try again</button>
+    </div>
+  );
   const refresh = async () => {
     setRev((r) => r + 1);
-    // The change is already saved: a list that can't be read now is read again the next time it opens, and is not
-    // reported as a change that failed.
-    if (client) await client.mediaAccounts().then((a) => setFresh(a.accounts), () => {});
+    await accountsLoad.again();
   };
 
-  // Media switched on with no account to post from opens on Set up, until the engine holds a finished one.
-  const needsSetup = !!client && accounts !== null && accounts.length === 0 && saved !== null && !saved.done;
+  // Encore opens on Set up until the engine holds a finished one, whether or not the server can be asked which networks
+  // are signed in to: signing in connects an account there, and only finishing Set up adds it to the engine.
+  const needsSetup = !!client && engineAccounts?.length === 0 && saved !== null && !saved.done;
   const shown = view ?? (needsSetup ? "setup" : "today");
   useEffect(() => {
     if (view === undefined && needsSetup) onView?.("setup");
   }, [view, needsSetup, onView]);
 
   const go = (v: MediaView, id?: string) => onView?.(v, id);
-  const target = accounts?.find((a) => a.id === item) ?? accounts?.find((a) => a.state === "paused") ?? accounts?.[0];
+  const target = engineAccounts?.find((a) => a.id === item) ?? engineAccounts?.find((a) => a.state === "paused") ?? engineAccounts?.[0];
 
   /* These are drawn from the engine alone: the demo draws its own. */
   const engineOnly = { replies: "Replies", setup: "Set up", team: "Team", pause: "Pause" } as Partial<Record<MediaView, string>>;
@@ -364,16 +424,23 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
       {shown === "insights" && <InsightsArea client={client} calendar={calendar} visit={visit} onWentOut={() => go("sent")} onAccounts={() => go("accounts")} />}
       {client && shown === "sent" && <ConnectedResults key={item} client={client} focus={item} onBack={() => go("insights")} />}
       {shown === "sources" && <Sources client={client} focus={item} visit={visit} />}
-      {shown === "accounts" && accounts && <AccountsView accounts={accounts} client={client} focus={item} visit={visit} onAdd={() => go("setup")} onPause={(id) => go("pause", id)} />}
+      {shown === "accounts" && accounts && <AccountsView accounts={accounts} engineAccounts={engineAccounts} client={client} focus={item} visit={visit}
+        onAdd={() => go("setup")} onPause={(id) => go("pause", id)}
+        onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform }))}
+        connecting={connecting} login={login} connectionWarning={connectionWarning} />}
       {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} />}
-      {shown === "setup" && client && !saved && <Waiting title="Set up" load={savedLoad} />}
+      {shown === "setup" && client && (!saved || !accounts) && <Waiting title="Set up" load={saved ? accountsLoad : savedLoad} />}
       {shown === "pause" && client && !accounts && <Waiting title="Pause" load={accountsLoad} />}
       {shown === "pause" && client && accounts && !target && <ScreenState title="Pause">No accounts yet. Add one to start posting.</ScreenState>}
-      {shown === "setup" && client && saved && (
+      {shown === "setup" && client && saved && accounts && (
         <SetupView
-          data={ownSetup(saved, reconnect?.accountId === item ? reconnect : undefined)}
+          data={ownSetup(saved, accounts, reconnect?.accountId === item ? reconnect : undefined)}
           saved={saved}
           focusAccount={item}
+          onConnect={beginConnect && ((account) => beginConnect({ view: "setup", accountId: account.id, platform: account.platform }))}
+          connecting={connecting}
+          login={login}
+          connectionWarning={connectionWarning}
           onLater={() => go("today")}
           onFinish={async (result) => {
             // The engine saves all of it first; only then is Set up done and Today shown.
@@ -384,8 +451,8 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
         />
       )}
       {shown === "team" && client && <Team client={client} onSettings={onSettings} />}
-      {shown === "pause" && client && accounts && target && (
-        <Pause key={target.id} client={client} account={target} accounts={accounts} onChanged={refresh} onOpen={(id) => go("pause", id)} onResumed={() => go("accounts", target.id)} />
+      {shown === "pause" && client && engineAccounts && target && (
+        <Pause key={target.id} client={client} account={target} accounts={engineAccounts} onChanged={refresh} onOpen={(id) => go("pause", id)} onResumed={() => go("accounts", target.id)} />
       )}
       {shown === "replies" && client && <MediaReplies client={client} />}
       {(shown === "calendar" || shown === "drafts") && calendar && <CalendarArea view={shown} calendar={calendar} visit={visit} onAccounts={() => go("accounts")} />}

@@ -8,6 +8,8 @@ export const VOICES: Voice[] = ["Plain", "Warm", "Technical"];
 /* An account Set up offers to connect. */
 export interface SetupAccount {
   id: string;
+  /* The Encore server's id for it, once the server has listed it or a login connected it. */
+  serverId?: string;
   platform: Platform;
   name: string;
   handle: string;

@@ -77,7 +77,7 @@ describe("the Inbox queue", () => {
     };
     mount([asked, digest]);
 
-    fireEvent.click(await screen.findByRole("tab", { name: /Media/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Encore/ }));
 
     expect(row("question")).toBeNull();
     const report = within(await opened("media_digest"));
@@ -111,7 +111,7 @@ describe("the Inbox queue", () => {
       return client;
     });
 
-    fireEvent.click(await screen.findByRole("tab", { name: /Media/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Encore/ }));
     expect(row("question")).toBeNull();
     const media = within(await opened("media_batch"));
     fireEvent.click(media.getByRole("button", { name: "Edit" }));

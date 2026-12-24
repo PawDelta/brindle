@@ -38,10 +38,10 @@ it("makes a launch from New launch and opens its plan", async () => {
 it("reads a sentence back before making anything, and makes it only on Start the launch", async () => {
   const { daemon } = await connected();
   daemon.mediaTell = (sentence) => ({ ...READ_BACK, sentence });
-  fireEvent.change(screen.getByRole("textbox", { name: "Tell Media" }), { target: { value: "Winter Blend is out Thursday 9am." } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell Media" })); });
+  fireEvent.change(screen.getByRole("textbox", { name: "Tell Encore" }), { target: { value: "Winter Blend is out Thursday 9am." } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell Encore" })); });
 
-  const read = screen.getByRole("region", { name: "What Media understood" });
+  const read = screen.getByRole("region", { name: "What Encore understood" });
   expect(read.textContent).toContain("Winter Blend");
   expect(daemon.mediaLaunches).toEqual([]);
   await act(async () => { fireEvent.click(within(read).getByRole("button", { name: "Start the launch" })); });
@@ -50,8 +50,8 @@ it("reads a sentence back before making anything, and makes it only on Start the
   // a sentence Media can't read says so and makes nothing
   daemon.mediaTell = undefined;
   fireEvent.click(screen.getByRole("button", { name: /Launches/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Tell Media" }), { target: { value: "hmm" } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell Media" })); });
+  fireEvent.change(screen.getByRole("textbox", { name: "Tell Encore" }), { target: { value: "hmm" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell Encore" })); });
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(daemon.mediaLaunches).toHaveLength(1);
 });

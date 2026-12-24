@@ -119,10 +119,12 @@ export interface SourcesData {
 }
 
 /* "paused" is Media's own: an account that has stopped sending (media/setup/PauseView). */
-export type AccountState = "connected" | "reconnect" | "not-connected" | "invited" | "paused";
+export type AccountState = "connected" | "reconnect" | "not-connected" | "unknown" | "invited" | "paused";
 
 export interface MediaAccount {
   id: string;
+  /* The Encore server's id for it, once the server has listed it or a login connected it. */
+  serverId?: string;
   platform: Platform;
   /* LinkedIn is split in pages and profiles, the others are one group. */
   group: string;
