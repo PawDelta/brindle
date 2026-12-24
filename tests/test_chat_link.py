@@ -977,6 +977,7 @@ def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_poi
     assert [m["to"] for m in page["messages"]] == [here, []]
 
 
+@pytest.mark.variant("The same lines on state a new link inherits: a restart, a channel made meanwhile, a wiped cache")
 def test_an_at_here_missed_while_the_link_was_down_is_announced_but_not_one_from_before_joining():
     from brindle import bus
 

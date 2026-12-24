@@ -937,6 +937,7 @@ def test_c1_each_checkout_is_listed_with_its_chat_address_and_an_unread_one_is_l
     assert Path(conv["links"][0]["repo_root"]).name in ("https", "ssh")
 
 
+@pytest.mark.variant("No link yet and signed out take the same lines: only why_off tells them apart")
 def test_chat_state_does_not_say_signed_out_before_the_monitor_has_looked(db, monkeypatch):
     from brindle.daemon import routes_chat
 
