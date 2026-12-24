@@ -97,8 +97,6 @@ export interface AppProps {
   onAgentRefused?: () => void;
   /* Where to open; by default the last-used session, else the first live one, else the empty state. */
   initialRoute?: Route;
-  /* The Media workspace name supplied by a demo. */
-  mediaWorkspaceName?: string;
   /* Opens a page in the system browser; the shell's by default. */
   openUrl?: OpenUrl;
   /* The native folder picker (the Library's Add folder); the shell's in the app, none in a browser tab. */
@@ -229,7 +227,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
@@ -269,11 +267,11 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "new":
       return <NewSession key={`${route.repo ?? ""}|${route.add ?? ""}|${route.add ? visit : ""}`} client={client} onOpen={openSession} onStarted={(root, repo) => navigate({ screen: "session", root, repo, launched: true })} initialRepo={route.repo} add={route.add} pickFolder={pickFolder} refresh={refresh} onSignIn={() => navigate({ screen: "settings", section: "providers", ask: ++providerAsks })} />;
     case "inbox":
-      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
+      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} workRequest={route.workRequest} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
     case "chat":
-      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} />;
+      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} refresh={refresh} />;
     case "channels":
-      return <ChannelsPage />;
+      return <ChannelsPage client={client} navigate={navigate} />;
     case "chat-request":
       return <WorkRequestPage key={route.request} client={client} request={route.request} navigate={navigate} />;
     case "session":
@@ -329,7 +327,7 @@ function Banner({ status, connection, onRetry, client, store }: { status: Engine
 }
 
 /* `firstRun`: the app opens right after the first launch's setup, so the walkthrough offers itself. */
-function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
+function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
   useEffect(() => {
     // The second frame runs after the browser has had a paint opportunity.
     let painted = 0;
@@ -377,7 +375,9 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
     }
     if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
     setVisit((n) => n + 1);
-    setRoute(to);
+    setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
+      ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
+      : to);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const navigate = useCallback((to: Route) => {
@@ -482,7 +482,7 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
-            <MediaSidebar client={client ?? undefined} workspaceName={mediaWorkspaceName} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
+            <MediaSidebar client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>

@@ -46,7 +46,7 @@ it("a passed-on message still says which session got it and how (UC-23)", () => 
   expect(document.querySelector("[data-passed=instruction]")?.textContent).toContain("@me.index");
 });
 
-it("Sources groups what an answer came from, opens what the reader may see and links nothing else", () => {
+it("inline sources open what the reader may see and link nothing else", () => {
   const navigate = vi.fn();
   render(<SourcesLink conv="c_general" navigate={navigate} sources={[
     { kind: "plan", id: "adoc_1", title: "Index rebuild", detail: "Building", linked: true },
@@ -54,17 +54,13 @@ it("Sources groups what an answer came from, opens what the reader may see and l
     { kind: "message", id: "c_general:7:2", title: "Maya in # general", detail: "Lock work", linked: true },
     { kind: "a_later_kind", id: "x", title: "Unknown", detail: "", linked: true },
   ]} />);
-  const open = () => {
-    fireEvent.click(screen.getByTestId("sources-link"));
-    return screen.getByTestId("sources");
-  };
-  const sheet = open();
-  expect([...sheet.querySelectorAll<HTMLElement>("[data-source-kind]")].map((s) => s.dataset.sourceKind)).toEqual(["plan", "message"]);
-  expect(within(sheet).getAllByTestId("source")).toHaveLength(3);
-  expect(within(sheet.querySelector<HTMLElement>('[data-linked="false"]')!).queryByRole("button")).toBeNull();
-  fireEvent.click(within(sheet).getByRole("button", { name: /Maya/ }));
+  const sources = within(screen.getByTestId("sources"));
+  expect(sources.getAllByRole("button")).toHaveLength(2);
+  expect(sources.getByText("Cut-over runbook").closest("button, a")).toBeNull();
+  expect(sources.queryByText("Unknown")).toBeNull();
+  fireEvent.click(sources.getByRole("button", { name: /Maya/ }));
   expect(navigate).toHaveBeenLastCalledWith({ screen: "chat", conv: "c_general", thread: 7, at: 2 });
-  fireEvent.click(within(open()).getByRole("button", { name: /Index rebuild/ }));
+  fireEvent.click(sources.getByRole("button", { name: /Index rebuild/ }));
   expect(navigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", conv: "c_general", card: "adoc_1" });
 });
 

@@ -66,7 +66,7 @@ export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBac
   const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || orgAdmin || memberOrgId(account))
     && (item.id !== "notifications" || chat) && (item.id !== "automation" || media));
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
+    <div className="ink-controls flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
       <button type="button" onClick={onBack} className="rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
         ← Sessions
       </button>
@@ -87,7 +87,7 @@ export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBac
               aria-selected={tab === item.id}
               aria-controls={`settings-panel-${item.id}`}
               tabIndex={tab === item.id || (tab === null && index === 0) ? 0 : -1}
-              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${tab === item.id ? "bg-surface-2 font-medium text-ink shadow-[inset_2px_0_0_var(--pass)] [&_svg]:text-pass" : "text-ink-2"}`}
+              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${tab === item.id ? "bg-here font-medium text-ink" : "text-ink-2"}`}
               onClick={() => onTab(item.id)}
               onKeyDown={(e) => {
                 if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -104,7 +104,7 @@ export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBac
               <button
                 type="button"
                 aria-current={page === "agents" ? "page" : undefined}
-                className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${page === "agents" ? "bg-surface-2 font-medium text-ink shadow-[inset_2px_0_0_var(--pass)] [&_svg]:text-pass" : "text-ink-2"}`}
+                className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${page === "agents" ? "bg-here font-medium text-ink" : "text-ink-2"}`}
                 onClick={() => onPage?.("agents")}
               >
                 <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">

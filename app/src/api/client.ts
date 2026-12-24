@@ -43,7 +43,7 @@ import type {
 } from "../store/chat";
 import type { ChatSessionDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
-import type { ChatAttachmentDTO } from "./schema";                                // l2
+import type { ChatAttachmentDTO, ChatLibraryReviewDTO } from "./schema";           // l2
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
 /* r2: a team rule in the org library, and where it applies. */
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
@@ -911,6 +911,7 @@ interface WireListedDoc {
   created_at?: number;
   updated_at?: number;
   scope?: DocScope;
+  scopes?: DocScope[];
 }
 
 interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
@@ -947,6 +948,7 @@ export interface AnalysisDoc {
   title?: string;
   kind?: string;
   scope?: DocScope;
+  scopes?: DocScope[];
   summary?: string;
   topics?: string[];
   /* A short label ("Security", "Desktop updates") the server's reader model
@@ -2066,6 +2068,12 @@ function chatConvPath(conv: string): string {
   return `/chat/conversations/${encodeURIComponent(conv)}`;
 }
 
+export interface ChatOpenChannelDTO {
+  conv: string;
+  name: string;
+  topic: string;
+}
+
 type ChatAccount = { org: string; sub: string };
 
 function expectedAccount(account?: ChatAccount): Query {
@@ -2438,7 +2446,8 @@ export class DaemonClient {
 
   /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
   chatLibraryLinks(doc: string, account?: ChatAccount) {
-    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
+    return this.get<{ links: ChatLibraryLinkDTO[]; review?: ChatLibraryReviewDTO | null }>(
+      `/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
   }
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
@@ -2489,6 +2498,14 @@ export class DaemonClient {
 
   chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }, account?: ChatAccount) {
     return this.post<ChatConvDTO>("/chat/conversations", body, expectedAccount(account));
+  }
+
+  chatOpenChannels(account: ChatAccount) {
+    return this.get<{ conversations: ChatOpenChannelDTO[] }>("/chat/conversations/open", expectedAccount(account));
+  }
+
+  chatJoin(conv: string, account: ChatAccount) {
+    return this.post<ChatConvDTO>(`${chatConvPath(conv)}/join`, {}, expectedAccount(account));
   }
 
   /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
@@ -3879,6 +3896,18 @@ export class DaemonClient {
 
   mediaAccounts() {
     return this.get<{ accounts: MediaAccount[] }>("/media/accounts");
+  }
+
+  mediaOfficialAccounts() {
+    return this.get<{ accounts: import("../media/connect/officialConnect").OfficialAccount[] }>("/media/connect/accounts");
+  }
+
+  startMediaConnect(platform: string) {
+    return this.post<{ authorize_url: string; expires_at: number; state: string; session: string }>(`/media/connect/${encodeURIComponent(platform)}`);
+  }
+
+  finishMediaConnect(body: { state: string; code: string; timezone: string; session: string }) {
+    return this.post<{ account: import("../media/connect/officialConnect").OfficialAccount }>("/media/connect/finish", body);
   }
 
   /* Set up, saved whole: the reply is what the engine now holds, and `done` is true only once all of it is. */

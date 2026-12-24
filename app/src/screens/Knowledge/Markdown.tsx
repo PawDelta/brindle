@@ -167,7 +167,7 @@ export function Markdown({ text }: { text: string }) {
       const quoted: string[] = [];
       for (; i < lines.length && lines[i].trimStart().startsWith(">"); i++) quoted.push(lines[i].trimStart().replace(/^>\s?/, ""));
       blocks.push(
-        <blockquote key={key()} className="border-l-2 border-sap pl-s1 text-ink-2">
+        <blockquote key={key()} className="border-l-2 border-line-strong pl-s1 text-ink-2">
           {inline(quoted.join(" "), key())}
         </blockquote>,
       );

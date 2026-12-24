@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Config, DaemonClient } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
-import { alert, button, notice, panel, quiet } from "../../components/ui";
+import { button, notice, panel, quiet } from "../../components/ui";
 import { More, message, RestOfConfig, Section, SettingRow } from "./SettingsScreen";
 import { PROJECT_RULES, SETTINGS, YOURS, carryEdits, changed, draftOf, invalid, scopeOf, statusLine, values, type Draft, type Setting } from "./settings";
 
@@ -135,7 +135,7 @@ export function RepoSettings({ client, repo }: { client: DaemonClient; repo: str
     // Room at the foot for the save bar, which sticks there while there are changes.
     <div className={`flex min-h-0 flex-col gap-s3 ${dirty.length > 0 ? "pb-s12" : ""}`}>
       {loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load project settings: {loadError}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Retry
@@ -191,7 +191,7 @@ export function RepoSettings({ client, repo }: { client: DaemonClient; repo: str
         </p>
       )}
       {saveError && dirty.length === 0 && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           Could not save: {saveError}
         </p>
       )}
@@ -213,12 +213,12 @@ export function RepoSettings({ client, repo }: { client: DaemonClient; repo: str
               : "Saved to this repo: .brindle/config.local.json, not committed."}
           </p>
           {missing.length > 0 && (
-            <p className={alert} data-testid="settings-invalid">
+            <p className={notice} data-testid="settings-invalid">
               {missing.map((k) => SETTINGS.find((s) => s.key === k)?.label ?? k).join(", ")} needs a number: the engine keeps what is saved as it is, and an empty value would break it.
             </p>
           )}
           {saveError && (
-            <p role="alert" className={alert}>
+            <p role="alert" className={notice}>
               Could not save: {saveError}
             </p>
           )}

@@ -1,39 +1,34 @@
-/* A Library document in a message: its title and kind, and its content only where the reader has
-   access, with Ask for access otherwise (Team chat card l2; docs/design/team-chat/spec.md, section 5.8).
-   Ask for access is the existing Library request (client.writeSharedDesign(doc, "access-requests",
-   { role: "comment" }), as AccessRequest.tsx sends it); the Library takes no reason. */
+/* A Library document in a message: its title, with a link and stage for readers with access. */
 
 import type { ReactElement } from "react";
+import type { ChatLibraryReviewDTO } from "../../api/schema";
 import { button } from "../../components/ui";
 import type { ChatLibraryLinkDTO } from "../../store/chat";
-import { BOARD_STAGES } from "../Library/libraryStages";
-import { AttachmentCard } from "./AttachmentCard";
+import { BOARD_STAGES, signOffs } from "../Library/libraryStages";
 
 export interface LibraryCardProps {
   link: ChatLibraryLinkDTO;
+  review?: ChatLibraryReviewDTO | null;
+  me?: string;
   onOpen(): void;
-  onAsk(): void;
-  /* Ask for access was sent (or is on its way): the button says so and stays off. */
-  asked?: boolean;
 }
 
-const KINDS: Record<string, string> = { plan: "Plan", design: "Design", decision: "Decision", document: "Document",
-  backlog_item: "Backlog item", analysis: "Analysis" };
-
-export function LibraryCard({ link, onOpen, onAsk, asked = false }: LibraryCardProps): ReactElement {
+export function LibraryCard({ link, review, me, onOpen }: LibraryCardProps): ReactElement {
   const access = link.access !== false;
-  const kind = link.kind ? (KINDS[link.kind] ?? link.kind) : "Library";
+  const title = link.title || "Untitled";
   const stage = access && link.stage ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
+  const approvals = access && link.stage === "in-review" ? signOffs(review) : null;
+  const needsReview = review?.can_sign_off !== false && approvals?.people.some((p) => p.sub === me && p.required && !p.signed);
   return (
-    <div data-testid="chat-library-card" data-doc={link.doc} data-access={access ? "open" : "closed"}>
-      <AttachmentCard kind={<span data-field="kind">{kind}</span>} title={link.title || "Untitled"}
-        facts={!access
-          ? <span data-field="no-access">You do not have access to this {link.kind === "plan" ? "plan" : "Library item"}, so only its title is shown.</span>
-          : stage && <span data-field="stage" data-stage={link.stage}>{stage}</span>}
-        action={access
-          ? <button type="button" data-action="library-open" className={`${button} px-[9px] text-xs`} onClick={onOpen}>Open in Library</button>
-          : <button type="button" data-action="library-ask" data-state={asked ? "asked" : undefined} disabled={asked}
-              className={`${button} px-[9px] text-xs`} onClick={onAsk}>{asked ? "Asked" : "Ask for access"}</button>} />
+    <div className="mt-1.5 flex items-start justify-between gap-3 text-sm leading-5 text-ink [overflow-wrap:anywhere]" data-testid="chat-library-card" data-doc={link.doc} data-access={access ? "open" : "closed"}>
+      <div className="min-w-0">
+        {access ? <button type="button" data-action="library-open" className="text-left font-semibold underline underline-offset-[3px]" onClick={onOpen}>{title}</button>
+          : <span>{title}</span>}
+        {stage && <p className="text-xs leading-[18px] text-ink-3" data-stage={link.stage}>
+          {stage}{!!approvals?.required && `, ${approvals.signed} of ${approvals.required} approvals`}
+        </p>}
+      </div>
+      {needsReview && <button type="button" data-action="library-review" className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onOpen}>Review</button>}
     </div>
   );
 }

@@ -39,12 +39,12 @@ from brindle.daemon.routes_media_review import ROUTES as REVIEW_ROUTES
 from brindle.daemon.routes_media_support import publish_drafts_changed, with_media_server
 from brindle.db import DB
 from brindle.media import (
-    calendar, drafts, entry, made_launches, onboarding, queue, release_link, rules, server_client, settings,
+    calendar, drafts, entry, hosted, made_launches, onboarding, queue, release_link, rules, server_client, settings,
 )
 from brindle.media.clock import SystemClock
 from brindle.media.results import post_url
 from brindle.media.store import MediaStore
-from brindle.media.types import DraftKind, DraftState, Visibility
+from brindle.media.types import DraftKind, DraftState, Platform, Visibility
 from brindle.service.errors import ServiceError
 
 _PLATFORM_GROUP = {"x": "X", "bluesky": "Bluesky", "linkedin": "LinkedIn pages", "instagram": "Instagram",
@@ -108,6 +108,30 @@ def exchange_server_session(db: DB, params: dict, body: dict) -> Any:
 def delete_server_session(db: DB, params: dict, body: dict) -> Any:
     server_client.disconnect()
     return server_client.status()
+
+
+def start_connect(db: DB, params: dict, body: dict) -> Any:
+    try:
+        platform = Platform(params["platform"])
+    except ValueError:
+        raise ServiceError("platform_unavailable", "This network can't be connected yet.", 404) from None
+    with hosted.connect_client() as client:
+        return JSONResponse(client.start_connect(platform), headers={"Cache-Control": "no-store"})
+
+
+def finish_connect(db: DB, params: dict, body: dict) -> Any:
+    with hosted.connect_client() as client:
+        return hosted.complete_connect(client, body)
+
+
+def get_connected_accounts(db: DB, params: dict, body: dict) -> Any:
+    try:
+        with hosted.connect_client() as client:
+            return {"accounts": client.connect_accounts()}
+    except ServiceError as error:
+        if error.code != "signed_out":
+            raise
+        return {"accounts": []}
 
 
 def _local(value: str | None) -> datetime | None:
@@ -384,6 +408,9 @@ ROUTES = [
     Route("/v1/media/server/session", _endpoint(get_server_session), methods=["GET"]),
     Route("/v1/media/server/session", _endpoint(exchange_server_session, body_limit=lambda: 8192), methods=["POST"]),
     Route("/v1/media/server/session", _endpoint(delete_server_session), methods=["DELETE"]),
+    Route("/v1/media/connect/accounts", _endpoint(get_connected_accounts), methods=["GET"]),
+    Route("/v1/media/connect/finish", _endpoint(finish_connect, body_limit=lambda: 8192), methods=["POST"]),
+    Route("/v1/media/connect/{platform}", _endpoint(start_connect), methods=["POST"]),
     Route("/v1/media/today", _endpoint(get_today), methods=["GET"]),
     Route("/v1/media/today/draft", _endpoint(post_draft_pass), methods=["POST"]),
     Route("/v1/media/sources", _endpoint(get_sources), methods=["GET"]),

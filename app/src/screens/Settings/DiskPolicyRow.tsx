@@ -3,7 +3,7 @@ import { DaemonError, DISK_POLICY, type DaemonClient, type DiskPolicy } from "..
 import { PrincipalPicker, type PrincipalPickerProps } from "../../components/PrincipalPicker";
 import type { Who } from "../../store/chat";
 import { plainError } from "../../api/wording";
-import { alert, main, quiet } from "../../components/ui";
+import { notice, main, quiet } from "../../components/ui";
 import { SavedMessagesPolicy } from "./SavedMessagesPolicy";
 
 const DISK_CHOICES = [
@@ -55,7 +55,7 @@ export function DiskPolicyRow({ policy, busy, chatAvailable, loadPeople, onEdit,
       <p className="text-xs text-ink-3">Each allowed person's agents can read saved messages in every chat they can see, including direct messages.</p>
       {DISK_CHOICES.map(choice => <label key={choice.value} className="flex items-center gap-2.5 text-sm">
         <input type="radio" name={DISK_POLICY} value={choice.value} checked={diskMode === choice.value}
-          onChange={() => setDiskMode(choice.value)} className="accent-branch" />{choice.name}
+          onChange={() => setDiskMode(choice.value)} className="accent-pass" />{choice.name}
       </label>)}
       {diskMode === "selected" && (chatAvailable ? <>
         <PrincipalPicker label="Allowed people and teams" value={principals} onChange={setPrincipals} load={loadPeople} kinds={["person", "team"]} />
@@ -155,6 +155,6 @@ function MemberEditor({ client, response, chatAvailable }: MemberProps) {
     <DiskPolicyRow policy={agent_disk_policy} editing={editing} busy={busy} chatAvailable={chatAvailable}
       loadPeople={loadPeople} onEdit={() => { setEditing(true); setError(null); }}
       onCancel={() => setEditing(false)} onSave={save} />
-    {error && <div role="alert" className={alert}>{error}</div>}
+    {error && <div role="alert" className={notice}>{error}</div>}
   </>;
 }

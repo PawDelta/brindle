@@ -40,6 +40,7 @@ export interface ChatPeople {
   rows: ReadonlyMap<string, ChatPrincipalDTO>;
   /* How many reads have answered. */
   reads: number;
+  memberCount?: number;
   /* A sender none of the rows name: read them again, once for each. */
   missing(sub: string): void;
 }
@@ -47,6 +48,9 @@ export interface ChatPeople {
 const People = createContext<ChatPeople | null>(null);
 
 export const useChatPeople = () => useContext(People);
+
+export const countMembers = (roster: ChatPrincipalDTO[]) => roster.filter((p) => p.member !== false && !p.ai).length;
+export const memberCountLabel = (count: number) => `${count} ${count === 1 ? "member" : "members"}`;
 
 // Open remounts on account or generation changes. Keep its rendered identity even if
 // the store switches before an effect starts or a directory answer arrives.
@@ -60,23 +64,34 @@ export function useDirectoryAccount(conv?: string) {
   }, [account, conv, store]);
 }
 
-export function ChatPeopleProvider({ client, conv, channel, children }: { client: DaemonClient; conv: string; channel?: string; children: ReactNode }) {
-  const [read, setRead] = useState<{ rows: ReadonlyMap<string, ChatPrincipalDTO>; reads: number }>({ rows: new Map(), reads: 0 });
+export function ChatPeopleProvider({ client, conv, channel, head, behind, children }: {
+  client: DaemonClient; conv: string; channel?: string; head?: number; behind?: boolean; children: ReactNode;
+}) {
+  const [read, setRead] = useState<{ rows: ReadonlyMap<string, ChatPrincipalDTO>; reads: number; memberCount?: number }>({ rows: new Map(), reads: 0 });
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
+  const directory = useRef<Promise<ChatPrincipalDTO[]> | null>(null);
   const me = useAppState((s) => s.chat.me);
   const currentAccount = useDirectoryAccount(conv);
+  useEffect(() => {
+    const account = currentAccount();
+    // Keep the sender directory for this opening. Only the roster needs refreshing as the log moves.
+    directory.current = Promise.resolve().then(async () =>
+      account && currentAccount() ? (await client.chatPeople("", conv, account)).people ?? [] : [],
+    ).catch(() => []);
+  }, [client, conv, again, currentAccount]);
   useEffect(() => {
     const account = currentAccount();
     if (!account) return;
     let live = true;
     const current = () => live && currentAccount();
     Promise.allSettled([
-      Promise.resolve().then(async () => current() ? (await client.chatPeople("", conv, account)).people ?? [] : []),
-      Promise.resolve().then(async () => current() ? (await client.chatMembers(conv, account)).members ?? [] : []),
+      directory.current,
+      Promise.resolve().then(async () => current() ? (await client.chatMembers(conv, account)).members : undefined),
     ]).then((answers) => {
-      const got = answers.flatMap((a) => (a.status === "fulfilled" ? a.value : []));
-      if (!current() || got.length === 0) return;
+      const got = answers.flatMap((a) => (a.status === "fulfilled" ? a.value ?? [] : []));
+      const roster = answers[1].status === "fulfilled" ? answers[1].value : undefined;
+      if (!current() || (!got.length && !roster)) return;
       setRead((before) => {
         const rows = new Map(before.rows);
         for (const p of got) {
@@ -85,11 +100,12 @@ export function ChatPeopleProvider({ client, conv, channel, children }: { client
             rows.set(p.sub, { ...p, handle: p.handle || known?.handle, name: p.name || known?.name });
           }
         }
-        return { rows, reads: before.reads + 1 };
+        const memberCount = roster ? countMembers(roster) : before.memberCount;
+        return { rows, reads: before.reads + 1, memberCount };
       });
     });
     return () => { live = false; };
-  }, [client, conv, again, currentAccount]);
+  }, [client, conv, again, currentAccount, head, behind]);
   const missing = useCallback((sub: string) => {
     if (asked.current.has(sub)) return;
     asked.current.add(sub);
@@ -100,7 +116,7 @@ export function ChatPeopleProvider({ client, conv, channel, children }: { client
     const rows = me?.sub && !read.rows.has(me.sub)
       ? new Map(read.rows).set(me.sub, { kind: "person" as const, sub: me.sub, handle: me.handle, name: me.name })
       : read.rows;
-    return { conv, channel, rows, reads: read.reads, missing };
+    return { conv, channel, rows, reads: read.reads, memberCount: read.memberCount, missing };
   }, [conv, channel, read, me, missing]);
   return <People.Provider value={value}>{children}</People.Provider>;
 }

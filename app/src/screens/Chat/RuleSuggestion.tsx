@@ -72,7 +72,7 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
       ) : proposal ? (
         <blockquote className="whitespace-pre-wrap break-words text-sm text-ink" data-remote="proposal-text">{rule.text ?? message.text ?? ""}</blockquote>
       ) : (
-        <textarea className="block min-h-12 w-full resize-y border-b border-transparent bg-transparent text-sm text-ink [field-sizing:content] supports-[field-sizing:content]:min-h-0 focus:border-branch focus:outline-none"
+        <textarea className="block min-h-12 w-full resize-y border-b border-transparent bg-transparent text-sm text-ink [field-sizing:content] supports-[field-sizing:content]:min-h-0 focus:border-ink focus:outline-none"
           rows={1} aria-label="Rule text"
           maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
       )}
@@ -90,7 +90,7 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || (!proposal && (!text.trim() || !rule.suggestion))}
             onClick={() => decide("add")}>{busy ? "Saving…" : proposal && learning ? "Add the learning" : "Add as a team rule"}</button>
-          {!proposal && <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-branch"
+          {!proposal && <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-ink"
             aria-label="Applies to" value={scope} disabled={busy}
             onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>
             {SCOPES.map((s) => <option key={s.id} value={s.id}>{s.label(rule.repo ?? "")}</option>)}

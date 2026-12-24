@@ -14,9 +14,9 @@ export const refusal = (e: unknown) => (e instanceof DaemonError && (e.code === 
 const STATUS_MARK: Record<FileDiff["status"], string> = { added: "A", deleted: "D", renamed: "R", modified: "M" };
 
 function lineClass(line: string): string {
-  if (line.startsWith("@@")) return "bg-branch-soft text-branch";
+  if (line.startsWith("@@")) return "bg-surface-2 text-ink-2";
   if (line.startsWith("+")) return "bg-pass-soft text-pass";
-  if (line.startsWith("-")) return "bg-sap-soft text-sap";
+  if (line.startsWith("-")) return "bg-fail-soft text-fail";
   return "text-ink-2";
 }
 
@@ -159,7 +159,7 @@ export function SessionDiffEditor({ client, root, state }: { client: DaemonClien
     <>
       {error ? (
         <div className="flex items-center gap-s2">
-          <p className="text-sap">{error}</p>
+          <p className="text-fail">{error}</p>
           <button type="button" className={button} onClick={reload}>
             Retry
           </button>
@@ -180,14 +180,14 @@ export function SessionDiffEditor({ client, root, state }: { client: DaemonClien
           <div className="flex flex-wrap items-center gap-s2">
             <span className={`${label} flex-1`} data-testid="changes-summary">
               {files.length} {files.length === 1 ? "file" : "files"} changed against {diff.base} ·{" "}
-              <span className={mono}><span className="text-pass">+{files.reduce((n, f) => n + f.added, 0)}</span> <span className="text-sap">−{files.reduce((n, f) => n + f.removed, 0)}</span></span>
+              <span className={mono}><span className="text-pass">+{files.reduce((n, f) => n + f.added, 0)}</span> <span className="text-fail">−{files.reduce((n, f) => n + f.removed, 0)}</span></span>
             </span>
             <div role="group" aria-label="Diff layout" className="flex gap-1">
               {[false, true].map((value) => <button key={String(value)} type="button" aria-pressed={split === value} className={`rounded-md px-s1 py-1 text-xs ${split === value ? "bg-surface-2 text-ink" : "text-ink-3 hover:bg-surface-2 hover:text-ink"}`} onClick={() => setSplit(value)}>{value ? "Split" : "Unified"}</button>)}
             </div>
           </div>
           {note && (
-            <p className="text-sm text-sap" role="alert">
+            <p className="text-sm text-fail" role="alert">
               {note}
             </p>
           )}
@@ -233,7 +233,7 @@ export function SessionDiffEditor({ client, root, state }: { client: DaemonClien
                       ) : (
                         <>
                           <span className={`shrink-0 ${f.added ? "text-pass" : "text-ink-3"}`}>+{f.added}</span>
-                          <span className={`shrink-0 ${f.removed ? "text-sap" : "text-ink-3"}`}>−{f.removed}</span>
+                          <span className={`shrink-0 ${f.removed ? "text-fail" : "text-ink-3"}`}>−{f.removed}</span>
                         </>
                       )}
                     </button>
@@ -456,7 +456,7 @@ function FileView({ file, split, gone, pin, editable, why, client, root, drafts,
         </button>
       </div>
       {mismatched && !draft && (
-        <div className="flex flex-wrap items-center gap-s1 border-b border-line bg-sap-soft px-s2 py-1 font-sans text-xs text-sap" role="alert" data-testid="file-stale">
+        <div className="flex flex-wrap items-center gap-s1 border-b border-line bg-here-block px-s2 py-1 font-sans text-xs text-fail" role="alert" data-testid="file-stale">
           <span>{file.path} changed since the diff was read; the hunks shown no longer describe it, so nothing can be edited from them.</span>
           <button type="button" className={`${button} px-s1 py-0.5 text-xs`} onClick={onSaved}>
             Reload the diff
@@ -495,7 +495,7 @@ function FileView({ file, split, gone, pin, editable, why, client, root, drafts,
             </pre>
           ) : (
             hunks.map((hunk, h) => (
-              <section key={hunk.start} className={h === cursor ? "bg-surface-2 in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-branch" : ""} data-testid="hunk" data-editing={at === h} aria-label={hunk.header}>
+              <section key={hunk.start} className={h === cursor ? "bg-here in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-ink-2" : ""} data-testid="hunk" data-editing={at === h} aria-label={hunk.header}>
                 <button
                   type="button"
                   className={`${mono} flex w-full items-center gap-s1 border-t border-line px-s2 text-left leading-5 ${at === h ? "bg-surface-2 text-ink" : "bg-canvas-2 text-ink-2"} ${canStart ? "cursor-pointer" : "cursor-default"}`}
@@ -558,17 +558,17 @@ export function EditBox({ ariaLabel, text, setText, busy, saveable = true, error
   };
   return (
     <div className="flex min-h-0 flex-col" data-testid={testId}>
-      <textarea ref={box} className={`${mono} w-full resize-y border-l-2 border-line focus:border-branch bg-canvas px-s2 py-1 leading-5 text-ink outline-none`} aria-label={ariaLabel} rows={Math.min(40, Math.max(3, text.split("\n").length))} spellCheck={false} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} onKeyDown={keys} />
+      <textarea ref={box} className={`${mono} w-full resize-y border border-line focus:border-ink-2 bg-canvas px-s2 py-1 leading-5 text-ink outline-none`} aria-label={ariaLabel} rows={Math.min(40, Math.max(3, text.split("\n").length))} spellCheck={false} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} onKeyDown={keys} />
       <div className="flex flex-wrap items-center gap-s1 border-y border-line bg-surface-2 px-s2 py-1 font-sans text-xs text-ink-2" data-testid="save-bar">
         {conflict ? (
-          <span className="font-medium text-sap" role="alert" data-testid="draft-conflict">
+          <span className="font-medium text-fail" role="alert" data-testid="draft-conflict">
             {conflict}
           </span>
         ) : (
           <span>{what}</span>
         )}
         {error && (
-          <span className="text-sap" role="alert">
+          <span className="text-fail" role="alert">
             {error}
           </span>
         )}

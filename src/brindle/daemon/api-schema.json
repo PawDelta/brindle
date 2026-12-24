@@ -4128,6 +4128,272 @@
       "title": "ChatLibraryLinkDTO",
       "type": "object"
     },
+    "ChatLibraryLinksDTO": {
+      "$defs": {
+        "ChatLibraryLinkDTO": {
+          "properties": {
+            "access": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Access"
+            },
+            "doc": {
+              "title": "Doc",
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Kind"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Stage"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "doc"
+          ],
+          "title": "ChatLibraryLinkDTO",
+          "type": "object"
+        },
+        "ChatLibraryReviewDTO": {
+          "properties": {
+            "can_sign_off": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Can Sign Off"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "reviewers": {
+              "items": {
+                "$ref": "#/$defs/PlanDraftReviewerDTO"
+              },
+              "title": "Reviewers",
+              "type": "array"
+            },
+            "sign_offs": {
+              "items": {
+                "$ref": "#/$defs/ChatLibrarySignOffDTO"
+              },
+              "title": "Sign Offs",
+              "type": "array"
+            }
+          },
+          "required": [
+            "rev",
+            "reviewers",
+            "sign_offs"
+          ],
+          "title": "ChatLibraryReviewDTO",
+          "type": "object"
+        },
+        "ChatLibrarySignOffDTO": {
+          "properties": {
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "rev"
+          ],
+          "title": "ChatLibrarySignOffDTO",
+          "type": "object"
+        },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "links": {
+          "items": {
+            "$ref": "#/$defs/ChatLibraryLinkDTO"
+          },
+          "title": "Links",
+          "type": "array"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatLibraryReviewDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "links"
+      ],
+      "title": "ChatLibraryLinksDTO",
+      "type": "object"
+    },
+    "ChatLibraryReviewDTO": {
+      "$defs": {
+        "ChatLibrarySignOffDTO": {
+          "properties": {
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "rev"
+          ],
+          "title": "ChatLibrarySignOffDTO",
+          "type": "object"
+        },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "can_sign_off": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Can Sign Off"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PlanDraftReviewerDTO"
+          },
+          "title": "Reviewers",
+          "type": "array"
+        },
+        "sign_offs": {
+          "items": {
+            "$ref": "#/$defs/ChatLibrarySignOffDTO"
+          },
+          "title": "Sign Offs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rev",
+        "reviewers",
+        "sign_offs"
+      ],
+      "title": "ChatLibraryReviewDTO",
+      "type": "object"
+    },
+    "ChatLibrarySignOffDTO": {
+      "properties": {
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "sub": {
+          "title": "Sub",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "rev"
+      ],
+      "title": "ChatLibrarySignOffDTO",
+      "type": "object"
+    },
     "ChatLinksDTO": {
       "description": "``PUT \u2026/links``: local checkouts, each turned into its address by the daemon. ``if_version``:\nthe conversation's version the app read; without it the daemon reads the current one.",
       "properties": {
@@ -30475,6 +30741,18 @@
     {
       "method": "POST",
       "path": "/v1/media/composer/ask"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/connect/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/connect/finish"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/connect/{platform}"
     },
     {
       "method": "GET",

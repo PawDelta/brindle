@@ -11,7 +11,7 @@ import { LAST_SESSION_KEY } from "./routes";
 import { ONBOARDED_KEY } from "./api/providers";
 import { createAppStore, initialState } from "./store/store";
 import { PLAN_EVENTS_SETTLE_MS } from "./store/libraryReader";
-import { DaemonClient } from "./api/client";
+import { DaemonClient, DaemonError } from "./api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders } from "./test/fakeDaemon";
 import { REPO, question, root, windowOf, worker } from "./test/fixtures";
 
@@ -57,6 +57,32 @@ const paneWaits = () => screen.queryByTestId("state-card")?.dataset.kind === "re
 
 describe("App", () => {
   beforeEach(() => localStorage.setItem(ONBOARDED_KEY, "1"));
+  it.each([
+    ["not shared", 403, "forbidden"],
+    ["deleted", 404, "not_found"],
+  ] as const)("returns to an unanswered work request when its plan is %s", async (_reason, status, code) => {
+    const request = { request: "wr_1", title: "Read the implementation plan", state: "submitted", kind: "work" as const,
+      from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, about: { plan: "doc_plan" } };
+    const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" }, conversations: [] };
+    const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] },
+      libraryDocs: status === 404 ? [{ doc_id: "doc_plan", title: "Implementation plan" }] : [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    const refused = new DaemonError(code, "Library read refused", status);
+    if (status === 404) vi.spyOn(client, "sharedDesign").mockRejectedValue(refused);
+    else vi.spyOn(client, "doc").mockRejectedValue(refused);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "chat-request", request: request.request }} />);
+
+    const card = await screen.findByTestId("work-request");
+    fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+    await waitFor(() => expect(document.querySelector('[data-state="plan-unavailable"][role="status"]')).toBeTruthy());
+    fireEvent.click(screen.getByTestId("visual-back"));
+
+    const returned = within(await screen.findByTestId("work-request-page"));
+    expect(await returned.findByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(returned.getByRole("button", { name: "Decline" })).toBeTruthy();
+    expect(daemon.requests.some(({ method, path }) => method === "POST" && path.endsWith("/act"))).toBe(false);
+  });
+
   /* The reader reads and asks in the plan's project from either entry point. */
   const OTHER = "/home/me/other";
   it.each([
@@ -157,9 +183,10 @@ describe("App", () => {
     await waitFor(() => expect(states()).toEqual(["resuming", "resuming"]));
     const row = screen.getByTestId("tree-session-sup1");
     expect(screen.queryByTestId("paused-toggle-proj")).toBeNull();
-    expect(row.querySelector('.session-root-dot[data-tone="work"]')).toBeTruthy();
+    expect(row.querySelector('button[aria-expanded][data-state="resuming"]')).toBeTruthy();
     expect(row.querySelector('[data-testid="session-close-sup1"], [data-testid="session-done-sup1"]')).toBeNull();
-    expect(screen.getByTestId("session-bar").querySelector('[data-state="resuming"][data-tone="work"]')).toBeTruthy();
+    const headerStatus = within(screen.getByTestId("session-bar")).getByTestId("session-status");
+    expect(within(headerStatus).getByRole("img")).toBeTruthy();
     expect(screen.getByTestId("state-card").getAttribute("data-kind")).toBe("returning");
     expect(startControls()).toHaveLength(0);
     expect(screen.queryByTestId("agent-menu")).toBeNull();
@@ -2091,10 +2118,10 @@ describe("closing a session", () => {
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO, agent: "sup1" }} />);
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("sup1"));
-    // Finished: the count line is green, with no phase label; Close session sits under the milestone list.
+    // Finished: progress is complete and Close session sits under the milestone list.
     const close = await within(nav()).findByRole("button", { name: "Close session" });
     const context = within(nav()).getByTestId("session-context");
-    expect(within(context).getByTestId("goal-line").className).toContain("text-pass");
+    expect(within(context).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
     expect(within(context).queryByTestId("goal-phase")).toBeNull();
     expect(within(context).getByRole("list", { name: "Milestones" }).compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(sessionRow("sup1")).toBeTruthy();

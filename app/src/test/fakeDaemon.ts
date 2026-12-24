@@ -18,6 +18,7 @@ import type { AutomationData, AutomationOffer, Draft, OutreachData } from "../me
 import { TEAM as MEDIA_TEAM, manualPause } from "../media/setup/fixtures";
 import type { LaunchChoice, PauseInfo, PauseState, Person, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaAccount, TodayData } from "../media/types";
+import type { OfficialAccount } from "../media/connect/officialConnect";
 import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
 import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
 import type { MediaCustomerInsightsDTO } from "../api/schema";
@@ -2989,6 +2990,9 @@ export class FakeDaemon {
   /* Set up, Pause and Team, as the engine keeps them. Only a fixture harness seeds a pause: the live app starts with none. */
   mediaSetup: SavedSetup = { done: false, accounts: [], sources: [], samples: [], neverSay: [], voice: "", approve: true };
   mediaSetupWrites: unknown[] = [];
+  mediaOfficial: OfficialAccount[] | null = null;
+  mediaOfficialUnavailable = false;
+  mediaConnectRoute?: (method: string, path: string, body: Record<string, unknown>) => Response;
   mediaPauses: Record<string, PauseInfo> = {};
   mediaPauseWrites: Record<string, unknown>[] = [];
   mediaPrefs = { mode: "one", askAgain: true };
@@ -3027,11 +3031,11 @@ export class FakeDaemon {
       if (method === "GET") return json(this.mediaSetup);
       this.mediaSetupWrites.push(body);
       const accounts = (body.accounts ?? []) as { platform: SavedSetup["accounts"][number]["platform"]; handle: string }[];
-      if (this.mediaFailWrites || accounts.length === 0) return error("invalid", "could not save", this.mediaFailWrites ? 500 : 400);
+      if (this.mediaFailWrites || (accounts.length === 0 && !this.mediaSetup.done)) return error("invalid", "could not save", this.mediaFailWrites ? 500 : 400);
       const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       this.mediaSetup = {
         done: true,
-        accounts: accounts.map((a) => ({ id: `${a.platform}-${slug(a.handle)}`, platform: a.platform, handle: a.handle })),
+        accounts: accounts.length ? accounts.map((a) => ({ id: `${a.platform}-${slug(a.handle)}`, platform: a.platform, handle: a.handle })) : this.mediaSetup.accounts,
         sources: ((body.sources ?? []) as { kind: SavedSetup["sources"][number]["kind"]; name: string }[]).map((s) => ({ id: `src-${slug(s.name)}`, ...s })),
         samples: body.samples as string[], neverSay: body.neverSay as string[], voice: body.voice as SavedSetup["voice"], approve: body.approve === true,
       };
@@ -3232,6 +3236,14 @@ export class FakeDaemon {
       return json({ ok: true });
     }
     if (path === "/media/accounts") return json({ accounts: this.mediaAccountList() });
+    if (path === "/media/connect/accounts") {
+      if (this.mediaOfficialUnavailable) return error("unavailable", "Could not list accounts", 503);
+      return json({ accounts: this.mediaOfficial ?? this.mediaAccountList()
+        .filter((a) => a.state === "connected" || a.state === "paused" || a.state === "reconnect")
+        .map((a) => ({ account_id: a.id, platform: a.platform, handle: a.handle,
+          status: a.state === "reconnect" ? "needs_reconnect" : "connected" })) });
+    }
+    if (path.startsWith("/media/connect/")) return this.mediaConnectRoute?.(method, path, body) ?? error("signed_out", "Sign in first", 403);
     const onboarding = this.mediaOnboardingRoute(method, path, body);
     if (onboarding) return onboarding;
     const email = this.mediaEmailRoute(method, path, body);
@@ -4336,16 +4348,23 @@ export class FakeDaemon {
         "content-type": "application/octet-stream", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}` } });
     }
     // l2: a Library item as linked into the person's conversations: the linking message's snapshot, with the
-    // Library's own title, kind and stage when the person may read it there.
+    // Library's own title, kind, stage and review details when the person may read it there.
     const library = path.match(/^\/chat\/library\/([^/]+)\/links$/);
     if (library && method === "GET") {
       const doc = decodeURIComponent(library[1]);
       const snapshot = cached().flatMap(({ message }) => message.library ?? []).find((l) => l.doc === doc);
       if (!snapshot) return json({ links: [] });
       const readable = this.data.libraryDocs?.find((d) => d.doc_id === doc);
-      const stage = readable ? stageOf(doc, new Map(), { design: readable.design } as unknown as DesignRecord) : snapshot.stage;
+      const design = readable?.design as DesignRecord["design"];
+      const stage = readable ? stageOf(doc, new Map(), { design } as DesignRecord) : snapshot.stage;
+      const rev = design?.rev;
+      const review = rev === undefined ? undefined : {
+        rev,
+        reviewers: (design?.reviewers ?? []).map((r) => ({ sub: r.sub, required: r.required !== false })),
+        sign_offs: (design?.sign_offs ?? []).map((s) => ({ sub: s.sub, rev: s.rev ?? rev })),
+      };
       return json({ links: [{ doc, title: readable?.title || snapshot.title || null, kind: readable?.kind || snapshot.kind || null,
-        stage: stage ?? null, access: !!readable }] });
+        stage: stage ?? null, access: !!readable }], review });
     }
     // r2: the outside agents' Library proposals still waiting on a person, newest first (UC-84).
     const settled = (id: string) => this.chatDecisions.some((d) => d.suggestion === id)
@@ -4434,11 +4453,20 @@ export class FakeDaemon {
         if ((action === "delete" ? request.from?.sub : request.to?.sub) !== me) return error("forbidden", `${action} is not yours to take on this request`, 403);
         const state = request.state ?? "submitted";
         if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
+        const settleInbox = () => {
+          const items = this.data.inbox ?? [];
+          const remaining = items.filter((item) => item.kind !== "chat_work_request" || item.chat?.org !== org
+            || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv));
+          if (remaining.length === items.length) return;
+          this.data.inbox = remaining;
+          this.publish("inbox.changed");
+        };
         if (action === "delete") {
           // Its sender withdraws it (routes_chat.chat_act): the server cancels it.
           Object.assign(request, { state: "canceled", version: (request.version ?? 0) + 1, exchange: [...(request.exchange ?? []),
             { at: now(), by: { kind: "person", sub: me ?? "" }, type: "deleted", text: String(body.reason ?? "") }] });
           this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+          settleInbox();
           return json({ request: this.chatRequestOut(request, me), session: null, provider: null, pending: false });
         }
         // What @brindle passes on is work, whichever plan it is about.
@@ -4452,6 +4480,7 @@ export class FakeDaemon {
           session, exchange: [...(request.exchange ?? []), { at: now(), by: { kind: "person", sub: me ?? "" },
             type: action === "reject" ? "rejected" : "accepted", text: action === "reject" ? String(body.reason ?? "") : "" }] });
         this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+        settleInbox();
         return json({ request: this.chatRequestOut(request, me), session, provider: session ? "claude" : null, pending: false });
       }
     }

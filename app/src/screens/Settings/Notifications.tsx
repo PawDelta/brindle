@@ -127,7 +127,7 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
 
   return (
     <div className="flex flex-col gap-s3" data-testid="notifications" data-state="on">
-      {error && <p role="alert" className="text-sm text-sap">{error}</p>}
+      {error && <p role="alert" className="text-sm text-fail">{error}</p>}
       <Part id="notify-pause" title="Pause" blurb="Holds notifications and sounds. The Inbox number and the sidebar's marks still update.">
         <div className="flex flex-wrap items-center gap-2 py-1" data-state={pausedUntil ? "paused" : "on"} data-testid="pause-state">
           {pausedUntil ? (

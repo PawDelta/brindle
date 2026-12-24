@@ -103,14 +103,12 @@ test("asking @brindle gets a labelled answer in a thread, with its sources", asy
     return [fake.chatSent[1]?.mentions.map((m) => m.sub), fake.data.chat.pending.at(-1)?.root];
   })).toEqual([["brindle"], 2]);
 
-  await answer.getByTestId("sources-link").click();
-  const sources = page.getByTestId("sources");
-  const unshared = sources.locator('[data-testid="source"][data-linked="false"]');
-  await expect(unshared).toBeVisible();
-  await expect(unshared.getByRole("button")).toHaveCount(0);
+  const sources = answer.getByTestId("sources");
+  await expect(sources.getByText("Reindex cut-over runbook", { exact: true })).toBeVisible();
+  await expect(sources.getByRole("button", { name: "Reindex cut-over runbook" })).toHaveCount(0);
 
   // The linked plan opens the Library board with that plan lit.
-  await sources.locator('[data-testid="source"][data-linked="true"]').getByRole("button").click();
+  await sources.getByRole("button", { name: "Search index rebuild" }).click();
   await expect(page.locator(`[data-card="${PLAN}"]`)).toHaveAttribute("data-focused", "true");
 });
 

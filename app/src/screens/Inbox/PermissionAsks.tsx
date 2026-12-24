@@ -19,6 +19,7 @@ import { UNITS, covered, limitsText, minutesText, scopeWithin, splitMinutes, toM
 import type { AskDecisionDTO, AskGroupDTO, AskResultDTO, InboxItemDTO, OrgControlViewDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { LoadingButton } from "../../components/LoadingButton";
+import { StateMark } from "../../components/StateMark";
 import { button, card, field, mainTone, quiet } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
@@ -48,7 +49,7 @@ const SHAPE = "min-h-8 gap-2 px-4";
 const BTN = SHAPE;
 const DENY = quiet;
 const PLAIN = button;
-const LINK = "text-xs text-branch hover:underline disabled:opacity-50";
+const LINK = "text-xs text-ink underline underline-offset-2 disabled:opacity-50";
 
 const GROUP_NAMES: Record<string, string> = { files: "Files", shell: "Shell", git: "Git", network: "Network", mcp: "MCP" };
 const ITEM_NAMES: Record<string, string> = {
@@ -150,7 +151,7 @@ export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule }: Pe
     <section className="flex flex-col gap-s1" aria-label="Permissions waiting">
       {groups.length > 0 && <StallBanner groups={groups} />}
       {said && (
-        <p role={said.failed ? "alert" : "status"} className={`max-w-[960px] rounded-md px-s2 py-s1 text-[12.5px] ${said.failed ? "bg-sap-soft text-sap" : "bg-pass-soft text-pass"}`} data-testid="permission-resolution">
+        <p role={said.failed ? "alert" : "status"} className={`max-w-[960px] rounded-md px-s2 py-s1 text-[12.5px] ${said.failed ? "bg-surface-2 text-fail" : "bg-pass-soft text-pass"}`} data-testid="permission-resolution">
           {said.text}
         </p>
       )}
@@ -183,7 +184,7 @@ function decided(g: AskGroupDTO, got: AskDecisionDTO, duration: string): string 
 }
 
 /* The one permission card: who asks for what, its chip, why it reached the person, the actions it is
-   given, and the details collapsed. `window` (an agent's own prompt) is branch-coloured, a held request sap. */
+   given, and the details collapsed. */
 export function PermissionCard({ label, source, isNew, id, dataKey, who, what, chip, age, why, note, details, children }: {
   label: string;
   source: "hook" | "window";
@@ -200,17 +201,16 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   details: ReactNode;
   children?: ReactNode;
 }) {
-  const window = source === "window";
   return (
-    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex max-w-[960px] scroll-mt-s3 flex-col gap-s1 py-s2 pl-5 pr-4 outline-none before:absolute before:bottom-3 before:left-0 before:top-3 before:w-[2px] before:rounded-sm before:opacity-80 focus:ring-2 focus:ring-branch ${window ? "before:bg-branch" : "before:bg-sap"}`}>
+    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex max-w-[960px] scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold leading-[1.4]">
-            {isNew && <span className="mr-2 rounded-full bg-sap px-1.5 align-middle text-[10px] font-semibold leading-4 text-on-sap" data-testid="new-mark">new</span>}
+            {isNew && <span className="mr-2 rounded-full bg-here px-1.5 align-middle text-[10px] font-semibold leading-4 text-ink" data-testid="new-mark">new</span>}
             {who} <span className="font-normal text-ink-2">{what}</span>
           </h3>
           {chip && (
-            <span className={`mt-2 inline-flex items-center text-xs ${window ? "text-branch" : "text-ink-2"}`} data-testid="permission-chip">
+            <span className="mt-2 inline-flex items-center text-xs text-ink-2" data-testid="permission-chip">
               {chip}
             </span>
           )}
@@ -218,8 +218,8 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
         <span className="whitespace-nowrap pt-0.5 text-xs text-ink-3">{age}</span>
       </div>
       <p className="flex items-center gap-2 text-[13px] text-ink-2" data-testid="permission-why">
-        <span className={`size-1.5 flex-none rounded-full ${window ? "bg-branch" : "bg-sap"}`} aria-hidden />
-        <span>{why}</span>
+        <StateMark mark="waiting" label="Waiting on you" />
+        <span className="text-ink">{why}</span>
       </p>
       {note}
       {children}
@@ -471,7 +471,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
         </button>
       )}
       {help && (
-        <p role="alert" className="text-xs text-sap">
+        <p role="alert" className="text-xs text-fail">
           {help}
         </p>
       )}
@@ -523,15 +523,15 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: 
       note={
         <>
           {sent && (
-            <p role={sent.failed ? "alert" : "status"} className={`text-xs ${sent.failed ? "text-sap" : "text-pass"}`}>
+            <p role={sent.failed ? "alert" : "status"} className={`text-xs ${sent.failed ? "text-fail" : "text-pass"}`}>
               {sent.text}
             </p>
           )}
           {window && (
-            <div className="flex items-center gap-2 rounded-lg bg-branch-soft px-3 py-2 text-[13px] font-medium text-branch" data-testid="permission-terminal">
+            <div className="flex items-center gap-2 rounded-lg bg-here px-3 py-2 text-[13px] font-medium text-ink" data-testid="permission-terminal">
               <span className="flex-1">Answer in the agent’s window</span>
               {onGo && (
-                <button type="button" className={`${BTN} min-h-7 border-line-strong px-3 text-branch`} onClick={onGo}>
+                <button type="button" className={`${BTN} min-h-7 border-line-strong px-3 text-ink underline underline-offset-2`} onClick={onGo}>
                   Open {who}
                 </button>
               )}
@@ -582,14 +582,14 @@ function StallBanner({ groups }: { groups: AskGroupDTO[] }) {
     el?.focus();
   };
   return (
-    <div className="flex max-w-[960px] items-center gap-2 rounded-lg border border-sap bg-sap-soft py-1.5 pl-3 pr-2 text-[13px]" role="status" data-testid="stall-notice">
-      <span className="text-sap" aria-hidden>
+    <div className="flex max-w-[960px] items-center gap-2 rounded-lg border border-line bg-here-block py-1.5 pl-3 pr-2 text-[13px]" role="status" data-testid="stall-notice">
+      <span className="text-ink" aria-hidden>
         ●
       </span>
       <span>
         <strong className="font-medium">{workers(distinct(items))} waiting</strong> · {requests(items.length)} in {groups.length} item{groups.length === 1 ? "" : "s"}
       </span>
-      <button type="button" className="ml-auto rounded-md px-2 py-0.5 text-branch hover:bg-surface-2" onClick={review}>
+      <button type="button" className="ml-auto rounded-md px-2 py-0.5 text-ink underline underline-offset-2 hover:bg-surface-2" onClick={review}>
         Review all
       </button>
     </div>

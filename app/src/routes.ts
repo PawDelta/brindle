@@ -58,7 +58,7 @@ export type Route =
      ("open") or the clone form ("clone"). */
   | { screen: "new"; repo?: string; add?: "open" | "clone" }
   /* `session`: only what waits in that session (its root), from its bar's count. */
-  | { screen: "inbox"; session?: string }
+  | { screen: "inbox"; session?: string; workRequest?: string }
   /* The Library. `view`: the designs (the default) or one of its Sources; `stage`: the
      Stage row picked in its sidebar; `doc`: a library doc's id (opened in the reader) or an
      imported doc's number; `session`: only that session's docs (its root), from the
@@ -73,7 +73,7 @@ export type Route =
       conv?: string; card?: string }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
-  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string }
+  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string; workRequest?: string; from?: Route }
   /* A plan opened from a brindle:// link (lib/deeplink.ts): `link`, null when it didn't parse;
      `from`, where Back goes. */
   | { screen: "plan-link"; link: PlanLink | null; from?: Route }

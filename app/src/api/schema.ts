@@ -41,6 +41,9 @@ export interface ApiSchema {
   ChatHitDTO: ChatHitDTO;
   ChatInboxDTO: ChatInboxDTO;
   ChatLibraryLinkDTO: ChatLibraryLinkDTO;
+  ChatLibraryLinksDTO: ChatLibraryLinksDTO;
+  ChatLibraryReviewDTO: ChatLibraryReviewDTO;
+  ChatLibrarySignOffDTO: ChatLibrarySignOffDTO;
   ChatLinksDTO: ChatLinksDTO;
   ChatLogDTO: ChatLogDTO;
   ChatMeDTO: ChatMeDTO;
@@ -911,6 +914,43 @@ export interface ChatLibraryLinkDTO {
   kind?: string | null;
   stage?: string | null;
   title?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryLinksDTO".
+ */
+export interface ChatLibraryLinksDTO {
+  links: ChatLibraryLinkDTO[];
+  review?: ChatLibraryReviewDTO | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryReviewDTO".
+ */
+export interface ChatLibraryReviewDTO {
+  can_sign_off?: boolean | null;
+  rev: number;
+  reviewers: PlanDraftReviewerDTO[];
+  sign_offs: ChatLibrarySignOffDTO[];
+}
+/**
+ * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
+ * person asks for approval, not before.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDraftReviewerDTO".
+ */
+export interface PlanDraftReviewerDTO {
+  required: boolean;
+  sub: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibrarySignOffDTO".
+ */
+export interface ChatLibrarySignOffDTO {
+  rev: number;
+  sub: string;
 }
 /**
  * ``PUT …/links``: local checkouts, each turned into its address by the daemon. ``if_version``:
@@ -2420,17 +2460,6 @@ export interface PlanOptionDTO {
   label: string;
   pros?: string[];
   touches?: string[];
-}
-/**
- * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
- * person asks for approval, not before.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanDraftReviewerDTO".
- */
-export interface PlanDraftReviewerDTO {
-  required: boolean;
-  sub: string;
 }
 /**
  * A shared plan's build gate (brindle.plans.gate). ``reason``: why it

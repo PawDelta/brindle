@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { DaemonClient } from "../api/client";
+import { ProductSwitch } from "../components/ProductSwitch";
 import { ProfileAvatar, ProfilePhotoSheet } from "../components/ProfilePhoto";
 import type { MediaView } from "../routes";
 import { ACCOUNTS, NAV_COUNTS, SOURCES, TODAY } from "./fixtures";
-import { AtIcon, CalendarIcon, ChevronsUpDownIcon, LayersIcon, PenIcon, RepliesIcon, SearchGlyph, SettingsIcon, SparkleIcon, TodayNavIcon } from "./icons";
+import { AtIcon, CalendarIcon, LayersIcon, PenIcon, RepliesIcon, SearchGlyph, SettingsIcon, SparkleIcon, TodayNavIcon } from "./icons";
 import { LAUNCH } from "./launch/fixtures";
 import { LaunchNavIcon, ResultsNavIcon } from "./launch/icons";
 import type { LaunchPost } from "./launch/model";
-import { PersonFace, WorkspaceLogo } from "./parts";
+import { PersonFace } from "./parts";
 import { isHandingFocusBack, useDismiss } from "./useDismiss";
 import type { MediaAccount, SourcesData, TodayData } from "./types";
 import "./palette.css";
 
-/* Media's own sidebar: it stands in the app's place while Media is open. At the top the workspace (and the way
+/* Encore's own sidebar: it stands in the app's place while Encore is open. At the top the product menu (the way
    back to the Dev sidebar), a search, then Today, Calendar, Drafts, Replies, Launches, Insights, Sources and Accounts, with
    Settings and the person at the foot. */
 
@@ -27,7 +28,6 @@ const NAV: { id: MediaView; label: string; icon: ComponentType<{ size?: number }
   { id: "accounts", label: "Accounts", icon: AtIcon },
 ];
 
-const WORKSPACE = "Fernhill Coffee";
 const PERSON = "Sam Ortiz";
 
 /* What the search looks through: the engine's own, or the fixtures where there is no engine (the demo). */
@@ -107,7 +107,7 @@ function MediaSearch({ client, onView }: { client?: DaemonClient; onView(view: M
           ref={input}
           type="search"
           role="searchbox"
-          aria-label="Search Media"
+          aria-label="Search Encore"
           placeholder="Search"
           value={query}
           onChange={(e) => {
@@ -151,52 +151,24 @@ function MediaSearch({ client, onView }: { client?: DaemonClient; onView(view: M
    belongs to Accounts, and Settings opens the Team page (whose own Settings link goes on to the app's settings). */
 const SETUP_NAV = { id: "setup" as MediaView, label: "Set up", icon: SparkleIcon };
 
-export function MediaSidebar({ client, workspaceName, view, draftCount, onView, onDev }: {
-  client?: DaemonClient; workspaceName?: string; view: MediaView; draftCount?: number;
+export function MediaSidebar({ client, view, draftCount, onView, onDev }: {
+  client?: DaemonClient; view: MediaView; draftCount?: number;
   onView(view: MediaView, item?: string): void; onDev(): void;
 }) {
-  const [switching, setSwitching] = useState(false);
   const [editing, setEditing] = useState(false);
   const [owner, setOwner] = useState<string>();
-  const switcher = useRef<HTMLDivElement>(null);
   const profile = useRef<HTMLButtonElement>(null);
-  useDismiss(switching, () => setSwitching(false), switcher);
   useEffect(() => {
     let live = true;
     client?.mediaTeam().then((team) => { if (live) setOwner(team.people.find((p) => p.role === "Owner")?.name); }, () => {});
     return () => { live = false; };
   }, [client]);
-  const workspace = workspaceName ?? (client ? "Media" : WORKSPACE);
   const person = client ? (owner ?? "You") : PERSON;
   const nav: typeof NAV = view === "setup" ? [SETUP_NAV, ...NAV] : NAV;
   const current = view === "pause" ? "accounts" : view === "sent" ? "insights" : view;
   return (
     <aside data-media-root className="flex min-h-0 w-[232px] shrink-0 flex-col border-r border-line bg-canvas-2 px-s1 pb-s1 pt-s2 text-[13px] text-ink" aria-label="Media sidebar">
-      <div ref={switcher} className="relative px-1">
-        <button
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={switching}
-          onClick={() => setSwitching((o) => !o)}
-          className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-surface-2"
-        >
-          <WorkspaceLogo size={24} initial={workspace[0]} />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{workspace}</span>
-          <ChevronsUpDownIcon size={14} className="text-ink-3" />
-        </button>
-        {switching && (
-          <div role="menu" aria-label="Switch workspace" className="absolute inset-x-1 top-full z-10 mt-1 rounded-md border border-line-strong bg-canvas-2 p-1 shadow-[var(--m-shadow-float)]">
-            <button type="button" role="menuitemradio" aria-checked="true" onClick={() => setSwitching(false)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-2">
-              <WorkspaceLogo size={18} initial={workspace[0]} />
-              {workspace}
-            </button>
-            <button type="button" role="menuitemradio" aria-checked="false" onClick={onDev} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-2 hover:bg-surface-2 hover:text-ink">
-              <span aria-hidden className="grid size-[18px] place-items-center rounded-full bg-surface-2 text-[10px] font-semibold">d</span>
-              Dev
-            </button>
-          </div>
-        )}
-      </div>
+      <div className="px-2"><ProductSwitch current="encore" onSwitch={onDev} /></div>
       <MediaSearch client={client} onView={onView} />
       <nav aria-label="Media" className="mt-s2 flex flex-col gap-0.5 px-1">
         {nav.map(({ id, label, icon: Icon, count: fixed }) => {

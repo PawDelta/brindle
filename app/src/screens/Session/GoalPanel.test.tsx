@@ -598,13 +598,13 @@ describe("GoalPanel", () => {
     expect(view.getAllByTestId("phase-fold")[1].getAttribute("aria-expanded")).toBe("true");
     const marks = () => milestones.map((m) => {
       const li = view.getByText(m.title).closest("li")!;
-      return [li.dataset.active ?? null, li.className.match(/\bst-(\w+)/)?.[1] ?? null];
+      return [li.dataset.active ?? null, within(li).queryByTestId("goal-stage")?.dataset.state ?? null];
     });
     // Alpha's worker is done; Beta's works; Gamma's reported but is busy again (fixing); Delta's branch is in checks.
-    expect(marks()).toEqual([[null, null], ["true", "working"], ["true", "working"], ["true", "working"]]);
+    expect(marks()).toEqual([[null, null], ["true", "working"], ["true", "working"], ["true", "checks"]]);
     expect(view.getAllByTestId("goal-stage")).toHaveLength(3);
     // Delta's reported worker keeps its marker as its branch waits for check room, then waits to merge.
-    for (const [state, stage] of [["checks waiting for room: 2 running", "working"], ["approved, waiting to merge", "merging"]]) {
+    for (const [state, stage] of [["checks waiting for room: 2 running", "checks"], ["approved, waiting to merge", "merging"]]) {
       act(() => store.dispatch({ type: "snapshot", workspaces: [store.getState().workspaces[0], { ...second, review_state: state }], inbox: [] }));
       expect(marks()[3]).toEqual(["true", stage]);
     }
@@ -613,7 +613,7 @@ describe("GoalPanel", () => {
     expect(marks()).toEqual([[null, null], [null, null], ["true", "working"], ["true", "merging"]]);
   });
 
-  /* The goal's count and bar stay above the list; only the milestones scroll. */
+  /* The goal's count and progress mark stay above the list. */
   it("keeps the goal summary on one line with the count visible and the header pinned", async () => {
     const daemon = new FakeDaemon({ goal: { ...structuredClone(goal), summary: "A very long summary for a narrow sidebar", stage: "working", commits_last_hour: 4, eta_seconds: 1200 } });
     const view = render(<GoalPanel client={daemon.client()} repo={REPO} root={ROOT} store={createAppStore()} compact />);
@@ -621,7 +621,9 @@ describe("GoalPanel", () => {
     const header = view.getByTestId("goal-header");
     const list = view.getByTestId("goal-scroll");
     expect(header.contains(view.getByTestId("goal-line"))).toBe(true);
-    expect(header.contains(view.getByRole("progressbar"))).toBe(true);
+    const progress = view.getByRole("progressbar", { name: "Progress" });
+    expect(view.getByTestId("goal-line").contains(progress)).toBe(true);
+    expect(progress.getAttribute("aria-valuetext")).toBe("1 of 2");
     expect(list.contains(header)).toBe(false);
     expect(list.className).toContain("overflow-auto");
     expect(header.className).toContain("shrink-0");
@@ -632,17 +634,14 @@ describe("GoalPanel", () => {
     expect(list.contains(view.getAllByTestId("milestone")[0])).toBe(true);
   });
 
-  /* The active step and its slice of the bar take its stage's colour, with the stage's word; with nothing
-     running, neither does. */
-  it.each([["working"], ["checks"], ["review"], ["merging"], [null]])("colours the active step by its stage %s", async (stage) => {
+  it.each([["working"], ["checks"], ["review"], ["merging"], [null]])("marks the milestone's stage %s", async (stage) => {
     const daemon = new FakeDaemon({ goal: { ...structuredClone(goal), stage } });
     const view = render(<GoalPanel client={daemon.client()} repo={REPO} root={ROOT} store={createAppStore()} compact />);
     await view.findByTestId("goal-line");
     const [done, active] = view.getAllByTestId("milestone");
-    const displayed = stage === "checks" ? "working" : stage;
-    expect(done.className).not.toMatch(/\bst-/);
-    expect(active.className.match(/\bst-(\w+)/)?.[1] ?? null).toBe(displayed);
-    expect(view.queryByTestId("goal-bar-now")?.className.match(/\bst-(\w+)/)?.[1] ?? null).toBe(displayed);
+    expect(within(done).getByRole("img", { name: "Done" })).toBeTruthy();
+    expect(within(active).queryByRole("img")?.getAttribute("aria-label") ?? null).toBe(stage);
+    expect(within(active).queryByTestId("goal-stage")?.dataset.state ?? null).toBe(stage);
   });
 
   /* One activity line: commit activity plus the estimate, including queued work
@@ -729,15 +728,15 @@ describe("GoalPanel", () => {
     const rows = () => view.queryAllByTestId("milestone").map((li) => li.textContent!.match(/M\d/)![0]);
     const countOf = (b: HTMLElement) => b.querySelector(".k")!.textContent;
     expect(folds().map((b) => [b.dataset.st, b.querySelector(".n")!.textContent, countOf(b), b.getAttribute("aria-expanded")])).toEqual([
-      ["done", "Build", "✓ 2 of 2", compact ? "true" : "false"],
+      ["done", "Build", compact ? "2 of 2" : "✓ 2 of 2", compact ? "true" : "false"],
       ["active", "Polish", "1 of 2", "true"],
       ["todo", "Ship", "1 upcoming", "false"],
     ]);
     expect(rows()).toEqual(compact ? ["M1", "M2", "M3", "M4"] : ["M3", "M4"]);
     // The sidebar's steps show their full titles (cut by CSS): a done one checked, the active one marked.
     expect(view.queryByTestId("goal-where")).toBeNull();
-    // Only the panel's fold line carries the tiny per-phase bar, one segment per milestone.
-    expect([...folds()[1].querySelectorAll(".bar-s i")].map((i) => (i as HTMLElement).dataset.s)).toEqual(compact ? [] : ["passed", "todo"]);
+    const progress = within(folds()[1]).queryByRole("img", { name: "1 of 2 complete" });
+    expect(!!progress).toBe(!compact);
     if (compact) {
       fireEvent.click(folds()[0]);
       expect(rows()).toEqual(["M3", "M4"]);
@@ -823,7 +822,8 @@ describe("GoalPanel", () => {
     if (compact) {
       expect(items.map((li) => li.dataset.state)).toEqual(["done", "done"]);
       expect(view.getByTestId("goal-count").textContent).toBe("2 of 2");
-      expect(view.getByTestId("goal-line").className).toContain("text-pass");
+      expect(view.getByRole("progressbar").getAttribute("aria-valuetext")).toBe("2 of 2");
+      expect(items.every((item) => within(item).queryByRole("img", { name: "Done" }))).toBe(true);
       expect(view.queryByTestId("goal-phase")).toBeNull();
       expect(view.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
     } else {

@@ -116,10 +116,16 @@ async function current(who: Who): Promise<string> {
 
 /* Members of the open conversation, from its header. */
 async function members(p: Page): Promise<Locator> {
-  await p.getByTestId("channel-header").getByRole("button", { name: "Members" }).click();
+  await p.getByTestId("channel-header").getByRole("button", { name: /members?$/i }).click();
   const sheet = p.getByTestId("members");
   await expect(sheet.getByRole("list", { name: "Members" })).toBeVisible();
   return sheet;
+}
+
+async function channelMenu(p: Page): Promise<Locator> {
+  const header = p.getByTestId("channel-header");
+  await header.getByRole("button", { name: /^#/ }).click();
+  return header;
 }
 
 /* A private channel of the owner's with the member in it, made through the owner's daemon (the driver's
@@ -233,15 +239,15 @@ test.describe("channels and their members", () => {
     await expect(form).toContainText(billing);
     await choose(form.getByTestId("principal-picker"), "person:member", "member");
     await form.getByRole("button", { name: "Create" }).click();
-    await expect(owner.getByTestId("channel-header")).toContainText(`github.com/acme-billing-${run} · billing`);
+    await expect(await channelMenu(owner)).toContainText(`github.com/acme-billing-${run} · billing`);
     const made = await current("owner");
     await expect(card).toHaveCount(0);
 
-    // The member's sidebar: the channel, and its header names the linked repository.
+    // The member's sidebar opens the channel, whose menu names the linked repository.
     const row = sidebarRow("member", made);
     await expect(row).toContainText(name);
     await row.click();
-    await expect(page("member").getByTestId("channel-header")).toContainText(`github.com/acme-billing-${run} · billing`);
+    await expect(await channelMenu(page("member"))).toContainText(`github.com/acme-billing-${run} · billing`);
   });
 
   test("UC-11 [sidebar, members] the owner creates an open channel from the sidebar with the member named in the form; with no name it can't be created; it is open on the member's screen", async () => {
@@ -299,7 +305,7 @@ test.describe("channels and their members", () => {
     await owned.getByRole("button", { name: "Close sheet" }).click();
   });
 
-  test("UC-10 [sidebar, channel] the owner links two repositories under one root from Members; both headers show the root address and the repositories; a long message reads in full on the member's screen", async () => {
+  test("UC-10 [sidebar, channel] the owner links two repositories under one root from Members; both channel menus show the root and repositories; a long message reads in full", async () => {
     const run = tag();
     const root = `github.com/acme-search-${run}`;
     await drive("project", { who: "owner", name: `search-${run}`, address: `${root}/search` });
@@ -317,8 +323,9 @@ test.describe("channels and their members", () => {
     const lines = [`${root} · search, search-ui`, `${root} · search-ui, search`];
     for (const who of ["owner", "member"] as const) {
       await sidebarRow(who, conv).click();
-      const line = page(who).getByTestId("channel-header").locator("p").filter({ hasText: root });
+      const line = (await channelMenu(page(who))).locator("p").filter({ hasText: root });
       await expect.poll(async () => lines.includes(await line.textContent() ?? "")).toBe(true);
+      await page(who).keyboard.press("Escape");
     }
 
     // Every member reads every message in full: a long one arrives whole, with nothing folded away.

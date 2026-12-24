@@ -2000,6 +2000,23 @@ class ChatLibraryLinkDTO(_DTO):
     access: bool | None = None
 
 
+class ChatLibrarySignOffDTO(_DTO):
+    sub: str
+    rev: int
+
+
+class ChatLibraryReviewDTO(_DTO):
+    rev: int
+    reviewers: list[PlanDraftReviewerDTO]
+    sign_offs: list[ChatLibrarySignOffDTO]
+    can_sign_off: bool | None = None
+
+
+class ChatLibraryLinksDTO(_DTO):
+    links: list[ChatLibraryLinkDTO]
+    review: ChatLibraryReviewDTO | None = None
+
+
 class ChatSourceDTO(_DTO):
     """One thing an @brindle answer was taken from. ``linked``: the reader may open it; a source they
     may not open is named only."""

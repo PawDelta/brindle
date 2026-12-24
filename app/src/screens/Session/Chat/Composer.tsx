@@ -103,7 +103,7 @@ interface Pasted {
 }
 
 const chipClass = "inline-flex h-7 max-w-full items-center gap-2 rounded-md border bg-surface-2 pl-2 pr-1 text-[12.5px] text-ink";
-export const removeClass = "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-ink-3 hover:bg-line hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
+export const removeClass = "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-ink-3 hover:bg-line hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2";
 
 /* The drafts, by key. The store is the one truth, and every mounted box subscribes to it, so a send that ends
    while another box for the same key is showing updates that one too. `token` is the request out for the
@@ -141,6 +141,12 @@ export const clearChatDrafts = () => {
 };
 type Next<T> = T | ((now: T) => T);
 const resolve = <T,>(next: Next<T>, now: T): T => (typeof next === "function" ? (next as (now: T) => T)(now) : next);
+
+export function seedDraftText(key: string, text: string): void {
+  const draft = slots.get(key) ?? EMPTY;
+  if (draft.text || draft.files.length || draft.pastes.length || draft.linked || draft.token !== null) return;
+  change(key, (slot) => ({ ...slot, text }));
+}
 
 /* A draft's text and its setter, kept with its files under `key` (`chat:<conv>`, `chat:<conv>:<root>`, an agent id). */
 export function useDraftText(key: string): [string, (next: Next<string>) => void] {
@@ -392,7 +398,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const attachButton = attach && (
     <button
       type="button"
-      className={compact ? addChoice : "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"}
+      className={compact ? addChoice : "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2"}
       aria-label="Attach files"
       title="Attach files"
       onClick={() => {
@@ -417,11 +423,11 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
       }}
     />
   );
-  const status = error ? <p role="alert" className="truncate text-sap" title={error}>{error}</p> : notice;
+  const status = error ? <p role="alert" className="truncate text-fail" title={error}>{error}</p> : notice;
   const send = (
     <button type="button" className={compact ? `${button} h-6 shrink-0 px-[9px] text-xs` : main}
       disabled={!canSend || pending !== null} onClick={() => void submit().then(() => editor.current?.focus())}>
-      {compact === "reply" ? "Reply" : "Send"}
+      Send
     </button>
   );
 
@@ -444,8 +450,8 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
         data-testid="chat-composer"
         style={{ maxHeight: "40vh" }}
         className={`flex min-h-0 flex-col border bg-field transition-[border-color,box-shadow] duration-150 ${compact
-          ? "rounded-[4px] border-line-strong focus-within:border-branch"
-          : `rounded-[10px] focus-within:border-pass focus-within:shadow-[0_0_0_3px_var(--pass-soft)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}`}
+          ? "rounded-[4px] border-line-strong focus-within:border-ink-2"
+          : `rounded-[10px] focus-within:border-ink-2 focus-within:shadow-[0_0_0_3px_var(--here)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}`}
         data-native={native || undefined}
       >
         {hasChips && (
@@ -475,10 +481,10 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
                   <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />
                 ))}
                 {pastes.map((p) => (
-                  <span key={p.id} data-testid="paste-chip" className={`${chipClass} ${p.id === preview ? "border-pass" : "border-line-strong"}`}>
+                  <span key={p.id} data-testid="paste-chip" className={`${chipClass} ${p.id === preview ? "border-ink-2" : "border-line-strong"}`}>
                     <button
                       type="button"
-                      className="inline-flex min-w-0 items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-branch"
+                      className="inline-flex min-w-0 items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-ink-2"
                       aria-label={`Preview pasted text, ${plural(p.lines, "line")}, ${sized(p.bytes)}`}
                       aria-expanded={p.id === preview}
                       onClick={() => {
@@ -513,7 +519,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
             {(attach || addSlot) && (
               <div ref={add} className="relative shrink-0">
                 <button type="button" aria-label="Add to message" aria-expanded={addOpen}
-                  className="inline-flex size-7 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"
+                  className="inline-flex size-7 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2"
                   onClick={() => setAddOpen(!addOpen)}><PlusIcon size={16} /></button>
                 {/* The Library picker captures the account that opened the conversation. Keep it mounted when tucked away. */}
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
@@ -546,7 +552,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   );
 }
 
-export const addChoice = "flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-[var(--dim)]";
+export const addChoice = "flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 
 /* A file waiting for Send: its name, or for an image its thumbnail, pixel size and weight. */
 function FileChip({ file, onRemove }: { file: Attached; onRemove(): void }) {

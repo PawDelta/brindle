@@ -30,7 +30,7 @@ const WIDTH = 240;
 
 /* The roster and the person card open a DM the same way. Closing the surface while it is
    being created still lists the conversation, but the reply no longer owns navigation. */
-export function MessagePerson({ client, sub, onOpen }: { client: DaemonClient; sub: string; onOpen(conv: string): void }): ReactElement | null {
+export function MessagePerson({ client, sub, onOpen, label = "Message" }: { client: DaemonClient; sub: string; onOpen(conv: string): void; label?: string }): ReactElement | null {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const [account] = useState(() => verifiedChatAccount(chat));
@@ -38,6 +38,7 @@ export function MessagePerson({ client, sub, onOpen }: { client: DaemonClient; s
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const open = useRef(false);
+  const pending = useRef(false);
   useLayoutEffect(() => {
     open.current = true;
     return () => { open.current = false; };
@@ -45,7 +46,8 @@ export function MessagePerson({ client, sub, onOpen }: { client: DaemonClient; s
 
   const message = () => {
     const before = store.getState().chat;
-    if (!account || !chatAccountFresh(before, account)) return;
+    if (pending.current || !account || !chatAccountFresh(before, account)) return;
+    pending.current = true;
     setBusy(true);
     setError(null);
     client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
@@ -61,12 +63,12 @@ export function MessagePerson({ client, sub, onOpen }: { client: DaemonClient; s
       if (!open.current || !chatAccountFresh(store.getState().chat, account)) return;
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
-    });
+    }).finally(() => { pending.current = false; });
   };
 
   if (!active || account.sub === sub) return null;
   return <>
-    <button type="button" className={`${button} px-2 text-xs`} disabled={busy} onClick={message}>Message</button>
+    <button type="button" className={`${button} px-2 text-xs`} disabled={busy} onClick={message}>{label}</button>
     {error && <p role="alert" className="basis-full break-words text-xs text-sap">{error}</p>}
   </>;
 }

@@ -25,7 +25,7 @@ import type { AppUpdates } from "../../api/tauri";
 import type { InboxItemDTO } from "../../api/schema";
 import { PageHeader } from "../../components/PageHeader";
 import type { SheetRef } from "../../routes";
-import { alert, button, quiet } from "../../components/ui";
+import { button, quiet } from "../../components/ui";
 import { agentName, rootOf } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
@@ -48,6 +48,7 @@ export interface InboxScreenProps {
   onNavigate?(route: Route): void;
   /* Only what waits in this session (its root agent id), from its bar's count; null for everything. */
   session?: string | null;
+  workRequest?: string;
   /* Back to everything. */
   onShowAll?(): void;
   /* Settings › Permissions with a rule's editor open (none: the unmatched setting). */
@@ -58,7 +59,7 @@ export interface InboxScreenProps {
   openUrl?: OpenUrl;
 }
 
-export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
+export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
@@ -184,7 +185,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         )}
       </PageHeader>
       {error && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className="flex items-center justify-between gap-s2 rounded-md bg-surface-2 px-s2 py-s1 text-sm text-fail">
           <span>{error}</span>
           <button type="button" className={button} onClick={() => void refresh()}>
             Retry
@@ -207,6 +208,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             client={client}
             refresh={refresh}
             ctx={ctx}
+            workRequest={workRequest}
             waitingExtra={permissionCards}
             waitingExtraCount={askGroups.length + permissions.length}
           />

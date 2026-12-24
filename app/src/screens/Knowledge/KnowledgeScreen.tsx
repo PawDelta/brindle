@@ -32,7 +32,7 @@ import { plain } from "../../api/wording";
 import type { LibraryCounts } from "../../components/LibraryRail";
 import { PageHeader } from "../../components/PageHeader";
 import { NO_REPO, RepoSelect, useRepo } from "../../components/RepoSelect";
-import { alert, button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
+import { button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
 import type { KnowledgeView, LibraryStage } from "../../routes";
 import { formatAge } from "../../store/overview";
 import { StoreContext, useAppState } from "../../store/useStore";
@@ -136,7 +136,7 @@ export function DecisionCard({ d, actions, author, appliesTo }: { d: DecisionDTO
           {d.rationale}
         </p>
       )}
-      {d.not_shared && <p className="text-xs text-sap" data-state="not-shared">Not shared with your team: {d.not_shared}.</p>}
+      {d.not_shared && <p className="text-xs text-ink-2" data-state="not-shared">Not shared with your team: {d.not_shared}.</p>}
       <div className="flex flex-wrap items-center gap-1 text-xs text-ink-3">
         <span>Applies to</span>
         {appliesTo ? (
@@ -245,7 +245,7 @@ function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClie
         </div>
       </div>
       {error && (
-        <div role="alert" className={`${alert} flex flex-wrap items-center justify-between gap-s1`}>
+        <div role="alert" className={`${notice} flex flex-wrap items-center justify-between gap-s1`}>
           <span>{error}</span>
           {inTheWay && (
             <button type="button" className={button} disabled={busy} onClick={() => void record(inTheWay)}>
@@ -328,7 +328,7 @@ function Hit({ h }: { h: KbHit }) {
         <span className="font-medium">{h.title || h.external_id}</span>
         {h.heading_path && <span className="text-ink-3">› {h.heading_path}</span>}
         {h.updated && <span className="text-xs text-ink-3">· updated {h.updated}</span>}
-        {stale && <span className={`${pill} text-sap`}>not updated in {STALE_DAYS} days</span>}
+        {stale && <span className={`${pill} text-ink-2`}>not updated in {STALE_DAYS} days</span>}
       </div>
       <p className="line-clamp-4 whitespace-pre-wrap text-sm text-ink-2">{h.text}</p>
       {h.url && (
@@ -359,7 +359,7 @@ function Source({ s, busy, indexing, library, onSync, onRemove }: { s: KbSource;
           <span className="text-xs text-ink-3">{s.kind === "folder" ? "Folder" : s.kind}</span>
           {s.visibility && <span className={`${pill} text-ink-2`}>{s.visibility === "private" ? "just for me" : s.visibility}</span>}
           {s.quarantined && (
-            <span className={`${pill} text-sap`} title="Some of its text looked like instructions to an agent, or a secret. Agents never see those parts.">
+            <span className={`${pill} text-ink-2`} title="Some of its text looked like instructions to an agent, or a secret. Agents never see those parts.">
               some text held back
             </span>
           )}
@@ -380,7 +380,7 @@ function Source({ s, busy, indexing, library, onSync, onRemove }: { s: KbSource;
         <button type="button" className={quiet} aria-label={`Re-index ${sourceName(s)}`} disabled={busy || indexing} onClick={onSync}>
           Re-index
         </button>
-        <button type="button" className={`${quiet} text-sap`} aria-label={`Remove ${sourceName(s)}`} disabled={busy || indexing} onClick={onRemove}>
+        <button type="button" className={`${quiet} text-ink`} aria-label={`Remove ${sourceName(s)}`} disabled={busy || indexing} onClick={onRemove}>
           Remove
         </button>
       </div>
@@ -441,7 +441,7 @@ function Reading({ onReading }: { onReading?(reading: boolean): void }) {
 /* Team chat r2: the Team rules view, its scope choices and edit rights from Team chat. */
 function TeamRulesView({ client }: { client: DaemonClient }) {
   const { repos, canEdit } = useTeamRulesScope();
-  return <section className="flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
+  return <section className="ink-controls flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
 }
 
 export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard }: KnowledgeScreenProps) {
@@ -617,7 +617,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
   // The designs fill the page under their own title: every repo's at once, so no repo picker.
   if (tab === "docs") {
     return (
-      <section className="flex min-h-0 flex-1 flex-col" aria-label="Library">
+      <section className="ink-controls flex min-h-0 flex-1 flex-col" aria-label="Library">
         <DocsView key={stage ?? ""} stage={stage} archived={archived} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
           conv={conv} card={focusCard}
           design={design} designReader={(id, title, back, place, options) => (
@@ -633,7 +633,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
     );
   }
   return (
-    <section className={tab === "kept" && keptOpen ? "flex min-h-0 flex-1 flex-col" : "flex flex-col gap-s3"} aria-label="Library">
+    <section className={`ink-controls flex flex-col ${tab === "kept" && keptOpen ? "min-h-0 flex-1" : "gap-s3"}`} aria-label="Library">
       {!(tab === "kept" && keptOpen) && (
         <PageHeader title="Library" lede="What your agents know and remember about this repo: docs they wrote, decisions they follow, and documents they can look up.">
           <RepoSelect {...pick} />
@@ -643,7 +643,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
       {tab === "kept" && <KeptVisuals client={client} onOpenChange={keptOpenChange} />}
       {local && repos && repos.length === 0 && <p className="text-ink-3">{NO_REPO}</p>}
       {local && loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load the Library: {loadError}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Retry
@@ -670,7 +670,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
             </span>
           </header>
           {hits.state === "failed" && (
-            <p role="alert" className={alert}>
+            <p role="alert" className={notice}>
               Could not search the documents: {hits.error}
             </p>
           )}
@@ -746,12 +746,12 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
           {adding && <AddFolderForm pickFolder={pickFolder} busy={busy} onAdd={(path, isPrivate) => void addFolder(path, isPrivate)} onCancel={() => setAdding(false)} />}
           {pending.map((p) => (
             <p key={p.job} role="status" className={`${notice} flex items-center gap-s1`} data-testid="source-pending">
-              <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-pass/55 border-t-transparent" aria-hidden />
+              <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />
               {p.label}…
             </p>
           ))}
           {sourceError && (
-            <p role="alert" className={alert} data-testid="source-error">
+            <p role="alert" className={notice} data-testid="source-error">
               {sourceError}
             </p>
           )}
