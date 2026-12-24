@@ -3765,18 +3765,21 @@ class DB:
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 
-    def delete_workspace(self, ws_id: str) -> None:
+    def delete_workspace(self, ws_id: str, *, expected_agents: set[str] | None = None) -> bool:
+        """Delete a workspace unless an agent joined after the caller chose it."""
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
+            members = c.execute("SELECT id, parent_id FROM agents WHERE workspace_id=?", (ws_id,)).fetchall()
+            if expected_agents is not None and any(a["id"] not in expected_agents for a in members):
+                return False
             # Capture the roots under the same write lock as the cascade. Their
             # written plans survive, but no longer have a session to act on them.
-            roots = [r[0] for r in c.execute(
-                "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
+            roots = [a["id"] for a in members if a["parent_id"] is None]
             for root_id in roots:
                 self._close_root_plans(c, root_id)
-            for agent_id, in c.execute("SELECT id FROM agents WHERE workspace_id=?", (ws_id,)).fetchall():
-                self.cancel_unstarted_tasks(agent_id)
+            for a in members:
+                self.cancel_unstarted_tasks(a["id"])
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
@@ -3785,6 +3788,7 @@ class DB:
 
                 visuals.forget_sessions(self, ws.repo_root, roots, keep_plans=True)
             bus.publish_ws(self, "workspace.removed", ws, branch=ws.branch)
+        return True
 
     # -- attached repos (brindle.repos) ---------------------------------------
 

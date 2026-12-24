@@ -377,7 +377,7 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
     assert db.get_task(pending.id).state == "pending"
     assert not bus.tail(db, kinds=("pipeline.removed",))
     monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
-                        (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
+                        (db.delete_workspace(ws.id), workspaces.Removed(False, None, None))[1])
     mcp_server.remove_workspace(upstream.id)
     if interrupted:
         assert db.get_task(task.id).state == "cancelled"
@@ -545,7 +545,7 @@ def test_mcp_removal_reused_interrupted_launches(db, dependency_rows, monkeypatc
         assert not bus.tail(db, kinds=("pipeline.removed",))
 
     monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
-                        (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
+                        (db.delete_workspace(ws.id), workspaces.Removed(False, None, None))[1])
     mcp_server.remove_workspace(ws.id)
     assert db.get_workspace(ws.id) is None
     for task, _, by_task, by_worker in later:
