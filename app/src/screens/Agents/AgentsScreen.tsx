@@ -187,7 +187,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
   const singleProvider = new Set(modelRows.flatMap((r) => r.choices.map((c) => c.provider))).size <= 1;
   const forecast = full?.forecast ?? [];
   const excluded = full ? excludedProviders(full) : new Set<string>();
-  const low = new Set(forecast.filter((f) => f.state === "shortfall" && !excluded.has(f.provider)).map((f) => f.provider));
+  const saving = new Set((full?.saving ?? []).filter((p) => !excluded.has(p)));
 
   /* One change at a time; what stops it shows at the top of the page. */
   const write = async (work: () => Promise<void>) => {
@@ -384,7 +384,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       return sizes.length === 0 || sizes.length === SIZES.length ? name : `${name} (${sizes.join(", ")})`;
     });
     const stuck = findings.find((f) => f.agent === a.name);
-    const running = [...by.keys()].some((id) => low.has(info(id).provider));
+    const running = [...by.keys()].some((id) => saving.has(info(id).provider));
     return (
       <>
         <span className="block text-xs text-branch" data-pin={[...by.keys()].join(" ")}>
@@ -447,7 +447,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
           </button>
         </section>
       )}
-      {full && <TokenUse forecast={forecast} excluded={excluded} />}
+      {full && <TokenUse forecast={forecast} excluded={excluded} saving={saving} />}
       {choicesError ? (
         <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
           <span>Could not load model choices: {withLinks(choicesError)}</span>

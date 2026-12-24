@@ -2145,6 +2145,7 @@ export interface RoutingDTO {
   policy?: RoutingPolicyDTO;
   profiles: RoutingProfileDTO[];
   reviewer: RoutingSettingDTO;
+  saving?: string[];
   sizes?: {
     [k: string]: RoutingPickDTO;
   };

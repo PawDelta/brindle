@@ -1,7 +1,7 @@
 /* The session header's token saving switch (design/agents/session-usage.html),
    beside Pause in the supervisor's view and its workers'. The engine keeps the
-   choice for the whole session and says whether a forecast would turn saving
-   on (`low`): without that there is no switch. Read on opening and again with
+   choice for the whole session and says whether saving applies now, a plan
+   being at its limit (`low`): without that there is no switch. Read on opening and again with
    each new usage reading, so it comes and goes as quota does. */
 
 import { useEffect, useRef, useState } from "react";

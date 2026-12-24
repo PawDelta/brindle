@@ -182,6 +182,8 @@ export interface DaemonData {
   routingGoal?: RoutingGoalDTO | null;
   /* GET /routing's `forecast`: each provider's projection the sidebar and Agents read. None when unset. */
   routingForecast?: Forecast[];
+  /* GET /routing's `saving`: the providers token saving moves work off now. */
+  routingSaving?: string[];
   /* The "What's changed" notice GET /routing carries for someone who had tier lists;
      POST /routing/migration/dismiss clears it. */
   routingMigration?: RoutingDTO["migration"];
@@ -3721,7 +3723,7 @@ export class FakeDaemon {
       case "/profiles":
         return json((repo && d.profilesByRepo[repo]) || d.profiles);
       case "/routing":
-        return needRepo() ?? json({ ...this.routing(repo, query.scope === "user", query.learned !== "0", query.include_repo_orders === "1"), ...(d.routingForecast && { forecast: d.routingForecast }) });
+        return needRepo() ?? json({ ...this.routing(repo, query.scope === "user", query.learned !== "0", query.include_repo_orders === "1"), ...(d.routingForecast && { forecast: d.routingForecast }), ...(d.routingSaving && { saving: d.routingSaving }) });
       case "/routing/goal":
         return needRepo() ?? (d.routingGoal ? json(d.routingGoal) : error("not_found", "no route GET /routing/goal", 404));
       case "/rules":

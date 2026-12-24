@@ -957,6 +957,8 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     for name in ("reviewer", "supervisor"):
         if name in agent_rows and legacy_medium_override(cfg, name, pinned=bool(cfg.review_profile)) is not None:
             kinds[name] = kinds[name].model_copy(update=agent_rows[name].models["medium"].to_json())
+    saving: set[str] = set()
+    forecast = subscription_forecast(repo, user_library=user, model_fields=policy._model_fields, saving=saving)
     return RoutingDTO(
         migration=migration_notice(cfg),
         tiers=tiers,
@@ -965,7 +967,8 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
         profiles=rows, policy=policy.to_dto(every), kinds=kinds, agents=agent_rows,
         orders=saved_routing_orders(repo, user_only=user and request.query_params.get("include_repo_orders") != "1"),
         sizes=sizes, plan_status=plan_status(db, repo) if learn else None,
-        forecast=subscription_forecast(repo, user_library=user, model_fields=policy._model_fields),
+        forecast=forecast,
+        saving=sorted(saving) if cfg.make_it_last else [],
     ).to_json()
 
 

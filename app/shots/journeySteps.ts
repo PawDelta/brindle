@@ -227,9 +227,9 @@ export const JOURNEYS: Journey[] = [
     async run(page) {
       await page.attr(provider("claude"), "data-state", "shortfall");
       await page.attr(provider("claude"), "data-resets", /^\d/);
-      // Forecast to run out, but nothing moves yet.
-      await page.attr(id("quota"), "data-state", "pending");
+      // Forecast to run out, but no plan is at its limit: nothing is said or moved.
       for (const size of SIZES) await page.attr(pick(size), "data-source", "table");
+      await page.count(id("quota"), 0);
       await page.advance();
       await page.press("← Sessions");
       await openAgents(page);
@@ -250,6 +250,13 @@ export const JOURNEYS: Journey[] = [
     scenario: "usage-75",
     transcript: "J7",
     async run(page) {
+      // No plan is at its limit yet: no switch.
+      await page.count(id("session-bar"), 1);
+      await page.count(SWITCH, 0);
+      await page.advance();
+      await openAgents(page);
+      await page.attr(id("quota"), "data-state", "saving");
+      await page.press("← Sessions");
       await page.attr(SWITCH, "data-state", "on");
       await page.click(SWITCH);
       await page.attr(SWITCH, "data-state", "off");
@@ -303,8 +310,9 @@ export const JOURNEYS: Journey[] = [
       const name = (of: string) => `${named}[data-provider="${of}"]`;
       const tip = (of: string) => `${id("usage-tip")} [data-provider="${of}"]`;
       await page.count(named, 2);
-      await page.attr(name("claude"), "data-state", "warn");
-      await page.attr(name("codex"), "data-state", "warn");
+      // Both forecast to run out, neither at its limit: no warning.
+      await page.attr(name("claude"), "data-state", "ok");
+      await page.attr(name("codex"), "data-state", "ok");
       await page.oneLine(id("sidebar-foot-row"), [pill, id("library-button"), id("terminal-toggle")]);
       await page.hover(pill, id("usage-tip"));
       await page.text(tip("claude"), /^Claude.*84%.*Resets/);
@@ -316,7 +324,7 @@ export const JOURNEYS: Journey[] = [
       await page.attr(provider("claude"), "data-state", "shortfall");
       await page.attr(provider("codex"), "data-state", "shortfall");
 
-      // Codex's window has room again, then Claude runs out: Agents and the footer move together.
+      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the footer move together.
       await page.advance();
       await page.press("← Sessions");
       await openAgents(page);
@@ -324,6 +332,13 @@ export const JOURNEYS: Journey[] = [
       await page.press("← Sessions");
       await page.refocus();
       await page.attr(name("codex"), "data-state", "ok");
+      await page.attr(name("claude"), "data-state", "ok");
+
+      await page.advance();
+      await openAgents(page);
+      await page.attr(id("quota"), "data-state", "saving");
+      await page.press("← Sessions");
+      await page.refocus();
       await page.attr(name("claude"), "data-state", "warn");
 
       await page.advance();

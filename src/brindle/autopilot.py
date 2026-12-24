@@ -1294,13 +1294,15 @@ def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None]
     return quota.forecast(reading, model=model, now=now)
 
 
-def _at_account_limit(name: str, repo_root: str, provider: str, now: float, *, user_library: bool = False) -> bool:
-    """Whether the account ``name`` runs on has an account-wide window measured
-    at provider_health.CLOSING_PERCENT: a limit about to be reached, not a forecast of one."""
+def saves_tokens(low: quota.Forecast | None, repo_root: str, now: float, *,
+                 env: dict[str, str] | None = None, auth: str | None = None) -> bool:
+    """Token saving's gate, for dispatch and what the app says of it: ``low`` is
+    forecast to run short, and its account (``env``, ``auth``) has an account-wide
+    window measured at provider_health.CLOSING_PERCENT. A forecast alone moves nothing."""
     from brindle import provider_health
 
-    profile = load_profile(name, None if user_library else repo_root)
-    return provider_health.closing(provider, now=now, repo_root=repo_root, env=profile.env, auth=profile.auth) is not None
+    return (low is not None and low.state == "shortfall"
+            and provider_health.closing(low.provider, now=now, repo_root=repo_root, env=env, auth=auth) is not None)
 
 
 @reading_for_routing(join=True)     # every candidate is judged from the same profiles and environment
@@ -1424,9 +1426,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
 
         normal = saving_from or name
         low = forecast(normal)
-        # A forecast alone moves nothing: the plan must also be nearly used up.
-        if low and low.state == "shortfall" and _at_account_limit(normal, repo_root, low.provider, now,
-                                                                  user_library=user_library):
+        account = load_profile(normal, None if user_library else repo_root) if low else None
+        if account and saves_tokens(low, repo_root, now, env=account.env, auth=account.auth):
             from brindle import budget, pricing
 
             candidates = [normal, *(candidate for candidate in remaining if candidate != normal)]

@@ -1419,6 +1419,7 @@ class RoutingDTO(_DTO):
     sizes: dict[str, RoutingPickDTO] = {}
     plan_status: RoutingPlanDTO | None = None
     forecast: list[Forecast] = []
+    saving: list[str] = []      # providers token saving moves new work off now
 
 
 class AccountOrgDTO(_DTO):

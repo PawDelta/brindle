@@ -45,28 +45,31 @@ interface Account {
   excluded: boolean;
 }
 
-function accountNote({ forecast, window, excluded }: Account, now: number): string {
+/* `warn`: the account runs short and saving is on for it. A shortfall short of that says nothing. */
+function accountNote({ forecast, window, excluded }: Account, warn: boolean, now: number): string {
   if (excluded) return "outside routing";
-  const resets = window?.resets_at ? ` · resets in about ${duration(window.resets_at - now)}` : "";
+  const resets = window?.resets_at ? `resets in about ${duration(window.resets_at - now)}` : "";
   const state =
     forecast.state === "limited"
       ? "limit reached"
       : forecast.state === "shortfall"
-        ? window?.exhausts_at
-          ? `may run out in about ${duration(window.exhausts_at - now)}`
-          : "may run out before it resets"
+        ? !warn
+          ? ""
+          : window?.exhausts_at
+            ? `may run out in about ${duration(window.exhausts_at - now)}`
+            : "may run out before it resets"
         : forecast.state === "on_track"
           ? "on track"
           : "not enough history to forecast yet";
-  return state + resets;
+  return [state, resets].filter(Boolean).join(" · ");
 }
 
-const SAVING_FROM = 97;
-
-export function TokenUse({ forecast, excluded }: {
+export function TokenUse({ forecast, excluded, saving }: {
   forecast: Forecast[];
   /* The providers routing leaves out. */
   excluded: Set<string>;
+  /* The providers token saving moves new work off now, as the daemon gates it. */
+  saving: Set<string>;
 }) {
   const now = Date.now() / 1000;
   const accounts: Account[] = forecast.map((f) => ({
@@ -78,9 +81,8 @@ export function TokenUse({ forecast, excluded }: {
   const routed = accounts.filter((a) => !a.excluded);
   const open = routed.filter((a) => a.forecast.state !== "limited");
   const left = (a: Account) => a.window?.remaining_per_day ?? 0;
-  const low = routed.filter((a) => a.forecast.state === "shortfall").sort((a, b) => left(b) - left(a));
-  /* Work moves only once the plan itself, not one model's cap, is this far used (provider_health.CLOSING_PERCENT). */
-  const saving = low.filter((a) => !a.forecast.model && a.forecast.windows.some((w) => w.used >= SAVING_FROM));
+  const short = (a: Account) => a.forecast.state === "shortfall" && saving.has(a.forecast.provider);
+  const low = routed.filter(short).sort((a, b) => left(b) - left(a));
   return (
     <section className={`${card} py-3.5`} aria-labelledby="tokens-title" data-testid="tokens">
       <div className="flex flex-wrap items-baseline justify-between gap-x-s2">
@@ -93,9 +95,10 @@ export function TokenUse({ forecast, excluded }: {
         {accounts.map((a, i) => {
           const used = a.window?.used ?? null;
           const pace = a.window?.projected_percent;
-          const out = a.forecast.state === "shortfall" || a.forecast.state === "limited";
+          const out = short(a) || a.forecast.state === "limited";
+          const note = accountNote(a, short(a), now);
           return (
-            <li key={`${a.name}:${i}`} className="grid grid-cols-[10rem_minmax(4rem,1fr)_minmax(0,1.4fr)] items-center gap-s2 text-sm max-sm:grid-cols-1" data-provider={a.forecast.provider} data-state={a.excluded ? "excluded" : a.forecast.state} data-resets={a.window?.resets_at ?? ""}>
+            <li key={`${a.name}:${i}`} className="grid grid-cols-[10rem_minmax(4rem,1fr)_minmax(0,1.4fr)] items-center gap-s2 text-sm max-sm:grid-cols-1" data-provider={a.forecast.provider} data-state={a.excluded ? "excluded" : a.forecast.state} data-warning={out && !a.excluded} data-resets={a.window?.resets_at ?? ""}>
               <span className="flex items-center gap-1.5">
                 <Mark provider={a.forecast.provider} />
                 {a.name}
@@ -106,8 +109,7 @@ export function TokenUse({ forecast, excluded }: {
                 {pace != null && <em className={`absolute -top-0.5 h-2.5 w-0.5 ${out ? "bg-sap" : "bg-ink-3"}`} style={{ left: `${Math.min(pace, 100)}%` }} title="At this pace by the reset" />}
               </span>
               <span className={`text-xs ${out ? "text-sap" : "text-ink-3"}`}>
-                {used != null && `${Math.round(used)}% used · `}
-                {accountNote(a, now)}
+                {[used != null && `${Math.round(used)}% used`, note].filter(Boolean).join(" · ")}
               </span>
             </li>
           );
@@ -116,7 +118,7 @@ export function TokenUse({ forecast, excluded }: {
       {open.length > 0 && (
         <details className="text-xs text-ink-3">
           <summary className="cursor-pointer">How the forecast works</summary>
-          A plan is running low if, at your average pace so far, you’d use more than 100% before reset. Brindle starts saving once one is {SAVING_FROM}% used.
+          Brindle starts saving once a plan is nearly used up and, at your average pace so far, you’d use more than 100% before reset.
           {open.map(
             (a, i) =>
               a.window?.projected_percent != null && (
@@ -134,14 +136,10 @@ export function TokenUse({ forecast, excluded }: {
         </p>
       ) : (
         low.length > 0 && (
-          <div className="mt-s1 flex gap-s1 rounded-md bg-sap-soft px-s2 py-s1 text-sm" data-testid="quota" data-state={saving.length > 0 ? "saving" : "pending"}>
+          <div className="mt-s1 flex gap-s1 rounded-md bg-sap-soft px-s2 py-s1 text-sm" data-testid="quota" data-state="saving">
             <span className="mt-1.5 size-2 shrink-0 rounded-full bg-sap" aria-hidden />
             <div>
-              <b className="font-semibold">
-                {saving.length > 0
-                  ? `Saving ${saving.map((a) => a.name).join(" and ")} quota`
-                  : `${low.map((a) => a.name).join(" and ")} may run out. Saving starts at ${SAVING_FROM}% of the plan used`}
-              </b>
+              <b className="font-semibold">Saving {low.map((a) => a.name).join(" and ")} quota</b>
               <div className="text-xs text-ink-2">
                 Brindle favors subscriptions on track, then lower-cost models.{" "}
                 {low.length > 1 && `${low[0].name} has more quota left per day, so it comes first among plans running low. `}

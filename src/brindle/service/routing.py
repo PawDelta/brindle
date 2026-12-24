@@ -306,13 +306,16 @@ def _list(v):
 
 
 def subscription_forecast(repo: str, *, user_library: bool = False,
-                          model_fields: Callable[[str], tuple[str, str | None] | None] | None = None
-                          ) -> list[quota.Forecast]:
-    """Plan windows and named model caps, using the same scope as dispatch."""
+                          model_fields: Callable[[str], tuple[str, str | None] | None] | None = None,
+                          saving: set[str] | None = None) -> list[quota.Forecast]:
+    """Plan windows and named model caps, using the same scope as dispatch.
+    ``saving``, when given, gets the providers token saving moves work off now."""
     now = time.time()
     readings = {provider: reading for provider in quota.PROVIDERS if provider != "native"
                 if (reading := quota.get(provider, repo_root=repo, now=now)) is not None}
     forecasts = [quota.forecast(reading, now=now) for reading in readings.values()]
+    if saving is not None:
+        saving.update(f.provider for f in forecasts if autopilot.saves_tokens(f, repo, now))
     capped = {provider for provider, reading in readings.items() if any(w.name for w in reading.windows)}
     for profile in profiles.list_profiles(None if user_library else repo):
         if profile.provider not in capped and not (profile.env or profile.auth != "auto"):
@@ -324,6 +327,8 @@ def subscription_forecast(repo: str, *, user_library: bool = False,
             )
         except (KeyError, profiles.ProfileError):
             continue
+        if saving is not None and autopilot.saves_tokens(projection, repo, now, env=profile.env, auth=profile.auth):
+            saving.add(projection.provider)
         if projection is not None and projection not in forecasts:
             forecasts.append(projection)
     return forecasts

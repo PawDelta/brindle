@@ -183,17 +183,26 @@ describe("agents page: plan, token use, models and preference issues", () => {
     }
   });
 
-  it.each([[84, "pending"], [97, "saving"]])("shows each subscription's forecast, and at %i%% used says saving is %s, whatever was picked", async (used, state) => {
+  /* The daemon's `saving` is dispatch's own answer, so the plan's % used never decides it here. */
+  it.each([
+    { used: 97, saving: [], warned: false },
+    { used: 84, saving: ["claude"], warned: true },
+  ])("at $used% used with the daemon saving $saving, warns of the shortfall: $warned", async ({ used, saving, warned }) => {
     await scenario("plan-pro", (routing) => {
       for (const pick of Object.values(routing.sizes!)) pick.source = "table";
-      routing.forecast![0].windows[0].used = used;
+      routing.forecast![0].windows![0].used = used;
+      routing.saving = saving;
+      routing.agents!.developer.models!.medium = { model: "dev.claude-sonnet", fallbacks: [] };
     });
     const tokens = await screen.findByTestId("tokens");
-    expect([...tokens.querySelectorAll<HTMLElement>("li[data-provider]")].map((li) => [li.dataset.provider, li.dataset.state])).toEqual([
-      ["claude", "shortfall"],
-      ["codex", "on_track"],
+    const rows = [...tokens.querySelectorAll<HTMLElement>("li[data-provider]")];
+    expect(rows.map((li) => [li.dataset.provider, li.dataset.state, li.dataset.warning])).toEqual([
+      ["claude", "shortfall", String(warned)],
+      ["codex", "on_track", "false"],
     ]);
-    expect((await within(tokens).findByTestId("quota")).dataset.state).toBe(state);
+    expect(/may run out/.test(rows[0].textContent!)).toBe(warned);
+    expect(within(tokens).queryByTestId("quota")?.dataset.state).toBe(warned ? "saving" : undefined);
+    expect(!!document.querySelector('[data-pin-state="running-low"]')).toBe(warned);
   });
 
   it("adds a size's rule from its popover, and Undo puts back what was there", async () => {

@@ -134,17 +134,19 @@ describe("Sidebar", () => {
       workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "claude", model: null }] }, worker],
       usage: usageScenario("normal"),
       routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400), forecastOf("codex", "on_track")],
+      routingSaving: ["claude"],
     }, { screen: "session", root: "sup1", repo: REPO, agent: "w1" });
     await waitFor(() => expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.state)).toEqual(["warn", "ok"]));
     expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
   });
   it.each([
-    ["on_track", "ok"],
-    ["shortfall", "warn"],
-    ["limited", "limit"],
-    ["unknown", "unknown"],
-  ] as const)("reads a %s forecast as %s", async (state, status) => {
-    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", state)] });
+    ["on_track", [], "ok"],
+    ["shortfall", [], "ok"],
+    ["shortfall", ["claude"], "warn"],
+    ["limited", [], "limit"],
+    ["unknown", [], "unknown"],
+  ] as const)("reads a %s forecast, the daemon saving %j, as %s", async (state, saving, status) => {
+    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", state)], routingSaving: [...saving] });
     const claude = () => screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude");
     await waitFor(() => expect(claude()?.dataset.state).toBe(status));
   });
@@ -173,7 +175,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude")?.dataset.state).toBe("unknown"));
   });
   it("a confirmed limit is shown in red, ahead of a fuller reading, over a forecast that says otherwise, with its reset", async () => {
-    mount({ usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }), routingForecast: [forecastOf("antigravity", "on_track"), forecastOf("codex", "shortfall", Date.now() / 1000 + 86400)] });
+    mount({ usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }), routingForecast: [forecastOf("antigravity", "on_track"), forecastOf("codex", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["codex"] });
     // Codex's forecast arriving means the footer has read the forecasts, so a red that is only the pre-forecast state shows here.
     await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "codex")?.dataset.state).toBe("warn"));
     expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "antigravity")?.dataset.state).toBe("limit");
@@ -183,7 +185,7 @@ describe("Sidebar", () => {
     const now = Date.now() / 1000;
     const window = (scope: string, exhausts_at: number) => ({ scope, used: 84, observed_at: now, confident: true, exhausts_at, projected_percent: 120, remaining_per_day: null, resets_at: null, reason: null });
     const forecast: Forecast = { provider: "claude", state: "shortfall", model: null, next_expiry: null, governing_window: "weekly", windows: [window("5h", now + 3600), window("weekly", now + 86400)] };
-    mount({ usage: usageScenario("normal"), routingForecast: [forecast] });
+    mount({ usage: usageScenario("normal"), routingForecast: [forecast], routingSaving: ["claude"] });
     await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude")?.dataset.state).toBe("warn"));
     const tip = screen.getByRole("tooltip").textContent ?? "";
     expect(tip).toContain(`May run out ${when(now + 86400, now)}`);
@@ -191,7 +193,7 @@ describe("Sidebar", () => {
   });
   it("a failed forecast read makes the provider's status neutral again", async () => {
     let fail = false;
-    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)] }, { screen: "new" }, (daemon) => (input, init) =>
+    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["claude"] }, { screen: "new" }, (daemon) => (input, init) =>
       fail && new URL(String(input)).pathname.endsWith("/routing") ? Promise.resolve(new Response("{}", { status: 500 })) : daemon.fetch(input, init));
     const claude = () => screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude");
     await waitFor(() => expect(claude()?.dataset.state).toBe("warn"));
@@ -200,7 +202,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(claude()?.dataset.state).toBe("unknown"));
   });
   it("the tooltip names each provider in full, with its usage, and is linked to the footer button", async () => {
-    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)] });
+    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["claude"] });
     await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude")?.dataset.state).toBe("warn"));
     const tip = screen.getByRole("tooltip");
     expect(screen.getByRole("button", { name: /^Open Account Usage/ }).getAttribute("aria-describedby")).toBe(tip.id);

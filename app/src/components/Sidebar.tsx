@@ -78,12 +78,13 @@ export interface SidebarProps {
 /* The reset day only matters once the weekly window is close to full. */
 const RESET_SHOWN_FROM = 80;
 
-/* A provider's footer status, from the same forecast Agents reads: on track, projected to run out
-   before its reset, a confirmed limit, or unknown (neutral). The words go with the colour. */
+/* A provider's footer status, from the same read Agents uses: on track, running low (token saving is
+   on for it: a forecast alone warns of nothing), a confirmed limit, or unknown (neutral). The words go
+   with the colour. */
 export type UsageStatus = "ok" | "warn" | "limit" | "unknown";
 const STATUS_LABEL: Record<UsageStatus, string> = { ok: "On track", warn: "Running low", limit: "Limit reached", unknown: "Usage unknown" };
 const STATUS_DOT: Record<UsageStatus, string> = { ok: "bg-pass", warn: "bg-sap", limit: "bg-fail", unknown: "bg-ink-3" };
-const FORECAST_STATUS: Record<Forecast["state"], UsageStatus> = { on_track: "ok", shortfall: "warn", limited: "limit", unknown: "unknown" };
+const FORECAST_STATUS: Record<Forecast["state"], UsageStatus> = { on_track: "ok", shortfall: "ok", limited: "limit", unknown: "unknown" };
 /* The footer's short name; the tooltip and accessible words keep the full one. */
 const FOOTER_NAME: Record<string, string> = { antigravity: "Agy" };
 
@@ -115,21 +116,24 @@ function exhaustionOf(forecast?: Forecast): number | null {
   return forecast?.windows.find((w) => w.scope === forecast.governing_window)?.exhausts_at ?? null;
 }
 
-/* The forecast Agents reads (GET /routing's `forecast`), asked again whenever the usage is read. */
-function useForecasts(repo: string | undefined, usage: Usage | null): Forecast[] {
+/* The forecast Agents reads (GET /routing's `forecast`) and the providers saving (`saving`),
+   asked again whenever the usage is read. */
+const NO_FORECAST: { forecasts: Forecast[]; saving: string[] } = { forecasts: [], saving: [] };
+
+function useForecasts(repo: string | undefined, usage: Usage | null): typeof NO_FORECAST {
   const client = useContext(DaemonContext);
-  const [forecasts, setForecasts] = useState<Forecast[]>([]);
+  const [read, setRead] = useState(NO_FORECAST);
   useEffect(() => {
     if (!client || !repo) return;
     let current = true;
     void client.routing(repo, { learned: false }).then(
-      (routing) => { if (current) setForecasts(routing.forecast ?? []); },
+      (routing) => { if (current) setRead({ forecasts: routing.forecast ?? [], saving: routing.saving ?? [] }); },
       // A failed read leaves no forecast, so the status goes neutral rather than keeping an old one.
-      () => { if (current) setForecasts([]); },
+      () => { if (current) setRead(NO_FORECAST); },
     );
     return () => { current = false; };
   }, [client, repo, usage]);
-  return forecasts;
+  return read;
 }
 
 /* Each click is its own request, so a second one with Account open scrolls back to Usage. */
@@ -874,7 +878,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const live = useMemo(() => (ordered ?? []).flatMap((repo) => (sessions[repo.repo_root] ?? []).filter((s) => !isPaused(s)).map((session) => ({ session, repo: repo.repo_root }))), [ordered, sessions]);
   const paused = useMemo(() => (ordered ?? []).flatMap((repo) => (sessions[repo.repo_root] ?? []).filter(isPaused).map((session) => ({ session, repo: repo.repo_root }))), [ordered, sessions]);
   const all = useMemo(() => [...live, ...paused], [live, paused]);
-  const forecasts = useForecasts(ordered?.[0]?.repo_root, usage);
+  const { forecasts, saving } = useForecasts(ordered?.[0]?.repo_root, usage);
 
   // The context pane's session: the one on screen, else the one kept from last time, while it is listed.
   const selected = useMemo<SessionRef | null>(() => {
@@ -916,9 +920,11 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     ? (supervisor ? [supervisor, ...ranked.filter((entry) => entry !== supervisor)] : [])
     : ranked;
   const shown: ShownProvider[] = picked.slice(0, 2).map((entry) => {
-    const forecast = forecasts.find((f) => f.provider === entry.provider);
+    const warned = saving.includes(entry.provider);
+    // Saving may be for one model's cap, whose own forecast is the one running short.
+    const forecast = forecasts.find((f) => f.provider === entry.provider && (!warned || f.state === "shortfall"));
     // A confirmed limit wins over the forecast, which may be stale or from another repo.
-    const status: UsageStatus = entry.limited ? "limit" : forecast ? FORECAST_STATUS[forecast.state] : "unknown";
+    const status: UsageStatus = entry.limited ? "limit" : !forecast ? "unknown" : warned ? "warn" : FORECAST_STATUS[forecast.state];
     return { ...entry, exhaustsAt: exhaustionOf(forecast), status };
   });
   const liveWarning = usage?.providers.find((p) => p.provider === (sessionProvider ?? shown[0]?.provider));

@@ -460,19 +460,24 @@ def _token_saving_session(db: DB, agent_id: str) -> tuple[Agent, Workspace]:
     return root, ws
 
 
-def _token_saving_forecasts(ws: Workspace, root: Agent) -> list:
+def _token_saving_forecasts(ws: Workspace, root: Agent) -> tuple[list, set[str]]:
+    """The session's forecasts, and the providers token saving moves work off now."""
     from brindle.policy import workspace_models
     from brindle.service.routing import subscription_forecast
 
-    return subscription_forecast(ws.repo_root, model_fields=workspace_models(ws, parent_id=root.id))
+    saving: set[str] = set()
+    return subscription_forecast(ws.repo_root, model_fields=workspace_models(ws, parent_id=root.id),
+                                 saving=saving), saving
 
 
-def _token_saving_reply(ws: Workspace, enabled: bool, forecasts: list) -> Any:
-    """``low``: the forecast would turn saving on, so the switch is offered."""
+def _token_saving_reply(ws: Workspace, enabled: bool, read: tuple[list, set[str]]) -> Any:
+    """``low``: a plan is at its limit and saving would apply, so the switch is offered."""
     from brindle import config
     from brindle.service.dto import SessionTokenSavingDTO
 
-    low = config.load_repo_config(ws.repo_root).make_it_last and bool(autopilot.saving_cycles(forecasts))
+    forecasts, saving = read
+    low = config.load_repo_config(ws.repo_root).make_it_last and bool(
+        autopilot.saving_cycles(f for f in forecasts if f.provider in saving))
     return SessionTokenSavingDTO(enabled=enabled, low=low).to_json()
 
 
@@ -481,8 +486,8 @@ def session_token_saving(db: DB, params: dict, body: Body) -> Any:
 
     root, ws = _token_saving_session(db, params["root"])
     with keystore.no_prompts():   # re-read on every usage reading: a background read
-        forecasts = _token_saving_forecasts(ws, root)
-    return _token_saving_reply(ws, db.session_token_saving(root.id), forecasts)
+        read = _token_saving_forecasts(ws, root)
+    return _token_saving_reply(ws, db.session_token_saving(root.id), read)
 
 
 def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
@@ -491,8 +496,8 @@ def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
     root, ws = _token_saving_session(db, params["root"])
     if not _get(body, "enabled", bool, required=True):
         # Turning off records the windows forecast to run short, so those are needed first.
-        forecasts = _token_saving_forecasts(ws, root)
-        return _token_saving_reply(ws, autopilot.set_session_token_saving(db, root.id, False, forecasts), forecasts)
+        read = _token_saving_forecasts(ws, root)
+        return _token_saving_reply(ws, autopilot.set_session_token_saving(db, root.id, False, read[0]), read)
     enabled = autopilot.set_session_token_saving(db, root.id, True)
     try:
         return _token_saving_reply(ws, enabled, _token_saving_forecasts(ws, root))

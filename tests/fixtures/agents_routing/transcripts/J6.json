@@ -1231,7 +1231,8 @@
             "governing_window": "plan",
             "next_expiry": 1800000900.0
           }
-        ]
+        ],
+        "saving": []
       }
     }
   },
@@ -2467,7 +2468,8 @@
             "governing_window": "plan",
             "next_expiry": 1800000900.0
           }
-        ]
+        ],
+        "saving": []
       }
     }
   },
@@ -4254,7 +4256,8 @@
             "governing_window": "plan",
             "next_expiry": 1800000900.0
           }
-        ]
+        ],
+        "saving": []
       }
     }
   },
@@ -5503,6 +5506,9 @@
             "governing_window": "plan",
             "next_expiry": 1800000900.0
           }
+        ],
+        "saving": [
+          "claude"
         ]
       }
     }
@@ -6739,6 +6745,9 @@
             "governing_window": "plan",
             "next_expiry": 1800000900.0
           }
+        ],
+        "saving": [
+          "claude"
         ]
       }
     }
@@ -8526,6 +8535,9 @@
             "governing_window": "plan",
             "next_expiry": 1800000900.0
           }
+        ],
+        "saving": [
+          "claude"
         ]
       }
     }

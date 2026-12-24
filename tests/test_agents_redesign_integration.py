@@ -316,8 +316,10 @@ def test_j6_work_moves_once_a_plan_is_at_its_limit(record, db):
         j.session(db, "session")
         early, _ = j.page_load()
         assert states(early) == {"claude": "shortfall", "codex": "shortfall"} and not moved(early)
+        assert early["saving"] == []
         j.read_usage(claude=97)
-        assert moved(j.page_load()[0])
+        late, _ = j.page_load()
+        assert late["saving"] == ["claude"] and moved(late)
         assert j.call("GET", "/v1/sessions/session/token-saving") == {"enabled": True, "low": True}
 
 
@@ -339,10 +341,13 @@ def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo
         j.load("usage-75")
         j.session(db, "session")
         j.session(db, "other")
-        assert j.call("GET", path) == {"enabled": True, "low": True}
+        # Both plans are forecast to run out, but neither is at its limit: no switch.
+        assert j.call("GET", path) == {"enabled": True, "low": False}
         early = new_task("session")
         j.read_usage(codex=97)     # the plan its usual model runs on
         saving = new_task("session")
+        assert j.page_load()[0]["saving"] == ["codex"]
+        assert j.call("GET", path) == {"enabled": True, "low": True}
         assert j.call("PUT", path, {"enabled": False}) == {"enabled": False, "low": True}
         normal = new_task("session")
         assert early == normal     # saving was on, but a forecast alone moves nothing
@@ -369,6 +374,8 @@ def test_j9_sidebar_status_follows_usage(record):
         assert states(j.page_load()[0]) == {"claude": "shortfall", "codex": "shortfall"}
         j.read_usage(later=60, codex=26)
         assert states(j.page_load()[0]) == {"claude": "shortfall", "codex": "on_track"}
+        j.read_usage(later=60, claude=97)
+        assert j.page_load()[0]["saving"] == ["claude"]
         j.read_usage(later=60, claude=100)
         assert states(j.page_load()[0]) == {"claude": "limited", "codex": "on_track"}
 

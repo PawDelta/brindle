@@ -18052,6 +18052,14 @@
         "reviewer": {
           "$ref": "#/$defs/RoutingSettingDTO"
         },
+        "saving": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Saving",
+          "type": "array"
+        },
         "sizes": {
           "additionalProperties": {
             "$ref": "#/$defs/RoutingPickDTO"
