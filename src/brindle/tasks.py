@@ -2091,13 +2091,14 @@ def _dep_session_roots(db: DB, task: Task | None, agent: Agent | None, dep_ws: W
 
 def _holder_start(db: DB, caller_ws: Workspace, depends_on: list[str],
                   caller_id: str | None = None) -> str | None:
-    """The commit a queued task's branch must start from: a dependency's
-    merge commit that ``caller_ws``'s branch lacks, only for a dependency of
+    """The commit a queued task's branch must start from: the tip a
+    dependency's branch was merged at, when that work isn't in the branch the
+    task starts from (``agents.delegation_base``), only for a dependency of
     the task's own session (``caller_id``'s, else ``caller_ws``'s). Another
     session's work never supplies it, whatever the task waited on: that
     work reaches this session through its own route to main. Dependencies
     may name tasks, workers or workspaces directly; None means start from
-    the caller's branch."""
+    that base."""
     own = _own_roots(db, caller_ws, caller_id)
     if not own:
         return None
@@ -2117,7 +2118,10 @@ def _holder_start(db: DB, caller_ws: Workspace, depends_on: list[str],
         sha = db.merged_sha(dep_ws.id)
         if not sha or not git.ok(["cat-file", "-e", f"{sha}^{{commit}}"], caller_ws.path):
             continue   # no merge record, or its commit is gone
-        if not git.ok(["merge-base", "--is-ancestor", sha, caller_ws.branch], caller_ws.path):
+        base = agents.delegation_base(db, db.get_agent(caller_id) if caller_id else None, caller_ws)
+        if dep_ws.base_branch == base:
+            continue   # it landed on the base; a squash merge leaves its tip out of the base's history
+        if not git.ok(["merge-base", "--is-ancestor", sha, base], caller_ws.path):
             return sha
     return None
 

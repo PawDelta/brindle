@@ -6235,7 +6235,8 @@ def delegate(
     decisions its brief carries. With ``isolate``, the worker gets a new worktree whose
     branch starts from the caller's current branch, so it sees the caller's
     committed work, and nobody edits the same files; ``start`` names another
-    commit to start it from (it still merges into the caller's branch).
+    commit to start it from (it still merges into the caller's branch); for a
+    queued task (``task_id``) it is chosen again if that branch has changed.
     ``agent_name``: the agent it works as, joined to ``profile`` (its model)
     at launch (``spawn``). Refuses beyond the repo's ``max_agents`` workers
     running at once."""
@@ -6292,7 +6293,7 @@ def delegate(
             return launch()
 
     if isolate:
-        from brindle import pipeline
+        from brindle import pipeline, tasks
 
         # The name create makes, so the checks below see the branch it reuses.
         branch = workspaces.branch_name(caller_ws.repo_root, branch or _branch_from_task(profile, task, new_id()[:4]))
@@ -6304,7 +6305,11 @@ def delegate(
                              "pick another branch name") from None
         with held:   # until the worker's row says whose worktree this is
             _check_branch_owner(db, caller, caller_ws.repo_root, branch)
+            chosen_on = caller_ws.branch
             caller_ws = workspaces.refresh_branch(db, caller_ws)
+            queued = db.get_task(task_id) if task_id and caller_ws.branch != chosen_on else None
+            if queued:   # the checkout switched branch: ``start`` was chosen against the old one
+                start = tasks._holder_start(db, caller_ws, tasks._loads(queued.depends_on), queued.caller_id)
             base = delegation_base(db, caller, caller_ws)
             start = start or (base if git.branch_exists(caller_ws.repo_root, base) else "HEAD")
             created = workspaces.create(
