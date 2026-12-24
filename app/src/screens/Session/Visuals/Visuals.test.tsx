@@ -298,16 +298,19 @@ describe("visuals", () => {
   });
 
   it("can load the same choice revision again after a page error", async () => {
-    const row = { ...dockChoices, unread: false };
+    const row = { ...dockChoices, unread: true };
     let available = false;
     const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async () =>
       available ? new Response(dockChoicesHtml) : new Response(null, { status: 404 }) });
+    const markRead = vi.spyOn(client, "markVisualRead").mockResolvedValue(undefined);
     render(<VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />);
     await screen.findByRole("alert");
+    expect(markRead).not.toHaveBeenCalled();    // never seen, so still unread
     available = true;
     fireEvent.click(within(screen.getByTestId("visual-sandbox")).getByRole("button", { name: "Try again" }));
     const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
     expect(frame.srcdoc).toContain('data-choice="dock"');
+    await waitFor(() => expect(markRead).toHaveBeenCalledExactlyOnceWith(row.id, row.rev));
   });
   it("refreshes context after direct messages without replaying a superseded submission", async () => {
     vi.useFakeTimers();
@@ -885,7 +888,7 @@ describe("visuals", () => {
     await act(async () => {});
     expect(screen.queryByTestId("visuals-button")).toBeNull();
     await task(1);
-    await act(async () => store.dispatch({ type: "snapshot", workspaces: [] }));
+    await act(async () => store.dispatch({ type: "snapshot", workspaces: [root] }));
     await task(2);
 
     await act(async () => reads[0]([visual]));
@@ -906,6 +909,13 @@ describe("visuals", () => {
     await act(async () => reads[3]([{ ...visual, unread: false }]));
     await task(6);
     first.unmount();
+    // The provider's sign-in moved to someone else, the brindle account the same: nothing remembered shows.
+    const lockedTo = (locked: string | null) => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: root.agents!.map((a) => ({ ...a, locked })) }] });
+    lockedTo("owner@example.com");
+    const locked = open();
+    expect(screen.queryByTestId("visuals-button")).toBeNull();
+    locked.unmount();
+    lockedTo(null);
     open();
     expect(screen.queryByTestId("visuals-button")).toBeTruthy();
     expect(screen.queryByTestId("visuals-dot")).toBeNull();
@@ -950,6 +960,7 @@ describe("visuals", () => {
     vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     const store = createAppStore();
     store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
+    store.dispatch({ type: "snapshot", workspaces: [root] });
     const open = () => renderHook(() => useVisuals(client, visual.session), {
       wrapper: ({ children }) => inTestStore(children, store),
     });

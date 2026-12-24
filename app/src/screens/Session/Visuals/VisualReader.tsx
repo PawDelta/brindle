@@ -144,7 +144,6 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   onAnswered(visual: VisualDTO): void;
   Frame?: ComponentType<VisualFrameProps>;
 }) {
-  useMarkVisualRead(client, visual, onRead);
   const [picked, setPicked] = useState<{ key: string; option: string } | null>(null);
   const key = visual ? `${visual.id}:${visual.rev}` : "";
   const [groupPicks, setGroupPicks] = useState<{ key: string; picks: Record<string, string> }>({ key: "", picks: {} });
@@ -175,6 +174,8 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
     );
     return () => { live = false; };
   }, [pageRequest]);
+  // A choice page isn't read until it is there to see.
+  useMarkVisualRead(client, choiceVisual && typeof html !== "string" ? null : visual, onRead);
   if (visual?.kind === "plan" && client.plan && client.decidePlan) {
     // A plan is brindle's own page, rendered here from its markdown: no frame.
     return <PlanReader client={client as VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "attach">>} visual={visual} repo={repo} onBack={onBack} asking={asking} onChanged={onAnswered} />;

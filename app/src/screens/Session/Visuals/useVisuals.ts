@@ -47,14 +47,21 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   // The engine leaves out kept plans the signed-in account can't open, so another account reads its own list.
   const store = useStore();
   const account = useAppState(accountScope);
+  // A session belongs to the provider sign-in that ran it, whatever the brindle account: null while the
+  // snapshot doesn't list it, so nothing remembered shows until the engine has said it may.
+  const locked = useAppState((s) => {
+    const agent = s.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === root);
+    return agent ? !!agent.locked : null;
+  });
+  const barred = locked === true;
   const session = useMemo(() => ({ client, root, account, store,
-    key: typeof account === "string" ? JSON.stringify([root, account]) : null,
-  }), [client, root, account, store]);
+    key: !barred && typeof account === "string" ? JSON.stringify([root, account]) : null,
+  }), [client, root, account, store, barred]);
+  const prior = locked === false && session.key !== null ? remembered.get(client)?.get(session.key) ?? null : null;
   const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] | null } | null>(null);
   const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number; visuals: VisualDTO[] | null } | null>(null);
   useLayoutEffect(() => {
-    const visuals = session.key === null ? null : remembered.get(session.client)?.get(session.key) ?? null;
-    active.current = { session, running: false, pending: false, edits: 0, visuals };
+    active.current = { session, running: false, pending: false, edits: 0, visuals: prior };
     return () => { active.current = null; };
   }, [session]);
   const publish = useCallback((visuals: VisualDTO[] | null) => {
@@ -104,9 +111,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   // An answer to an older revision, landing after a newer one was read, doesn't put the old one back.
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
-  const visuals = got?.session === session ? got.visuals
-    : session.key === null ? null : remembered.get(client)?.get(session.key) ?? null;
-  return { visuals, reload, put, read };
+  return { visuals: got?.session === session ? got.visuals : prior, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */
