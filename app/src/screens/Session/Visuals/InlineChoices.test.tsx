@@ -11,10 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const visual: VisualDTO = {
-  id: "v_inline", session: "supervisor", by: "supervisor", kind: "visual", rev: 1,
-  title: "Two choices", answer: null, kept: false, unread: false, created_at: 0,
-  inline_html: `
+const pageHtml = `
     <style>
       body { background: #18181a; color: #ececee; }
       #recommendation {
@@ -36,23 +33,28 @@ const visual: VisualDTO = {
     <fieldset data-choice="second">
       <legend>Second question</legend>
       <button data-option="C">Option C</button>
-    </fieldset>`,
+    </fieldset>`;
+
+const visual: VisualDTO = {
+  id: "v_inline", session: "supervisor", by: "supervisor", kind: "visual", rev: 1,
+  title: "Two choices", answer: null, kept: false, unread: false, created_at: 0,
   choices: [
     { id: "first", question: "First question", options: [{ id: "A", label: "Option A" }, { id: "B", label: "Option B" }] },
     { id: "second", question: "Second question", options: [{ id: "C", label: "Option C" }] },
   ],
 };
 
-function openChoices(row = visual, theme = "--canvas: #fff; --ink: #263831;") {
+async function openChoices(html = pageHtml, theme = "--canvas: #fff; --ink: #263831;") {
   const client = {
     visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
     keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
+    visualPage: async () => html,
   };
   render(<>
     <style>{`:root { ${theme} }`}</style>
-    <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
+    <VisualReader client={client} visual={visual} onBack={() => {}} onAnswered={() => {}} />
   </>);
-  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
+  const frame = await screen.findByTitle<HTMLIFrameElement>(visual.title);
   const doc = frame.contentDocument!;
   // jsdom does not load srcdoc into the frame.
   doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
@@ -105,9 +107,9 @@ it.each([
     ink: "rgb(244, 244, 245)",
     scheme: "dark",
   },
-])("uses a matching ground and ink on $surface in a dark app", ({ html, background, ink, scheme }) => {
+])("uses a matching ground and ink on $surface in a dark app", async ({ html, background, ink, scheme }) => {
   document.documentElement.dataset.theme = "dark";
-  const doc = openChoices({ ...visual, inline_html: html }, "--canvas: #18181a; --ink: #f4f4f5;");
+  const doc = await openChoices(html, "--canvas: #18181a; --ink: #f4f4f5;");
   const option = doc.querySelector('[data-option="A"]')!;
   const style = doc.defaultView!.getComputedStyle(option);
   expect(style.backgroundColor).toBe(background);
@@ -115,8 +117,8 @@ it.each([
   expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe(scheme);
 });
 
-it("marks only the user's pick when the page highlights a different option", () => {
-  const doc = openChoices();
+it("marks only the user's pick when the page highlights a different option", async () => {
+  const doc = await openChoices();
   const recommended = doc.querySelector<HTMLButtonElement>('[data-option="A"]')!;
   const picked = doc.querySelector<HTMLButtonElement>('[data-option="B"]')!;
   const neutral = doc.querySelector<HTMLButtonElement>('[data-option="C"]')!;
@@ -161,8 +163,8 @@ it("marks only the user's pick when the page highlights a different option", () 
   expect(ring(empty)[1]).not.toBe(ring(filled)[1]);
 });
 
-it("clears each legend's needs-answer state as the remaining count drops", () => {
-  const doc = openChoices();
+it("clears each legend's needs-answer state as the remaining count drops", async () => {
+  const doc = await openChoices();
   const first = doc.querySelector('[data-choice="first"] legend')!;
   const second = doc.querySelector('[data-choice="second"] legend')!;
   const status = first.querySelector("[data-choice-status]")!;
@@ -373,18 +375,18 @@ it.each([
   const row = {
     ...visual,
     choices: [visual.choices![0]],
-    inline_html: themedPageHtml.replace("Option A", "Option A <small>my pick</small>")
-      + '<style>fieldset { margin-top: 14px; } button { padding: 12px 16px; width: 240px; height: 48px; }</style>'
-      + '<style media="(prefers-color-scheme: dark)">small { color: var(--line); } body { width: 360px; }</style>'
-      + '<style>@media (prefers-color-scheme: light) { body { width: 420px; } }</style>'
-      + '<script>document.body.remove()</script>',
   };
+  const html = themedPageHtml.replace("Option A", "Option A <small>my pick</small>")
+    + '<style>fieldset { margin-top: 14px; } button { padding: 12px 16px; width: 240px; height: 48px; }</style>'
+    + '<style media="(prefers-color-scheme: dark)">small { color: var(--line); } body { width: 360px; }</style>'
+    + '<style>@media (prefers-color-scheme: light) { body { width: 420px; } }</style>'
+    + '<script>document.body.remove()</script>';
   document.documentElement.dataset.theme = app;
   stubSystemScheme(() => system);
   const snapshots: string[] = [];
   const picks = { first: "B" };
   const page = (snapshotRequest: number) => (
-    <InlineChoices visual={row} picks={picks} zoom={1} onPick={() => {}} onBack={() => {}}
+    <InlineChoices visual={row} html={html} picks={picks} zoom={1} onPick={() => {}} onBack={() => {}}
       snapshotRequest={snapshotRequest} onSnapshot={html => snapshots.push(html)} />
   );
   const load = (frame: HTMLIFrameElement) => {
@@ -461,13 +463,14 @@ it.each([
   const client = {
     visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
     keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
+    visualPage: async () => themedPageHtml,
   };
-  const row: VisualDTO = { ...visual, inline_html: themedPageHtml, choices: [visual.choices![0]] };
+  const row: VisualDTO = { ...visual, choices: [visual.choices![0]] };
   render(<>
     <style>{`:root { ${APP_TOKENS.dark} } :root[data-theme="light"] { ${APP_TOKENS.light} }`}</style>
     <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
   </>);
-  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
+  const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
   const doc = frame.contentDocument!;
   doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
   installBrowserStyles(doc, () => systemNow);
@@ -498,7 +501,7 @@ it.each([
   check(next);
 });
 
-it("overrides :root color-scheme !important with the app theme in a dark app and restores priority on undo", () => {
+it("overrides :root color-scheme !important with the app theme in a dark app and restores priority on undo", async () => {
   stubSystemScheme(() => "light");
   document.documentElement.dataset.theme = "dark";
   const html = `
@@ -514,13 +517,14 @@ it("overrides :root color-scheme !important with the app theme in a dark app and
   const client = {
     visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
     keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
+    visualPage: async () => html,
   };
-  const row: VisualDTO = { ...visual, inline_html: html, choices: [visual.choices![0]] };
+  const row: VisualDTO = { ...visual, choices: [visual.choices![0]] };
   render(<>
     <style>{`:root { ${APP_TOKENS.dark} } :root[data-theme="light"] { ${APP_TOKENS.light} }`}</style>
     <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
   </>);
-  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
+  const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
   const doc = frame.contentDocument!;
   doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
   installBrowserStyles(doc, () => "light");
