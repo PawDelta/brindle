@@ -434,7 +434,7 @@ export function useChatMentions({ scope, value, onText, box }: {
         return [
           heading && <li key={`h:${group}`} role="presentation" className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase leading-[1.4] tracking-[0.08em] text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : "People"}</li>,
           <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
-            className="grid cursor-pointer grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 aria-selected:bg-surface-2 aria-selected:shadow-[inset_2px_0_0_var(--branch)]"
+            className="grid cursor-pointer grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 aria-selected:bg-here"
             onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
             {row.group === "here" ? <span className="inline-grid size-5 place-items-center rounded-full bg-surface-2 font-mono text-ink-3">@</span>
               : row.ai ? <BrindleAvatar /> : <PersonAvatar name={row.full || row.name} size="sm" quiet you={row.self} />}
@@ -443,7 +443,7 @@ export function useChatMentions({ scope, value, onText, box }: {
               <span className="font-mono font-medium">@{row.name}</span>
               {row.group === "here" && <span className="text-ink-2">{hereLine}</span>}
             </span>
-            <span className="font-mono text-[11px] text-ink-3">
+            <span className="font-mono text-[11px] text-ink-2">
               {row.group === "here" ? "people only" : row.group === "outside" ? "won't be notified" : row.ai ? "AI" : row.self ? "you" : "person"}
             </span>
           </li>,

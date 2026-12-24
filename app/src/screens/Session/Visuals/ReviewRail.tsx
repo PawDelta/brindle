@@ -1,5 +1,6 @@
 import { useContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Plan, TrackerLink } from "../../../api/client";
+import { StateMark } from "../../../components/StateMark";
 import { pickedAfterHint, signOffText, type SignOffRow } from "./DocReview";
 import { Avatar } from "./PlanCards";
 import { PendingNote, PlanDelivery } from "./PlanDelivery";
@@ -69,7 +70,8 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, workI
   return <RailShell label="Review" testId="review-rail" folded={folded}>
     {!folded && <div className="grid min-h-0 flex-1 content-start gap-[22px] overflow-auto px-4 pb-5 pt-[30px] text-[12.5px] text-ink-2">
       <section className="grid gap-2"><h3 className={heading}>Decisions <small className="font-normal normal-case">{picks.filter(Boolean).length} of {picks.length} decided</small></h3>{plan.decisions.map(d =>
-        <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}><span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span> {d.title}
+        <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" aria-description={settled(d) ? "Decided" : "Pending"} onClick={() => jump(d.id)}>
+          <StateMark mark={settled(d) ? "done" : "waiting"} className="mt-1" /> {d.title}
           {settled(d) && <small className="col-start-2 text-ink-3">{d.options.find(o => o.id === chosen(d))?.label}</small>}</button>)}</section>
       {sheet}
       {workItem && <section className="grid gap-1">
@@ -117,8 +119,8 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
         <section className="grid gap-2" data-testid="plan-left-decisions">
           <h3 className={heading}>Decisions <span className="font-normal normal-case tracking-normal">{picks.filter(Boolean).length} of {picks.length} decided</span></h3>
           {plan.decisions.map(d => (
-            <button key={d.id} type="button" className="grid cursor-pointer grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}>
-              <span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span>
+            <button key={d.id} type="button" className="grid cursor-pointer grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" aria-description={settled(d) ? "Decided" : "Pending"} onClick={() => jump(d.id)}>
+              <StateMark mark={settled(d) ? "done" : "waiting"} className="mt-1" />
               <span>{d.title}</span>
               {settled(d) && <span className={`col-start-2 ${under}`}>{d.options.find(o => o.id === chosen(d))?.label}{d.votes?.[chosen(d) ?? ""]?.includes("person") && <> <span className="whitespace-nowrap">· My pick</span></>}</span>}
             </button>
@@ -148,7 +150,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
                 <span key={r.key} className="flex items-center gap-2" title={pickedAfterHint(r)} data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
                   <Avatar who={r.who} />
                   <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
-                  <span className={`min-w-0 max-w-[50%] text-right [overflow-wrap:anywhere] ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-2"}`}>
+                  <span className={`min-w-0 max-w-[50%] text-right [overflow-wrap:anywhere] ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-ink" : "text-ink-2"}`}>
                     {signOffText(r)}
                   </span>
                 </span>

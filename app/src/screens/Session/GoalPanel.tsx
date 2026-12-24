@@ -28,9 +28,11 @@ import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { usePtyViews } from "../../api/ptyView";
 import type { GoalDTO, MilestoneDTO, WorkspaceDTO } from "../../api/schema";
-import { alert, button, card, mainTone, mono, pill, quiet } from "../../components/ui";
+import { StateMark, stateAppearance } from "../../components/StateMark";
+import { button, card, mainTone, mono, notice as alert, quiet } from "../../components/ui";
 import { rootOf } from "../../store/overview";
 import { BusyReads, type AppStore } from "../../store/store";
+import { pipelineStage } from "./notice";
 import { isGoalActivity, usePrReadiness, type Readiness } from "./review";
 
 const GOAL_JOBS = new Set(["goal.check", "session.pr"]);
@@ -146,15 +148,6 @@ function sessionGitMark(workspaces: WorkspaceDTO[], root: string): string {
 const STOPPED_STATUS = new Set(["paused", "done", "failed", "exited", "rewound"]);
 const BUSY_STATUS = new Set(["processing", "starting", "waiting"]);
 
-/* The stage a branch's review_state says it is at (checks, reviewer, merge), or null when it names none. */
-function pipelineStage(reviewState: string | null | undefined): Stage | null {
-  const s = reviewState ?? "";
-  if (/^(waiting for checks|checks running|checks waiting for room)/.test(s)) return "checks";
-  if (/^reviewer running/.test(s)) return "review";
-  if (/^approved, (merging|waiting to merge)/.test(s)) return "merging";
-  return null;
-}
-
 /* The stage of each milestone (by title) a worker of this session is linked to (the engine's agent `milestone`),
    from the worker itself and its branch's checks/review: a milestone with an entry is active, however many others
    are too. A worker that exited (liveness) or stopped counts only while its branch is in checks or review; one that
@@ -191,13 +184,6 @@ export const GOAL_PHASE_LABEL: Record<GoalPhase, string> = {
   ready_for_pr: "Ready for PR",
   pr_open: "PR open",
   done: "Done",
-};
-const GOAL_PHASE_STYLE: Record<GoalPhase, string> = {
-  in_progress: "text-branch",
-  in_review: "text-branch",
-  ready_for_pr: "text-pass",
-  pr_open: "text-branch",
-  done: "text-pass",
 };
 const isGoalPhase = (p: string | null | undefined): p is GoalPhase => !!p && p in GOAL_PHASE_LABEL;
 
@@ -237,12 +223,6 @@ const CHECK_LABEL: Record<string, string> = {
   regressed: "In progress",
 };
 const PHASE_LABEL: Record<string, string> = { done: "Done", in_review: "In review", in_progress: "In progress" };
-const LABEL_STYLE: Record<string, string> = {
-  Done: "text-pass",
-  "In review": "text-branch",
-  "In progress": "text-branch",
-  Pending: "text-ink-3",
-};
 
 /* The label the panel shows: the engine's phase when it sends one, else the check state's. */
 export function checkLabel(m: MilestoneDTO): string | undefined {
@@ -325,7 +305,7 @@ const CHEV = (
 
 /* The milestones under their phase folds: completed phases stay open in the sidebar and fold to their green
    count in the full view; active phases list every row, and upcoming ones fold to a count. Any fold opens or
-   closes on a click. The full panel's fold line carries a tiny bar, one segment per milestone. */
+   closes on a click. The full panel's fold line shows its completion. */
 function PhaseFoldList({ folds, open, onToggle, isDone, large, rowsClass, row, rows }: {
   folds: PhaseFold[];
   open: Record<number, boolean>;
@@ -352,11 +332,8 @@ function PhaseFoldList({ folds, open, onToggle, isDone, large, rowsClass, row, r
                 {CHEV}
                 <span className="n">{f.name}</span>
                 {large && (
-                  <span className="bar-s" aria-hidden>
-                    {f.milestones.map((m) => (
-                      <i key={m.id} data-s={isDone(m) ? "passed" : m.status === "running" ? "running" : "todo"} />
-                    ))}
-                  </span>
+                  <StateMark mark={f.state === "active" ? "working" : "none"} fraction={passed / n}
+                    label={f.state === "active" ? `${passed} of ${n} complete` : undefined} />
                 )}
                 <span className="k">{count}</span>
               </button>
@@ -415,26 +392,20 @@ function PhaseScroll({ folds, isDone, children, className }: {
 }
 
 /* finished: the goal is Done, so every milestone reads done whatever its last check said. */
-function Milestone({ milestone, finished, pending }: { milestone: MilestoneDTO; finished: boolean; pending: boolean }) {
+function Milestone({ milestone, finished, pending, stage }: { milestone: MilestoneDTO; finished: boolean; pending: boolean; stage?: Stage | null }) {
   const label = finished ? "Done" : pending ? "Pending" : checkLabel(milestone);
   const done = label === "Done";
+  const appearance = stateAppearance(done ? "done" : stage ?? (pending ? "pending" : label === "In review" ? "review" : "idle"));
   return (
     <li className="flex gap-s1 py-1" data-testid="milestone">
-      <span
-        className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
-          done ? "bg-pass text-on-branch" : "border border-line-strong text-ink-3"
-        }`}
-        aria-hidden
-      >
-        {done ? "✓" : milestone.position}
-      </span>
+      <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? label ?? stage ?? undefined : undefined} className="mx-[3px] mt-1.5" />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-s2">
           <span className={`text-sm ${done ? "text-ink-2" : pending ? "text-ink-3" : "font-medium"}`}>
             {milestone.position}. {milestone.title}
           </span>
           {label && (
-            <span className={`${pill} ${LABEL_STYLE[label]}`} title={milestone.state_why ?? undefined}>
+            <span className={`text-xs font-medium ${appearance.wordClass}`} title={milestone.state_why ?? undefined}>
               {label}
             </span>
           )}
@@ -688,6 +659,12 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
   const total = milestones.length;
   const passed = finished ? total : completion(milestones).passed;
   const pct = total === 0 ? (finished ? 100 : 0) : Math.round((passed / total) * 100);
+  const progress = (
+    <span className="inline-flex shrink-0" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
+      aria-valuetext={total > 0 ? `${passed} of ${total}` : undefined} title={goal.detail ?? undefined}>
+      <StateMark mark={finished ? "done" : "working"} fraction={total > 0 ? passed / total : pct / 100} />
+    </span>
+  );
   const shownError = actionError ?? loadError;
   // The milestone being worked on: the running one, else the first not yet passed; none once the goal is done.
   const current = finished ? undefined : (milestones.find((m) => m.status === "running") ?? milestones.find((m) => m.status !== "passed"));
@@ -728,7 +705,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
         {/* The PR as a chip: its number (from the URL) and ↗; the URL itself only on hover. */}
         <button
           type="button"
-          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-pass-soft px-2 py-0.5 text-[11.5px] font-medium text-pass hover:opacity-90"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-ink underline hover:bg-surface-2"
           data-testid="goal-pr"
           title={prUrl}
           aria-label="Open the PR"
@@ -753,7 +730,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
             onClick={onReview}
           >
             <span className="truncate">Review changes</span>
-            {unpushed > 0 && <span className="shrink-0 text-sap">· {unpushed}</span>}
+            {unpushed > 0 && <span className="shrink-0 text-ink">· {unpushed}</span>}
             <span className="flex-1" />›
           </button>
         )}
@@ -785,11 +762,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
       </button>
     ) : null;
   if (compact) {
-    // The sidebar's goal: the completed count, a thin bar (done in green, the active step's slice in its stage's
-    // colour), one activity line, then the milestones as short steps (✓ done, the active one marked and tagged).
-    const donePct = total === 0 ? (finished ? 100 : 0) : (passed / total) * 100;
-    // The stage the active step is at; none once the goal is finished or while nothing runs.
-    const barStages = [...activeStage.values()].filter((s): s is Stage => s !== null);
+    // The sidebar's goal: completion, one activity line, then the milestones as short steps.
     const activity = finished ? null : activityLine(goal);
     const stateOf = (m: MilestoneDTO): "done" | "now" | "pending" => (isDone(m) ? "done" : isPending(m) ? "pending" : "now");
     const sideRow = (m: MilestoneDTO) => {
@@ -798,14 +771,13 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
       const engineStage = active ? activeStage.get(m.id) : null;
       const stage = engineStage === "checks" ? "working" : engineStage;
       const label = finished ? "Done" : isPending(m) ? "Pending" : checkLabel(m);
+      const appearance = stateAppearance(state === "done" ? "done" : engineStage ?? (state === "pending" ? "pending" : "idle"));
       const tip = [m.title, label, m.state_why ?? (active ? m.detail || m.check_cmd : null)].filter(Boolean).join(" · ");
       return (
-        <li key={m.id} className={`m${active && stage ? ` st-${stage}` : ""}`} data-state={state} data-active={active || undefined} data-testid="milestone" title={tip}>
-          <span className="i" aria-hidden>
-            {state === "done" ? "✓" : active ? "●" : state === "pending" ? "○" : "·"}
-          </span>
+        <li key={m.id} className="m" data-state={state} data-active={active || undefined} data-testid="milestone" title={tip}>
+          <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? stage ?? label : undefined} />
           <span className="t" title={m.title}>{m.title}</span>
-          {active && stage && <span className="tag" data-testid="goal-stage">{stage}</span>}
+          {active && stage && <span className={`shrink-0 font-mono text-[10px] font-normal ${appearance.wordClass}`} data-testid="goal-stage" data-state={engineStage}>{stage}</span>}
         </li>
       );
     };
@@ -826,7 +798,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
                 aria-expanded={expanded}
                 onClick={() => setPendingOpen((o) => ({ ...o, [key]: !expanded }))}
               >
-                <span className="i" aria-hidden>○</span>
+                <span className="w-2.5 shrink-0" aria-hidden />
                 <span className="n">{pending.length} pending</span>
                 {CHEV}
               </button>
@@ -838,17 +810,14 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
     };
     return (
       <section className={`${frame} min-h-0`} aria-label="Goal" data-phase={phase}>
-        {/* Pinned: the count and the bar stay put; only the milestones below scroll. */}
+        {/* Pinned: the title and progress stay put while the milestones scroll. */}
         <div className="flex shrink-0 flex-col gap-1.5" data-testid="goal-header">
-        <div data-testid="goal-line" className={`flex min-w-0 flex-nowrap items-center gap-s1 px-0.5 text-[13px] font-medium ${finished ? "text-pass" : "text-ink"}`}>
+        <div data-testid="goal-line" className="flex min-w-0 flex-nowrap items-center gap-s1 px-0.5 text-[13px] font-medium text-ink">
+          {progress}
           {contextTitle ?? <SessionGoal text={goal.goal} className="block w-full truncate text-left" onOpen={() => setFullGoalOpen((o) => !o)}>{goal.summary || goal.goal}</SessionGoal>}
           <span data-testid="goal-count" className="shrink-0 whitespace-nowrap font-mono text-[11px] font-normal text-ink-3">
             {total > 0 ? `${passed} of ${total}` : ""}
           </span>
-        </div>
-        <div className="side-bar" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(donePct)} title={goal.detail ?? undefined}>
-          <span className="d" style={{ width: `${donePct}%` }} />
-          {total > 0 && barStages.map((s, i) => <span key={i} className={`n st-${s === "checks" ? "working" : s}`} data-testid="goal-bar-now" style={{ width: `${100 / total}%` }} />)}
         </div>
         {activity && (
           <div className="side-act" data-testid="goal-activity">
@@ -885,7 +854,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
     <section className={`${frame}${folds ? " min-h-0 flex-1 overflow-hidden [&>*]:shrink-0" : ""}`} aria-label="Goal" data-phase={phase}>
       <div className="flex items-center gap-s1">
         <span className="text-xs font-medium uppercase tracking-wider text-ink-3">Goal</span>
-        <span className={`${pill} ${GOAL_PHASE_STYLE[phase]}`} data-testid="goal-phase">
+        <span className={`text-xs font-medium ${stateAppearance(phase === "ready_for_pr" || phase === "pr_open" ? "pending" : phase).wordClass}`} data-testid="goal-phase">
           {phaseLabel}
         </span>
         {closeSession}
@@ -894,12 +863,12 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
           {passed} of {total} milestones complete
         </span>
       </div>
-      {/* In the sidebar the pane's own title line names the goal already. */}
-      {!compact && <h2 className="text-sm font-semibold leading-snug">{goal.goal ?? "Goal"}</h2>}
-      {goal.detail && <p className="text-xs text-ink-2">{goal.detail}</p>}
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas-2" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-        <div className="h-full rounded-full bg-pass" style={{ width: `${pct}%` }} />
+      <div className="flex items-center gap-s1">
+        {progress}
+        <h2 className="flex-1 text-sm font-semibold leading-snug">{goal.goal ?? "Goal"}</h2>
+        {total > 0 && <span className="shrink-0 font-mono text-[11px] font-normal text-ink-3">{passed} of {total}</span>}
       </div>
+      {goal.detail && <p className="text-xs text-ink-2">{goal.detail}</p>}
       {!finished && activityLine(goal)?.checks && (
         <p className="text-xs text-ink-3" data-testid="goal-activity-what">{activityLine(goal)?.what}</p>
       )}
@@ -931,14 +900,14 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
                 isDone={isDone}
                 large
                 rowsClass="flex flex-col divide-y divide-line"
-                row={(m) => <Milestone key={m.id} milestone={m} finished={finished} pending={isPending(m)} />}
+                row={(m) => <Milestone key={m.id} milestone={m} finished={finished} pending={isPending(m)} stage={activeStage.get(m.id)} />}
               />
             </PhaseScroll>
           </div>
         ) : total > 0 ? (
           <ul className="flex flex-col divide-y divide-line border-t border-line" aria-label="Milestones">
             {milestones.map((m) => (
-              <Milestone key={m.id} milestone={m} finished={finished} pending={isPending(m)} />
+              <Milestone key={m.id} milestone={m} finished={finished} pending={isPending(m)} stage={activeStage.get(m.id)} />
             ))}
           </ul>
         ) : (

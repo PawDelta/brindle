@@ -57,7 +57,7 @@ export function ExportButton({ client, source, snapshotFailed = false, repo, ope
             </div>
           ) : (
             <p role="status" className={`${exportPanel} flex-row items-center gap-2 px-3 py-3 text-sm text-ink-2`}>
-              <span className="size-3 animate-spin rounded-full border-[1.5px] border-line-strong border-t-branch" aria-hidden />
+              <span className="size-3 animate-spin rounded-full border-[1.5px] border-line-strong border-t-ink-2" aria-hidden />
               Preparing a snapshot of the page…
             </p>
           )}
