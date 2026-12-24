@@ -25,9 +25,29 @@ const about = (e: BusEvent, root: string) => e.kind.startsWith("visual.") && (e.
 // the session, so every one reads the list again: a read is one GET, and only while this session is open.
 const holdsChange = (e: BusEvent) => e.kind.startsWith("task.");
 
-/* The sessions (by account) whose last read listed docs. Only that they had some: whether this account and
-   provider sign-in may see the docs themselves is the engine's to say, on every read. */
-const hadDocs = new WeakMap<VisualsClient, Set<string>>();
+/* The sessions (by account) whose last read listed docs, kept across launches. Only that they had some:
+   whether this account and provider sign-in may see the docs themselves is the engine's to say, on every read. */
+const HAD_DOCS_KEY = "brindle.docs.sessions";
+const MAX_HAD_DOCS = 200;
+
+function readHadDocs(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(HAD_DOCS_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHadDocs(known: string, has: boolean): void {
+  const had = readHadDocs();
+  if (had.includes(known) === has) return;
+  try {
+    localStorage.setItem(HAD_DOCS_KEY, JSON.stringify(has ? [...had, known].slice(-MAX_HAD_DOCS) : had.filter((k) => k !== known)));
+  } catch {
+    // No storage: the button waits for the list.
+  }
+}
 
 export function useVisuals(client: VisualsClient, root: string): Visuals {
   // The engine leaves out kept plans the signed-in account can't open, so another account reads its own list.
@@ -44,12 +64,10 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   // The last visual.* event about this session, or task event, and each snapshot applied (a recovery
   // after missed events, which brings no event of its own): a new one reads the list again.
   const changed = useAppState((s) => `${s.recent.filter((e) => about(e, root) || holdsChange(e)).at(-1)?.id ?? 0}:${s.snapshotVersion}`);
-  const known = `${root}\n${account}`;
+  // Saved, so the account by its opaque id only, never its email.
+  const known = useAppState((s) => JSON.stringify([root, s.account?.subject ?? null, s.account?.org_id ?? null]));
   const show = useCallback((visuals: VisualDTO[] | null) => {
-    const had = hadDocs.get(session.client) ?? new Set<string>();
-    hadDocs.set(session.client, had);
-    if (visuals?.length) had.add(known);
-    else had.delete(known);
+    writeHadDocs(known, !!visuals?.length);
     setGot({ session, visuals });
   }, [session, known]);
   const reload = useCallback(async () => {
@@ -92,7 +110,8 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
   const visuals = got?.session === session ? got.visuals : null;
-  return { visuals, expected: !visuals && !!hadDocs.get(client)?.has(known), failed: failed === session, reload, put, read };
+  const expected = useMemo(() => !visuals && readHadDocs().includes(known), [visuals, known, got]);
+  return { visuals, expected, failed: failed === session, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */

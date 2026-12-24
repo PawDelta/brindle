@@ -878,7 +878,7 @@ describe("visuals", () => {
   });
 
   it("shows the docs button during queued reads and immediately on reopen", async () => {
-    const client = new FakeDaemon().client();
+    let client = new FakeDaemon().client();
     const reads: ((rows: VisualDTO[]) => void)[] = [];
     vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     const store = createAppStore();
@@ -926,7 +926,15 @@ describe("visuals", () => {
     await act(async () => reads[4]([visual]));
     expect(screen.queryByTestId("visuals-dot")).toBeNull();
     expect(reads).toHaveLength(6);
-    await act(async () => reads[5]([]));
+    // The app is opened again: a new client, and the same session's button at once.
+    await act(async () => reads[5]([visual]));
+    cleanup();
+    client = new FakeDaemon().client();
+    vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    open();
+    expect(screen.queryByTestId("visuals-button")).toBeTruthy();
+    await act(async () => {});
+    await act(async () => reads[6]([]));
     expect(screen.queryByTestId("visuals-button")).toBeNull();
   });
 
