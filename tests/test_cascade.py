@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, autopilot, cascade, plugins, policy, providers, quota, routing_goal, workspaces
+from brindle import agents, autopilot, cascade, plugins, policy, providers, quota, routing_goal, tmux, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 from brindle.profiles import load_profile
+
+MODEL_PROBLEM = agents.model_problem    # the real one, which ``boss`` fakes
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -50,6 +52,17 @@ def only(monkeypatch, installed: str) -> None:
     monkeypatch.setattr(agents, "unusable", unusable)
     monkeypatch.setattr(providers, "signed_out", lambda provider, env=None: None)
     monkeypatch.setattr(agents, "model_problem", lambda name, ws, **kw: None)   # provisioning: not under test
+
+
+def test_a_route_reads_the_window_environment_once_and_the_next_route_again(db, repo, boss, monkeypatch):
+    only(monkeypatch, "claude")
+    monkeypatch.setattr(agents, "model_problem", MODEL_PROBLEM)
+    asked = []
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: asked.append(session) or {})
+
+    for routes in (1, 2):
+        autopilot.choose_profile(db, "boss", str(repo), task="task", weight="medium")
+        assert len(asked) == routes
 
 
 @pytest.mark.variant("each provider alone must staff every role: a role with no cross-provider fallback "

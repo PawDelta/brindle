@@ -116,12 +116,15 @@ def reading(*, join: bool = False):
 
 
 @contextmanager
-def reading_with_entitlement(*, join: bool = False):
-    """One read of the profiles and of the Pro entitlement they are looked up
-    with (``reading`` and ``license.reading``, ``join`` as for both)."""
+def reading_for_routing(*, join: bool = False):
+    """One read of what judging a candidate looks at: the profiles
+    (``reading``), the Pro entitlement they are looked up with
+    (``license.reading``) and the window environment
+    (``agents.reading_launch_environment``), ``join`` as for each."""
+    from brindle import agents
     from brindle.pro import license
 
-    with reading(join=join), license.reading(join=join):
+    with reading(join=join), license.reading(join=join), agents.reading_launch_environment(join=join):
         yield
 
 
