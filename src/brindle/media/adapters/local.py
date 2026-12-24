@@ -165,7 +165,8 @@ class _Transport:
                     return HttpResponse(got.status)
                 if not length.isdigit() or not 0 < int(length) <= _MAX_UPLOAD_BYTES:
                     raise ValueError("Media file has no usable size")
-                return self._send("PUT", target, iter(lambda: got.read(_CHUNK), b""), int(length),
+                size = int(length)
+                return self._send("PUT", target, _pieces(got, size), size,
                                   {"Authorization": f"Bearer {self._token}", "Content-Type": content_type})
 
     def fetch_media(self, url: str, limit: int) -> BinaryIO:

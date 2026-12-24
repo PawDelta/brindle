@@ -222,7 +222,9 @@ def _post(launch: Row, link: Row, slots: list[Row], now: datetime, email: Row | 
     outcomes = {slot.get("state") for slot in shown["slots"]}
     if email and email["state"] == "sent":
         outcomes.add("sent")
-    if shown["status"] == "sent" and calendar.previewed_only(outcomes):
+    if _email_needs_approval(email) and shown["status"] not in ("scheduled", "sent"):
+        status = "draft"
+    elif shown["status"] == "sent" and calendar.previewed_only(outcomes):
         status = "previewed"
     elif shown["status"] in ("sent", "scheduled"):
         status = shown["status"]
@@ -423,6 +425,11 @@ def _linked_email(conn: Connection, post_id: str) -> Row | None:
                         (post_id,)).fetchone()
 
 
+def _email_needs_approval(email: Row | None) -> bool:
+    return (email is not None and email["state"] == "awaiting_approval"
+            and bool(json.loads(email["plan_json"] or "{}").get("account_reapproval")))
+
+
 def _post_locked(conn: Connection, link: Row, slots: list[Row]) -> bool:
     return calendar._composition(link, slots)["locked"] or (
         not slots and _email_locked(_linked_email(conn, link["post_id"]))
@@ -476,8 +483,8 @@ def _resave(store: MediaStore, post_id: str, status: str, clock: Clock, *, shift
             removed: Collection[str] = (), added: Sequence[Row] = ()) -> dict:
     """Save a linked post again through the Calendar, shifted by `shift` or moved to `at`. Call it inside the
     caller's transaction, so the launch and every post it changes commit or roll back together. Scheduling the
-    post also approves the email that goes with it, if that is waiting. Released after the email's planned time
-    (the page went live late), the email goes at the release instead: the later of the two."""
+    post also approves its waiting email unless the email needs fresh approval after an account change. If the
+    hold ends after the email's planned time, the email goes at release instead."""
     conn = store.conn
     now = clock.now()
     row = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
@@ -498,21 +505,39 @@ def _resave(store: MediaStore, post_id: str, status: str, clock: Clock, *, shift
     existing = {slot["platform"] for slot in slots}
     slots.extend({"account_id": account["id"], "requested_at": link["planned_at"], "platform": account["platform"]}
                  for account in added if account["platform"] not in existing)
-    email_ready = email is not None and email["state"] == "awaiting_approval"
+    email_ready = (email is not None and email["state"] == "awaiting_approval"
+                   and (require_destination or not _email_needs_approval(email)))
     email_queued = email is not None and email["state"] == "scheduled" and email["delivery_state"] == "queued"
     if status == "scheduled" and not slots and not email_ready and not email_queued and not require_destination:
         status = "draft"
     email_ref = None
-    if status == "scheduled" and email_ready and not holds(conn, post_id, now):
+    if status == "scheduled" and email_ready:
         plan = json.loads(email["plan_json"] or "{}")
+        can_queue = not holds(conn, post_id, now)
+        plan_changed = False
+        if not can_queue and require_destination and plan.get("account_reapproval"):
+            from brindle.media.batch import DraftConflict
+            from brindle.media.email.delivery import _approval_target
+            from brindle.media.email.model import from_row
+
+            try:
+                _approval_target(store, from_row(email), now)
+            except DraftConflict as exc:
+                raise ServiceError("conflict", str(exc), 409) from None
+            del plan["account_reapproval"]
+            plan_changed = True
         # The email tool is handed a time a minute ahead, never one already past.
         soonest = now + timedelta(minutes=1)
         revision = email["revision"]
-        if not plan.get("at") or datetime.fromisoformat(plan["at"]) < soonest:
+        if can_queue and (not plan.get("at") or datetime.fromisoformat(plan["at"]) < soonest):
+            plan["at"] = soonest.isoformat()
+            plan_changed = True
+        if plan_changed:
             conn.execute("UPDATE media_email_drafts SET plan_json = ?, revision = revision + 1, updated_at = ? "
-                         "WHERE id = ?", (json.dumps({**plan, "at": soonest.isoformat()}), now.isoformat(), email["id"]))
+                         "WHERE id = ?", (json.dumps(plan), now.isoformat(), email["id"]))
             revision += 1
-        email_ref = {"id": email["id"], "revision": revision}
+        if can_queue:
+            email_ref = {"id": email["id"], "revision": revision}
     moved = []
     for slot in slots:
         when = at or (datetime.fromisoformat(slot["requested_at"]) + shift if slot["requested_at"] else None)
@@ -667,18 +692,23 @@ def on_save(conn: Connection, post_id: str, scheduling: bool, now: datetime) -> 
     return held
 
 
-def _due(conn: Connection, post_id: str, now: datetime) -> bool:
-    """Whether a post is approved, unqueued, in a running launch whose hold lets it go: read again at the moment
-    it is released, so an approval withdrawn or a launch ended since it was picked is respected."""
+def _due(conn: Connection, post_id: str, now: datetime, *, automatic: bool = False) -> bool:
+    """Recheck release eligibility and distinguish an explicit approval from a background pass."""
     row = conn.execute(
         """SELECT l.*, x.state, x.hold, x.hold_until, x.page_live_at FROM media_launch_posts l
            JOIN media_launches x ON x.id = l.launch_id WHERE l.post_id = ?""", (post_id,)).fetchone()
-    if row is None or not row["approved_at"] or row["state"] != "running" or _held(row, row, now):
+    if row is None or not row["approved_at"] or row["state"] != "running":
+        return False
+    if not automatic and _email_needs_approval(_linked_email(conn, post_id)):
+        return True
+    if _held(row, row, now):
         return False
     post = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
     if post is None:
         return False
     slots = _slots(conn, post_id)
+    if automatic and not slots and _email_needs_approval(_linked_email(conn, post_id)):
+        return False
     return calendar._composition(post, slots)["status"] == "draft" and (bool(slots) or not _queued(conn, post_id, slots))
 
 
@@ -696,7 +726,7 @@ def release_due(store: MediaStore, clock: Clock, *, launch_id: str | None = None
     for post_id in due:
         try:
             with store.transaction():
-                if not _due(store.conn, post_id, now):
+                if not _due(store.conn, post_id, now, automatic=True):
                     continue
                 saved = _resave(store, post_id, "scheduled", clock)
         except ServiceError as exc:

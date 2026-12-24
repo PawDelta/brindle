@@ -7,6 +7,7 @@ import pytest
 
 from brindle.daemon import routes_media, routes_media_email, routes_media_launch, routes_media_support
 from brindle.media import made_launches, metering, queue
+from brindle.media.adapters import HttpResponse
 from brindle.media.adapters.x import XAdapter
 from brindle.media.batch import DraftConflict
 from brindle.media.email import accounts, delivery
@@ -16,8 +17,9 @@ from brindle.media.types import DraftState, Platform
 from brindle.service.errors import ServiceError
 
 from .media_fixtures import Clock, add_account, add_story, assert_media_ok, media_store  # noqa: F401 - fixtures
+from .test_adapters import FakeHttp
 from .test_api import api  # noqa: F401 - the fixture
-from .test_email import Newsletter, mailchimp  # noqa: F401 - the fixture
+from .test_email import MC_KEY, Newsletter, mailchimp  # noqa: F401 - the fixture
 
 LAUNCH_AT = datetime(2026, 12, 17, 9, tzinfo=timezone.utc)
 
@@ -90,7 +92,8 @@ def test_launch_post_action_refuses_a_revision_changed_in_calendar(api, media, a
 @pytest.mark.parametrize("choice", [
     pytest.param("drafts", marks=pytest.mark.variant(
         "Ending a launch with the drafts option must retain its unsent calendar posts as editable drafts.")),
-    "discard",
+    pytest.param("discard", marks=pytest.mark.variant(
+        "Discarding a launch with nothing sent must remove every one of its posts.")),
 ])
 def test_create_edit_and_end_a_launch(api, media, choice):
     launch = make(api, hold="page", pageUrl="fernhill.coffee/winter-blend")
@@ -218,6 +221,7 @@ def test_each_hold_mode_releases_posts_when_it_should(api, media, hold):
     assert shown["holding"] is False
 
 
+@pytest.mark.variant("Sending one held post early must leave the launch's other approved posts waiting.")
 def test_send_now_releases_one_post_past_the_hold(api, media):
     launch = make(api, hold="page", pageUrl="fernhill.coffee/winter-blend")
     day, after = (next(p for p in launch["posts"] if p["phase"] == phase) for phase in ("day", "after"))
@@ -661,6 +665,105 @@ def test_an_email_only_launch_is_approved_under_its_hold_and_goes_when_the_hold_
     assert (email.state, email.delivery_state) == (DraftState.SCHEDULED, "queued")
     assert datetime.fromisoformat(email.due_at) > late
     assert made_launches.run(store, At(late)) == []        # queued once, not again on the next pass
+
+
+@pytest.mark.parametrize("move", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant(
+        "Moving an existing social schedule cannot approve its email for a different account.")),
+], ids=["email-only-pass", "mixed-launch-move"])
+def test_launch_does_not_approve_an_email_for_the_replacement_account(mailchimp, move):
+    store, transport = mailchimp
+    clock = Clock()
+    if move:
+        account = add_account(store, Platform.X)
+        store.write_setting("dry_run", "0")
+        store.conn.execute("UPDATE media_accounts SET dry_run = 0 WHERE id = ?", (account.id,))
+    launch = _launch_email(store, clock, networks=["x", "email"] if move else ["email"])
+    [version] = launch["emails"]
+    approved = made_launches.approve(store, launch["id"], version["postId"], clock)
+    old_post = next(post for post in approved["posts"] if post["id"] == version["postId"])
+    assert get_email(store, version["id"]).delivery_state == "queued"
+
+    accounts.connect(store, "mailchimp", MC_KEY.replace("-us21", "-us22"), clock)
+    if not move:
+        until = LAUNCH_AT - timedelta(hours=1)
+        launch = made_launches.get(store, launch["id"], clock)
+        made_launches.update(store, launch["id"], {
+            "revision": launch["revision"], "hold": "time", "holdUntil": until.isoformat(),
+        }, clock)
+        with pytest.raises(ServiceError) as missing_audience:
+            made_launches.approve(store, launch["id"], version["postId"], clock)
+        assert missing_audience.value.http_status == 409
+        clock = At(until)
+    accounts.update(store, "mailchimp", {
+        "audienceId": "L1", "audienceName": "New readers", "senderName": "Acme",
+        "senderEmail": "news@acme.test", "live": True,
+    }, clock)
+    if move:
+        with pytest.raises(ServiceError) as stale:
+            made_launches.approve(store, launch["id"], version["postId"], clock, revision=old_post["revision"])
+        assert stale.value.http_status == 409
+        draft = get_email(store, version["id"])
+        email_at = LAUNCH_AT + timedelta(hours=1)
+        delivery.decide(store, draft.id, {"action": "plan", "revision": draft.revision, "at": email_at.isoformat()}, clock)
+        moved = made_launches.move_post(store, launch["id"], version["postId"], {"at": LAUNCH_AT.isoformat()}, clock)
+        assert next(post for post in moved["posts"] if post["id"] == version["postId"])["status"] == "scheduled"
+        clock = At(LAUNCH_AT)
+        adapter = XAdapter(FakeHttp(HttpResponse(201, {"data": {"id": "123"}})), dry_run=False)
+        [receipt] = queue.send_due(store, clock, {account.id: adapter})
+        assert receipt.remote_id == "123"
+    else:
+        made_launches.run(store, clock)
+    delivery.reconcile(store, At(LAUNCH_AT + timedelta(minutes=5)))
+    assert get_email(store, version["id"]).state is DraftState.AWAITING_APPROVAL
+    assert not transport.calls("POST", "/actions/send")
+    shown = made_launches.get(store, launch["id"], clock)
+    current = next(post for post in shown["posts"] if post["id"] == version["postId"])
+    if move:
+        assert current["status"] == "sent"
+        draft = get_email(store, version["id"])
+        delivery.decide(store, draft.id, {"action": "approve", "revision": draft.revision}, clock)
+    else:
+        made_launches.approve(store, launch["id"], version["postId"], clock, revision=current["revision"])
+    assert get_email(store, version["id"]).delivery_state == "queued"
+
+
+@pytest.mark.parametrize("social", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant(
+        "A held launch with social slots also needs fresh consent for its replacement email account.")),
+], ids=["email-only", "with-social"])
+def test_held_launch_can_approve_email_for_the_replacement_account(mailchimp, social):
+    store, transport = mailchimp
+    clock = Clock()
+    if social:
+        add_account(store, Platform.X)
+    launch = _launch_email(store, clock, networks=["x", "email"] if social else ["email"],
+                           hold="time", holdUntil=LAUNCH_AT.isoformat())
+    [version] = launch["emails"]
+    post_id = version["postId"]
+    if not social:
+        made_launches.approve(store, launch["id"], post_id, clock)
+    accounts.connect(store, "mailchimp", MC_KEY.replace("-us21", "-us22"), clock)
+
+    shown = made_launches.get(store, launch["id"], clock)
+    post = next(post for post in shown["posts"] if post["id"] == post_id)
+    with pytest.raises(ServiceError) as missing_audience:
+        made_launches.approve(store, launch["id"], post_id, clock, revision=post["revision"])
+    assert missing_audience.value.http_status == 409
+    assert post["status"] == "draft" and not post["locked"]
+
+    accounts.update(store, "mailchimp", {
+        "audienceId": "L1", "audienceName": "New readers", "senderName": "Acme",
+        "senderEmail": "news@acme.test", "live": True,
+    }, clock)
+    waiting = made_launches.approve(store, launch["id"], post_id, clock, revision=post["revision"])
+    assert next(post for post in waiting["posts"] if post["id"] == post_id)["status"] == "waiting"
+    assert get_email(store, version["id"]).delivery_state is None
+    assert post_id in made_launches.run(store, At(LAUNCH_AT))
+    assert get_email(store, version["id"]).delivery_state == "queued"
+    assert not transport.calls("POST", "/actions/send")
 
 
 @pytest.mark.variant(

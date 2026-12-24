@@ -112,6 +112,7 @@ def test_spring_clock_change_does_not_end_quiet_hours_early(tmp_path):
     assert [r.draft_id for r in queue.send_due(store, clock, adapters)] == ["post"]
 
 
+@pytest.mark.variant("The same text with no picture is still a duplicate, and a cold reply is handed to the person.")
 def test_queue_hands_off_cold_outreach_and_skips_duplicate_text(tmp_path):
     store = MediaStore(tmp_path / "media.db")
     settings.set_enabled(store, True)
@@ -151,6 +152,7 @@ def test_dispatch_holds_a_post_when_the_source_no_longer_allows_quoting(tmp_path
     assert drafts.list_drafts(store)[0].state.value == "embargoed"
 
 
+@pytest.mark.variant("Media switched off between the claim and the receipt: a post that went out must not be left unsettled.")
 def test_successful_send_is_recorded_if_media_is_switched_off_in_flight(tmp_path):
     store = MediaStore(tmp_path / "media.db")
     settings.set_enabled(store, True)

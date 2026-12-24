@@ -332,6 +332,7 @@ def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api, mon
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="the local time zone cannot be set here")
+@pytest.mark.variant("One post can be live on one network, blocked on another and a practice send on a third: each says its own.")
 def test_calendar_says_what_became_of_each_send(eastern):
     from brindle.media.calendar import _composition
 

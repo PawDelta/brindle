@@ -175,6 +175,44 @@ def test_youtube_refuses_an_upload_url_off_google():
     assert client.uploads == []
 
 
+def test_youtube_remote_video_stream_cannot_exceed_the_upload_size(media_store, monkeypatch):  # noqa: F811
+    import http.client
+
+    from brindle.media.adapters.local import _Transport
+
+    class Response(BytesIO):
+        status = 200
+
+        def getheader(self, name, default=None):
+            return "5" if name == "Content-Length" else default
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args):
+            pass
+
+        close = request
+
+        def getresponse(self):
+            return Response(b"video" + b"extra")
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    account = Account("acct", Platform.YOUTUBE, "@t", dry_run=False)
+    transport = _Transport(media_store, account, "https://www.googleapis.com", "test-token")
+    sent = bytearray()
+
+    def consume(method, target, pieces, length, headers):
+        for piece in pieces:
+            sent.extend(piece)
+        return HttpResponse(201, {"id": "vid1"})
+
+    monkeypatch.setattr(transport, "_send", consume)
+    transport.put_media(account, "https://www.googleapis.com/upload/youtube/v3/videos", CLIP.url, "video/mp4")
+    assert sent == b"video"
+
+
 CREATOR = ("/creator_info/query/", HttpResponse(200, {
     "data": {"privacy_level_options": ["SELF_ONLY", "PUBLIC_TO_EVERYONE"], "max_video_post_duration_sec": 60},
     "error": {"code": "ok"}}))
@@ -373,7 +411,11 @@ def test_instagram_reel_is_resumed_from_its_saved_container_and_published_once(m
     adapter = InstagramAdapter(client, dry_run=False, ig_user_id="17841")
     clock, by_account = live_delivery(media_store, Platform.INSTAGRAM, adapter, media=(CLIP,))
 
-    states = run_passes(media_store, clock, by_account, 5)
+    states = run_passes(media_store, clock, by_account, 3)
+    media_store.write_setting("dry_run", "1")
+    assert run_passes(media_store, clock, by_account, 1) == ["pending"]
+    media_store.write_setting("dry_run", "0")
+    states += run_passes(media_store, clock, by_account, 2)
 
     assert states == ["pending", "pending", "pending", "sent", "sent"]
     urls = [url for _, url, _, _ in client.requests]
@@ -412,7 +454,9 @@ def test_tiktok_post_stays_pending_until_status_says_published_or_failed(media_s
     adapter = TikTokAdapter(client, dry_run=False)
     clock, by_account = live_delivery(media_store, Platform.TIKTOK, adapter, media=(CLIP,))
 
-    states = run_passes(media_store, clock, by_account, 3)
+    states = run_passes(media_store, clock, by_account, 1)
+    media_store.write_setting("dry_run", "1")
+    states += run_passes(media_store, clock, by_account, 2)
 
     assert states == expected
     assert sum("/video/init/" in url for _, url, _, _ in client.requests) == 1

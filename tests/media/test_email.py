@@ -301,6 +301,53 @@ def test_connecting_checks_the_key_and_keeps_it_only_in_the_keystore(media_store
     assert keystore.default_store("brindle-media-email-mailchimp", "mailchimp").load() in (None, {})
     assert accounts.list_accounts(media_store)["accounts"][0]["state"] == "not-connected"
 
+    accounts.connect(media_store, "mailchimp", MC_KEY, Clock())
+    accounts.update(media_store, "mailchimp", {
+        "audienceId": "L1", "audienceName": "Old readers", "senderName": "Old sender",
+        "senderEmail": "old@acme.test", "replyTo": "old-replies@acme.test", "live": True,
+    }, Clock())
+    at = "2026-12-20T09:00:00+00:00"
+    plan = json.dumps({"at": at, "binding": "old-account"})
+    rows = [
+        ("review", "awaiting_approval", None), ("held", "embargoed", None),
+        ("approved", "approved", None), ("queued", "scheduled", "queued"),
+        ("previewed", "scheduled", "previewed"), ("scheduled", "scheduled", "scheduled"),
+        ("sending", "approved", "sending"), ("unconfirmed", "approved", "unconfirmed"),
+        ("sent", "sent", "sent"),
+    ]
+    media_store.conn.executemany(
+        """INSERT INTO media_email_drafts (id, account_id, subject, blocks_json, content_hash, state, delivery_state,
+                  audience_id, audience_name, segment_id, segment_name, plan_json, due_at, created_at, updated_at)
+           VALUES (?, 'mailchimp', 'Update', '[{"type":"paragraph","text":"Update"}]', 'hash', ?, ?,
+                   'L1', 'Old readers', '7', 'Customers', ?, ?, ?, ?)""",
+        [(*row, plan, at, at, at) for row in rows],
+    )
+
+    def emails():
+        return {row["id"]: dict(row) for row in media_store.conn.execute("SELECT * FROM media_email_drafts")}
+
+    before = emails()
+    accounts.disconnect(media_store, "mailchimp")
+    same = accounts.connect(media_store, "mailchimp", MC_KEY, Clock())
+    assert same["audienceName"] == "Old readers" and same["senderEmail"] == "old@acme.test"
+    assert emails() == before
+    accounts.update(media_store, "mailchimp", {"live": True}, Clock())
+    other = accounts.connect(media_store, "mailchimp", MC_KEY.replace("-us21", "-us22"), Clock())
+    assert not other["live"] and other["audienceId"] is None and other["audienceName"] is None
+    assert not any(other[field] for field in ("senderName", "senderEmail", "replyTo"))
+    after = emails()
+    for draft_id in ("review", "held", "approved", "queued", "previewed"):
+        row = after[draft_id]
+        assert row["revision"] == before[draft_id]["revision"] + 1
+        assert row["state"] == ("embargoed" if draft_id == "held" else "awaiting_approval")
+        assert row["delivery_state"] is None and row["due_at"] is None
+        assert json.loads(row["plan_json"]) == {"at": at}
+        assert all(row[field] is None for field in ("audience_id", "audience_name", "segment_id", "segment_name"))
+    for draft_id in ("scheduled", "sending", "unconfirmed", "sent"):
+        assert after[draft_id] == before[draft_id]
+    with pytest.raises(DraftConflict):
+        delivery.decide(media_store, "queued", {"action": "approve", "revision": before["queued"]["revision"]}, Clock())
+
 
 def approve(store, draft, revision=None):
     return delivery.decide(store, draft.id, {"action": "approve", "revision": revision or draft.revision}, Clock())
@@ -376,6 +423,54 @@ def test_an_account_paused_while_the_campaign_is_made_sends_nothing(mailchimp):
     shown = approve(store, draft)
     assert shown["state"] == "awaiting_approval" and shown["note"]
     assert transport.calls("POST", "/campaigns$") and not transport.calls("POST", "/actions")
+
+
+def test_switching_media_off_while_the_campaign_is_made_sends_nothing(mailchimp):
+    store, transport = mailchimp
+    accounts.update(store, "mailchimp", {"live": True}, Clock())
+    draft = make_draft(store)
+
+    def turn_off(entry):
+        store.set_switch(False)
+        return ok()
+
+    transport.routes.insert(0, ("PUT", r"/content", turn_off))
+    with pytest.raises(DraftConflict):
+        approve(store, draft)
+    assert not transport.calls("POST", "/actions")
+    store.set_switch(True)
+    assert get(store, draft.id).state is DraftState.AWAITING_APPROVAL
+
+
+@pytest.mark.parametrize("crash", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Reconciliation of a crashed approval must also clear the replaced account's audience."))])
+def test_reopened_email_discards_the_replaced_accounts_audience(mailchimp, crash):
+    store, transport = mailchimp
+    accounts.update(store, "mailchimp", {"live": True}, Clock())
+    draft = make_draft(store)
+    planned = delivery.decide(store, draft.id, {"action": "plan", "revision": draft.revision,
+                                              "audienceId": "L1", "segmentId": "7"}, Clock())
+
+    def replace_account(entry):
+        accounts.connect(store, "mailchimp", MC_KEY.replace("-us21", "-us22"), Clock())
+        assert get(store, draft.id).segment_id == "7"
+        if crash:
+            raise Crash
+        return ok()
+
+    transport.routes.insert(0, ("PUT", r"/content", replace_account))
+    if crash:
+        with pytest.raises(Crash):
+            approve(store, draft, planned["revision"])
+        delivery.reconcile(store, After(60))
+    else:
+        approve(store, draft, planned["revision"])
+
+    reopened = get(store, draft.id)
+    assert reopened.state is DraftState.AWAITING_APPROVAL
+    assert (reopened.audience_id, reopened.segment_id) == (None, None)
+    assert reopened.revision > planned["revision"]
+    assert not transport.calls("POST", "/actions")
 
 
 @pytest.mark.variant("A stale Mailchimp plan revision must refuse approval before the current one queues one campaign at the rounded time.")
@@ -570,6 +665,11 @@ def test_a_campaign_made_through_another_account_is_never_touched_through_the_ne
     # the new key is another account, which has campaigns of its own: the same id there is somebody else's campaign
     transport.world["us22"], transport.made["us22"] = {"cmp1": "save"}, 1
     accounts.connect(store, "mailchimp", MC_KEY.replace("us21", "us22"), Clock())
+    if not ambiguous_send:
+        accounts.update(store, "mailchimp", {
+            "audienceId": "L1", "audienceName": "Readers", "senderName": "Acme",
+            "senderEmail": "news@acme.test", "live": True,
+        }, Clock())
     asked = len(transport.requests)
     revision = delivery.view(store, draft.id, Clock())["revision"]
     if ambiguous_send:

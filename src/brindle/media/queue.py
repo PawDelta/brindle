@@ -280,6 +280,9 @@ def resume_pending(store: MediaStore, clock: Clock, adapters: Mapping[str, Adapt
             account, _ = _account(conn, draft)
             if draft.revision != current["revision"] or draft.state is not DraftState.SCHEDULED or account.paused:
                 continue
+            # TikTok finishes an accepted post itself. Its resume only checks the status.
+            if account.dry_run or (draft.platform is not Platform.TIKTOK and settings.load(store).dry_run):
+                continue
             conn.execute("UPDATE media_deliveries SET state = 'sending' WHERE id = ?", (current["id"],))
             account = replace(account, dry_run=bool(current["dry_run"]))
             pending = current["pending_json"]

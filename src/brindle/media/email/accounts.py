@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 
 from brindle import airgap, keystore
 from brindle.media.clock import Clock
@@ -42,6 +43,10 @@ def _service(provider_key: str) -> str:
 
 def _store_for(provider_key: str, account_id: str):
     return keystore.default_store(_service(provider_key), account_id, label="brindle Media email")
+
+
+def _connection_key(account_id: str) -> str:
+    return f"email_connection:{account_id}"
 
 
 def _error(error: ProviderError) -> ServiceError:
@@ -81,6 +86,10 @@ def provider_for(store: MediaStore, account_id: str, *, live: bool = False) -> t
         return None
     credentials = load_credentials(row["provider"], account_id)
     provider = _provider(cls, credentials, dry_run=bool(row["dry_run"]) or not live)
+    # A keychain write can outlive a failed database commit. Keep the old preferences away from that key.
+    previous = store.read_setting(_connection_key(account_id))
+    if credentials and previous is not None and previous != provider.connection_id():
+        return None
     return provider, dict(row)
 
 
@@ -113,6 +122,50 @@ def list_accounts(store: MediaStore) -> dict:
     return data
 
 
+_REAPPROVE = "The email account changed. Choose the audience and approve this email again."
+
+
+def _reset_drafts(store: MediaStore, account_id: str, now: datetime, *, draft_id: str | None = None) -> None:
+    # Only locally queued or previewed schedules can be reopened here. The old tool owns any live schedule.
+    conn = store.conn
+    reset = conn.execute(
+        """UPDATE media_email_drafts
+           SET audience_id = NULL, audience_name = NULL, segment_id = NULL, segment_name = NULL,
+               state = CASE WHEN state IN ('approved', 'scheduled') THEN 'awaiting_approval' ELSE state END,
+               delivery_note = CASE WHEN state IN ('approved', 'scheduled') OR ? IS NOT NULL THEN ? END,
+               delivery_state = NULL, due_at = NULL, attempt = NULL,
+               plan_json = CASE WHEN post_id IN (SELECT post_id FROM media_launch_posts)
+                                THEN json_set(COALESCE(json_remove(plan_json, '$.binding', '$.connection'), '{}'),
+                                              '$.account_reapproval', 1)
+                                ELSE json_remove(plan_json, '$.binding', '$.connection') END,
+               revision = revision + 1, updated_at = ?
+           WHERE account_id = ? AND (? IS NULL OR id = ?)
+             AND COALESCE(delivery_state, '') NOT IN ('sending', 'unconfirmed', 'sent')
+             AND (state IN ('awaiting_approval', 'embargoed', 'skipped', 'approved')
+                  OR (state = 'scheduled' AND delivery_state IN ('queued', 'previewed')))
+           RETURNING post_id, state""",
+        (draft_id, _REAPPROVE, now.isoformat(), account_id, draft_id, draft_id),
+    )
+    # Launch Approve and Send now use the calendar post's revision, even for an email-only launch.
+    post_ids = {row["post_id"] for row in reset if row["post_id"] and row["state"] != "skipped"}
+    conn.executemany("UPDATE media_calendar_posts SET revision = revision + 1 WHERE id = ? "
+                     "AND id IN (SELECT post_id FROM media_launch_posts)", ((post_id,) for post_id in post_ids))
+
+
+def reset_reopened_draft(store: MediaStore, account_id: str, draft_id: str, now: datetime) -> None:
+    """Clear an old account's targeting in the same transaction that reopens its draft."""
+    current = store.read_setting(_connection_key(account_id))
+    if current is None:
+        return
+    row = store.conn.execute(
+        "SELECT COALESCE(json_extract(plan_json, '$.connection'), json_extract(campaign_json, '$.extra.connection')) "
+        "FROM media_email_drafts WHERE id = ? AND account_id = ?",
+        (draft_id, account_id),
+    ).fetchone()
+    if row is not None and row[0] != current:
+        _reset_drafts(store, account_id, now, draft_id=draft_id)
+
+
 def connect(store: MediaStore, provider_key: str, secret: object, clock: Clock, *, base_url: object = None) -> dict:
     """Check the key against the tool, keep it, and make (or refresh) the account. The key is checked before it is
     kept, and a key the tool refuses is never stored."""
@@ -135,13 +188,16 @@ def connect(store: MediaStore, provider_key: str, secret: object, clock: Clock, 
     record = {"value": credentials.reveal()}
     if credentials.base_url:
         record["base_url"] = credentials.base_url
-    try:
-        _store_for(cls.info.key, account_id).save(record)
-    except (keystore.CredentialError, OSError):
-        raise ServiceError("unavailable", "brindle could not keep the key safely on this computer.", 503) from None
+    connection = provider.connection_id()
+    key = _connection_key(account_id)
     only = audiences[0] if len(audiences) == 1 else None
     with store.transaction() as conn:
         existing = conn.execute("SELECT * FROM media_email_accounts WHERE id = ?", (account_id,)).fetchone()
+        previous = store.read_setting(key)
+        if existing is not None and existing["connected"] and previous is None:
+            # Older rows still have their original key while connected.
+            saved = provider_for(store, account_id)
+            previous = saved[0].connection_id() if saved else None
         if existing is None:
             conn.execute(
                 "INSERT INTO media_email_accounts (id, provider, audience_id, audience_name, sender_name, sender_email, "
@@ -149,8 +205,18 @@ def connect(store: MediaStore, provider_key: str, secret: object, clock: Clock, 
                 (account_id, cls.info.key, only.id if only else None, only.name if only else None,
                  only.from_name if only else "", only.from_email if only else "", clock.now().isoformat()),
             )
-        else:
+        elif previous == connection:
             conn.execute("UPDATE media_email_accounts SET connected = 1 WHERE id = ?", (account_id,))
+        else:
+            conn.execute("UPDATE media_email_accounts SET connected = 1, dry_run = 1, audience_id = NULL, "
+                         "audience_name = NULL, sender_name = '', sender_email = '', reply_to = '' WHERE id = ?",
+                         (account_id,))
+            _reset_drafts(store, account_id, clock.now())
+        store.write_setting(key, connection)
+        try:
+            _store_for(cls.info.key, account_id).save(record)
+        except (keystore.CredentialError, OSError):
+            raise ServiceError("unavailable", "brindle could not keep the key safely on this computer.", 503) from None
         return view(conn.execute("SELECT * FROM media_email_accounts WHERE id = ?", (account_id,)).fetchone())
 
 
@@ -160,6 +226,11 @@ def disconnect(store: MediaStore, account_id: str) -> dict:
         row = conn.execute("SELECT * FROM media_email_accounts WHERE id = ?", (account_id,)).fetchone()
         if row is None:
             raise ServiceError("not_found", "no such email account", 404)
+        key = _connection_key(account_id)
+        if row["connected"] and store.read_setting(key) is None:
+            saved = provider_for(store, account_id)
+            if saved and (connection := saved[0].connection_id()):
+                store.write_setting(key, connection)
         try:
             _store_for(row["provider"], account_id).delete()
         except (keystore.CredentialError, OSError):

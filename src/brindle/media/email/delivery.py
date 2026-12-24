@@ -70,7 +70,11 @@ def _plan(store: MediaStore, draft: EmailDraft, body: dict, now: datetime) -> No
     if "at" in body:
         if not body["at"] and (draft.post_id or draft.story_id):
             raise DraftConflict("Choose a time for this email version.")
-        columns["plan_json"] = json.dumps({"at": _iso(body["at"], "The time to send")}) if body["at"] else None
+        current = store.conn.execute("SELECT plan_json FROM media_email_drafts WHERE id = ?", (draft.id,)).fetchone()
+        plan = {"at": _iso(body["at"], "The time to send")} if body["at"] else {}
+        if json.loads(current["plan_json"] or "{}").get("account_reapproval"):
+            plan["account_reapproval"] = True
+        columns["plan_json"] = json.dumps(plan) if plan else None
     if "audienceId" in body:
         audience = body["audienceId"]
         if audience is not None and (not isinstance(audience, str) or not audience):
@@ -165,7 +169,8 @@ def _begin_approval(store: MediaStore, draft: EmailDraft, now: datetime,
     # approval that was reopened or replaced while its calls were still on their way can change nothing afterwards.
     draft.attempt = uuid.uuid4().hex
     # What was approved, live or preview included: the send checks the account still matches it.
-    plan = {"at": draft.at, "binding": _binding(draft, row, provider, audience, draft.segment_id)}
+    plan = {"at": draft.at, "binding": _binding(draft, row, provider, audience, draft.segment_id),
+            "connection": provider.connection_id()}
     store.conn.execute(
         "UPDATE media_email_drafts SET state = ?, delivery_state = 'sending', delivery_note = NULL, attempt = ?, "
         "plan_json = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = ?",
@@ -265,6 +270,8 @@ def _deliver(store: MediaStore, draft: EmailDraft, row: dict, audience: str, seg
     # From here the tool may act. Written down first, so a crash from now on is settled by asking the tool, and one
     # before this point is known to have sent nothing.
     with store.transaction():       # making the campaign takes a while: the account may have changed since
+        if not store.switched_on():
+            raise ProviderError("blocked", "Media is off. Turn it back on and approve the email again.")
         _as_approved(store, draft, segment)
         ref = _set_stage(store, draft, ref, _DISPATCH)
     try:
@@ -418,9 +425,12 @@ def _finish(store: MediaStore, draft: EmailDraft, status: str, at: datetime | No
 
 def _fail(store: MediaStore, draft: EmailDraft, error: ProviderError, now: datetime) -> None:
     unknown = error.code == "unconfirmed"
-    _write(store, draft, "state = ?, delivery_state = ?, delivery_note = ?, updated_at = ?",
-           (DraftState.APPROVED.value if unknown else DraftState.AWAITING_APPROVAL.value,
-            "unconfirmed" if unknown else None, error.message, now.isoformat()))
+    with store.transaction():
+        _write(store, draft, "state = ?, delivery_state = ?, delivery_note = ?, updated_at = ?",
+               (DraftState.APPROVED.value if unknown else DraftState.AWAITING_APPROVAL.value,
+                "unconfirmed" if unknown else None, error.message, now.isoformat()))
+        if not unknown:
+            accounts.reset_reopened_draft(store, draft.account_id, draft.id, now)
 
 
 def _finish_approval(store: MediaStore, draft: EmailDraft, row: dict, audience: str, segment: str | None,
@@ -556,6 +566,8 @@ def _move(store: MediaStore, draft: EmailDraft, state: DraftState, now: datetime
              sent_at.isoformat() if sent_at else None, campaign.to_json() if campaign else None, int(reopen),
              int(reopen), now.isoformat(), draft.id, draft.state.value, draft.revision, draft.attempt,
              draft.campaign.to_json() if draft.campaign else None))
+        if moved.rowcount and reopen:
+            accounts.reset_reopened_draft(store, draft.account_id, draft.id, now)
     return bool(moved.rowcount)
 
 
