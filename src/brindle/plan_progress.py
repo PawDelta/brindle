@@ -44,6 +44,24 @@ def claim_of(review: Any) -> int | None:
     return at if type(at) is int else None
 
 
+def built_rev(db: DB, plan_id: str) -> int | None:
+    """The Library revision of the version this copy of the plan builds, or None when it isn't known."""
+    building = [v for v in db.plan_versions(plan_id) if v["state"] in BUILDING]
+    rev = building[-1]["library_rev"] if building else None
+    return rev if type(rev) is int else None
+
+
+def claim_here(db: DB, plan_id: str, review: Any) -> int | None:
+    """``claim_of``, unless the claim is known to be for another version than the one this copy
+    builds: an account's claim moves to the plan's next version (another copy built it, or this
+    one's Build hasn't reached the Library yet), and this copy's work is no progress of that."""
+    claim = claim_of(review)
+    if claim is None:
+        return None
+    claimed, ours = review["build"].get("rev"), built_rev(db, plan_id)
+    return None if type(claimed) is int and ours is not None and claimed != ours else claim
+
+
 def builder_of(review: Any) -> str | None:
     """The account id that holds the stored build claim, or None."""
     build = review.get("build") if isinstance(review, dict) else None
@@ -165,7 +183,7 @@ def publish_progress(db: DB, plan_id: str, *, client=None, store=None) -> bool:
     attempt didn't land (recorded, and sent again at the next event). Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_of(share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1]) if share else None
         if share is None or claim is None:
             return False
         row = _row(db, plan_id, claim)
@@ -187,7 +205,7 @@ def publish_stopped(db: DB, plan_id: str, *, client=None, store=None) -> bool:
     the Library took it; False when nothing was due or it didn't land (recorded). Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_of(share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1]) if share else None
         row = _row(db, plan_id, claim) if share is not None and claim is not None else None
         if row is None or row["stopped"] or not row["sent"]:
             return False
@@ -211,7 +229,7 @@ def publish_due(db: DB, plan_id: str, *, client=None, store=None) -> bool | None
     nothing was due; else as :func:`publish_progress`. Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_of(share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1]) if share else None
         if share is None or claim is None:
             return None
         row = _row(db, plan_id, claim)
@@ -241,7 +259,7 @@ def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
             review = json.loads(r["review"] or "{}")
         except ValueError:
             continue
-        if builder_of(review) == sub and claim_of(review) is not None:
+        if builder_of(review) == sub and claim_here(db, r["plan_id"], review) is not None:
             out.append(r["plan_id"])
     return out
 

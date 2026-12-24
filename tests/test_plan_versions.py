@@ -416,6 +416,27 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
         assert db.next_plan_rev(c, plan) == 3
 
 
+@pytest.mark.variant("a draft the person discarded must not count as their edits: the supervisor's next revision, "
+                     "read from the plan as it stands, was refused as stale for good")
+def test_the_supervisor_can_revise_the_plan_after_a_sent_back_draft_is_discarded(db, plan, clock, tmp_path):
+    db.conn.execute("UPDATE workspaces SET repo_root=?", (str(tmp_path),))      # the revision's page is written there
+    building(db, clock)
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    plans.ask_for_approval(db, plan, 2, approval=PERSON_IN_APP, now=clock.tick())
+    plans.approve_version(db, plan, 2, approval=PERSON_IN_APP, now=clock.tick())
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    plans.decide(db, plan, 3, False, None, None, "Rework the goal.", approval=PERSON_IN_APP)
+    sent_back = plans.to_dto(db, plans.get(db, plan))
+    plans.discard_draft(db, plan, approval=PERSON_IN_APP)
+    back = plans.to_dto(db, plans.get(db, plan))
+    # The reader takes the later of two replies by this: the discard goes back a revision, yet comes after.
+    assert (back["rev"], sent_back["rev"]) == (2, 3) and back["updated_at"] > sent_back["updated_at"]
+
+    got = plans.propose(db, db.get_agent(ROOT), "# Org presets\n\n## Goal\n\nPresets per team.", plan_id=plan, base="r2")
+
+    assert (got["rev"], got["state"]) == (4, "open")
+
+
 @pytest.mark.variant("Approve again on an approved version whose build never started (daemon stopped) must build it")
 def test_approve_on_an_approved_version_whose_build_never_started_builds_it(db, plan, clock, monkeypatch):
     from brindle import tasks

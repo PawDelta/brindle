@@ -967,7 +967,8 @@ def to_dto(db: DB, p: dict) -> dict:
                    state=p["state"], ask=p.get("ask"), markdown=p["markdown"], split=[],
                    verdict=p["decision"], queued=queued, shared=share["shared"],
                    draft_reviewers=share["draft_reviewers"], live=share["live"], live_restore=share["live_restore"],
-                   created_at=p["created_at"], gate=gate(db, p) if share["shared"] else None,
+                   created_at=p["created_at"], updated_at=p["updated_at"],
+                   gate=gate(db, p) if share["shared"] else None,
                    team_ended=share["team_ended"], needs_approvers=share["needs_approvers"],
                    reference=doc_templates.reference_of(db, p["id"]), alongside=alongside(db, p["id"]),
                    outbox=author_delivery(db, p["id"]),
@@ -1327,8 +1328,9 @@ def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int, *, any_author: b
     supervisor published since refuses it too."""
     from brindle import plan_docs
 
-    rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>? ORDER BY rev",
-                     (p["id"], revised_from)).fetchall()
+    # A discarded draft's revisions are history: the text went back to the version's.
+    rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>?"
+                     " AND discarded_at IS NULL ORDER BY rev", (p["id"], revised_from)).fetchall()
     rows = [r for r in rows if any_author or r["author"] != plan_docs.SUPERVISOR]
     if not rows:
         return

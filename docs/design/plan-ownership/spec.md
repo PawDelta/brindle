@@ -80,7 +80,7 @@ Choices made where the plan names no code, as both specifications now hold them:
 | Build of a plan locked by migration | not listed for build | 409 `awaiting_owner_sync` to anyone but the owner, as the migration rule says ("cannot be built by someone else"); release is locked the same way |
 | Take, assign, build, release, admin release of a shipped plan | only release lists `shipped` | 409 `shipped` wherever the caller has the right (take and build by others, assign and release by the owner, admin release by an admin) |
 | Take of a claimed plan | `taken` | 409 `claimed` `holder`,`since` (who builds it) |
-| Build at another revision when someone else holds the claim | not listed | 409 `claimed`: a claim stands whatever the revision; `stale` / `not_a_version` only while there is no build |
+| Build at another revision when someone else holds the claim | not listed | 409 `claimed`: a claim stands whatever the revision; `stale` / `not_a_version` only while there is no build, or for the builder's own claim, which moves to the plan's next approved version (409 `not_approved` until it is approved) |
 | Release of a plan that is not approved | not listed | 409 `not_approved`, build or not (a build of a revision no longer approved is moved by an admin, or approved first) |
 | A request acting on an ownership block that is out of date | not listed | optional `expected_owner` on assign, release and admin release; 409 `conflict` with `ownership` when it differs; never retried |
 | Release of a plan only its owner can see | not listed | 409 `not_shared` |

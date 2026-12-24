@@ -377,6 +377,10 @@ def library(monkeypatch):
                 and all(s in ("merged", "cancelled") for s in states)):     # the progress shipped the build
             reply = json.loads((FIXTURES / f"{tail}.shipped.json").read_text())
             return reply["status"], reply["body"]
+        if tail == "build":     # the claim is of the revision asked for, and later answers show it
+            for reply in replies.values():
+                if reply.get("build"):
+                    reply["build"] = {**reply["build"], "rev": body["rev"]}
         return 200, {"ownership": replies[tail]}
 
     monkeypatch.setattr(ad, "_call", call)

@@ -2055,10 +2055,17 @@ def _sign_off_owed(db, plan_id: str, review: dict, me: str, rev: int | None) -> 
 
 
 def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
+    """Whether version ``v`` builds here with no claim of it stored: none at all, or this account's
+    own on an earlier version. Never when the claim is on a later one: another copy builds that."""
     from brindle import plan_progress
 
-    return (v is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
-            and plan_progress.claim_of(review) is None)
+    if v is None or v["state"] not in plan_progress.BUILDING or p["state"] not in plan_progress.BUILT_STATES:
+        return False
+    if plan_progress.claim_of(review) is None:
+        return True
+    claimed = review["build"].get("rev")
+    return (type(claimed) is int and type(v["library_rev"]) is int and claimed < v["library_rev"]
+            and plan_progress.builder_of(review) == _share_owner(db, p["id"]))
 
 
 def _owed(db, plan_id: str) -> bool:
