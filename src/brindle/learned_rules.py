@@ -646,7 +646,7 @@ def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> Path
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
     if replaces:
         old = re.sub(rf"^- .*; rule {re.escape(replaces)}\)[ \t\r]*(\n|\Z)", "", old, flags=re.M)
-    eol ="\r\n" if "\r\n" in old else "\n"
+    eol = "\r\n" if "\r\n" in old else "\n"
     meta, body = _frontmatter(old.replace("\r\n", "\n"))
     lists = {k: list(_list(meta.get(k)) or []) for k in CHECK_KEYS}
     new: dict[str, list[str]] = {}
