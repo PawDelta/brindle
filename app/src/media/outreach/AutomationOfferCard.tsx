@@ -22,7 +22,7 @@ export function AutomationOfferCard({ offer, rules, busy, onAccept, onDecline, o
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold leading-5">{offer.title}</h2>
           <p className="flex items-center gap-2 text-[13px] text-ink-2">
-            Media <span aria-hidden>·</span>
+            Encore <span aria-hidden>·</span>
             <PlatformMark platform={offer.platform as Platform} size={13} />
             {offer.handle}
           </p>

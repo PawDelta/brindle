@@ -8,6 +8,7 @@ import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
 import { isHeld, threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
+import { plansPanelOpen, savePlansPanelOpen } from "../../store/storage";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
@@ -16,6 +17,7 @@ import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { ChannelView, LINK_GRACE_MS, READ_EVERY_MS, useReadMarker } from "./ChannelView";
+import { ChannelsPage } from "./ChannelsPage";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
 import { PersonCard } from "./PersonCard";
@@ -157,11 +159,32 @@ describe("Chat", () => {
     expect(document.activeElement).toBe(replaced);
   });
 
-  it("replaces the conversation with either rail in a narrow window", async () => {
+  it("keeps Plans hidden when changing channels until the header opens them again", async () => {
+    const { client } = fakeChat([]);
+    const chatState = await client.chatState();
+    client.chatState = async () => ({ ...chatState, conversations: [...chatState.conversations ?? [], { conv: "c_second", type: "channel", name: "second" }] });
+    const navigate = vi.fn();
+    const show = (conv: string) => <ChannelView client={client} conv={conv} navigate={navigate} />;
+    const view = render(show("c_general"));
+    const panel = await screen.findByTestId("plans-panel");
+    fireEvent.click(within(panel).getByRole("button", { name: "Hide plans" }));
+    expect(screen.queryByTestId("plans-panel")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Plans" }));
+
+    view.rerender(show("c_second"));
+    const channel = await screen.findByRole("region", { name: "#second" });
+    expect(screen.queryByTestId("plans-panel")).toBeNull();
+    fireEvent.click(within(channel).getByRole("button", { name: "Plans" }));
+    expect(within(screen.getByTestId("plans-panel")).getByRole("heading", { name: "Plans" })).toBeTruthy();
+  });
+
+  it.each([true, false])("replaces the conversation with either rail in a narrow window (wide Plans preference: %s)", async (wideOpen) => {
+    savePlansPanelOpen(wideOpen);
     vi.stubGlobal("innerWidth", 959);
     try {
       const { client } = fakeChat([message(1, "a question", { replies: 1 })]);
-      render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+      const navigate = vi.fn();
+      const { rerender } = render(<ChannelView client={client} conv="c_general" navigate={navigate} />);
       const opener = await screen.findByTestId("reply-box");
       const plans = screen.getByRole("button", { name: "Plans" });
       const conversation = screen.getByRole("region", { name: "#general" });
@@ -170,11 +193,13 @@ describe("Chat", () => {
       fireEvent.click(plans);
       const panel = screen.getByTestId("plans-panel");
       expect(conversation.hidden).toBe(true);
+      expect(plansPanelOpen()).toBe(wideOpen);
       expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Back to conversation" }));
       fireEvent.click(document.activeElement!);
       expect(screen.queryByTestId("plans-panel")).toBeNull();
       expect(conversation.hidden).toBe(false);
       expect(document.activeElement).toBe(plans);
+      expect(plansPanelOpen()).toBe(wideOpen);
 
       fireEvent.click(opener);
       const thread = screen.getByTestId("thread-panel");
@@ -184,6 +209,15 @@ describe("Chat", () => {
       expect(screen.queryByTestId("thread-panel")).toBeNull();
       expect(conversation.hidden).toBe(false);
       expect(document.activeElement).toBe(opener);
+
+      fireEvent.click(plans);
+      rerender(<ChannelView client={client} conv="c_general" at={1} navigate={navigate} />);
+      expect(conversation.hidden).toBe(false);
+      expect(screen.queryByTestId("plans-panel")).toBeNull();
+
+      vi.stubGlobal("innerWidth", 1024);
+      act(() => window.dispatchEvent(new Event("resize")));
+      expect(!!screen.queryByTestId("plans-panel")).toBe(wideOpen);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -260,15 +294,15 @@ describe("Chat draft_isolation", () => {
   it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
     const store = open(as("usr_a"));
     fireEvent.change(await box("Message #general"), { target: { value: "for a only" } });
-    fireEvent.change(await box("Reply in thread"), { target: { value: "a's reply" } });
+    fireEvent.change(await box("Reply"), { target: { value: "a's reply" } });
 
     act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));   // a direct switch, no sign-out between
     expect((await box("Message #general")).value).toBe("");
-    expect((await box("Reply in thread")).value).toBe("");
+    expect((await box("Reply")).value).toBe("");
 
     act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));   // and back: a's own drafts are still a's
     expect((await box("Message #general")).value).toBe("for a only");
-    expect((await box("Reply in thread")).value).toBe("a's reply");
+    expect((await box("Reply")).value).toBe("a's reply");
   });
 
   it("draft_isolation the same person in another organization starts from empty drafts", async () => {
@@ -502,7 +536,7 @@ describe("Chat draft_isolation", () => {
 
   it.each([
     ["Message #general", "   "],
-    ["Reply in thread", "a".repeat(16385)],
+    ["Reply", "a".repeat(16385)],
   ])("rejects invalid text before staging a file in %s", async (placeholder, draft) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
@@ -915,12 +949,14 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   store.dispatch({ type: "chat_state", state });
+  client.chatOpenChannels = async () => ({ conversations: [] });
   function Shell() {
     const [route, setRoute] = useState<Route>({ screen: "new" });
     return (
       <>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
         {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
+        {route.screen === "channels" && <ChannelsPage client={client} navigate={setRoute} />}
       </>
     );
   }
@@ -1267,8 +1303,8 @@ describe("Chat screens", () => {
     fireEvent.click(form.getByRole("button", { name: "Start" }));
     fireEvent.click(form.getByRole("button", { name: "Cancel" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Create a channel" }));
-    const draft = () => within(screen.getByTestId("create-channel")).getByPlaceholderText<HTMLInputElement>("e.g. search");
+    fireEvent.click(screen.getByRole("button", { name: "Find or create a channel" }));
+    const draft = () => within(screen.getByRole("region", { name: "Channels" })).getByRole<HTMLInputElement>("textbox");
     fireEvent.change(draft(), { target: { value: "New project" } });
     const latest = kind === "existing" ? { ...dm, head: 9, unread: true, mentions: 1 } : dm;
     if (kind === "existing") {
@@ -1281,16 +1317,14 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
-  it("c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it", async () => {
+  it("c1 the create control makes a private channel and Members adds a person and a team to it", async () => {
     const { daemon, created } = chatApp();
-    fireEvent.click(await screen.findByRole("button", { name: "Create a channel" }));
-    const form = await screen.findByTestId("create-channel");
-    fireEvent.change(within(form).getByPlaceholderText("e.g. search"), { target: { value: "Search Infra" } });
-    fireEvent.click(within(form).getByRole("radio", { name: /Private/ }));
-    await choose(within(form).getByTestId("principal-picker"), "u_maya");
-    fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Find or create a channel" }));
+    const page = within(screen.getByRole("region", { name: "Channels" }));
+    fireEvent.change(page.getByRole("textbox"), { target: { value: "Search Infra" } });
+    fireEvent.click(await page.findByRole("button", { name: "Create private channel" }));
     await screen.findByTestId("channel-header");
-    expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private", members: [{ kind: "person", id: "u_maya" }] }]);
+    expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private" }]);
 
     // Any member adds a person from Members in the header; the list shows them.
     fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: /members?$/i }));

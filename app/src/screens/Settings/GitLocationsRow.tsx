@@ -20,7 +20,7 @@ export function GitLocationsRow({ locations, editing, busy, onEdit, onCancel, on
     onEdit();
   };
   return (
-    <div data-testid="org-setting-git_locations" data-state={editing ? "editing" : "reading"} className={`border-t px-s2 py-s1 ${editing ? "border-branch" : "border-line"}`}>
+    <div data-testid="org-setting-git_locations" data-state={editing ? "editing" : "reading"} className={`border-t px-s2 py-s1 border-line ${editing ? "bg-here-block" : ""}`}>
       {editing ? (
         <div className="flex flex-col gap-s1">
           <div><h4 className="text-sm font-medium">{name}</h4><p className="text-xs text-ink-3">{help} One per line.</p></div>

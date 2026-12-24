@@ -97,6 +97,13 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
 /* Refused outright, signed out, or the org's key revoked: the Library won't show it any more. */
 const accessGone = (e: unknown) => e instanceof DaemonError && ([401, 402, 403, 404].includes(e.status) || e.code === "key_unavailable");
 
+export function sharedPlanUnavailable(error: unknown): string | null {
+  if (!(error instanceof DaemonError)) return null;
+  if (error.status === 403 && error.code !== "not_entitled") return "This plan isn't shared with you.";
+  if (error.status === 404) return "This plan isn't shared with you, or it was deleted.";
+  return null;
+}
+
 /* A design opened from its share link (lib/deeplink.ts): read through the link, as the web page reads it,
    and read only. Its id is the daemon's (a hash of the token, never the token). */
 export function linkSource(client: ShareLinkDesignClient, token: string, id: string): DocSource<SharedDesign> {

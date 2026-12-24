@@ -39,7 +39,7 @@ export function CloudLoginStatus({ job, compact = false }: { job: ReturnType<typ
       {job.status === "running" && link && <span>Finish signing in in your browser; this follows along.</span>}
       {job.status === "running" && !link && <span>Waiting for the daemon…</span>}
       {job.status === "done" && <span className="text-pass">Signed in again.</span>}
-      {job.status === "failed" && <span className="text-sap">Sign-in failed: {job.error}</span>}
+      {job.status === "failed" && <span className="text-fail">Sign-in failed: {job.error}</span>}
     </div>
   );
 }

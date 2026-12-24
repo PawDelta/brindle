@@ -73,8 +73,8 @@ try {
   await snap("calendar-post");
   await sidebar.getByRole("button", { name: /^Calendar/ }).click();
   await page.getByRole("button", { name: "Write a post" }).click();
-  await page.getByRole("button", { name: /^Draft with Media from/ }).first().click();
-  await page.getByRole("button", { name: /^Draft with Media from/ }).first().waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /^Draft with Encore from/ }).first().click();
+  await page.getByRole("button", { name: /^Draft with Encore from/ }).first().waitFor({ state: "detached" });
   must((await editor.inputValue()).length > 0, "Draft with Media puts words in a new post");
   await snap("write");
   await sidebar.getByRole("button", { name: /^Replies/ }).click();
@@ -149,7 +149,7 @@ try {
   must((await page.locator("main").innerText()).length > 80, "Automation draws something");
   await snap("automation");
   await page.getByRole("tab", { name: "General" }).click();
-  must(await page.getByRole("switch", { name: "Media" }).count() === 1, "the Media switch is in General");
+  must(await page.getByRole("switch", { name: "Encore" }).count() === 1, "the Encore switch is in General");
   await snap("settings");
 
   // Accounts -> a paused account's page
@@ -165,7 +165,7 @@ try {
   await snap("setup");
   // Set up: "Write your own" starts from the voice shown, and an empty box waits for words
   const start = page.getByRole("button", { name: /Start drafting/ });
-  if (await page.getByRole("button", { name: /^Connect X/ }).count()) await page.getByRole("button", { name: /^Connect X/ }).first().click();
+  await page.getByRole("button", { name: /^Sign in with X/ }).first().click();
   await page.getByRole("radio", { name: "Write your own" }).check({ force: true });
   const first = page.getByLabel("Write the first post");
   must((await first.inputValue()).length > 0, "Write your own starts from the voice shown");

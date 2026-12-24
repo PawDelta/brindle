@@ -423,6 +423,16 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
     for r in rows:
         if "chat" in r:
             chat = ChatInboxDTO.model_validate(r["chat"])
+            # The Library feed can lag a locally delivered answer. The outbox receipt
+            # belongs to this account and conversation and survives a daemon restart.
+            if r["kind"] == "work_request" and chat.request and db is not None and db.conn.execute(
+                "SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
+                "AND tail=? AND client_id IN (?, ?, ?) AND launch IS NULL "
+                "AND (json_extract(payload, '$.launch_recorded') IS NOT 1 OR json_extract(payload, '$.launch_finished') = 1)",
+                (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
+                 f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
+            ).fetchone():
+                continue
             sender = chat.sender
             out.append((r["created_at"], InboxItemDTO(
                 kind=CHAT_KINDS[r["kind"]], reason=CHAT_REASON[r["kind"]], inbox_group=group(r["kind"], chat=chat),

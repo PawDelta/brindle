@@ -11,11 +11,10 @@ import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
-import { RailShell } from "../Session/Visuals/ReviewRail";
+import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { LinkNotice, useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
-import { useChatFeature } from "./people";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { useChatWindow, useScrollTarget } from "./useChat";
 
@@ -33,7 +32,6 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({ client, conv, root, people, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
-  const brindle = useChatFeature("brindle");
   const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -48,10 +46,10 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   return (
     <RailShell label="Thread" testId="thread-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
       <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line px-6">
-        {folded && <button type="button" className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink"
+        {folded && <button type="button" className={railIconButton}
           aria-label="Back to conversation" onClick={onClose}><ArrowLeftIcon size={16} /></button>}
         <h2 className="text-sm font-semibold text-ink">Thread</h2>
-        {!folded && <button type="button" className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close thread" onClick={onClose}>
+        {!folded && <button type="button" className={`ml-auto ${railIconButton}`} aria-label="Close thread" onClick={onClose}>
           <CloseIcon size={13} />
         </button>}
       </div>
@@ -88,7 +86,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         empty={w?.loaded && !w.stale && <p className="mt-3.5 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-6 pb-5 pt-2">
-        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer" />
+        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder="Reply" draftKey={draftKey} attach={false} autoFocus testId="thread-composer" />
       </div>
     </RailShell>
   );

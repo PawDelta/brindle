@@ -15,7 +15,6 @@ const MAILCHIMP: EmailAccount = {
   audienceId: "L1", audienceName: "Regulars", senderName: "Fernhill Coffee", senderEmail: "hello@fernhill.coffee",
   replyTo: "", canSchedule: true, segments: true,
 };
-export const DEMO_MEDIA_WORKSPACE = MAILCHIMP.senderName;
 
 function writeVersion(text: string, account: EmailAccount, id: string): EmailDraft {
   const blend = text.startsWith("Winter Blend is back");

@@ -138,7 +138,7 @@ function AskForm({ client, docId, title, convs, account }: AskTeammateProps): Re
       </select>
       <button type="button" data-action="ask-teammate-send" className={main} disabled={!canSend} onClick={send}>Ask</button>
       <button type="button" className={quiet} disabled={state === "sending"} onClick={() => { setOpen(false); setError(null); }}>Cancel</button>
-      {error && <span role="alert" className="text-sap">{error}</span>}
+      {error && <span role="alert" className="text-fail">{error}</span>}
     </span>
   );
 }

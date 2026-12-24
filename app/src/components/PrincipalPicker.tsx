@@ -94,7 +94,7 @@ export function PrincipalPicker({ value, onChange, load, kinds, label, quietAvat
         </select>
         <button type="button" className={inline ? `${button} shrink-0 px-2 text-xs` : button} disabled={!candidate} onClick={add}>Add</button>
       </div>
-      {failed && <p role="status" data-state="failed" className="text-xs text-sap">Couldn't list people just now.</p>}
+      {failed && <p role="status" data-state="failed" className="text-xs text-fail">Couldn't list people just now.</p>}
       {value.length > 0 && (
         <ul className="flex flex-wrap gap-1.5" aria-label={`${label}: chosen`}>
           {value.map((w) => {

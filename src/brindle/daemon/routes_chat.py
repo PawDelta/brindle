@@ -2013,9 +2013,10 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
             or (view.get("to") or {}).get("sub") != sub):
         raise ServiceError("request_settled", "no matching accepted work request", 409)
 
-    def clear() -> None:
-        db.conn.execute("UPDATE plan_outbox SET launch=NULL WHERE owner=? AND doc=? AND client_id=? "
-                        "AND state='sent'", (sub, doc, f"act-accept-{request}"))
+    def clear(*, started: bool = False) -> None:
+        db.conn.execute("UPDATE plan_outbox SET launch=NULL, payload=json_set(payload, '$.launch_finished', ?) "
+                        "WHERE owner=? AND doc=? AND client_id=? AND state='sent'",
+                        (int(started), sub, doc, f"act-accept-{request}"))
 
     if _account(db) != (org, sub, link):
         raise ServiceError("chat_connecting", "Team chat account changed", 503)
@@ -2037,7 +2038,8 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
                                         "reason": "the session could not start"}), kind="request")
             link.wake(conv)
             raise
-    clear()
+    clear(started=True)
+    bus.publish(db, inbox_team.CHANGED)
     _publish(db, org, "request", request=request)
     return root, provider
 

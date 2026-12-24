@@ -9,10 +9,10 @@
     <style>
       /* Starting.tsx and styles.css supply these styles once the app mounts. */
       [data-boot-splash] {
-        --boot-canvas: #080d0b;
-        --boot-ink: #e8f0eb;
-        --boot-line: rgba(120, 150, 135, 0.16);
-        --boot-branch: #a99be0;
+        --boot-canvas: #0b110e;
+        --boot-ink: #d3dad6;
+        --boot-line: rgba(132, 162, 148, 0.17);
+        --boot-work: #74abe8;
         --boot-thread-in: #d7af87;
         --boot-thread-top: #e8875a;
         --boot-thread-mid: #a99be0;
@@ -34,9 +34,9 @@
       @media (prefers-color-scheme: light) {
         [data-boot-splash] {
           --boot-canvas: #f4f6f6;
-          --boot-ink: #0e1716;
+          --boot-ink: #28302d;
           --boot-line: rgba(20, 40, 36, 0.11);
-          --boot-branch: #6350b3;
+          --boot-work: #2464a8;
           --boot-thread-in: #86572a;
           --boot-thread-top: #9b4724;
           --boot-thread-mid: #6350b3;
@@ -74,7 +74,7 @@
         width: 40%;
         height: 100%;
         border-radius: inherit;
-        background: var(--branch, var(--boot-branch));
+        background: var(--work, var(--boot-work));
         animation: boot-slide 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
       }
 

@@ -38,7 +38,7 @@ export async function signInToMedia<T>(
     const states = reply.getAll("state");
     const codes = reply.getAll("code");
     if (states.length !== 1 || states[0] !== state || codes.length !== 1 || !codes[0] || reply.has("error")) {
-      throw new Error("Media sign-in returned an invalid answer.");
+      throw new Error("Encore sign-in returned an invalid answer.");
     }
     code = codes[0];
   } finally {

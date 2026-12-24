@@ -31,9 +31,9 @@ export function Starters({ client, onDraft }: { client?: DaemonClient | null; on
       const answer = await client.askMediaComposer({ text: `${source.name}. ${source.detail}`, request: "Write a short post about this" });
       if (!alive.current) return;
       if (answer.text.trim()) onDraft(answer.text);
-      else setError("Media could not draft from that one. Try another, or write it yourself.");
+      else setError("Encore could not draft from that one. Try another, or write it yourself.");
     } catch {
-      if (alive.current) setError("Media could not draft from that one. Try another, or write it yourself.");
+      if (alive.current) setError("Encore could not draft from that one. Try another, or write it yourself.");
     } finally {
       if (alive.current) setBusy("");
     }
@@ -53,12 +53,12 @@ export function Starters({ client, onDraft }: { client?: DaemonClient | null; on
             <button
               type="button"
               disabled={busy !== ""}
-              aria-label={`Draft with Media from ${source.name}`}
+              aria-label={`Draft with Encore from ${source.name}`}
               onClick={() => void draft(source)}
               className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-[14px] text-ink-2 hover:text-ink disabled:opacity-60"
             >
               <SparkleIcon size={15} />
-              Draft with Media
+              Draft with Encore
             </button>
           </li>
         ))}

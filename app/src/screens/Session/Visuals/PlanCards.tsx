@@ -3,13 +3,14 @@
    are the live board. */
 
 import type { Plan } from "../../../api/client";
-import type { PlanDecisionDTO, PlanWorkerDTO } from "../../../api/schema";
+import type { PlanDecisionDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { initials } from "../../../components/PersonAvatar";
-import { alert, chip, pill } from "../../../components/ui";
+import { StateMark, stateAppearance } from "../../../components/StateMark";
+import { notice } from "../../../components/ui";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { StoreContext } from "../../../store/useStore";
-import { peerClass } from "./docAwareness";
+import { PEER_COLOURS, peerClass } from "./docAwareness";
 import { DeliveryStatus, useQueuedPick } from "./PlanDelivery";
 
 const card = "flex min-w-0 flex-col gap-2 rounded-lg border bg-canvas p-3 text-[12.5px] text-ink-2";
@@ -17,8 +18,6 @@ const cardTitle = "text-[13.5px] font-semibold leading-5 text-ink";
 /* Cards share a row evenly, and a few of them don't stretch across a wide window. */
 const CARD_MAX = 410;
 const fileChip = "rounded-sm border border-line bg-surface-2 px-1 font-mono text-[10.5px] leading-[18px] text-ink-2";
-/* A chip in a tone: the reader's header, once approved. */
-export const passChip = `${chip} whitespace-nowrap border border-pass/40 bg-pass-soft text-pass`;
 
 /* Who wrote or voted: the engine's "person" is the one reading, "supervisor" the session's. */
 export const personName = (who: string) => (who === "person" ? "You" : who === "supervisor" ? "brindle"
@@ -58,17 +57,16 @@ export function useAccount() {
 }
 
 /* Everyone has a colour of their own, the same as their caret's in a live doc (docAwareness.ts). */
-export function Avatar({ who, small, ring }: { who: string; small?: boolean; ring?: "wait" | "done" | "dim" }) {
+export function Avatar({ who, small }: { who: string; small?: boolean }) {
   const account = useAccount();
   const own = useContext(OwnName);
   if (who === "supervisor") return <span role="img" aria-label="brindle" title="brindle" className="inline-flex flex-none"><BrindleAvatar small={small} /></span>;
-  const colour = who === "person" ? "var(--branch)" : `var(--group-${Number(peerClass(who).slice("loro-peer-".length)) + 2})`;
-  const rings = ring === "wait" ? "shadow-[0_0_0_1.5px_var(--canvas),0_0_0_3px_var(--sap)]" : ring === "done" ? "shadow-[0_0_0_1.5px_var(--canvas),0_0_0_3px_var(--pass)]" : ring === "dim" ? "opacity-[var(--dim)]" : "";
+  const colour = who === "person" ? "--pass" : PEER_COLOURS[Number(peerClass(who).slice("loro-peer-".length))];
   /* A name's initials ("Maya Chen" → MC). An email with no name behind it gives its first letter only. */
   const name = account?.signed_in ? displayName(account) : own;
   const letters = who === "person" ? (name ? initials(name) : "Y") : initials(who);
   return (
-    <span title={personName(who)} style={{ backgroundColor: colour }} className={`inline-grid flex-none place-items-center rounded-full font-mono font-semibold leading-none text-canvas ${small ? "size-4 text-[7.5px]" : "size-5 text-[9px]"} ${rings}`}>
+    <span title={personName(who)} style={{ backgroundColor: `var(${colour})` }} className={`inline-grid flex-none place-items-center rounded-full font-mono font-semibold leading-none text-canvas ${small ? "size-4 text-[7.5px]" : "size-5 text-[9px]"}`}>
       {letters}
     </span>
   );
@@ -128,29 +126,29 @@ export function Decision({ decision: d, chosen, open, onPick, nameOf }: { decisi
         const votes = d.votes?.[o.id] ?? [];
         return (
           <div key={o.id} role="radio" aria-checked={picked} aria-label={o.label} aria-disabled={!open} tabIndex={open ? 0 : -1}
-            className={`${optionRow} py-2.5 text-ink-2 ${picked ? "rounded-md border-transparent bg-branch-soft" : "border-line"} ${open ? "cursor-pointer" : ""}`}
+            className={`${optionRow} py-2.5 text-ink-2 ${picked ? "rounded-md border-transparent bg-here" : "border-line"} ${open ? "cursor-pointer" : ""}`}
             onClick={() => open && onPick(o.id)}
             onKeyDown={(e) => {
               if (!open || (e.key !== " " && e.key !== "Enter")) return;
               e.preventDefault();
               onPick(o.id);
             }}>
-            <span aria-hidden className={`mt-1 size-3 rounded-full ${picked ? "border-4 border-branch" : "border-[1.5px] border-line-strong"} ${delivery?.state === "refused" && delivery.body.option === o.id ? "border-dashed" : ""}`} />
+            <span aria-hidden className={`mt-1 size-3 rounded-full ${picked ? "border-4 border-ink-2" : "border-[1.5px] border-line-strong"} ${delivery?.state === "refused" && delivery.body.option === o.id ? "border-dashed" : ""}`} />
             <span className="grid min-w-0 justify-items-start gap-0.5">
               <b className="font-medium text-ink">{o.label}</b>
-              {o.id === d.mine && <span className={`${pill} max-w-full whitespace-normal text-pass`}>recommended</span>}
+              {o.id === d.mine && <span className="max-w-full whitespace-normal text-xs font-medium text-ink-2">recommended</span>}
               {o.detail && <span>{o.detail}</span>}
             </span>
             <span className="grid gap-px">
               {o.pros?.map((t, i) => (
                 <span key={`p${i}`} data-tradeoff="pro" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5">
-                  <span className="font-mono text-pass">+</span>
+                  <span className="font-mono text-ink-2">+</span>
                   {t}
                 </span>
               ))}
               {o.cons?.map((t, i) => (
                 <span key={`c${i}`} data-tradeoff="con" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5">
-                  <span className="font-mono text-sap">−</span>
+                  <span className="font-mono text-ink-2">−</span>
                   {t}
                 </span>
               ))}
@@ -158,7 +156,7 @@ export function Decision({ decision: d, chosen, open, onPick, nameOf }: { decisi
             <span className="flex flex-wrap gap-1">
               {o.touches?.map((f) => <code key={f} className="rounded-sm bg-surface-2 px-1 font-mono text-[11.5px] text-ink-2">{f}</code>)}
             </span>
-            <span className="flex min-h-5 flex-wrap items-center gap-1 text-ink-3" data-votes={votes.length}>
+            <span className="flex min-h-5 flex-wrap items-center gap-1 text-ink-2" data-votes={votes.length}>
               {votes.length ? votes.map((v) => <Avatar key={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />) : "none"}
             </span>
           </div>
@@ -167,14 +165,6 @@ export function Decision({ decision: d, chosen, open, onPick, nameOf }: { decisi
     </div>
   );
 }
-
-/* The proving test as a status chip: grey until it runs, red failing, green passing. */
-const proof: Record<NonNullable<PlanWorkerDTO["test_state"]>, { tone: string; mark: string }> = {
-  "not run": { tone: "bg-surface-2 text-ink-3", mark: "○" },
-  failing: { tone: "bg-fail-soft text-fail", mark: "✗" },
-  passing: { tone: "bg-pass-soft text-pass", mark: "✓" },
-};
-const stateTone: Partial<Record<NonNullable<PlanWorkerDTO["state"]>, string>> = { merged: "text-pass", cancelled: "text-fail" };
 
 /* The split as task cards: each worker, the files it changes (a file another worker changes too
    is flagged) and the one test that proves it. Approved, the cards are live: where each worker
@@ -185,7 +175,7 @@ export function Tasks({ plan, shared }: { plan: Plan; shared: Map<string, string
   return (
     <>
       {shared.size > 0 && (
-        <p role="alert" className={alert} data-testid="split-overlaps">
+        <p role="alert" className={notice} data-testid="split-overlaps">
           {[...shared].map(([f, ws]) => `${f} is in ${ws.join(" and ")}`).join("; ")}. Workers that change the same file can conflict: order them with after, or redirect.
         </p>
       )}
@@ -193,14 +183,18 @@ export function Tasks({ plan, shared }: { plan: Plan; shared: Map<string, string
         {plan.split.map((w) => {
           const tested = w.test_state ?? "not run";
           const state = w.state ?? "queued";
+          const worker = stateAppearance(state === "queued" ? "pending" : state === "in review" ? "review" : state);
+          const proof = stateAppearance(tested === "passing" ? "passed" : tested === "failing" ? "failed" : "idle");
           return (
-            <li key={w.id} className={`${card} ${tested === "passing" ? "border-pass/45" : "border-line-strong"}`} data-testid={`task-${w.id}`}>
+            <li key={w.id} className={`${card} border-line-strong`} data-testid={`task-${w.id}`}>
               <h4 className={cardTitle}>{w.title}</h4>
               <p className="font-mono text-[11px] text-ink-3">
                 {`worker ${w.id}`}
                 {w.after?.length ? ` · after ${w.after.join(", ")}` : ""}
                 {live && " · "}
-                {live && <span className={stateTone[state] ?? "text-ink-2"}>{state}</span>}
+                {live && <span className={`inline-flex items-center gap-1.5 ${worker.wordClass}`}>
+                  {worker.mark !== "none" && <StateMark mark={worker.mark} fraction={worker.fraction} label={state} />}{state}
+                </span>}
               </p>
               {live && (w.task_id || w.agent_id) && (
                 <p className="-mt-1 font-mono text-[10.5px] text-ink-3">
@@ -212,7 +206,7 @@ export function Tasks({ plan, shared }: { plan: Plan; shared: Map<string, string
                   {w.files.map((f) => {
                     const others = shared.get(f)?.filter((id) => unordered(w.id, id));
                     return others?.length ? (
-                      <code key={f} className="rounded-sm border border-sap/60 bg-sap-soft px-1 font-mono text-[10.5px] leading-[18px] text-sap" title={`also in ${others.join(", ")}`} data-overlap="true">
+                      <code key={f} className={`${fileChip} font-medium`} title={`also in ${others.join(", ")}`} data-overlap="true">
                         {`${f} ⚠ also ${others.join(", ")}`}
                       </code>
                     ) : (
@@ -221,8 +215,8 @@ export function Tasks({ plan, shared }: { plan: Plan; shared: Map<string, string
                   })}
                 </span>
               )}
-              <p data-test-state={tested} className={`mt-auto flex items-start gap-1.5 rounded-md px-[7px] py-1 font-mono text-[11px] ${proof[tested].tone}`}>
-                {w.test && <span aria-hidden>{proof[tested].mark}</span>}
+              <p data-test-state={tested} className="mt-auto flex items-start gap-1.5 rounded-md px-[7px] py-1 font-mono text-[11px] text-ink-2">
+                {w.test && <StateMark mark={proof.mark} label={proof.mark !== "none" ? tested : undefined} className="mt-0.5" />}
                 <span className="min-w-0 break-words">
                   {w.test ? `proves it: ${w.test}` : "no test named"}
                   {live && ` · ${tested}`}

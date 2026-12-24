@@ -38,7 +38,7 @@ it("connects Media through the system browser and exchanges the loopback code wi
   });
 
   render(<MediaServerSetting client={tauriClient()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Connect to Media" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect to Encore" }));
   expect(await screen.findByRole("button", { name: "Disconnect" })).toBeTruthy();
 });
 

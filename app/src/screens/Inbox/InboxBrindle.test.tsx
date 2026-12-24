@@ -1,6 +1,6 @@
 /* @brindle in the Inbox: its own messages, the requests it passes on, and old supervisors' rows. */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
@@ -50,16 +50,17 @@ it.each([
     onBus: () => () => undefined,
     repos: async () => [],
   } as unknown as DaemonClient;
-  render(<StoreContext.Provider value={storeWith(features)}>
-    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via })} {...props} client={client} />
-  </StoreContext.Provider>);
+  const store = storeWith(features);
+  const view = (open: boolean) => <StoreContext.Provider value={store}>
+    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via })}
+      {...props} client={client} open={open} onToggle={() => undefined} />
+  </StoreContext.Provider>;
+  const { rerender } = render(view(false));
   const row = screen.getByTestId("chat-row");
   expect(!!row.querySelector('[data-via="brindle"]')).toBe(passed);
-  expect(!!row.querySelector('[data-field="only-you"]')).toBe(passed);
-  fireEvent.click(screen.getByTestId("chat-row-show"));
+  rerender(view(true));
   await screen.findByRole("button", { name: "Accept" });
   const showsBrindle = passed || (features.includes("brindle") && requestVia === "brindle");
   expect(row.textContent?.match(/asks for work/g)).toHaveLength(1);
   expect(row.querySelectorAll('[data-via="brindle"]')).toHaveLength(showsBrindle ? 1 : 0);
-  expect(screen.queryAllByText(/only you can accept/i)).toHaveLength(showsBrindle ? 1 : 0);
 });

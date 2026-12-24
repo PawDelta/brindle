@@ -1,5 +1,5 @@
 import { connectDaemon, renderApp } from "../../test/harness";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
@@ -9,8 +9,10 @@ import { REPO, root } from "../../test/fixtures";
 import { MEDIA_KEY } from "../enabled";
 import { PAUSES, SETUP } from "./fixtures";
 import { SetupView, type SetupResult } from "./SetupView";
+import { DeepLinkInbox } from "../../lib/deeplink";
 
 vi.mock("../../components/PtyTerminal", () => import("../../test/panes"));
+vi.mock("../../api/open", async (original) => ({ ...await original<typeof import("../../api/open")>(), openExternal: async () => {} }));
 
 beforeEach(() => {
   localStorage.clear();
@@ -20,32 +22,53 @@ beforeEach(() => {
 afterEach(cleanup);
 
 /* Media open on `route`, against a fake engine: what the screens show is what the engine holds. */
-function open(daemon: FakeDaemon, initialRoute: Route = { screen: "media" }) {
+function open(daemon: FakeDaemon, initialRoute: Route = { screen: "media" }, deepLinks?: DeepLinkInbox) {
   daemon.mediaOn = true;
   const { client, store, sync } = connectDaemon(daemon);
-  renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={initialRoute} />);
+  renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={initialRoute} deepLinks={deepLinks} />);
 }
 
 const newDaemon = () => new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root] });
 const title = () => document.querySelector("[data-media] h1")?.textContent ?? "";
-function connect(network: string, handle: string) {
-  fireEvent.change(screen.getByLabelText(`${network} handle or page name`), { target: { value: handle } });
-  fireEvent.click(screen.getByRole("button", { name: `Connect ${network}` }));
-}
 const paused = () => document.querySelectorAll("[data-media] [data-state=\"paused\"]").length;
 
 it("saves the whole of Set up in the engine before it lands on Today, and reopening Media finds it saved", async () => {
   const daemon = newDaemon();
   daemon.mediaNoAccounts = true;
-  open(daemon);
+  daemon.mediaOfficial = [];
+  let nudge = () => {};
+  const waiting: string[] = [];
+  const links = new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } });
+  let sequence = 0;
+  let current = "";
+  const code = `${"a".repeat(64)}~${"/".repeat(2048)}`;
+  const arrive = (raw: string) => act(async () => { waiting.push(raw); nudge(); });
+  daemon.mediaConnectRoute = (_method, path, body) => {
+    if (path.endsWith("/bluesky")) {
+      current = String(++sequence).padStart(43, "s");
+      return Response.json({ authorize_url: "https://network.example/login?request_uri=urn%3Apar%3Aexample", expires_at: Math.ceil(Date.now() / 1000) + 60, state: current, session: "session" });
+    }
+    if (body.state !== current || body.code !== code) return Response.json({ error: { code: "invalid_state" } }, { status: 400 });
+    const handle = sequence === 1 ? "@acme.bsky.social" : "@acme-beans.bsky.social";
+    const account = { account_id: `bluesky:${sequence}`, platform: "bluesky" as const, handle, status: "connected" as const };
+    daemon.mediaOfficial!.push(account);
+    return Response.json({ account });
+  };
+  open(daemon, undefined, links);
 
   await screen.findByRole("heading", { level: 1, name: "Set up" });
   const start = screen.getByRole("button", { name: /Start drafting/ }) as HTMLButtonElement;
   // nothing to draft for until an account is connected
   expect(start.disabled).toBe(true);
-  // the person's own handle and address: none of the demo's are offered, and there is no post to preview yet
   expect(screen.getByRole("complementary", { name: "Preview" }).querySelector("[data-empty]")).toBeTruthy();
-  connect("Bluesky", "@acme.bsky.social");
+  const connect = screen.getByRole("button", { name: /Continue with Bluesky/ });
+  fireEvent.click(connect);
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  expect(start.disabled).toBe(true);
+  const callback = `brindle://media/connect?state=${current}&code=${encodeURIComponent(code)}`;
+  fireEvent.click(connect);
+  await arrive(callback);
+  await waitFor(() => expect(start.disabled).toBe(false));
   fireEvent.change(screen.getByLabelText("Feed or website address"), { target: { value: "acme.example/feed.xml" } });
   fireEvent.click(within(screen.getByRole("region", { name: "Sources" })).getByRole("button", { name: "Add" }));
 
@@ -69,16 +92,21 @@ it("saves the whole of Set up in the engine before it lands on Today, and reopen
 
   // "reopen Media": a fresh app against the same engine is not asked to set up again, and Accounts lists what was saved
   cleanup();
-  open(daemon);
+  open(daemon, undefined, links);
   fireEvent.click(await screen.findByRole("button", { name: "Accounts" }));
   const list = await screen.findByRole("region", { name: "Bluesky" });
   expect(within(list).getAllByText("@acme.bsky.social").length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
 
-  // Add account, on a network that already has one: a second handle is saved beside the first
+  // Add account starts a new browser sign-in for the same network.
   fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Add another Bluesky account" }));
-  connect("Bluesky", "@acme-beans.bsky.social");
+  const addAnother = await screen.findByRole("button", { name: "Add another Bluesky account" });
+  const accountRow = within(addAnother.closest("li")!);
+  fireEvent.click(addAnother);
+  await waitFor(() => expect(accountRow.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  expect(accountRow.queryByText("@acme.bsky.social")).toBeNull();
+  await arrive(`brindle://media/connect?state=${current}&code=${encodeURIComponent(code)}`);
+  await screen.findByText("@acme-beans.bsky.social");
   fireEvent.click(screen.getByRole("button", { name: /Start drafting/ }));
   await waitFor(() => expect(daemon.mediaSetup.accounts.map((a) => a.handle)).toEqual(["@acme.bsky.social", "@acme-beans.bsky.social"]));
 });
@@ -86,7 +114,7 @@ it("saves the whole of Set up in the engine before it lands on Today, and reopen
 it("lets the person write their own first post and change a sample, and hands back what they typed", async () => {
   const onFinish = vi.fn<(result: SetupResult) => Promise<void>>(async () => {});
   render(<SetupView data={SETUP} onFinish={onFinish} onLater={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Connect X" }));
+  fireEvent.click(screen.getByRole("button", { name: /Sign in with X/ }));
 
   // the link card keeps its own words over its photo
   const card = SETUP.preview!.card;
@@ -138,13 +166,102 @@ it("keeps a banned phrase being typed when Enter is pressed in the emoji picker'
   expect(screen.queryByRole("button", { name: "Remove game" })).toBeNull();
 });
 
+it("reopens on an unfinished Set up after a sign-in, and says when the account list can't be read again", async () => {
+  const daemon = newDaemon();
+  daemon.mediaNoAccounts = true;
+  daemon.mediaOfficial = [{ account_id: "x:1", platform: "x", handle: "@acme", status: "connected" }];
+  const state = (platform: string) => platform.padEnd(43, "s");
+  daemon.mediaConnectRoute = (_method, path) => {
+    if (path.endsWith("/finish")) {
+      // as the server does: the account is saved before the login is confirmed
+      const account = { account_id: "bluesky:1", platform: "bluesky" as const, handle: "@acme.bsky.social", status: "connected" as const };
+      daemon.mediaOfficial!.push(account);
+      return Response.json({ account });
+    }
+    return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: state(path.split("/").at(-1)!), session: "session" });
+  };
+  let nudge = () => {};
+  const waiting: string[] = [];
+  open(daemon, undefined, new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } }));
+
+  await screen.findByRole("heading", { level: 1, name: "Set up" });
+  for (const network of [/Continue with Bluesky/, /Continue with Facebook/]) {
+    fireEvent.click(screen.getByRole("button", { name: network }));
+    await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  }
+  daemon.mediaOfficialUnavailable = true;
+  await act(async () => { waiting.push(`brindle://media/connect?state=${state("bluesky")}&code=accepted`); nudge(); });
+
+  const warning = await screen.findByRole("alert");
+  // the earlier login is kept without the list, and the later one still waits
+  expect(screen.getByText("@acme.bsky.social")).toBeTruthy();
+  expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting");
+  daemon.mediaOfficialUnavailable = false;
+  fireEvent.click(within(warning.parentElement!).getByRole("button"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getAllByText("@acme.bsky.social")).toHaveLength(1);
+
+  // disconnected since, and Encore opened again while the list can't be read: the old login doesn't bring it back
+  cleanup();
+  daemon.mediaOfficial = [];
+  daemon.mediaOfficialUnavailable = true;
+  open(daemon);
+  await screen.findByRole("alert");
+  expect(screen.queryByText("@acme.bsky.social")).toBeNull();
+  expect((screen.getByRole("button", { name: /Start drafting/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("opens Set up when the server can't be asked, and finds an account whose confirmation was lost", async () => {
+  const daemon = newDaemon();
+  daemon.mediaNoAccounts = true;
+  daemon.mediaOfficial = [];
+  daemon.mediaOfficialUnavailable = true;
+  const state = "s".repeat(43);
+  daemon.mediaConnectRoute = (_method, path) => {
+    if (!path.endsWith("/finish")) return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+    daemon.mediaOfficial!.push({ account_id: "bluesky:1", platform: "bluesky", handle: "@acme.bsky.social", status: "connected" });
+    return Response.json({ error: { code: "connect_unavailable" } }, { status: 502 });
+  };
+  let nudge = () => {};
+  const waiting: string[] = [];
+  open(daemon, undefined, new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } }));
+
+  await screen.findByRole("heading", { level: 1, name: "Set up" });
+  const warning = await screen.findByRole("alert");
+  daemon.mediaOfficialUnavailable = false;
+  fireEvent.click(within(warning.parentElement!).getByRole("button"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  await act(async () => { waiting.push(`brindle://media/connect?state=${state}&code=accepted`); nudge(); });
+  await screen.findByText("@acme.bsky.social");
+  expect((screen.getByRole("button", { name: /Start drafting/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("saves preferences for a finished setup with only a local account", async () => {
+  const daemon = newDaemon();
+  const accounts = [{ id: "legacy", platform: "bluesky" as const, handle: "@legacy" }];
+  daemon.mediaSetup = { ...daemon.mediaSetup, accounts, done: true, voice: "Plain" };
+  daemon.mediaOfficial = [];
+  open(daemon, { screen: "media", view: "setup" });
+
+  fireEvent.click(await screen.findByRole("radio", { name: "Warm" }));
+  fireEvent.click(screen.getByRole("button", { name: /Start drafting/ }));
+
+  await waitFor(() => expect(daemon.mediaSetup.voice).toBe("Warm"));
+  expect(daemon.mediaSetup.accounts).toEqual(accounts);
+});
+
 it("resumes a paused account in the engine, and leaves it paused when the engine can't save", async () => {
   const daemon = newDaemon();
+  daemon.mediaOfficial = [];
   daemon.mediaPauses = { a6: PAUSES.a6 };       // the demo pause, seeded here only
   open(daemon, { screen: "media", view: "accounts", item: "a6" });
 
-  await waitFor(() => expect(paused()).toBeGreaterThan(0));
-  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  const resume = await screen.findByRole("button", { name: "Resume" });
+  expect(screen.getByRole("region", { name: "Fernhill Coffee details" }).querySelector("[data-state=not-connected]")).toBeTruthy();
+  fireEvent.click(resume);
   await waitFor(() => expect(title()).toMatch(/paused/));
 
   // choosing another account from the list opens that account's page (not a blank one), and back again
@@ -163,7 +280,7 @@ it("resumes a paused account in the engine, and leaves it paused when the engine
   daemon.mediaFailWrites = false;
   fireEvent.click(screen.getByRole("button", { name: "Reconnect LinkedIn" }));
   await waitFor(() => expect(title()).toBe("Accounts"));
-  // the pause is gone from the engine, the choices went with it, and Accounts lists the account as connected
+  // the pause is gone from the engine and the choices went with it
   expect(daemon.mediaPauses).toEqual({});
   expect(daemon.mediaPauseWrites.at(-1)).toMatchObject({ id: "a6", paused: false, mode: "one", askAgain: true });
   expect(paused()).toBe(0);
@@ -173,10 +290,17 @@ it("resumes a paused account in the engine, and leaves it paused when the engine
   fireEvent.click(await screen.findByRole("button", { name: "Pause LinkedIn" }));
   await waitFor(() => expect(title()).toMatch(/paused/));
   expect(daemon.mediaPauses.a6).toBeTruthy();
+
+  // removed from the engine since that save: the next visit no longer lists it
+  daemon.mediaSetup = { ...daemon.mediaSetup, accounts: [{ id: "other", platform: "x", handle: "@other" }] };
+  fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+  await screen.findByRole("region", { name: "@other details" });
+  expect(screen.queryByText("Fernhill Coffee")).toBeNull();
 });
 
 it("keeps the alert when Pause all stops part-way, and shows what was saved", async () => {
   const daemon = newDaemon();
+  daemon.mediaOfficial = [];
   daemon.mediaFailPauseAfter = 1;       // Pause all pauses a1 (the account on this page) first, then the second write fails
   open(daemon, { screen: "media", view: "pause", item: "a1" });
 

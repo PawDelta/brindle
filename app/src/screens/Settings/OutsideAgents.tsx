@@ -6,7 +6,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { plain } from "../../api/wording";
-import { alert, danger, field, h2, label, main, mono, notice, quiet } from "../../components/ui";
+import { danger, field, h2, label, main, mono, notice, quiet } from "../../components/ui";
 import type { ChatAgentDTO, ChatConvDTO, ChatGrantLevel, ChatGrantsDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
@@ -162,7 +162,7 @@ function AccountAgents({ client, channels, canControl, account }: OutsideAgentsP
           </div>
         </form>
       )}
-      {error && <div role="alert" className={alert}>{error}</div>}
+      {error && <div role="alert" className={notice}>{error}</div>}
     </section>
   );
 }
