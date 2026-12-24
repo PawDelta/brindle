@@ -1,6 +1,6 @@
 import type { DaemonClient } from "../api/client";
 import { ChevronRightIcon } from "../components/icons";
-import { setMediaEnabled, useMediaEnabled } from "./enabled";
+import { setMediaEnabled, useMediaEnabled, useMediaOffered } from "./enabled";
 import { useMediaAutomation } from "./outreach/useMediaData";
 import { CARD } from "./parts";
 import "./palette.css";
@@ -9,11 +9,13 @@ import { AnonymousResultsSetting } from "./settings/AnonymousResultsSetting";
 import { MediaServerSetting } from "./settings/MediaServerSetting";
 import { ReleaseLinkSetting } from "./settings/ReleaseLinkSetting";
 
-/* Settings › General: the Media switch, the engine's own. Off by default; on, Media shows in the sidebar, and
+/* Settings › General: the Media switch, the engine's own, for people the engine offers Media to. Off by default; on, Media shows in the sidebar, and
    Automation, the list of what brindle may do without asking, opens from here. */
 export function MediaSetting({ client, active, onAutomation }: { client?: DaemonClient; active?: boolean; onAutomation?(): void }) {
   const on = useMediaEnabled();
+  const offered = useMediaOffered();
   const { data } = useMediaAutomation(on && active ? client : undefined);
+  if (client && !offered) return null;
   return (
     <div data-media-root className={`${CARD} m-s2 p-1`}>
       <div className="flex items-center justify-between gap-s3 px-s2 py-s2">

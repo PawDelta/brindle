@@ -1864,7 +1864,7 @@ def _photo_request(app, method, image=None):
     pytest.param(_data_url(b"\x89PNG\r\n\x1a\n" + b"0" * (512 * 1024 + 1 - 8), "image/png"), 413,
                  marks=pytest.mark.variant("an image just over the size cap")),
     pytest.param("not a data url", 400, marks=pytest.mark.variant("no data URL at all")),
-])
+], ids=lambda value: value[:24] if isinstance(value, str) else None)     # Windows caps the length of a test's name
 def test_profile_photo_route_rejects_what_is_not_a_whole_small_image(image, status):
     app = build_app(TOKEN)
     code, kept = _photo_request(app, "PUT", _data_url(PHOTO_PNG, "image/png"))

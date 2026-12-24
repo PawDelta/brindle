@@ -146,7 +146,7 @@ function measure(url: string, kind: "image" | "video", done: (size: { width: num
     const video = document.createElement("video");
     video.preload = "metadata";
     video.onloadedmetadata = () => done({ width: video.videoWidth, height: video.videoHeight, seconds: Math.round(video.duration * 10) / 10 });
-    video.src = url;
+    video.src = url.replace(/[<>"]/g, encodeURIComponent);     // an address has none of these unescaped
   }
 }
 

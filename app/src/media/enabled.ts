@@ -8,6 +8,9 @@ export const MEDIA_KEY = "brindle.media.on";
 
 const listeners = new Set<() => void>();
 
+/* Whether the engine offers Media to this person at all (staff only, for now). Not until it says so. */
+let offered = false;
+
 export function mediaEnabled(): boolean {
   try {
     return localStorage.getItem(MEDIA_KEY) === "1";
@@ -16,7 +19,8 @@ export function mediaEnabled(): boolean {
   }
 }
 
-function remember(on: boolean): void {
+function remember(on: boolean, available = true): void {
+  offered = available;
   try {
     if (on) localStorage.setItem(MEDIA_KEY, "1");
     else localStorage.removeItem(MEDIA_KEY);
@@ -40,7 +44,7 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
   try {
     const { enabled, available } = await client.mediaSwitch();
     // Only the newest read counts: an older one answering late may carry a value the engine has since left.
-    if (writing === 0 && writes === seen && mine === reads) remember(available === true && enabled);
+    if (writing === 0 && writes === seen && mine === reads) remember(available === true && enabled, available === true);
   } catch {
     // Keep the last value.
   }
@@ -68,6 +72,11 @@ function subscribe(listener: () => void): () => void {
     listeners.delete(listener);
     window.removeEventListener("storage", listener);
   };
+}
+
+/* Whether to show anything of Media in Settings, where the switch itself lives. */
+export function useMediaOffered(): boolean {
+  return useSyncExternalStore(subscribe, () => offered || mediaEnabled());
 }
 
 /* The switch, and the app redraws when it flips. */
