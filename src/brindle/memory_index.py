@@ -44,13 +44,14 @@ def _index_size(path: Path) -> str | None:
     return None
 
 
-def _memory_folder(config: Path, root: Path) -> Path | None:
+def _memory_folder(project: Path, root: Path) -> Path | None:
     """The auto-memory folder by the person's own settings, or None when they turned it off.
 
     Claude also reads managed, project and local settings. Those aren't worked out here: a
     repository can write some of them, and the reminder tells Claude to ignore it when
     auto memory is off in the session.
     """
+    config = project.parent.parent
     try:
         with open(config / "settings.json", "rb", opener=_open_nonblocking) as file:
             settings = json.loads(file.read(_MAX_SETTINGS_BYTES))
@@ -63,6 +64,8 @@ def _memory_folder(config: Path, root: Path) -> Path | None:
     directory = settings.get("autoMemoryDirectory")
     if isinstance(directory, str) and (Path(directory).is_absolute() or directory.startswith("~/")):
         return Path(directory).expanduser()
+    if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
+        return project / "memory"   # one named folder, whichever repository it runs in
     return config / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(root)) / "memory"
 
 
@@ -70,8 +73,6 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
     if agent.provider != "claude" or agent.parent_id is not None or agent.mode != "interactive" or agent.headless:
         return None
     if os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "").lower() in {"1", "true", "yes", "on"}:
-        return None
-    if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
         return None
 
     try:
@@ -81,7 +82,6 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
         project = Path(transcript).parent
         if not project.is_absolute() or project.parent.name != "projects":
             return None
-        config = project.parent.parent
         ws = db.get_workspace(agent.workspace_id)
         if ws is None:
             return None
@@ -95,7 +95,7 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
                 if any((p / ".git").exists() for p in (cwd, *cwd.parents)):
                     return None
                 root = cwd
-        folder = _memory_folder(config, root)
+        folder = _memory_folder(project, root)
         if folder is None:
             return None
         index = folder / "MEMORY.md"

@@ -22,11 +22,11 @@ def _memory_path(config, project):
     return config / "projects" / slug / "memory" / "MEMORY.md"
 
 
-def _start(db, workspace, config, agent_id, *, cwd=None, parent=None, headless=None):
+def _start(db, workspace, config, agent_id, *, cwd=None, parent=None, headless=None, project=None):
     db.add_agent(Agent(agent_id, workspace.id, "supervisor", "claude", parent, "interactive", "starting",
                        "", None, time.time(), headless=headless))
     cwd = str(cwd or workspace.path)
-    transcript = _memory_path(config, cwd).parents[1] / f"{agent_id}.jsonl"
+    transcript = _memory_path(config, project or cwd).parents[1] / f"{agent_id}.jsonl"
     payload = {"session_id": agent_id, "cwd": cwd, "transcript_path": str(transcript)}
     reply = agents.hook_main(db, agent_id, "session-start", json.dumps(payload))
     return json.loads(reply or "{}").get("hookSpecificOutput", {})
@@ -109,6 +109,16 @@ def test_session_start_checks_the_configured_memory_folder(db, memory_project):
 
     (custom / "MEMORY.md").write_text("- topic\n" * 180, encoding="utf-8")
     assert _start(db, workspace, config, "full-custom")["additionalContext"]
+
+
+def test_session_start_checks_a_named_project_folder(db, memory_project, monkeypatch):
+    workspace, config, _ = memory_project
+    monkeypatch.setenv("CLAUDE_CODE_PROJECT_DIR_NAME", "shared")
+    index = _memory_path(config, "shared")
+    index.parent.mkdir(parents=True)
+    index.write_text("- topic\n" * 180, encoding="utf-8")
+
+    assert _start(db, workspace, config, "chat", project="shared")["additionalContext"]
 
 
 @pytest.mark.parametrize("excluded", [
