@@ -887,6 +887,34 @@ def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_
     assert sent.status_code == 202
 
 
+class OpenApi(FakeApi):
+    """One open channel the person is not in: joining is adding themselves."""
+
+    def open_convs(self) -> dict:
+        return {"conversations": [{"conv": "c_open", "type": "channel", "visibility": "open", "name": "lunch"}]}
+
+    def add_member(self, conv: str, add: list, notify_seq: int | None = None) -> dict:
+        self.calls.append(("add_member", conv, add))
+        return {"added": [self.sub], "already": []}
+
+    def conversation(self, conv: str) -> dict:
+        return {"conversation": {"conv": conv, "type": "channel", "name": "lunch", "version": 1}, "members": 2}
+
+
+def test_an_open_channel_is_listed_and_joined_and_is_there_at_once(monkeypatch):
+    api = OpenApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    assert [c["conv"] for c in client.get("/v1/chat/open-channels").json()["conversations"]] == ["c_open"]
+    joined = client.post("/v1/chat/conversations/c_open/join")
+
+    assert joined.status_code == 200 and joined.json()["name"] == "lunch"
+    assert ("add_member", "c_open", [{"kind": "person", "id": api.sub}]) in api.calls
+    assert "c_open" in [c["conv"] for c in client.get("/v1/chat").json()["conversations"]]
+    assert client.post("/v1/chat/conversations/c%3Fx/join").status_code == 400
+
+
 class PeopleApi(FakeApi):
     """The server's picker answer: people, the organization's teams, and a channel's sessions."""
 

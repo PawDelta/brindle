@@ -953,6 +953,17 @@ describe("Chat screens", () => {
     expect(groups()).toBeNull();
   });
 
+  it("an open channel is joined from under the channel list and opens", async () => {
+    const { daemon } = chatApp();
+    daemon.chatOpen = [channelRow("c_lunch", { name: "lunch" })];
+    fireEvent.click(await screen.findByText("Join a channel"));
+    const sheet = within(await screen.findByTestId("join-channel"));
+    fireEvent.click(await sheet.findByText("Join"));
+    expect((await screen.findByTestId("channel-header")).textContent).toContain("lunch");
+    expect(await sidebarRow("c_lunch")).toBeTruthy();
+    expect(screen.queryByTestId("join-channel")).toBeNull();
+  });
+
   it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
     const conv = "c_search";
     const { daemon, store } = chatApp([channelRow(conv)]);
@@ -975,7 +986,7 @@ describe("Chat screens", () => {
     expect(header.queryByRole("textbox")).toBeNull();
   });
 
-  it("rename cannot start without a version", async () => {
+  it("rename cannot start without a version, and the company channel offers none", async () => {
     const conv = "c_unversioned";
     const { store } = chatApp([channelRow(conv)]);
     fireEvent.click(await sidebarRow(conv));
@@ -983,6 +994,8 @@ describe("Chat screens", () => {
     act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { version: undefined }) }));
     fireEvent.click(header.getByText("Rename"));
     expect(header.queryByRole("textbox")).toBeNull();
+    act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { company: true }) }));
+    expect(header.queryByText("Rename")).toBeNull();
   });
 
   it.each(["keep", "discard", "resend"])("keeps the refreshed outbox state across late POST responses (%s)", async (action) => {

@@ -528,9 +528,38 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
             raise ServiceError("invalid", "a channel needs a name")
         request = {"type": "channel", "name": want.name, "visibility": want.visibility or "open",
                    "members": [{"kind": w.kind, "id": w.id} for w in want.members], "idempotency_key": uuid.uuid4().hex}
+    return _keep_joined(db, sub, link, lambda: _server(link.api.create_conv, request).get("conversation") or {})
+
+
+def chat_open_channels(db: DB, params: Params, body: Body) -> dict:
+    """The open channels the person is not in, to join one."""
+    _org, _sub, link = _expected_account(db, params)
+    got = _server(link.api.open_convs)
+    return {"conversations": [_conv_dto(None, c) for c in got.get("conversations") or []]}
+
+
+def chat_join(db: DB, params: Params, body: Body) -> dict:
+    """Join an open channel: the person adds themselves, which the server allows only there."""
+    _org, sub, link = _expected_account(db, params)
+    conv = params["conv"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conv):     # not cached yet, and it goes into a server path
+        raise ServiceError("invalid", "that is not a conversation")
+
+    def join() -> dict:
+        _server(link.api.add_member, conv, [{"kind": "person", "id": sub}])
+        link.forget_directory()
+        return _server(link.api.conversation, conv).get("conversation") or {}
+
+    return _keep_joined(db, sub, link, join)
+
+
+def _keep_joined(db: DB, sub: str, link: Any, make: Callable[[], dict]) -> dict:
+    """The conversation ``make`` answers, which the person is now in: cached at once, unless they were
+    taken out of it while the server was answering."""
+    org = link.org
     read_at = chat_cache.removals(db, org)
     unchanged = link.unchanged_epoch()
-    conv = _server(link.api.create_conv, request).get("conversation") or {}
+    conv = make()
     ident = conv.get("conv") or ""
     with _cache_write(db, sub, link):
         with db.tx():
@@ -2223,6 +2252,8 @@ CHAT_ROUTES = [
     _r(f"{CONV}/messages/{{seq}}", chat_edit, "PATCH"),
     _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE"),
     _r("/conversations", chat_create_conv, "POST"),
+    _r("/open-channels", chat_open_channels, "GET"),
+    _r(f"{CONV}/join", chat_join, "POST"),
     _r(CONV, chat_patch_conv, "PATCH"),
     _r(f"{CONV}/members", chat_members, "GET"),
     _r(f"{CONV}/members", chat_add_member, "POST"),

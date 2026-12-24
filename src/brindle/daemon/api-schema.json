@@ -29911,6 +29911,10 @@
       "path": "/v1/chat/conversations/{conv}/files"
     },
     {
+      "method": "POST",
+      "path": "/v1/chat/conversations/{conv}/join"
+    },
+    {
       "method": "PUT",
       "path": "/v1/chat/conversations/{conv}/links"
     },
@@ -29981,6 +29985,10 @@
     {
       "method": "PUT",
       "path": "/v1/chat/me"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/open-channels"
     },
     {
       "method": "DELETE",

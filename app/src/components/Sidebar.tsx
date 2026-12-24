@@ -54,11 +54,12 @@ import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
-import { chatDraftKey, convMark } from "../store/chat";
+import { chatDraftKey, convMark, type ChatConvDTO } from "../store/chat";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
 import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
+import { JoinChannel } from "../screens/Chat/JoinChannel";
 import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { NoChannelTag, useRepoChannels } from "../screens/Chat/useRepoChannels";
 import { SessionContext } from "./SessionContext";
@@ -770,7 +771,7 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
   const settings = useAppState((s) => s.chat.settings);
-  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
+  const [creating, setCreating] = useState<null | { direct: boolean; join?: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
   const activeSheet = useRef(creating);
   useLayoutEffect(() => {
     activeSheet.current = creating;
@@ -816,11 +817,23 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
       {client && org && sub && !unavailable && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
     </div>
   );
+  // The sheet's conversation, made or joined.
+  const made = (conv: ChatConvDTO) => {
+    // Starting a DM can return an existing pair whose unread state has since changed.
+    const row = creating!.direct || creating!.join ? { ...conv, ...store.getState().chat.convs[conv.conv] } : conv;
+    store.dispatch({ type: "chat_conv", conv: conv.conv, row });
+    // A dismissed sheet still made the conversation, but no longer owns navigation.
+    if (activeSheet.current !== creating || !currentAccount()) return;
+    setCreating(null);
+    open(conv.conv);
+  };
   return (
     <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
       {(!unavailable || channels.length > 0) && <>
         {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
         <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
+        {client && org && sub && !unavailable && <button type="button" className="mx-1 shrink-0 rounded-md py-[5px] pl-2 text-left text-[12.5px] text-ink-3 hover:bg-surface-2 hover:text-ink"
+          onClick={() => setCreating({ direct: false, join: true })}>Join a channel</button>}
       </>}
       {unlinked?.address && client && !unavailable && (
         <SuggestedChannel address={unlinked.address} name={channelName(unlinked.name)}
@@ -832,20 +845,14 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
         <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
       </>}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" />
-      {creating && client && org && sub && (
+      {creating && client && org && sub && (creating.join ? (
+        <JoinChannel client={client} account={{ org, sub }} currentAccount={currentAccount}
+          onClose={() => setCreating(null)} onJoined={made} />
+      ) : (
         <CreateChannel client={client} account={{ org, sub }} currentAccount={currentAccount}
           canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
-          onClose={() => setCreating(null)}
-          onCreated={(conv) => {
-            // Starting a DM can return an existing pair whose unread state has since changed.
-            const row = creating.direct ? { ...conv, ...store.getState().chat.convs[conv.conv] } : conv;
-            store.dispatch({ type: "chat_conv", conv: conv.conv, row });
-            // A dismissed sheet still created the conversation, but no longer owns navigation.
-            if (activeSheet.current !== creating || !currentAccount()) return;
-            setCreating(null);
-            open(conv.conv);
-          }} />
-      )}
+          onClose={() => setCreating(null)} onCreated={made} />
+      ))}
     </div>
   );
 }

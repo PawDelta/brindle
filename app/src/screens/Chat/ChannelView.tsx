@@ -225,7 +225,7 @@ function Open({ client, row, thread, at, navigate, folded, stillShown }: { clien
     <ChatPeopleProvider client={client} conv={conv} channel={row.type === "channel" ? title : undefined}>
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
-          onRename={row.type === "channel" ? rename : undefined}
+          onRename={row.type === "channel" && !row.company ? rename : undefined}
           slots={<>
             <MuteToggle conv={row} onMute={mute} />
             {/* UC-45: the channel's board, in this channel's order. */}

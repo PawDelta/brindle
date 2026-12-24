@@ -4129,6 +4129,7 @@ export class FakeDaemon {
   chatDecisions: { suggestion: string; action: string; scope?: string; conv: string }[] = [];
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
   private chatJoining = new Set<string>();
+  chatOpen: ChatConvDTO[] = [];   // open channels the person is not in
 
   /* The server's member events for the conversations this device made: until they arrive a made
      conversation has no joined_at, as the real daemon's cache has none (chat_cache.keep_created). */
@@ -4226,6 +4227,14 @@ export class FakeDaemon {
       chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person" as const, sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
         ...named.map((w) => ({ kind: "person" as const, sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
       return asConv(row);
+    }
+    if (path === "/chat/open-channels" && method === "GET") return json({ conversations: this.chatOpen });
+    const joined = method === "POST" && this.chatOpen.find((c) => path === `/chat/conversations/${c.conv}/join`);
+    if (joined) {
+      this.chatOpen = this.chatOpen.filter((c) => c !== joined);
+      convs.push(joined);
+      chat.messages[joined.conv] = [];
+      return asConv(joined);
     }
     if (path === "/chat/presence" && method === "POST") {
       this.chatPresenceSent++;

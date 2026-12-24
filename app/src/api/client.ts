@@ -2491,6 +2491,15 @@ export class DaemonClient {
     return this.post<ChatConvDTO>("/chat/conversations", body, expectedAccount(account));
   }
 
+  /* The open channels the person is not in, and joining one. */
+  chatOpenChannels(account?: ChatAccount) {
+    return this.get<{ conversations: ChatConvDTO[] }>("/chat/open-channels", expectedAccount(account));
+  }
+
+  chatJoin(conv: string, account?: ChatAccount) {
+    return this.post<ChatConvDTO>(`${chatConvPath(conv)}/join`, {}, expectedAccount(account));
+  }
+
   /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
      conversation as it is now (`conversation`). */
   chatPatch(conv: string, change: { name?: string; topic?: string; state?: "active" | "archived"; if_version?: number }, account?: ChatAccount) {

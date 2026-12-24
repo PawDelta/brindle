@@ -376,6 +376,9 @@ class ChatApi:
     def create_conv(self, body: dict) -> dict:
         return self._call("POST", "/conversations", body)
 
+    def open_convs(self) -> dict:
+        return self._call("GET", "/conversations?scope=open")
+
     def conversation(self, conv: str) -> dict:
         """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
         ``version``, which a change to it must name (``if_version``)."""
