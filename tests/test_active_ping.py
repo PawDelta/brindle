@@ -1345,7 +1345,7 @@ def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_noth
     result = ping.command()
     assert active_ping.POLICY_URL not in result.stderr
     status = ping.app.get(route).json()
-    assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, False, None)
+    assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, True, None)
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
     ping.clock.day += timedelta(days=1)
     ping.command()

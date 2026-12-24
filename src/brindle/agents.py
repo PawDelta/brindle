@@ -10763,12 +10763,55 @@ def api_error_stop(agent: Agent) -> str:
     return repr(agent.status_since or agent.created_at)
 
 
-def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
-    """A worker's turn ended on an API error (Claude Code gave up on it, or
-    never runs a hook after it) before the worker reported. Its CLI sits idle
-    at its prompt and nothing wakes it, so tell its supervisor now, naming
-    only the error's kind. Once per stop, by a mark of its own: a generic
-    idle reminder sent first doesn't stand in for it (it can't say why the
+def codex_turn_error(db: DB, agent: Agent) -> tuple[float, str] | None:
+    """An errored completion at the end of this Codex worker's rollout."""
+    from pathlib import Path
+
+    from brindle.usage import find_codex_rollout
+
+    path = agent.transcript_path
+    since = max(agent.created_at, agent.reopened_at or 0)
+    if not path:
+        cwd = None
+        if not agent.session_ref:
+            # A first turn can fail before any hook gives us the session ID.
+            # Only look by cwd in a dedicated worktree with one Codex agent.
+            ws = db.get_workspace(agent.workspace_id)
+            if not ws or ws.kind != "worktree" or any(
+                    other.id != agent.id and other.provider == "codex" for other in db.list_agents(ws.id)):
+                return None
+            cwd = ws.path
+        home = Path(agent.config_home) if agent.config_home else None
+        path = find_codex_rollout(agent.session_ref, cwd, since, home, start_slack=0)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - (512 << 10)))
+            last = f.read(512 << 10).rstrip()
+            if os.fstat(f.fileno()).st_size != size:
+                return None  # the tail changed while we read it
+        entry = json.loads(last.rsplit(b"\n", 1)[-1])
+    except (OSError, ValueError):
+        return None  # no rollout or a record still being written
+    payload = entry.get("payload") if isinstance(entry, dict) and entry.get("type") == "event_msg" else None
+    if not isinstance(payload, dict) or payload.get("type") != "task_complete":
+        return None
+    error = payload.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    ended_at = _transcript_time(entry.get("timestamp"))
+    if (ended_at is not None and ended_at >= max(since, agent.status_since or 0)
+            and isinstance(message, str) and message.strip()):
+        return ended_at, message.strip()
+    return None
+
+
+def tell_parent_api_error(db: DB, agent: Agent, error: str, *, provider_message: bool = False) -> bool:
+    """A worker's turn ended on a provider error before the worker reported.
+    Its CLI sits idle at its prompt, so tell its supervisor the error's kind
+    or the structured provider message. Once per stop, by a mark of its own:
+    a generic idle reminder sent first doesn't stand in for it (it can't say why the
     worker stopped), while this one, sent first, stands in for that reminder.
     Returns whether the supervisor was told."""
     if agent.mode not in ("assign", "handoff_detached") or not agent.parent_id or agent.result is not None:
@@ -10781,8 +10824,10 @@ def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
         return False  # this stop was told already, or it isn't the worker's current one
     ws = db.get_workspace(agent.workspace_id)
     where = f" on branch `{ws.branch}` (workspace {ws.id})" if ws else ""
-    body = (f"[brindle] Worker {agent.id} ({agent.profile}, {agent.provider}){where} stopped on an "
-            f"API error before reporting: {api_error_kind(error)}. Its CLI is idle at its prompt and "
+    reason = "a provider error" if provider_message else "an API error"
+    detail = mask(error) if provider_message else api_error_kind(error)
+    body = (f"[brindle] Worker {agent.id} ({agent.profile}, {agent.provider}){where} stopped on "
+            f"{reason} before reporting: {detail}. Its CLI is idle at its prompt and "
             "won't go on by itself. send_message it to run the turn again, assign the task to "
             "another profile, or remove_workspace if the work is abandoned. "
             f"What brindle sees: {liveness(db, agent, ws)}.")
@@ -10800,7 +10845,7 @@ def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
                             status_since=agent.status_since or agent.created_at)
     from brindle import open_items
 
-    open_items.track(db, agent, f"stopped on an API error: {api_error_kind(error)}")
+    open_items.track(db, agent, f"stopped on {reason}: {detail}")
     return True
 
 

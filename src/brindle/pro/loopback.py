@@ -30,7 +30,7 @@ import threading
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CALLBACK_PATH = "/callback"
 HOST = "127.0.0.1"
@@ -119,6 +119,7 @@ p{{margin:0;color:#4b574b}}</style></head>
 class _Handler(BaseHTTPRequestHandler):
     server: "CallbackServer"
     protocol_version = "HTTP/1.0"
+    timeout = TIMEOUT       # a connection that sends nothing ends with the sign-in's own limit
 
     def log_message(self, *a) -> None:      # never log query strings (they carry the code)
         pass
@@ -149,8 +150,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         state = one("state") or ""
         if not hmac.compare_digest(state.encode(), self.server.state.encode()) or self.server.done:
-            self._reply(400, "brindle sign-in failed",
-                        "This isn't the sign-in brindle is waiting for. Run `brindle account login` again.")
+            self._not_waiting()
             return
         error, code = one("error"), one("code")
         if error is not None:
@@ -163,15 +163,27 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._reply(400, "brindle sign-in failed", "The sign-in response was incomplete.")
             return
-        self.server.finish(result)
-        self._reply(200, title, text)
+        if not self.server.claim(result):       # another connection's callback came first
+            self._not_waiting()
+            return
+        try:
+            self._reply(200, title, text)
+        finally:        # only now: the process may end once the wait does, and the page with it
+            self.server.release()
+
+    def _not_waiting(self) -> None:
+        self._reply(400, "brindle sign-in failed",
+                    "This isn't the sign-in brindle is waiting for. Run `brindle account login` again.")
 
 
-class CallbackServer(HTTPServer):
+class CallbackServer(ThreadingHTTPServer):
     """Listens on 127.0.0.1:<free port> for the single ``GET /callback`` of a
-    browser sign-in. Use as a context manager: ``start`` then ``wait``."""
+    browser sign-in. Use as a context manager: ``start`` then ``wait``. Each
+    connection has its own thread: a browser may open one it never uses, which
+    must not hold up the callback on the next (nor ``close``)."""
 
     allow_reuse_address = False
+    daemon_threads = True
 
     def __init__(self, state: str) -> None:
         if not STATE_RE.match(state):
@@ -179,6 +191,7 @@ class CallbackServer(HTTPServer):
         super().__init__((HOST, 0), _Handler)
         self.state = state
         self.result: CallbackResult | None = None
+        self._claiming = threading.Lock()
         self._event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -192,12 +205,22 @@ class CallbackServer(HTTPServer):
 
     @property
     def done(self) -> bool:
-        return self._event.is_set()
+        return self.result is not None
+
+    def claim(self, result: CallbackResult) -> bool:
+        """Make ``result`` the sign-in's outcome, unless it has one. ``wait`` goes on until ``release``."""
+        with self._claiming:
+            if self.result is not None:
+                return False
+            self.result = result
+            return True
+
+    def release(self) -> None:
+        self._event.set()
 
     def finish(self, result: CallbackResult) -> None:
-        if not self._event.is_set():
-            self.result = result
-            self._event.set()
+        if self.claim(result):
+            self.release()
 
     def start(self) -> "CallbackServer":
         self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1},
