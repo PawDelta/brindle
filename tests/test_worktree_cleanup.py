@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, claude_scratch, config, disk, git, history, services, workspaces, worktree_cleanup
+from brindle import (
+    agents, claude_scratch, config, cull, disk, git, history, services, sessions, tmux, workspaces, worktree_cleanup,
+)
 from brindle.db import Agent
 
 LATER = 2 * disk.FRESH   # past the quiet time a finished worktree is left alone for
@@ -22,7 +24,7 @@ def _patches() -> list[Path]:
 
 
 def _agent(db, ws_id: str, **fields) -> None:
-    db.add_agent(Agent(fields.pop("id", "w1"), ws_id, "developer", "claude", None, "assign",
+    db.add_agent(Agent(fields.pop("id", "w1"), ws_id, "developer", "claude", None, fields.pop("mode", "assign"),
                        fields.pop("status", "done"), "%1", fields.pop("result", "finished"),
                        time.time(), **fields))
 
@@ -113,6 +115,192 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
+@pytest.mark.parametrize("status, retention", [
+    pytest.param("paused", "forever", marks=pytest.mark.variant("The merged-worktree sweep must preserve a chat left paused")),
+    pytest.param("failed", "forever", marks=pytest.mark.variant("The merged-worktree sweep must also preserve a failed chat")),
+    pytest.param("paused", "7", marks=pytest.mark.variant("The hourly sweep drops expired chats without a new session")),
+])
+def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_scan, monkeypatch, status, retention):
+    ws = workspaces.create(db, str(repo), "paused-session").workspace
+    now = time.time()
+    _agent(db, ws.id, id="boss", mode="interactive", status=status, result=None)
+    _agent(db, ws.id, id="old", mode="interactive", status=status, result=None, status_since=now - 8 * disk.DAY)
+    config.set_user("paused_session_retention", retention)
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+
+    assert disk.sweep_merged(db, now + LATER) == []
+    worktree_cleanup.sweep(db, now + LATER)
+
+    assert db.get_agent("boss") is not None and Path(ws.path).is_dir()
+    assert (db.get_agent("old") is not None) == (retention == "forever")
+
+
+@pytest.mark.parametrize("state", [
+    pytest.param("closed", marks=pytest.mark.variant("A closed session must go even when paused ones are kept forever")),
+    pytest.param("paused", marks=pytest.mark.variant("A chat the person left paused stays under the same setting")),
+    pytest.param("reopened", marks=pytest.mark.variant("Reopening while the patch is saved cancels removal")),
+])
+def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan, monkeypatch, state):
+    ws = workspaces.create(db, str(repo), "session").workspace
+    path = Path(ws.path)
+    (path / "changes.txt").write_text("unmerged work\n")
+    git.run(["add", "changes.txt"], path)
+    git.run(["commit", "-qm", "Unmerged change"], path)
+    tip = git.out(["rev-parse", "HEAD"], path)
+    (path / "changes.txt").write_text("uncommitted work\n")
+    now = time.time()
+    _agent(db, ws.id, id="chat", mode="interactive", status="paused", result=None)
+    if state != "paused":
+        db.update_agent("chat", dismissed_at=now)
+    config.set_user("paused_session_retention", "forever")
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+    if state == "reopened":
+        save_patch = worktree_cleanup.save_patch
+
+        def reopen_during_save(*args, **kwargs):
+            saved = save_patch(*args, **kwargs)
+            db.update_agent("chat", dismissed_at=None)
+            return saved
+
+        monkeypatch.setattr(worktree_cleanup, "save_patch", reopen_during_save)
+
+    worktree_cleanup.sweep(db, now + LATER)
+
+    assert git.out(["rev-parse", ws.branch], repo) == tip
+    if state == "closed":
+        assert not path.exists() and db.get_agent("chat") is None
+        [patch] = _patches()
+        assert "+uncommitted work" in patch.read_text()
+    else:
+        assert path.is_dir() and db.get_agent("chat").dismissed_at is None
+        assert not _patches()
+
+
+@pytest.mark.parametrize("pane_opens", [
+    pytest.param("before-close", marks=pytest.mark.variant(
+        "Closing only the supervisor leaves the worker running and must defer expiry")),
+    pytest.param("during-archive", marks=pytest.mark.variant(
+        "A worker's pane may open after the first eligibility check while the goal is being archived")),
+])
+def test_hourly_cleanup_waits_for_a_closed_checkout_chats_worker(db, repo, monkeypatch, pane_opens):
+    root = workspaces.adopt_root(db, str(repo))
+    worker = workspaces.create(db, str(repo), "working").workspace
+    _agent(db, root.id, id="chat", mode="interactive", status="paused", result=None)
+    db.add_autopilot("chat")
+    db.update_autopilot("chat", goal="Finish the worker's task")
+    _agent(db, worker.id, id="worker", status="processing", result=None)
+    db.update_agent("worker", parent_id="chat", tmux_window="")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    monkeypatch.setattr(tmux, "list_panes", lambda: panes)
+    killed = []
+    monkeypatch.setattr(tmux, "kill_window", killed.append)
+    archive_goals = db.archive_goals
+
+    def open_worker_pane():
+        db.update_agent("worker", tmux_window="%2")
+        panes["%2"] = True
+        panes.tags["%2"] = {agents.AGENT_TAG: "worker"}
+
+    def archive_and_open_pane(**kwargs):
+        archive_goals(**kwargs)
+        open_worker_pane()
+
+    if pane_opens == "before-close":
+        open_worker_pane()
+    else:
+        monkeypatch.setattr(db, "archive_goals", archive_and_open_pane)
+    agents.close(db, "chat")
+    now = time.time()
+
+    worktree_cleanup.sweep(db, now + disk.FRESH)
+
+    assert not killed
+    assert db.get_agent("chat") is not None and db.get_agent("worker") is not None
+    assert Path(worker.path).is_dir()
+    if pane_opens == "before-close":
+        assert db.conn.execute("SELECT 1 FROM goal_archives WHERE root_id = 'chat'").fetchone() is None
+
+    panes.clear()
+    panes.tags.clear()
+    monkeypatch.setattr(db, "archive_goals", archive_goals)
+    db.set_status("worker", "paused")
+    worktree_cleanup.sweep(db, now + LATER)
+
+    assert db.get_agent("chat") is None and db.get_agent("worker") is None
+    assert not killed
+
+
+@pytest.mark.variant("An unreported processless subagent cannot run independently or keep its closed chat")
+def test_hourly_cleanup_clears_a_closed_checkout_chat_with_a_processless_subagent(db, repo):
+    root = workspaces.adopt_root(db, str(repo))
+    _agent(db, root.id, id="chat", mode="interactive", status="paused", result=None)
+    db.add_agent(Agent("worker", root.id, "subagent", "subagent", "chat", "assign",
+                       "processing", "", None, time.time()))
+    agents.close(db, "chat")
+
+    worktree_cleanup.sweep(db, time.time() + disk.FRESH)
+
+    assert db.get_agent("chat") is None and db.get_agent("worker") is None
+
+
+@pytest.mark.parametrize("sweep", [
+    disk.sweep_merged,
+    pytest.param(cull.prune_retired, marks=pytest.mark.variant("Retired workspace teardown can also reopen a chat")),
+], ids=["merged", "retired"])
+def test_merged_cleanup_keeps_a_chat_reopened_during_teardown(db, repo, process_scan, monkeypatch, sweep):
+    ws = workspaces.create(db, str(repo), "finished-session").workspace
+    _agent(db, ws.id, id="chat", mode="interactive", status="failed", result=None)
+    now = time.time()
+    db.update_agent("chat", dismissed_at=now)
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+    monkeypatch.setattr(services, "down", lambda *_: db.update_agent("chat", dismissed_at=None))
+
+    sweep(db, now + LATER)
+
+    assert Path(ws.path).is_dir() and db.get_agent("chat").dismissed_at is None
+    assert git.branch_exists(str(repo), ws.branch)
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param("joined", marks=pytest.mark.variant("A chat that joins the worktree during teardown must keep its row")),
+    pytest.param("joined-shared-path", marks=pytest.mark.variant(
+        "A worktree shared with a stale row still needs the guard before deleting its workspace row")),
+    pytest.param("reopened", marks=pytest.mark.variant("A reopened chat must keep its checkout and records")),
+    pytest.param("resumed", marks=pytest.mark.variant("A member may start running again during teardown")),
+])
+def test_session_expiry_rechecks_worktree_members_during_teardown(db, repo, process_scan, monkeypatch, change):
+    ws = workspaces.create(db, str(repo), "shared-session").workspace
+    now = time.time()
+    _agent(db, ws.id, id="old", mode="interactive", status="paused", result=None,
+           status_since=now - 8 * disk.DAY)
+    db.update_agent("old", dismissed_at=now)
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+    joined = change in ("joined", "joined-shared-path")
+
+    def change_membership(*_):
+        if joined:
+            _agent(db, ws.id, id="new", mode="interactive", status="paused", result=None)
+        elif change == "reopened":
+            db.update_agent("old", dismissed_at=None)
+        else:
+            db.set_status("old", "idle")
+
+    if change == "joined-shared-path":
+        db.add_workspace(dataclasses.replace(ws, id="proj/stale", name="stale", tmux_session="stale"))
+        monkeypatch.setattr(workspaces, "_rescue_sidebar", change_membership)
+    else:
+        monkeypatch.setattr(services, "down", change_membership)
+
+    assert sessions._drop_expired_in_repo(db, ws.repo_root, now) == int(joined)
+
+    if joined:
+        assert db.get_agent("old") is None
+        assert db.get_agent("new") is not None
+    else:
+        assert db.get_agent("old") is not None
+    assert db.get_workspace(ws.id) is not None and Path(ws.path).is_dir()
+
+
 @pytest.mark.parametrize("layout", ["long", pytest.param("short", marks=pytest.mark.variant(
     "the short layout names a session by a number, which was compared with its id: never swept"))])
 def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch, layout):
@@ -129,7 +317,7 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)
     (probe / "trial.txt").write_text("an experiment\n")
     ws = workspaces.adopt_root(db, str(repo))
-    _agent(db, ws.id, status="processing", result=None, session_ref="sess-123")
+    _agent(db, ws.id, mode="interactive", status="processing", result=None, session_ref="sess-123")
     running = [True]
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: running[0])
 
@@ -137,6 +325,10 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     assert (probe / "trial.txt").is_file() and not _patches()
 
     running[0] = False
+    db.update_agent("w1", status="paused")
+    worktree_cleanup.sweep(db)
+    assert (probe / "trial.txt").is_file() and not _patches()
+
     db.update_agent("w1", status="done", result="finished")
     worktree_cleanup.sweep(db)
 

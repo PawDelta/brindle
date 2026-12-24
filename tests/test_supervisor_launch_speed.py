@@ -1,5 +1,8 @@
+import json
+import os
 import threading
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,9 +10,10 @@ import pytest
 from brindle import config as config_module
 from brindle import (
     agents, codemap, git, knowledge, profiles, prompt_answer, provider_health, provider_homes, signin_pause,
-    status_cache, wake,
+    status_cache, tmux, wake,
 )
-from brindle.db import Agent, Workspace
+from brindle import db as db_module
+from brindle.db import Agent, Task, Workspace
 from brindle.pro import license, managed_models, team_policy
 from brindle.service.routing import RoutingPolicy
 
@@ -69,7 +73,6 @@ def supervisor_recovery(db, tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "_open_window", lambda *a, **kw: "%1")
     monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: None)
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
-    monkeypatch.setattr(codemap, "supervisor_map", lambda *a: None)
     monkeypatch.setattr(knowledge, "repo_key", lambda *a, **kw: root)
     return ws, panes, config, selected, lambda: clock
 
@@ -102,6 +105,140 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, supervisor_r
 
     assert selected == ["sonnet-4-6", "haiku", "sonnet", "sonnet", "sonnet-4-6"]
     assert clock() == 2 * 7.786
+
+
+def test_recovery_resolves_graph_once_per_profile_and_reads_edits(db, repo, monkeypatch):
+    ws = Workspace("w", str(repo), "test", "root", "main", git.current_branch(repo),
+                   str(repo), None, "test", 1)
+    db.add_workspace(ws)
+    chat = Agent("open", ws.id, "supervisor", "claude", None, "interactive", "paused", "", None, 1)
+    db.add_agent(chat)
+    graph = repo / codemap.GRAPH
+    graph.parent.mkdir()
+
+    def write_graph(path, hub):
+        path.write_text(json.dumps({"nodes": [{"id": "n", "label": hub, "source_file": "src/a.py"}],
+                                    "links": [{"source": "n", "target": "n"}]}))
+
+    write_graph(graph, "InitialHub")
+    foreign_root = repo.parent / "foreign"
+    foreign_graph = foreign_root / codemap.GRAPH
+    foreign_graph.parent.mkdir(parents=True)
+    write_graph(foreign_graph, "ForeignHub")
+    foreign_ws = replace(ws, id="foreign", repo_root=str(foreign_root), path=str(foreign_root), base_branch=None)
+    db.add_workspace(foreign_ws)
+    foreign_chat = replace(chat, id="foreign-chat", workspace_id=foreign_ws.id)
+    db.add_agent(foreign_chat)
+    stamp = graph.stat().st_mtime_ns
+    render = codemap._render_map
+
+    def replace_during_render(data):
+        replacement = graph.with_suffix(".new")
+        write_graph(replacement, "UpdatedHub")
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(graph)
+        monkeypatch.setattr(codemap, "_render_map", render)
+        return render(data)
+
+    monkeypatch.setattr(codemap, "_render_map", replace_during_render)
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: "/bin/true")
+    monkeypatch.setattr(agents, "_with_newest_model", lambda profile, *a, **kw: profile)
+    monkeypatch.setattr(agents, "_with_default_model", lambda profile, *a: profile)
+    lookups, find = [], git.list_worktrees
+
+    def list_worktrees(root):
+        lookups.append(root)
+        return find(root)
+
+    monkeypatch.setattr(git, "list_worktrees", list_worktrees)
+    with agents.shared_launch_checks():
+        first = agents._profile_for(db, chat, ws, m=None).prompt
+        second = agents._profile_for(db, chat, ws, m=None).prompt
+        foreign = agents._profile_for(db, foreign_chat, foreign_ws, m=None).prompt
+    assert "InitialHub src/a.py" in first and "UpdatedHub src/a.py" in second
+    assert str(graph) in first and str(graph) in second
+    assert "ForeignHub src/a.py" in foreign and str(foreign_graph) in foreign
+    assert "UpdatedHub" not in foreign and "ForeignHub" not in second
+    assert len(lookups) <= 2
+
+
+@pytest.mark.parametrize("graph_text, map_label", [
+    pytest.param('{"nodes": null}', None, id="malformed-structure",
+                 marks=pytest.mark.variant("valid JSON with malformed graph data must not abort launch")),
+    pytest.param('{"nodes": [{"label": "Labeled", "source_file": "src/a.py"}], "links": [{}]}',
+                 "Labeled", id="labeled-without-id",
+                 marks=pytest.mark.variant("a label must render without eagerly indexing a missing node id")),
+    pytest.param(r'{"nodes": [{"id": "n", "label": "\ud800", "source_file": "src/a.py"}],'
+                 r' "links": [{"source": "n", "target": "n"}]}', None, id="surrogate-label",
+                 marks=pytest.mark.variant("a graph can parse successfully but produce a non-UTF-8 prompt")),
+])
+def test_recovery_launches_despite_bad_graph_data(db, supervisor_recovery, monkeypatch, caplog, graph_text, map_label):
+    ws, panes, _, selected, _ = supervisor_recovery
+    graph = Path(ws.path) / codemap.GRAPH
+    graph.parent.mkdir()
+    graph.write_text(graph_text, encoding="utf-8")
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: "/bin/true")
+    with agents.shared_launch_checks():
+        for pane in panes[:2]:
+            agents._launch_resolved(db, pane, ws, prompt=None, resume="conversation",
+                                    watch_pane=False, model_checked=True)
+    assert len(selected) == 2
+    summary = codemap.supervisor_map(ws)
+    if map_label is None:
+        assert summary is None
+        assert len([record for record in caplog.records if record.name == codemap.__name__]) == 1
+    else:
+        assert map_label in summary
+
+
+def test_recovery_summary_skips_historical_rows_and_reads_live_state(db, supervisor_recovery, monkeypatch):
+    ws, sessions, *_ = supervisor_recovery
+    chat, intent, tasked, old_claim = sessions[:4]
+    db.update_agent(intent.id, status="idle", task="Current intent", tmux_window="%1")
+    db.update_agent(old_claim.id, status="idle", task="Stale pane claim", tmux_window="%1", created_at=0)
+    db.update_agent(tasked.id, task="Current worker")
+    key = knowledge.repo_key(ws.repo_root)
+    knowledge.append(db, key, knowledge.INTENT, {"paths": ["src/intent.py"]}, session=intent.id)
+    knowledge.append(db, key, knowledge.INTENT, {}, session=old_claim.id)
+    other_repo = str(Path(ws.repo_root) / "other")
+    db.add_workspace(replace(ws, id="other-repo", repo_root=other_repo, path=other_repo))
+    db.add_agent(replace(intent, id="foreign", workspace_id="other-repo", task="Different checkout",
+                         status="idle", tmux_window="%2"))
+    knowledge.append(db, key, knowledge.INTENT, {}, session="foreign")
+    worker = replace(chat, id="active-worker", parent_id=tasked.id, mode="assign", status="processing")
+    history = replace(worker, id="historical-worker", result="reported", status="done")
+    for a in (worker, history):
+        db.add_agent(a)
+        db.add_task(Task(f"task-{a.id}", ws.repo_root, a.id, tasked.id, ws.id, "developer",
+                         "task", "assign", True, None, None, '["src/work.py"]',
+                         None, "started", 1, 1))
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes.update({"%1": True, "%2": True})
+    monkeypatch.setattr(tmux, "list_panes", lambda: panes)
+    inspected, scans = [], []
+    load_task, list_agents = db_module._load_task, db.list_agents
+
+    def load(row):
+        inspected.append(row["agent_id"])
+        return load_task(row)
+
+    def scan(*a):
+        scans.append(a)
+        return list_agents(*a)
+
+    monkeypatch.setattr(db_module, "_load_task", load)
+    monkeypatch.setattr(db, "list_agents", scan)
+    with agents.shared_launch_checks():
+        first = agents._profile_for(db, chat, ws, m=None).prompt
+        db.set_status(intent.id, "paused")
+        second = agents._profile_for(db, chat, ws, m=None).prompt
+        db.update_agent(worker.id, result="reported")
+        third = agents._profile_for(db, chat, ws, m=None).prompt
+    assert "Current intent" in first and "Current intent" not in second
+    assert all("Stale pane claim" not in prompt for prompt in (first, second, third))
+    assert "Current worker" in first and "Current worker" in second
+    assert "Different checkout" not in first and "Current worker" not in third
+    assert history.id not in inspected and scans == []
 
 
 @pytest.mark.variant("BRINDLE_HOME changes while a warm-up still runs: it must keep its own home, not create the next")

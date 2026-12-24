@@ -3647,12 +3647,17 @@ def test_user_settings_round_trip_validates_and_keeps_other_keys(db, world, monk
     assert _send("PATCH", "/v1/user-settings", {"claude_permission_mode": "auto"})[0] == 200
     assert _send("PATCH", "/v1/user-settings", {"opencode_permission_mode": "autonomous"})[0] == 200
     assert _send("PATCH", "/v1/user-settings", {"login_shell_env": "off"})[0] == 200
-    expected.update(claude_permission_mode="auto", opencode_permission_mode="autonomous", login_shell_env="off")
+    status, settings = _send("PATCH", "/v1/user-settings", {"paused_session_retention": "30"})
+    assert status == 200 and settings["paused_session_retention"] == "30"
+    assert _send("PATCH", "/v1/user-settings", {"paused_session_retention": "1"})[0] == 400
+    expected.update(claude_permission_mode="auto", opencode_permission_mode="autonomous", login_shell_env="off",
+                    paused_session_retention="30")
     status, settings = _send("GET", "/v1/user-settings")
     assert status == 200
     assert {key: settings[key] for key in expected} == expected
     assert json.loads(path.read_text()) == {"delegation": "fast", "claude_permission_mode": "auto",
-                                            "opencode_permission_mode": "autonomous", "login_shell_env": "off"}
+                                            "opencode_permission_mode": "autonomous", "login_shell_env": "off",
+                                            "paused_session_retention": "30"}
     assert not list(path.parent.glob("*.tmp"))
 
 
