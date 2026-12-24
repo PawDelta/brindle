@@ -680,10 +680,11 @@ describe("the Inbox queue", () => {
   it("decides a rule suggestion on its row, leaving the server to keep the card's full text", async () => {
     const key = "chat-rule:sg_1:c_general";
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const { client, onNavigate, store } = mount([{
+    const item: InboxItemDTO = {
       kind: "chat_rule_suggestion", reason: "Suggests a rule", inbox_group: "needs_you", item_key: key, read: false, excerpt: "run the segment tests…",
       chat: { key, org: state.org, conv: "c_general", seq: 7, suggestion: "sg_1", waiting: true, sender_kind: "brindle" },
-    }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    };
+    const { client, daemon, sync, onNavigate, store } = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     const decide = vi.spyOn(client, "chatDecide").mockResolvedValue({ decided: "add" });
     act(() => store.dispatch({ type: "chat_state", state }));
     const found = await screen.findByTestId("chat-row");
@@ -693,6 +694,12 @@ describe("the Inbox queue", () => {
     expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general" }, expect.anything());
     fireEvent.click(within(found).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
+
+    // Decided, it asks nothing more and moves to From the team: what became of it stays on the row.
+    daemon.data.inbox = [{ ...item, inbox_group: "from_team", read: true, chat: { ...item.chat!, waiting: false } }];
+    await act(async () => { daemon.publish("inbox.changed"); await sync.idle(); });
+    const moved = screen.getByTestId("chat-row");
+    expect([moved.dataset.part, within(moved).getByTestId("rule-suggestion").dataset.state]).toEqual(["team", "added"]);
   });
 
   it("lists a followed thread with no reply waiting, to open or unfollow", async () => {

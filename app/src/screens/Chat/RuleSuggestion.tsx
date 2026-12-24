@@ -20,14 +20,15 @@ export interface RuleSuggestionProps {
   /* Opens Team rules once the rule is added (MessageRow's navigation). */
   navigate?(route: Route): void;
   /* The Inbox row's form. Its text is cut short, so it is neither shown nor sent (the server keeps the
-     card's own), and the scope is a select. `decided` runs once a decision is taken. */
-  inbox?: { decided(): void };
+     card's own), and the scope is a select. `decided` runs once a decision is taken. A decided row moves to
+     another part of the Inbox: what was decided is handed to `keep` and comes back as `state`. */
+  inbox?: { decided(): void; state?: RuleState; keep?(state: RuleState): void };
 }
 
 /* `rule` is the team rule this card added, as written, for Undo. One suggestion posted in two channels writes
    one rule (the server names it by the suggestion), so Undo on either card removes it. */
 type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string; scope: TeamRuleScope }; undoing?: boolean; error?: string };
-type State = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "failed"; error: string };
+export type RuleState = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "failed"; error: string };
 
 const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
   { id: "repo", label: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit` },
@@ -49,7 +50,11 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const rule = message.rule ?? {};
   const [text, setText] = useState(rule.text ?? message.text ?? "");
   const [scope, setScope] = useState<TeamRuleScopeKind>(rule.repo || inbox ? "repo" : "channel");
-  const [state, setState] = useState<State>({ kind: "open" });
+  const [state, setState] = useState<RuleState>(inbox?.state ?? { kind: "open" });
+  const settle = (next: RuleState) => {
+    inbox?.keep?.(next);
+    setState(next);
+  };
   /* UC-85: an outside agent's proposed rule or learning is this card, marked with the agent's name (the card's
      `proposed_by`; the message's own sender names the agent by its id alone). Its text and scope are the agent's,
      shown as written and accepted as they are; Not now rejects it. */
@@ -73,7 +78,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
           : undefined;
         const added = found?.scope ? { name: found.name, text: inbox ? found.text : text.trim(), scope: found.scope } : undefined;
         if (!fresh()) return;
-        setState(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
+        settle(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
         inbox?.decided();
       },
       (e: unknown) => fresh() && setState({ kind: "failed", error: said(e) }),
@@ -91,7 +96,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
         throw new Error("The rule has been changed since. Remove it under Team rules.");
       }
       if (now && fresh()) await client.chatDeleteRule(now.name, account, latest.version);
-      if (fresh()) setState({ kind: "open" });
+      if (fresh()) settle({ kind: "open" });
     } catch (e) {
       if (fresh()) setState({ ...added, undoing: false, error: said(e) });
     }
@@ -115,7 +120,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
         </p>
       ) : state.kind === "not_now" ? (
         <p role="status" className="text-[13.5px] text-ink-2">{proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}
-          {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="undo" onClick={() => setState({ kind: "open" })}>Undo</button>}
+          {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="undo" onClick={() => settle({ kind: "open" })}>Undo</button>}
         </p>
       ) : proposal ? (
         <>

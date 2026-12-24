@@ -42,6 +42,7 @@ import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
+import type { RuleState } from "../Chat/RuleSuggestion";
 import { QuietThreads } from "./QuietThreads";
 import { WorkRequestRow } from "./WorkRequestRow";
 
@@ -303,6 +304,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   // Opening a PR can remove its row before the person has followed the link.
   const [reviewRoot, setReviewRoot] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
+  const decidedRules = useRef(new Map<string, RuleState>());
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -510,7 +512,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : x.row.items[0].chat
-        ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+        ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} decided={decidedRules.current} />
         : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} onReviewRoot={setReviewRoot} />
