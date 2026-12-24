@@ -57,11 +57,16 @@ def test_a_shared_plans_version_follows_the_librarys_shipped_mark(db, building):
     assert plans.phase(db, building) == "building"
 
 
-@pytest.mark.variant("A sync's read made before the ship lands after it: it must not take the mark back.")
-def test_a_read_from_before_the_ship_does_not_undo_it(db, building):
+@pytest.mark.parametrize("read", [
+    pytest.param({}, id="earlier", marks=pytest.mark.variant(
+        "A sync's read made before the ship lands after it: it must not take the mark back.")),
+    pytest.param({"assigned": {"by": {"id": "me", "name": "Me"}, "at": 100}}, id="same-second", marks=pytest.mark.variant(
+        "Times are whole seconds: a read of another change made in the ship's second dates as late as the ship.")),
+])
+def test_a_read_from_before_the_ship_does_not_undo_it(db, building, read):
     _shared(db, building, {})
     po.apply_ownership(db, building, moved("shipped", 100))
-    po.apply_ownership(db, building, {"moved": None, "last_move": None})
+    po.apply_ownership(db, building, {"moved": None, "last_move": None, **read})
     assert po.is_shipped(db, building)
 
 

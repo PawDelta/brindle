@@ -21,7 +21,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -408,6 +408,22 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
             log.warning("brindle: plan %s's pages couldn't move from %s to %s: %s", plan_id, src, dst, e)
             continue
         done.append((src, dst))
+
+
+@contextmanager
+def pages_put_back() -> Iterator[list[tuple[Path, Path]]]:
+    """The ``done`` list for :func:`_move_pages`: when the block fails, its rows rolled back, the
+    pages moved go back too. Enter it before the transaction."""
+    done: list[tuple[Path, Path]] = []
+    try:
+        yield done
+    except BaseException:
+        for src, dst in reversed(done):
+            try:
+                dst.rename(src)
+            except OSError:     # the failure that brought us here is the one to report
+                log.warning("brindle: couldn't move a plan's pages back from %s to %s", dst, src, exc_info=True)
+        raise
 
 
 # The note on a goal handed to another session: it is no longer this one's.

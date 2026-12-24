@@ -1869,22 +1869,24 @@ def _stamp(block: Any) -> float:
     return max((t for t in times if isinstance(t, (int, float)) and not isinstance(t, bool)), default=0)
 
 
-def _released_at(block: Any) -> float:
-    last = block.get("last_release") if isinstance(block, dict) else None
+def _at(block: Any, field: str) -> float:
+    """When the block's ``last_release`` or ``last_move`` (``field``) was made; 0: none."""
+    last = block.get(field) if isinstance(block, dict) else None
     at = last.get("at") if isinstance(last, dict) else None
     return at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
 
 
 def older(block: Any, stored: dict) -> bool:
     """Whether ``block`` was read before the ownership ``stored`` holds (``plan_shares.review``):
-    a sync's GET that a Release, Take or Assign applied here overtook. Such a block is never
-    applied: it would hand a released copy back, or a taken one to its old owner. Times are whole
-    seconds, so a block read in the second a release landed can date as late as it: the server
-    keeps ``last_release`` until the next one, so a block that carries an earlier release than
-    the one stored, or none, was read before it."""
+    a sync's GET that a Release, Take, Assign or ship applied here overtook. Such a block is never
+    applied: it would hand a released copy back, a taken one to its old owner, or undo a ship.
+    Times are whole seconds, so a block read in the second a release or a move landed can date as
+    late as it: the server keeps ``last_release`` and ``last_move`` until the next one, so a block
+    that carries an earlier one than the one stored, or none, was read before it."""
     if _stamp(block) < _stamp(stored):
         return True
-    return isinstance(block, dict) and "last_release" in block and _released_at(block) < _released_at(stored)
+    return isinstance(block, dict) and any(
+        field in block and _at(block, field) < _at(stored, field) for field in ("last_release", "last_move"))
 
 
 def _taken_text(plan_id: str, block: dict, held: list) -> str:
@@ -2432,8 +2434,9 @@ def _cards_done(db, p: dict) -> bool:
 
 def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
     """The Inbox's "Ready to ship?" (InboxItemDTO, kind ``plan_ship_ready``), worked out on each
-    read: one per approved plan not yet shipped whose session reached its goal, or whose split is
-    all merged. A shared plan's only on the machine that holds its build, signed in as its owner
+    read: one per approved plan not yet shipped whose session reached its goal since it began
+    building the plan (a check passed since: a goal finished before says nothing about this plan),
+    or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
     ``me``. Not yet dismisses the item under its merged count (service.inbox._dismiss_key)."""
     from brindle import plan_progress, plans, visuals
     from brindle.service.dto import InboxActionDTO, InboxItemDTO
@@ -2456,7 +2459,9 @@ def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
         if ws is None or (repo_root and ws.repo_root != repo_root):
             continue
         goal = db.get_autopilot(root.id)
-        reached = goal is not None and goal.state == "done"
+        since = latest["built_at"] or latest["approved_at"] or 0
+        reached = (goal is not None and goal.state == "done"
+                   and any((m.checked_at or 0) >= since for m in db.milestones(root.id)))
         built = plan_progress._built_plan(db, p)
         if not reached and not _cards_done(db, built):
             continue
@@ -2714,21 +2719,26 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     supervisor, and whose unmerged cards can be assigned again), the version building (the
     Library's revision ``view`` adopted when this copy has another), the Library's ``block`` kept,
     and a ``taken`` copy brought back. A session it moves to is told in the same transaction.
-    ``seen``: refuse when the holder is no longer that session; refused too while a draft is open.
+    ``seen``: refuse when the holder is no longer that session; refused too while a draft is open,
+    or when ``block`` is older than what this copy holds (the plan was shipped, say, while the
+    link waited for it). A failure leaves the plan, its pages included, where it was.
     Writes nothing that already holds."""
     from brindle import agents, bus, plan_docs, plans, sessions
 
     at = time.time()
     new = _content(view) if view is not None else None
     queued = linked = None
-    pages: list = []
-    with plan_docs.revision_guard(db, plan_id), db.tx() as c:
+    with sessions.pages_put_back() as pages, plan_docs.revision_guard(db, plan_id), db.tx() as c:
         p = plans._row(db, plan_id)
         old = p["root_id"]
         if seen is not None and old != seen and old != root_id:
             raise _moved_meanwhile(old)
         v = db.latest_plan_version(plan_id)
         _refuse_open_draft(db, p, v)    # again: one may have been opened during the Library calls
+        if block is not None:
+            share = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+            if older(block, _loads(share["review"])):
+                raise ServiceError(CONFLICT, "This plan changed on the Library while it was being linked.", 409)
         repo_root = c.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()["repo_root"]
         held: list = []
         if old != root_id:
@@ -2748,10 +2758,12 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
         title = None
         if stale:
             rev, title = _adopt(db, c, p, view, new, block, at)
-        elif v["state"] != plans.V_BUILDING:
-            _mark_version(c, plan_id, v["version"], plans.V_BUILDING, at)
-            c.execute("UPDATE plan_versions SET built_at=COALESCE(built_at, ?) WHERE plan_id=? AND version=?",
-                      (at, plan_id, v["version"]))
+        else:
+            if v["state"] != plans.V_BUILDING:
+                _mark_version(c, plan_id, v["version"], plans.V_BUILDING, at)
+            if old != root_id or v["built_at"] is None:     # when the session building it now began
+                c.execute("UPDATE plan_versions SET built_at=? WHERE plan_id=? AND version=?",
+                          (at, plan_id, v["version"]))
         latest = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=?", (plan_id,)).fetchone()[0]
         c.execute("UPDATE plan_versions SET state=?, archived_at=? WHERE plan_id=? AND version<? AND state<>?",
                   (plans.V_ARCHIVED, at, plan_id, latest, plans.V_ARCHIVED))

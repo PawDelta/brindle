@@ -50,6 +50,20 @@ def task_of(db, plan_id: str, card: str) -> str | None:
     return row["task_id"] if row else None
 
 
+def reach_goal(db, root_id: str) -> None:
+    """The session's goal reached: its one milestone's check has just passed."""
+    if not db.milestones(root_id):
+        if db.get_autopilot(root_id) is None:
+            db.add_autopilot(root_id, enabled=False)
+        db.set_milestones(root_id, [("Delivered", "true", None)])
+    db.record_check(db.milestones(root_id)[0].id, True, "ok")
+    db.update_autopilot(root_id, state="done")
+
+
+def ship_ready(db) -> list:
+    return [i for i in inbox.items(db, None, panes={}) if i.kind == "plan_ship_ready"]
+
+
 def refused(code: str, call) -> None:
     with pytest.raises(ServiceError) as e:
         call()
@@ -247,6 +261,40 @@ def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, 
     assert "Presets per org" in visuals.page(db, pid, str(visuals.get(db, pid)["rev"])).read_text()
 
 
+def test_a_link_that_cannot_write_the_new_page_keeps_the_old_ones(db, session, board, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, {**VIEW, "rev": 2, "markdown": VIEW["markdown"] + "\n\nOlder."}, ownership("build"),
+                         root_id=boss.id)
+
+    def disk_full(*a):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(visuals, "_write_atomic", disk_full)
+    with pytest.raises(OSError):
+        po.link_session(db, DOC, "other")
+    assert plans.get(db, pid)["root_id"] == boss.id
+    assert "Older." in visuals.page(db, pid, "1").read_text()
+
+
+@pytest.mark.variant("a ship applied here while the link waits for its reply: the reply must not undo it")
+def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, session, board, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    real = po._server
+    mark = {"stage": "shipped", "by": {"id": "u_priya", "name": "Priya"}, "at": 9_000_000_000}
+
+    def shipped_before_the_reply_lands(*a, **kw):
+        block = real(*a, **kw)
+        po.apply_ownership(db, pid, {"moved": mark, "last_move": mark})
+        return block
+
+    monkeypatch.setattr(po, "_server", shipped_before_the_reply_lands)
+    refused(po.CONFLICT, lambda: po.link_session(db, DOC, "other"))
+    assert po.is_shipped(db, pid) and plans.get(db, pid)["root_id"] == boss.id
+
+
 @pytest.mark.parametrize("meanwhile, code, left", [
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
@@ -307,19 +355,16 @@ def test_a_shared_plan_of_an_attached_repository_is_imported_into_that_repositor
 def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session, board, monkeypatch):
     boss, _ = session
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
-    db.add_autopilot("boss", enabled=False)
-    db.update_autopilot("boss", state="done")
+    reach_goal(db, "boss")
     signed_in = {"sub": "u_priya"}
     monkeypatch.setattr(inbox, "_my_sub", lambda: signed_in["sub"])
 
-    def ready():
-        return [i.plan_id for i in inbox.items(db, None, panes={}) if i.kind == "plan_ship_ready"]
-
-    assert ready() == [pid]
+    assert [i.plan_id for i in ship_ready(db)] == [pid]
     signed_in["sub"] = "u_sam"
-    assert ready() == []
+    assert ship_ready(db) == []
 
 
+@pytest.mark.variant("a link stopped after the claim must finish on the next try, telling its supervisor once")
 def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session, board, monkeypatch):
     boss, _ = session
     real = po.import_plan
@@ -377,13 +422,25 @@ def test_an_agent_may_only_link_as_a_supervisor_into_its_own_session(
     assert got.status_code == status, got.text
 
 
+@pytest.mark.variant("a goal finished before the plan came to the session says nothing about the plan")
+def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss, build=True)
+    reach_goal(db, "other")
+    po.link_session(db, pid, "other")
+    assert ship_ready(db) == []
+    reach_goal(db, "other")                            # a check passed since: the work may be this plan's
+    assert [i.plan_id for i in ship_ready(db)] == [pid]
+
+
 def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, session, monkeypatch):
     pid = written_plan(db, session[0], build=True)
     for card in ("schema", "ui"):
         assign(monkeypatch, "boss", pid, card)
 
     def ready():
-        return [i for i in inbox.items(db, None, panes={}) if i.kind == "plan_ship_ready"]
+        return ship_ready(db)
 
     def merge(card):
         db.update_task(task_of(db, pid, card), state="merged")
@@ -392,8 +449,7 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
     monkeypatch.setattr(plans, "_board", lambda *a: built.append(a) or board_of(*a))
     assert ready() == [] and not built                 # no goal reached, cards unmerged: ruled out without a board
     monkeypatch.setattr(plans, "_board", board_of)
-    db.add_autopilot("boss", enabled=False)
-    db.update_autopilot("boss", state="done")          # the goal is reached with nothing merged
+    reach_goal(db, "boss")                             # the goal is reached with nothing merged
     (item,) = ready()
     assert (item.plan_id, item.merged, item.total, item.not_done) == (pid, 0, 2, ["Schema", "UI"])
     assert item.plan_version == 1
