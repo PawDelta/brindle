@@ -24,13 +24,13 @@ export function ChannelsPage({ client, navigate }: ChannelsPageProps): ReactElem
   return <Page><p role="status" className="text-sm text-ink-3">{on ? "Loading channels…" : "Team chat is off."}</p></Page>;
 }
 
-function Page({ children, newChannel }: { children: ReactNode; newChannel?: ReactNode }): ReactElement {
+function Page({ children, newChannel, orgName }: { children: ReactNode; newChannel?: ReactNode; orgName?: string }): ReactElement {
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Channels">
       <header className="flex min-h-[52px] shrink-0 items-center gap-3.5 border-b border-line px-6 lg:px-8">
         <h1 className="text-base font-semibold text-ink">Channels</h1>
         {newChannel && <>
-          <p className="hidden text-xs text-ink-3 xl:block">Open channels are available to everyone in your organization.</p>
+          <p className="hidden truncate text-xs text-ink-3 xl:block">Open to everyone {orgName ? `at ${orgName}` : "in your organization"}. Private channels are not listed.</p>
           <div className="ml-auto">{newChannel}</div>
         </>}
       </header>
@@ -52,6 +52,7 @@ function Row({ title, topic, detail, children }: { title: ReactNode; topic?: str
 
 function Directory({ client, navigate, account }: ChannelsPageProps & { account: ChatAccount }): ReactElement {
   const store = useStore();
+  const orgName = useAppState((s) => s.account?.orgs?.find((org) => org.id === account.org)?.name.trim());
   const convs = useAppState((s) => s.chat.convs);
   const order = useAppState((s) => s.chat.order);
   const canPrivate = useAppState((s) => s.chat.settings?.private_channels !== false);
@@ -73,19 +74,21 @@ function Directory({ client, navigate, account }: ChannelsPageProps & { account:
     return () => { current = false; };
   }, [account, client, read, store]);
 
-  const text = query.trim().toLowerCase().replace(/^#/, "");
+  const search = query.trim();
+  const text = search.toLowerCase().replace(/^#/, "");
   const name = channelName(query);
   const own = order.map((id) => convs[id]).filter((row) => row?.type === "channel" && row.state !== "archived");
   const openChannels = directory ?? [];
-  const listed = new Set(openChannels.map((row) => row.conv));
+  const listed = new Map(openChannels.map((row) => [row.conv, row]));
   const channels = [
-    ...own.filter((row) => !listed.has(row.conv) && (query.trim() || directory === null || row.visibility === "open")),
-    ...openChannels.map((row) => ({ ...row, ...convs[row.conv] })),
+    ...own.map((row) => ({ ...listed.get(row.conv), ...row })),
+    ...openChannels.filter((row) => !convs[row.conv]),
   ];
-  const matches = channels.filter((row) => !query.trim() ||
-    (name && row.name?.includes(name)) || (text && row.topic?.toLowerCase().includes(text)));
+  const matches = channels.filter((row) => search
+    ? (name && row.name?.includes(name)) || (text && row.topic?.toLowerCase().includes(text))
+    : directory === null || !convs[row.conv]);
   const duplicate = !!name && channels.some((row) => row.name === name);
-  const create = naming || (directory !== undefined && !!query.trim() && matches.length === 0);
+  const create = naming || (directory !== undefined && !!search && matches.length === 0);
   const searchLabel = naming ? "Name the new channel" : "Find a channel, or name a new one";
 
   const open = (id: string) => {
@@ -126,7 +129,7 @@ function Directory({ client, navigate, account }: ChannelsPageProps & { account:
   };
 
   const choices = (["open", "private"] as const).filter((visibility) => visibility === "open" || canPrivate);
-  return <Page newChannel={<button type="button" className={action} aria-pressed={naming} disabled={busy} onClick={() => {
+  return <Page orgName={orgName} newChannel={<button type="button" className={action} aria-pressed={naming} disabled={busy} onClick={() => {
     setNaming(!naming);
     setError(null);
     input.current?.focus();
@@ -142,7 +145,7 @@ function Directory({ client, navigate, account }: ChannelsPageProps & { account:
       {error && <p className="pt-3 text-ink" role="alert">{error}</p>}
       {create ? <>
         <p className="wrap-anywhere pt-3.5 text-ink-2">
-          {!name ? (query.trim() ? "A name needs a letter or a number." : "Type a name for the new channel.")
+          {!name ? (search ? "A name needs a letter or a number." : "Type a name for the new channel.")
             : duplicate ? <>There is already a channel called <strong className="text-ink">#{name}</strong>.</>
             : <>{!naming && directory !== null && "No channel matches. "}Create <strong className="text-ink">#{name}</strong>?</>}
         </p>
@@ -167,7 +170,7 @@ function Directory({ client, navigate, account }: ChannelsPageProps & { account:
               onClick={() => joined ? open(row.conv) : void change(() => client.chatJoin(row.conv, account), row.conv)}>{verb}</button>
           </Row>;
         })}
-      </ul> : directory && <p className="pt-3 text-ink-3">There are no open channels.</p>}
+      </ul> : directory && <p role="status" data-state="empty" className="pt-3 text-ink-3">There are no open channels to join.</p>}
     </div>
   </Page>;
 }

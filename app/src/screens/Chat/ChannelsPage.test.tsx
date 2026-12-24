@@ -47,6 +47,16 @@ it("joins an open channel found by its topic and opens it as a member", async ()
   expect(screen.getByRole("button", { name: "Open support" })).toBeTruthy();
 });
 
+it("shows joined channels only when they match a search while the directory is available", async () => {
+  const { store } = setup(() => listed(support));
+  await act(async () => { store.dispatch({ type: "chat_conv", conv: support.conv, row: { ...support, type: "channel", visibility: "open" } }); });
+  expect(screen.getByRole("status").dataset.state).toBe("empty");
+  expect(screen.queryByRole("button", { name: "Open support" })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "support" } });
+  expect(screen.getByRole("button", { name: "Open support" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Join support" })).toBeNull();
+});
+
 it("creates and opens a channel from a name with no match", async () => {
   const { store, navigate } = setup((url, init) => {
     if (url.pathname.endsWith("/conversations/open")) return listed(support);
