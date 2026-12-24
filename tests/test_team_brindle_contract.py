@@ -10,6 +10,7 @@ to compare them."""
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,13 +82,18 @@ def test_what_the_server_says_about_brindle_reaches_the_app_as_it_came(db, monke
     assert (got["via"], got["about"]) == (request["via"], request["about"])
 
 
-def test_the_presence_heartbeat_is_sent_as_the_contract_has_it(monkeypatch):
+def test_the_presence_heartbeat_is_sent_as_the_contract_has_it():
     want, sent = fixture("presence_heartbeat"), []
-    api = chat_link.ChatApi(ORG)
-    monkeypatch.setattr(api, "_request", lambda method, path, form: sent.append((method, path, dict(form))) or {})
-    api.presence()
+
+    def call(method, path, form=None, **kw):        # the HTTP client, under the signed-in request
+        sent.append((method, path, dict(form)))
+        return 200, {}
+
+    client = SimpleNamespace(base="https://pro.example", call=call)
+    record = {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12}
+    store = SimpleNamespace(load=lambda: record)
+    chat_link.ChatApi(ORG, session=lambda: (client, store), device=lambda: "d1").presence()
     assert sent == [(want["method"], want["path"].replace("{org}", ORG), want["body"])]
-    assert chat_link.PRESENCE_EVERY == want["every_seconds"] < want["expires_seconds"]
 
 
 @pytest.mark.variant("holds the fixtures to pawdelta-web's copies; covers no brindle code of its own")

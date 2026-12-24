@@ -4,7 +4,9 @@ brindle lately (the app's ``POST /v1/chat/presence``, or keys in a session), on 
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,9 @@ from brindle import tmux
 from brindle.daemon import routes_chat
 from brindle.pro import chat_link
 from brindle.pro.chat_link import ChatError, ChatLink
+
+EVERY = json.loads((Path(__file__).parent / "fixtures" / "team_brindle" / "presence_heartbeat.json")
+                   .read_text(encoding="utf-8"))["every_seconds"]
 
 
 class PresenceApi(FakeApi):
@@ -38,9 +43,10 @@ class Held(FakeConnection):
 
     def __init__(self) -> None:
         super().__init__([])
-        self.shut = asyncio.Event()
+        self.shut, self.reading = asyncio.Event(), asyncio.Event()
 
     async def recv(self) -> str | None:
+        self.reading.set()      # the connection is set up
         await self.shut.wait()
         return None
 
@@ -48,44 +54,76 @@ class Held(FakeConnection):
         self.shut.set()
 
 
+class Minutes:
+    """The link's wait: it runs out only when the test says."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        self.clock, self.asked, self.pending = clock, asyncio.Event(), None
+
+    async def wait(self, seconds: float) -> None:
+        mine = self.pending = (seconds, asyncio.Event())
+        self.asked.set()
+        try:
+            await mine[1].wait()
+        finally:
+            if self.pending is mine:        # cancelled: nothing waits any more
+                self.release()
+
+    def release(self) -> None:
+        _, gate = self.pending
+        self.pending = None
+        self.asked.clear()
+        gate.set()
+
+    async def idle(self) -> float:
+        """Once the heartbeat loop is waiting: how long it asked for."""
+        await self.asked.wait()
+        return self.pending[0]
+
+    async def elapse(self) -> float:
+        self.clock.now += self.pending[0]
+        self.release()
+        return await self.idle()
+
+
+def scheduled(link: ChatLink) -> list[asyncio.Task]:
+    """The link's tasks still to run: one told to stop is not."""
+    return [t for t in link._tasks if not t.done() and not t.cancelling()]
+
+
 @asynccontextmanager
 async def connected(monkeypatch, api: PresenceApi):
-    """A connected link whose minutes pass only when the test says: ``minute()`` returns once the next
-    pass of the heartbeat loop is over (the first one, on the first call)."""
-    waiting, passed = asyncio.Queue(), asyncio.Queue()
-
-    async def wait(seconds: float) -> None:
-        if seconds != chat_link.PRESENCE_EVERY:
-            await asyncio.Event().wait()        # another loop's: it never comes round here
-        waiting.put_nowait(None)
-        await passed.get()
+    """A connected link, which ``reconnect`` drops and connects again."""
 
     async def no_uploads() -> None:
         return
 
     clock = FakeClock()
     typed_ago(monkeypatch, clock, None)
-    link = ChatLink(api, FakeTransport(Held()), clock=clock, wait=wait, upload=True)
+    minutes, sockets = Minutes(clock), [Held(), Held()]
+    link = ChatLink(api, FakeTransport(*sockets), clock=clock, wait=minutes.wait, upload=True)
     monkeypatch.setattr(link, "upload_sessions", no_uploads)
     monkeypatch.setattr(chat_link, "_active", link)
     monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
-    running = asyncio.create_task(link.resume())
-    started = False
+    at = SimpleNamespace(link=link, clock=clock, minutes=minutes)
 
-    async def minute() -> None:
-        nonlocal started
-        if started:
-            clock.now += chat_link.PRESENCE_EVERY
-            passed.put_nowait(None)
-        started = True
-        await waiting.get()
+    async def connect(socket: Held) -> None:
+        at.running = asyncio.create_task(link.resume())
+        await socket.reading.wait()
 
+    async def reconnect() -> None:
+        await sockets[0].close()
+        await at.running
+        await connect(sockets[1])
+
+    at.reconnect = reconnect
+    await connect(sockets[0])
     try:
-        yield SimpleNamespace(link=link, clock=clock, minute=minute, running=running)
+        yield at
     finally:
-        if not running.done():          # a link is stopped once
+        if not at.running.done():       # a link is stopped once
             await link.stop()
-        await running
+        await at.running
 
 
 def typed_ago(monkeypatch, clock: FakeClock, seconds) -> None:
@@ -99,71 +137,108 @@ def typed_ago(monkeypatch, clock: FakeClock, seconds) -> None:
     monkeypatch.setattr(tmux, "last_input", last_input)
 
 
-@pytest.mark.parametrize("features,typed,used_app,beats", [
-    pytest.param(["presence"], None, 30, 1, id="used-the-app-lately",
+@pytest.mark.parametrize("typed,used_app,beats", [
+    pytest.param(None, 30, 1, id="used-the-app-lately",
                  marks=pytest.mark.variant("the app's report counts with no session typed in")),
-    pytest.param(["presence"], 130, None, 0, id="typed-too-long-ago",
+    pytest.param(130, None, 0, id="typed-too-long-ago",
                  marks=pytest.mark.variant("input older than the limit is not the person being here")),
-    pytest.param(["presence"], 500, 10, 1, id="app-later-than-typing",
+    pytest.param(500, 10, 1, id="app-later-than-typing",
                  marks=pytest.mark.variant("the later of the two, not the first one there is")),
-    pytest.param(["presence"], tmux.TmuxError("no server"), 10, 1, id="tmux-fails-app-used",
+    pytest.param(tmux.TmuxError("no server"), 10, 1, id="tmux-fails-app-used",
                  marks=pytest.mark.variant("a failed tmux read still leaves the app's report")),
-    pytest.param(["presence"], tmux.TmuxError("no server"), None, 0, id="tmux-fails-app-unused",
+    pytest.param(tmux.TmuxError("no server"), None, 0, id="tmux-fails-app-unused",
                  marks=pytest.mark.variant("a failed tmux read is not input")),
-    pytest.param(["l1"], 5, 5, 0, id="server-without-presence",
-                 marks=pytest.mark.variant("a server that doesn't offer presence is never sent one")),
 ])
-def test_a_beat_goes_out_only_for_recent_use(db, monkeypatch, features, typed, used_app, beats):
+def test_a_beat_goes_out_only_for_recent_use(db, monkeypatch, typed, used_app, beats):
     api = PresenceApi()
-    api.features = features
 
     async def scenario():
         async with connected(monkeypatch, api) as at:
-            await at.minute()       # connected, with nobody there yet
+            await at.minutes.idle()     # connected, with nobody there yet
             assert api.beats() == 0
             typed_ago(monkeypatch, at.clock, typed)
             if used_app is not None:
-                ago = chat_link.PRESENCE_EVERY - used_app       # before the next beat, a minute from now
+                ago = EVERY - used_app                  # before the next beat, a minute from now
                 at.clock.now += ago
                 routes_chat.chat_presence(db, {}, {})
                 at.clock.now -= ago
-            await at.minute()
+            await at.minutes.elapse()
             assert api.beats() == beats
 
     asyncio.run(scenario())
 
 
-def test_beats_outlive_a_failure_and_stop_with_switch_off_and_the_link(db, monkeypatch):
+def test_a_failed_beat_is_not_sent_again_by_a_new_connection(monkeypatch):
     api = PresenceApi()
+    api.down = True
 
     async def scenario():
         async with connected(monkeypatch, api) as at:
             typed_ago(monkeypatch, at.clock, 1)
-            api.down = True
-            await at.minute()
+            await at.minutes.idle()
+            await at.minutes.elapse()
             assert (api.beats(), at.link.live) == (1, True)
             api.down = False
-            await at.minute()
+            at.clock.now += 5
+            await at.reconnect()
+            assert await at.minutes.idle() == EVERY - 5
+            assert api.beats() == 1
+            await at.minutes.elapse()
             assert api.beats() == 2
-            await at.link.switched_off("chat_off")
-            await at.minute()
-            assert api.beats() == 2
-            await at.link.refresh()     # switched on again on this connection
-            await at.minute()
-            assert api.beats() == 3
 
-            # Switched off while tmux is being read: that beat is not sent either.
+    asyncio.run(scenario())
+
+
+def test_the_heartbeat_runs_only_while_offered_and_on(monkeypatch):
+    api = PresenceApi()
+    api.features = ["l1"]
+
+    async def scenario():
+        async with connected(monkeypatch, api) as at:
+            typed_ago(monkeypatch, at.clock, 1)
+            assert not scheduled(at.link)       # not offered: no loop at all
+            api.features = ["presence"]
+            await at.link.refresh()             # a later bootstrap offers it
+            assert await at.minutes.idle() == EVERY
+            assert api.beats() == 1
+
+            await at.link.switched_off("chat_off")
+            assert not scheduled(at.link)
+            await at.link.refresh()             # switched on again on this connection
+            assert await at.minutes.idle() == EVERY
+            await at.link.refresh()             # still offered: no second loop
+            assert len(scheduled(at.link)) == 1
+            await at.minutes.elapse()
+            assert api.beats() == 2
+
+            api.features = ["l1"]
+            await at.link.refresh()             # no longer offered
+            assert not scheduled(at.link)
+            api.features = ["presence"]
+            await at.link.refresh()
+            await at.minutes.idle()
+
+            # Switched off while tmux is being read: that beat is not sent.
+            loop = asyncio.get_running_loop()
+
             def switched_meanwhile(*, typed: bool = False):
-                at.link.off = "chat_off"
+                asyncio.run_coroutine_threadsafe(at.link.switched_off("chat_off"), loop).result()
                 return at.clock.now
 
             monkeypatch.setattr(tmux, "last_input", switched_meanwhile)
-            await at.minute()
-            assert api.beats() == 3
+            [beating] = scheduled(at.link)
+            at.clock.now += EVERY
+            at.minutes.release()
+            await asyncio.gather(beating, return_exceptions=True)
+            assert api.beats() == 2
+
             # An account change retires the link by stopping it (AccountLink): its loop ends with it.
+            typed_ago(monkeypatch, at.clock, 1)
+            await at.link.refresh()
+            await at.minutes.idle()
             await at.link.stop()
             await at.running
-            assert not at.link._tasks
+            assert not scheduled(at.link)
 
     asyncio.run(scenario())
 

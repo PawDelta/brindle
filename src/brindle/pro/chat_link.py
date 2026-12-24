@@ -800,6 +800,8 @@ class ChatLink:
         self._delivery: dict = {}
         self.me: dict = {}
         self.person_at: float | None = None         # when the app last said the person was using it
+        self._presence: asyncio.Task | None = None  # the heartbeat loop, while the server offers it
+        self._beat_due = 0.0                        # no heartbeat before this, whatever the connection
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
         self.unavailable = False                    # the server has no Team chat (a 404): not off
         self.live = False                           # connected and subscribed
@@ -876,10 +878,11 @@ class ChatLink:
             self.forget_directory()
         bus.publish(db, "chat.changed", org=self.org, what=what, **{k: v for k, v in fields.items() if v is not None})
 
-    def _spawn(self, coro: Awaitable[Any]) -> None:
+    def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(self._quietly(coro))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     @staticmethod
     async def _quietly(coro: Awaitable[Any]) -> None:
@@ -1016,7 +1019,7 @@ class ChatLink:
             await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
                 self._spawn(self.upload_sessions())
-                self._spawn(self.keep_presence())
+            await self._keep_presence_while_offered()
             quiet = getattr(conn, "quiet", None)
             while True:
                 try:
@@ -1095,6 +1098,7 @@ class ChatLink:
             self.created.difference_update(members)
             conn = self._conn
             detached = [sub for conv in gone for sub in self._detach(conv)]
+        await self._keep_presence_while_offered()
         await self._unsubscribe(conn, detached)
         await self._register_device(gen)
         await self._retain()
@@ -1144,6 +1148,7 @@ class ChatLink:
         # All before the first await: a refresh in flight sees the generation moved and stands down, and
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
+        self._end_presence()
         self.members.clear()
         self.created.clear()
         self._again.clear()
@@ -2005,32 +2010,51 @@ class ChatLink:
         in memory for the next heartbeat; nothing is sent here."""
         self.person_at = self._clock()
 
+    async def _keep_presence_while_offered(self) -> None:
+        """One heartbeat loop while the link is live and the server offers ``presence``, none otherwise."""
+        wanted = self._upload and self.live
+        features = await self._db(chat_cache.person, self.org, "features") if wanted else None
+        # Asked after the read: switched off or disconnected meanwhile, no loop.
+        if "presence" not in (features or []) or not self.live or self.off is not None:
+            self._end_presence()
+        elif self._presence is None or self._presence.done():
+            self._presence = self._spawn(self.keep_presence())
+
+    def _end_presence(self) -> None:
+        if self._presence is not None:
+            self._presence.cancel()
+            self._presence = None
+
+    def _beat_wait(self) -> float:
+        """Seconds until a heartbeat may be tried again, 0 when one may be now."""
+        left = self._beat_due - self._clock()
+        return left if 0 < left <= PRESENCE_EVERY else 0.0      # a clock set back holds nothing up
+
     async def keep_presence(self) -> None:
         """While this connection lasts: every ``PRESENCE_EVERY`` seconds, say the person is here if they
-        are (``_person_here``). A beat that fails waits for the next one."""
+        are (``_person_here``). A beat that fails waits for the next one, on a new connection too."""
         while True:
             try:
-                if await self._person_here():
+                if not self._beat_wait() and await self._person_here():
+                    self._beat_due = self._clock() + PRESENCE_EVERY
                     await self._server(self.api.presence)
             except Exception:  # noqa: BLE001 - presence never drops the link
                 log.debug("brindle: the presence heartbeat failed", exc_info=True)
-            if not await self._busy_wait(PRESENCE_EVERY):
+            if not await self._busy_wait(self._beat_wait() or PRESENCE_EVERY):
                 return
 
     async def _person_here(self) -> bool:
-        """Whether to send a heartbeat: the server offers ``presence``, and the person used the app or
-        typed in a session under ``PRESENCE_FRESH`` seconds ago. What agents do never counts."""
+        """Whether the person used the app or typed in a session under ``PRESENCE_FRESH`` seconds ago.
+        What agents do never counts."""
         from brindle import tmux
 
-        if self.off is not None or "presence" not in (await self._db(chat_cache.person, self.org, "features") or []):
-            return False
         try:
             typed = await asyncio.to_thread(tmux.last_input, typed=True)
         except tmux.TmuxError:
             typed = None
         at = max((t for t in (typed, self.person_at) if t is not None), default=None)
-        # Asked again: switched off, disconnected or stopped while tmux was read, nothing goes out.
-        if self.off is not None or not self.live or self._stopping:
+        # Asked again: disconnected or stopped while tmux was read, nothing goes out.
+        if not self.live or self._stopping:
             return False
         return at is not None and self._clock() - at < PRESENCE_FRESH
 
