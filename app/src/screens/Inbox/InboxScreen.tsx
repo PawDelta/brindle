@@ -25,7 +25,7 @@ import type { AppUpdates } from "../../api/tauri";
 import type { InboxItemDTO } from "../../api/schema";
 import { PageHeader } from "../../components/PageHeader";
 import type { SheetRef } from "../../routes";
-import { alert, button, quiet } from "../../components/ui";
+import { button, quiet } from "../../components/ui";
 import { agentName, rootOf } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
@@ -184,7 +184,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         )}
       </PageHeader>
       {error && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className="flex items-center justify-between gap-s2 rounded-md bg-surface-2 px-s2 py-s1 text-sm text-fail">
           <span>{error}</span>
           <button type="button" className={button} onClick={() => void refresh()}>
             Retry

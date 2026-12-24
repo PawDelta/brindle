@@ -253,6 +253,7 @@ describe("the Inbox queue", () => {
     // What's stopped comes first: the agent's question before the review request.
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "review_requested", "shared_with_you"]);
     expect(within(team).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["signoff_progress", "shared_doc_comment"]);
+    expect(within(row("question")).getByRole("img", { name: "Waiting on you" })).toBeTruthy();
     const pips = within(row("signoff_progress")).getByTestId("signoff-pips");
     expect([pips.dataset.signed, pips.dataset.required]).toEqual(["2", "3"]);
     expect(pips.querySelectorAll("i.on")).toHaveLength(2);

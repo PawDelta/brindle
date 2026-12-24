@@ -8,6 +8,7 @@ import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
+import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
@@ -117,7 +118,7 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
       aria-label={`${who}${where ? ` in ${where}` : ""}`}>
       <div className="iq-r">
-        <span className="iq-u" />
+        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} quiet />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">

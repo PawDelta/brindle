@@ -37,7 +37,7 @@ export function AppUpdateCard({ item, updates, openUrl }: { item: AppUpdateItem;
       <div className="text-[13.5px] font-semibold leading-[1.35]">{pending ? `brindle ${item.version} is installed` : `Updated to brindle ${item.version}`}</div>
       {pending && <div className="text-[12.5px] leading-[1.45] text-ink-2">It starts the next time brindle opens; restart whenever suits you.</div>}
       {error && (
-        <p className="text-xs text-sap" role="alert">
+        <p className="text-xs text-fail" role="alert">
           {error}
         </p>
       )}

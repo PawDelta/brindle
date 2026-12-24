@@ -28,6 +28,7 @@ import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { usePtyViews } from "../../api/ptyView";
 import type { GoalDTO, MilestoneDTO, WorkspaceDTO } from "../../api/schema";
+import { StateMark, stateAppearance } from "../../components/StateMark";
 import { alert, button, card, mainTone, mono, pill, quiet } from "../../components/ui";
 import { rootOf } from "../../store/overview";
 import { BusyReads, type AppStore } from "../../store/store";
@@ -287,7 +288,6 @@ export function phaseFolds(milestones: MilestoneDTO[], isDone: (m: MilestoneDTO)
   return folds;
 }
 
-/* Engine stages stay distinct; checks share working's display word and colour. */
 export type Stage = "working" | "checks" | "review" | "merging";
 const STAGES: readonly string[] = ["working", "checks", "review", "merging"];
 const isStage = (s: string | null | undefined): s is Stage => !!s && STAGES.includes(s);
@@ -344,7 +344,7 @@ function PhaseFoldList({ folds, open, onToggle, isDone, large, rowsClass, row, r
         const isOpen = open[f.key] ?? (f.state === "active" || (!large && f.state === "done"));
         const passed = f.milestones.filter(isDone).length;
         const n = f.milestones.length;
-        const count = f.state === "done" ? `✓ ${n} of ${n}` : f.state === "todo" ? `${n} upcoming` : `${passed} of ${n}`;
+        const count = f.state === "todo" ? `${n} upcoming` : `${passed} of ${n}`;
         return (
           <li key={f.key} data-st={f.state}>
             <div>
@@ -358,7 +358,10 @@ function PhaseFoldList({ folds, open, onToggle, isDone, large, rowsClass, row, r
                     ))}
                   </span>
                 )}
-                <span className="k">{count}</span>
+                <span className="k inline-flex items-center gap-1">
+                  {f.state === "done" && (large ? "✓ " : <StateMark mark="done" label="Done" />)}
+                  {count}
+                </span>
               </button>
             </div>
             {isOpen && <ul className={`${rowsClass} ms-kids`}>{children()}</ul>}
@@ -594,6 +597,7 @@ export interface GoalPanelProps {
 }
 
 export function GoalPanel({ client, repo, root, store, compact = false, title, loadingTitle, request, onReview, openUrl = openExternal, onCloseSession, onOpenDocs }: GoalPanelProps) {
+  const goalAlert = compact ? "rounded-md bg-surface-2 px-s2 py-s1 text-fail" : alert;
   const { goal, error: loadError, refresh } = useGoalRead(client, repo, root, store);
   const loaded = goal !== undefined;
   // The docs this session wrote or used; null while unknown or unreachable (the line stays hidden).
@@ -646,7 +650,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
   if (!loaded && loadError) {
     return (
       <section className={`${compact ? "px-s1 py-1" : `${card} px-s2 py-s1`} flex items-center gap-s2`} aria-label="Goal">
-        <p className={`${alert} flex-1`}>Could not load the goal: {loadError}</p>
+        <p className={`${goalAlert} flex-1 text-sm`}>Could not load the goal: {loadError}</p>
         <button
           type="button"
           className={button}
@@ -753,7 +757,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
             onClick={onReview}
           >
             <span className="truncate">Review changes</span>
-            {unpushed > 0 && <span className="shrink-0 text-sap">· {unpushed}</span>}
+            {unpushed > 0 && <span className={`shrink-0 ${compact ? "text-ink-2" : "text-sap"}`}>· {unpushed}</span>}
             <span className="flex-1" />›
           </button>
         )}
@@ -785,27 +789,25 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
       </button>
     ) : null;
   if (compact) {
-    // The sidebar's goal: the completed count, a thin bar (done in green, the active step's slice in its stage's
-    // colour), one activity line, then the milestones as short steps (✓ done, the active one marked and tagged).
-    const donePct = total === 0 ? (finished ? 100 : 0) : (passed / total) * 100;
-    // The stage the active step is at; none once the goal is finished or while nothing runs.
-    const barStages = [...activeStage.values()].filter((s): s is Stage => s !== null);
+    const fraction = total > 0 ? passed / total : Number(finished);
+    const progress = stateAppearance(finished ? "done" : "working", fraction);
     const activity = finished ? null : activityLine(goal);
     const stateOf = (m: MilestoneDTO): "done" | "now" | "pending" => (isDone(m) ? "done" : isPending(m) ? "pending" : "now");
     const sideRow = (m: MilestoneDTO) => {
       const state = stateOf(m);
       const active = activeStage.has(m.id);
-      const engineStage = active ? activeStage.get(m.id) : null;
-      const stage = engineStage === "checks" ? "working" : engineStage;
+      const stage = state === "done" ? null : activeStage.get(m.id) ?? (m.status === "running" ? "checks" : null);
+      const check = checkState(m);
+      const markState = state === "done" ? "done" : stage ?? (check === "regressed" ? "failed" : check ?? "");
+      const appearance = stateAppearance(markState);
       const label = finished ? "Done" : isPending(m) ? "Pending" : checkLabel(m);
+      const markLabel = appearance.mark === "stopped" ? "Failed" : stage ?? label;
       const tip = [m.title, label, m.state_why ?? (active ? m.detail || m.check_cmd : null)].filter(Boolean).join(" · ");
       return (
-        <li key={m.id} className={`m${active && stage ? ` st-${stage}` : ""}`} data-state={state} data-active={active || undefined} data-testid="milestone" title={tip}>
-          <span className="i" aria-hidden>
-            {state === "done" ? "✓" : active ? "●" : state === "pending" ? "○" : "·"}
-          </span>
+        <li key={m.id} className="m" data-state={state} data-active={active || undefined} data-testid="milestone" title={tip}>
+          <StateMark {...appearance} label={appearance.mark === "none" ? undefined : markLabel} />
           <span className="t" title={m.title}>{m.title}</span>
-          {active && stage && <span className="tag" data-testid="goal-stage">{stage}</span>}
+          {stage && <span className={`tag ${appearance.wordClass}`} data-testid="goal-stage" data-state={stage}>{stage}</span>}
         </li>
       );
     };
@@ -826,7 +828,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
                 aria-expanded={expanded}
                 onClick={() => setPendingOpen((o) => ({ ...o, [key]: !expanded }))}
               >
-                <span className="i" aria-hidden>○</span>
+                <span className="size-2.5 shrink-0" aria-hidden />
                 <span className="n">{pending.length} pending</span>
                 {CHEV}
               </button>
@@ -838,17 +840,16 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
     };
     return (
       <section className={`${frame} min-h-0`} aria-label="Goal" data-phase={phase}>
-        {/* Pinned: the count and the bar stay put; only the milestones below scroll. */}
+        {/* Keep the goal and count visible while the milestones scroll. */}
         <div className="flex shrink-0 flex-col gap-1.5" data-testid="goal-header">
-        <div data-testid="goal-line" className={`flex min-w-0 flex-nowrap items-center gap-s1 px-0.5 text-[13px] font-medium ${finished ? "text-pass" : "text-ink"}`}>
+        <div data-testid="goal-line" className="flex min-w-0 flex-nowrap items-center gap-s1 px-0.5 text-[13px] font-medium text-ink">
+          <span className="inline-flex shrink-0" role="progressbar" aria-label="Progress" aria-valuenow={Math.round(fraction * 100)} aria-valuetext={total > 0 ? `${passed} of ${total}` : undefined} title={goal.detail ?? undefined}>
+            <StateMark {...progress} />
+          </span>
           {contextTitle ?? <SessionGoal text={goal.goal} className="block w-full truncate text-left" onOpen={() => setFullGoalOpen((o) => !o)}>{goal.summary || goal.goal}</SessionGoal>}
           <span data-testid="goal-count" className="shrink-0 whitespace-nowrap font-mono text-[11px] font-normal text-ink-3">
             {total > 0 ? `${passed} of ${total}` : ""}
           </span>
-        </div>
-        <div className="side-bar" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(donePct)} title={goal.detail ?? undefined}>
-          <span className="d" style={{ width: `${donePct}%` }} />
-          {total > 0 && barStages.map((s, i) => <span key={i} className={`n st-${s === "checks" ? "working" : s}`} data-testid="goal-bar-now" style={{ width: `${100 / total}%` }} />)}
         </div>
         {activity && (
           <div className="side-act" data-testid="goal-activity">
@@ -860,7 +861,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
         </div>
         <PhaseScroll folds={folds} isDone={isDone} className="flex min-h-0 flex-col gap-1.5 overflow-auto pb-1 [&>*]:shrink-0">
         {showPhase && <div className="flex shrink-0 items-center justify-between gap-s1 px-0.5 text-[11px] text-ink-3">
-          <span data-testid="goal-phase">{phaseLabel}</span>
+          <span className={stateAppearance(phase).wordClass} data-testid="goal-phase">{phaseLabel}</span>
         </div>}
         {fullGoal}
         {total > 0 && folds ? (
@@ -875,7 +876,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
         {docsLine}
         {closeSession}
         {step}
-        {shownError && <p className={`${alert} line-clamp-2 break-words text-xs`} title={shownError}>{shownError}</p>}
+        {shownError && <p className={`${goalAlert} line-clamp-2 break-words text-xs`} title={shownError}>{shownError}</p>}
         {goal.note && <p className="line-clamp-2 break-words px-0.5 text-[11px] text-ink-3" title={goal.note}>{goal.note}</p>}
         </PhaseScroll>
       </section>
