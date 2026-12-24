@@ -571,7 +571,7 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
     at the tip that was judged (``drop_branch``): one that got a commit
     meanwhile (in teardown, say) is kept, with ``archived`` None and
     ``branch_kept`` saying why. What was removed, as for the route."""
-    from brindle import workspaces
+    from brindle import sessions, workspaces
 
     try:
         root = git.main_repo_root(path)
@@ -588,7 +588,8 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
     for ws in db.find_workspaces(root):
         if os.path.realpath(ws.path) == os.path.realpath(path):
             try:
-                workspaces.remove(db, ws, delete_branch=False, stop=())   # judged from ``trees``: stop nothing
+                workspaces.remove(db, ws, delete_branch=False, stop=(),
+                                  guard=lambda: sessions.worktree_retention_guard(db, ws.id))
             except workspaces.WorkspaceError as e:
                 raise CantClean(f"kept {path}: {e}") from e
     if os.path.isdir(path):

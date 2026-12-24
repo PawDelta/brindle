@@ -127,8 +127,19 @@ def _failed_chat_running(db: DB, root: Agent, panes: tmux.PaneSnapshot, owners: 
     return agents.is_alive(root, panes) and agents.owns_pane(db, root, mine)
 
 
-def subject_to_retention(a: Agent) -> bool:
+def _paused_chat(a: Agent) -> bool:
     return a.mode == "interactive" and a.status in ("paused", "failed")
+
+
+def subject_to_retention(a: Agent) -> bool:
+    """Whether the person's paused-session setting protects this chat from cleanup."""
+    return a.dismissed_at is None and _paused_chat(a)
+
+
+def worktree_retention_guard(db: DB, workspace_id: str) -> str | None:
+    if any(subject_to_retention(a) for a in db.list_agents(workspace_id)):
+        return "a paused chat can still resume"
+    return None
 
 
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
@@ -144,7 +155,7 @@ def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
         panes = owners = None
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if not subject_to_retention(a) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
+            if not _paused_chat(a) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
                 continue
             if a.status == "failed":
                 if panes is None:
@@ -823,15 +834,17 @@ def _days_as_seconds(value: str) -> float:
     return days * 86400 if math.isfinite(days) and days >= 0 else math.inf
 
 
-def retention_seconds() -> float:
+def retention_seconds(*, closed: bool = False) -> float:
     value = os.environ.get("BRINDLE_SESSION_DAYS")
-    return _days_as_seconds(config.paused_session_retention() if value is None else value)
+    if value is None:
+        value = "7" if closed else config.paused_session_retention()
+    return _days_as_seconds(value)
 
 
 def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
     """Forget an expired session under its resume lock. None stops the pass if recovery state is unreadable."""
     age = now - (root.status_since or root.created_at)
-    if not subject_to_retention(root) or age <= retention_seconds():
+    if not _paused_chat(root) or age <= retention_seconds(closed=root.dismissed_at is not None):
         return False
     moved = db.mark(root.id, TRANSFERRED_TO)
     with ExitStack() as lock:
@@ -845,6 +858,7 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
         current = tree[0]
         if (current.mode != root.mode or current.status != root.status
                 or current.status_since != root.status_since
+                or current.dismissed_at != root.dismissed_at
                 or current.workspace_id != ws.id or db.mark(root.id, TRANSFERRED_TO) != moved):
             return False
         if current.status == "failed":
@@ -854,7 +868,8 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
         holds = _recovery_holds()
         if holds is None:
             return None
-        if not holds.isdisjoint(a.id for a in tree) or age <= retention_seconds():
+        if (not holds.isdisjoint(a.id for a in tree)
+                or age <= retention_seconds(closed=current.dismissed_at is not None)):
             return False
         if not _forget(db, Session(current, ws, tree, [])):
             return False
@@ -864,11 +879,12 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
 
 
 def _drop_expired_in_repo(db: DB, repo_root: str, now: float) -> int:
-    limit = retention_seconds()
-    if math.isinf(limit) or _recovery_holds() is None:
+    paused_limit, closed_limit = retention_seconds(), retention_seconds(closed=True)
+    if (math.isinf(paused_limit) and math.isinf(closed_limit)) or _recovery_holds() is None:
         return 0
     dropped = 0
     for s in paused(db, repo_root, include_moved=True):
+        limit = closed_limit if s.root.dismissed_at is not None else paused_limit
         if now - s.paused_at <= limit:
             continue
         removed = drop_expired(db, s.root, s.workspace, now)
@@ -899,7 +915,7 @@ def prune_scratch(db: DB, now: float | None = None) -> int:
 
     now = time.time() if now is None else now
     # The folder has its own age. Any paused chats inside follow session retention.
-    folder_age_limit = _days_as_seconds(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
+    folder_age_limit = retention_seconds(closed=True)
     removed = 0
     for ws in scratch.sessions(db):
         if now - ws.created_at <= folder_age_limit:
