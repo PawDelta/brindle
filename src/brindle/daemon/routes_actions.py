@@ -3184,8 +3184,11 @@ def unshare_doc(db: DB, params: dict, body: Body) -> Any:
     shared = [s for s in kept.get("shared") or [] if s != {"kind": kind, "id": scope_id}]
     local_library.update(params["id"], shared=shared)
     if not shared and library_on_this_mac(repo):
+        mine = docs_api("GET", "/analysis-docs", repo=repo, scope="user", query={"archived": "1"}).get("docs") or []
+        archived_at = next((d.get("archived_at") for d in mine if d.get("doc_id") == server["id"]), None)
         docs_api("DELETE", _doc_path(server), repo=repo)
-        local_library.update(params["id"], server_id=None)
+        local_library.update(params["id"], server_id=None,      # its archive went with the server copy
+                             archived_at=archived_at or kept.get("archived_at"))
     return got
 
 
@@ -3351,7 +3354,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
     from brindle.pro import local_library
     from brindle.pro.analysis_docs import Refused
 
-    kept = local_library.get(doc_id)
+    kept = local_library.get(doc_id) or local_library.holding(doc_id)      # a team's view names the server copy
     server_id = doc_id if kept is None else kept.get("server_id")
     doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
     [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
@@ -3364,11 +3367,12 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             refused = e.__cause__
             if (row is None and kept is None) or not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
-    if not archived or not on_server:
-        if row is not None:
-            (plans.archive if archived else plans.unarchive)(db, row["id"])
-        if kept is not None and (row is None or not archived):
-            local_library.update(doc_id, archived_at=(kept.get("archived_at") or time.time()) if archived else None)
+    here = archived and not on_server
+    if row is not None and (here or not archived):
+        (plans.archive if archived else plans.unarchive)(db, row["id"])
+    if kept is not None:
+        local_library.update(kept["doc_id"], archived_at=(kept.get("archived_at") or time.time())
+                             if here and row is None else None)
     if on_server or kept is not None:
         routes_read.forget_listings()     # a kept listing has the old answer
         bus.publish(db, "library.plan_archive_changed", doc_id=doc_id)

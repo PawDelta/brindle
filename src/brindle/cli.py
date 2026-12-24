@@ -3074,7 +3074,7 @@ def _docs_scope(spec: str) -> tuple[str, str]:
 def docs_list(archived: bool = typer.Option(False, "--archived", help="List only the documents you archived.")) -> None:
     """List the documents in your library, without the ones you archived."""
     from brindle.daemon.routes_read import _archive_listing
-    from brindle.pro import analysis_docs
+    from brindle.pro import analysis_docs, local_library
 
     _docs_arm()
     try:
@@ -3082,7 +3082,8 @@ def docs_list(archived: bool = typer.Option(False, "--archived", help="List only
     except RuntimeError as e:
         _fail(f"library: {e}")
     resp = _docs_call("GET", f"/analysis-docs?scope_kind=user&scope_id={sub}&archived=1")
-    for d in _archive_listing(DB(), resp.get("docs") or [], archived):
+    kept_only = [d for d in local_library.listed() if d["local_only"]]
+    for d in _archive_listing(DB(), [*(resp.get("docs") or []), *kept_only], archived):
         typer.echo(f"{d.get('doc_id')}  v{d.get('version', 1)}  {d.get('title', '')}")
 
 

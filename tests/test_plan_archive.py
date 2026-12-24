@@ -2,6 +2,7 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import cli, plan_ownership
+from brindle.daemon import routes_actions, routes_read
 from brindle.db import Agent, Workspace
 from brindle.pro import analysis_docs, license, local_library, shared_docs
 from test_plan_library_save import library, new_plan, session  # noqa: F401
@@ -22,6 +23,9 @@ def archiving(library, monkeypatch):  # noqa: F811
             return status, {"docs": [d for d in docs if "archived=1" in path or d["archived_at"] is None]}
         if method == "GET" and len(route) == 1:
             return 200, {"source": library.docs[route[0]]["source"]}
+        if method == "DELETE" and len(route) == 1:
+            del library.docs[route[0]]
+            return 200, {}
         if route[1:] in (["archive"], ["unarchive"]):
             if library.archive_answer:
                 return library.archive_answer
@@ -92,6 +96,25 @@ def test_library_doc_kept_on_this_mac_follows_its_server_copy(db, archiving):
         assert set(listed(app)) == {"moved", "local-1"} and listed(app, archived="1") == {}
 
 
+def test_library_doc_keeps_its_archive_when_shared_and_unshared(db, archiving, monkeypatch):
+    kept = local_library.add([{"name": "a.md", "md": "# A"}], None, doc_id="local-1", identity="a" * 40)["doc_id"]
+    monkeypatch.setattr(local_library, "_upload",
+                        lambda *a: archiving.docs.setdefault("uploaded", {"source": None, "scopes": []}) and "uploaded")
+    monkeypatch.setattr(routes_actions, "library_on_this_mac", lambda repo=None: True)
+    team = {"scope": "team:t_1"}
+    with reader() as app:
+        assert app.post(f"/v1/analysis-docs/{kept}/archive").status_code == 200
+        assert app.post(f"/v1/analysis-docs/{kept}/share", json=team).status_code == 200
+        assert listed(app) == {} == listed(app, **team)
+        archiving.docs["uploaded"]["archived_at"] = None        # unarchived on the website
+        routes_read.forget_listings()
+        assert set(listed(app)) == {kept}
+        assert app.post("/v1/analysis-docs/uploaded/archive").status_code == 200     # the team view's id
+        assert app.request("DELETE", f"/v1/analysis-docs/{kept}/share", json=team).status_code == 200
+        assert local_library.get(kept)["server_id"] is None
+        assert listed(app) == {} and set(listed(app, archived="1")) == {kept}
+
+
 def test_library_doc_kept_only_on_this_mac_archives_and_comes_back(db, archiving):
     local_library.add([{"name": "a.md", "md": "# A"}], None, doc_id="local-1", meta={"topics": ["auth"]})
     with reader() as app:
@@ -101,6 +124,7 @@ def test_library_doc_kept_only_on_this_mac_archives_and_comes_back(db, archiving
         assert "archived_at" in listed(app)["local-1"] and topics()
         assert app.post("/v1/analysis-docs/local-1/archive").status_code == 200
         assert listed(app) == {} and set(listed(app, archived="1")) == {"local-1"} and topics() == []
+        assert "local-1" in CliRunner().invoke(cli.app, ["docs", "list", "--archived"]).output
         assert app.post("/v1/analysis-docs/local-1/unarchive").status_code == 200
         assert set(listed(app)) == {"local-1"} and listed(app, archived="1") == {}
 
