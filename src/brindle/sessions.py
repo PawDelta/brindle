@@ -1,13 +1,13 @@
-"""List paused sessions and clean them up by age.
+"""List paused sessions and clean up closed or expired sessions.
 
 A session is an interactive agent (usually a supervisor) plus every agent it
 started. Closing its chat pauses it: processes stop, and the work (branches,
 worktrees, CLI conversations) stays on disk for `brindle continue`. Paused
 sessions use no memory, but their worktrees use disk. The person's retention
-setting determines how long they are kept.
+setting applies to chats they left paused.
 
-Cleaning up never merges or commits anything. Branches always stay. A worker's
-worktree is removed only when it has no uncommitted changes.
+Cleaning up never merges or commits anything. Branches always stay. The hourly
+worktree sweep saves any uncommitted changes before removing a worktree.
 """
 
 from __future__ import annotations
@@ -133,13 +133,26 @@ def _paused_chat(a: Agent) -> bool:
     return a.mode == "interactive" and a.status in ("paused", "failed")
 
 
+def _closed_chat(a: Agent) -> bool:
+    return a.parent_id is None and a.mode == "interactive" and a.dismissed_at is not None
+
+
+def _session_running(db: DB, members: list[Agent] | tuple[Agent, ...]) -> bool:
+    panes = tmux.list_panes()
+    owners = agents.pane_owners(db, panes)
+    return any(_owned_pane_running(db, a, panes, owners) for a in members)
+
+
 def subject_to_retention(a: Agent) -> bool:
     """Whether the person's paused-session setting protects this chat from cleanup."""
     return a.dismissed_at is None and _paused_chat(a)
 
 
-def worktree_retention_guard(db: DB, workspace_id: str) -> str | None:
-    if any(subject_to_retention(a) for a in db.list_agents(workspace_id)):
+def worktree_retention_guard(db: DB, workspace_id: str, *, defer_closed: bool = False) -> str | None:
+    members = db.list_agents(workspace_id)
+    if defer_closed and any(_closed_chat(a) for a in members):
+        return "the hourly sweep handles closed chats"
+    if any(subject_to_retention(a) for a in members):
         return "a paused chat can still resume"
     return None
 
@@ -762,9 +775,22 @@ def _repoint_orphaned_tasks(db: DB, root_id: str) -> None:
         db.update_task(t.id, caller_ws_id=ws.id)
 
 
-def _forget(db: DB, s: Session) -> bool:
-    """Drop a session: its records, and any of its worktrees that are clean and
-    not used by anything else. Branches and dirty worktrees stay."""
+def _unsaved_worktree(db: DB, members: list[Agent], *, saving: str | None = None) -> bool:
+    member_ids = {a.id for a in members}
+    for ws_id in {a.workspace_id for a in members} - {saving}:
+        ws = db.get_workspace(ws_id)
+        if (ws and ws.kind == "worktree" and os.path.isdir(ws.path)
+                and all(a.id in member_ids for a in db.list_agents(ws.id))
+                and not any(db.list_agents(other.id) for other in
+                            db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id))
+                and git.dirty_files(ws.path)):
+            return True
+    return False
+
+
+def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:
+    """Drop a session's records. The hourly sweep handles closed worktrees first."""
+    closed = _closed_chat(s.root)
     try:   # its goal, with its goal file's text, before anything of it goes
         db.archive_goals(root_id=s.root.id)
     except GoalArchiveError:
@@ -776,9 +802,8 @@ def _forget(db: DB, s: Session) -> bool:
     worktrees = {}
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
-    closed_in_checkout = _closed_in_checkout(s.root, s.workspace)
     # A member's pane may have opened while the goal was being archived.
-    if closed_in_checkout and any(
+    if closed and any(
         _owned_pane_running(db, a, panes, owners) for a in agents.tree(db, s.root.id)
     ):
         return False
@@ -790,7 +815,7 @@ def _forget(db: DB, s: Session) -> bool:
         # launched right now.
         # And only on this tmux server: another server's pane id would name
         # some other pane here (see agents.same_server).
-        if (a.tmux_window and agents.same_server(a, panes) and agents.is_alive(a, panes)
+        if (not closed and a.tmux_window and agents.same_server(a, panes) and agents.is_alive(a, panes)
                 and agents.owns_pane(db, a, owners)):
             from brindle.sidebar_follow import rescue_sidebar_from_window
 
@@ -802,10 +827,12 @@ def _forget(db: DB, s: Session) -> bool:
     members = {a.id: a for a in s.members}
 
     def member_changed() -> bool:
+        if any(a.id not in members for a in agents.tree(db, s.root.id)):
+            return True
         for aid, current in db.get_agents(members).items():
             a = members[aid]
             if (
-                current.status != a.status or current.status_since != a.status_since
+                current.mode != a.mode or current.status != a.status or current.status_since != a.status_since
                 or current.dismissed_at != a.dismissed_at or current.workspace_id != a.workspace_id
                 or current.parent_id != a.parent_id
             ):
@@ -821,7 +848,7 @@ def _forget(db: DB, s: Session) -> bool:
 
     for ws in worktrees.values():
         workspaces.settle_landed(db, ws)   # its workers go below, even if it stays
-        if removal_guard(ws.id):
+        if keep_worktrees or removal_guard(ws.id):
             continue
         if os.path.isdir(ws.path) and git.dirty_files(ws.path):
             continue  # uncommitted work: keep it, quietly
@@ -830,12 +857,20 @@ def _forget(db: DB, s: Session) -> bool:
                               guard=lambda: removal_guard(ws.id))
         except (workspaces.WorkspaceError, git.GitError):
             pass
-    if member_changed():
+    if member_changed() or (closed and _unsaved_worktree(db, s.members)):
         return False
     if not history.archive(db, None, [a for a in s.members if db.get_agent(a.id)],
                            "session dropped"):
         return False  # kept for a later try
-    if not closed_in_checkout:   # the goal file in a personal checkout can contain the person's edits
+    if closed:
+        current = agents.tree(db, s.root.id)
+        holds = _recovery_holds()
+        if holds is None:
+            return None
+        if (not holds.isdisjoint(a.id for a in current)
+                or _unsaved_worktree(db, current) or _session_running(db, current) or member_changed()):
+            return False
+    else:
         from brindle import autopilot as pilot
 
         pilot.remove_goals_file(db, s.root.id)   # archived above
@@ -866,27 +901,16 @@ def _days_as_seconds(value: str) -> float:
     return days * 86400 if math.isfinite(days) and days >= 0 else math.inf
 
 
-def retention_seconds(*, closed: bool = False) -> float:
+def retention_seconds() -> float:
     value = os.environ.get("BRINDLE_SESSION_DAYS")
-    if value is None:
-        value = "7" if closed else config.paused_session_retention()
-    return _days_as_seconds(value)
+    return _days_as_seconds(config.paused_session_retention() if value is None else value)
 
 
-def _closed_in_checkout(root: Agent, ws: Workspace) -> bool:
-    return root.dismissed_at is not None and ws.kind != "worktree"
-
-
-def _past_retention(root: Agent, ws: Workspace, age: float) -> bool:
-    # The hourly worktree sweep runs first and saves changes. Age is the
-    # fallback for closed worktree sessions that sweep leaves behind.
-    return _closed_in_checkout(root, ws) or age > retention_seconds(closed=root.dismissed_at is not None)
-
-
-def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
-    """Forget an expired session under its resume lock. None stops the pass if recovery state is unreadable."""
+def drop_expired(db: DB, root: Agent, ws: Workspace, now: float, *, hourly: bool = False) -> bool | None:
+    """Forget a closed or expired session under its resume lock. None stops the pass."""
     age = now - (root.status_since or root.created_at)
-    if not _paused_chat(root) or not _past_retention(root, ws, age):
+    closed = _closed_chat(root)
+    if not closed and (not subject_to_retention(root) or age <= retention_seconds()):
         return False
     moved = db.mark(root.id, TRANSFERRED_TO)
     with ExitStack() as lock:
@@ -898,7 +922,7 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
         if not tree:
             return False
         current = tree[0]
-        if (current.mode != root.mode or current.status != root.status
+        if (current.mode != root.mode or current.parent_id != root.parent_id or current.status != root.status
                 or current.status_since != root.status_since
                 or current.dismissed_at != root.dismissed_at
                 or current.workspace_id != ws.id or db.mark(root.id, TRANSFERRED_TO) != moved):
@@ -907,29 +931,26 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
         if holds is None:
             return None
         if (not holds.isdisjoint(a.id for a in tree)
-                or not _past_retention(current, ws, age)):
+                or (not closed and age <= retention_seconds())):
             return False
-        closed_in_checkout = _closed_in_checkout(current, ws)
-        if closed_in_checkout or current.status == "failed":
-            panes = tmux.list_panes()
-            owners = agents.pane_owners(db, panes)
-            members = tree if closed_in_checkout else (current,)
-            if any(_owned_pane_running(db, a, panes, owners) for a in members):
-                return False
-        if not _forget(db, Session(current, ws, tree, [])):
+        if (closed or current.status == "failed") and _session_running(db, tree if closed else (current,)):
             return False
-    reason = "closed" if closed_in_checkout else "age"
-    debuglog.record("sessions", "info", "Dropped paused session",
-                    {"root": root.id, "reason": reason, "paused_seconds": age})
-    return True
+        session = Session(current, ws, tree, [])
+        removed = _forget(db, session, keep_worktrees=True) if hourly and closed else _forget(db, session)
+    if removed:
+        debuglog.record("sessions", "info", "Dropped session",
+                        {"root": root.id, "reason": "closed" if closed else "age", "paused_seconds": age})
+    return removed
 
 
-def _drop_expired_in_repo(db: DB, repo_root: str, now: float) -> int:
+def _drop_expired_in_repo(db: DB, repo_root: str, now: float, *, hourly: bool = False) -> int:
     if _recovery_holds() is None:
         return 0
     dropped = 0
-    for s in paused(db, repo_root, include_moved=True):
-        removed = drop_expired(db, s.root, s.workspace, now)
+    candidates = [(a, ws) for ws in db.find_workspaces(repo_root) for a in db.list_agents(ws.id)
+                  if _closed_chat(a) or subject_to_retention(a)]
+    for a, ws in sorted(candidates, key=lambda item: item[0].status_since or item[0].created_at, reverse=True):
+        removed = drop_expired(db, a, ws, now, hourly=hourly)
         if removed is None:
             break
         dropped += removed
@@ -957,7 +978,7 @@ def prune_scratch(db: DB, now: float | None = None) -> int:
 
     now = time.time() if now is None else now
     # The folder has its own age. Any paused chats inside follow session retention.
-    folder_age_limit = retention_seconds(closed=True)
+    folder_age_limit = _days_as_seconds(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
     removed = 0
     for ws in scratch.sessions(db):
         if now - ws.created_at <= folder_age_limit:
@@ -970,12 +991,13 @@ def prune_scratch(db: DB, now: float | None = None) -> int:
         if disk.live_in(db, ws.path, own=ws, stops_work=True):
             continue  # a shell, a pane or a dev server is in it: deleting would strand it
         _drop_expired_in_repo(db, ws.repo_root, now)
-        if paused(db, ws.repo_root, include_moved=True):
+        if paused(db, ws.repo_root, include_moved=True) or any(_closed_chat(a) for a in db.list_agents(ws.id)):
             continue  # deleting the workspace would also delete retained agent records
         # Done sessions aren't paused ones: their records go with the workspace.
         if not history.archive(db, ws, db.list_agents(ws.id), "scratch session dropped"):
             continue
         if (paused(db, ws.repo_root, include_moved=True)
+                or any(_closed_chat(a) for a in db.list_agents(ws.id))
                 or any(agents.is_alive(a) for a in db.list_agents(ws.id))
                 or disk.live_in(db, ws.path, own=ws, stops_work=True)):
             continue  # read afresh, right before its session goes: something came in meanwhile

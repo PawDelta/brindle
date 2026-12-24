@@ -1650,7 +1650,7 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
     done = []
     for ws in db.find_workspaces():
         everyone = db.list_agents(ws.id)
-        if any(sessions.subject_to_retention(a) for a in everyone):
+        if any(sessions.subject_to_retention(a) or (cautious and sessions._closed_chat(a)) for a in everyone):
             continue  # the session retention pass owns these rows and their branches
         if not os.path.isdir(ws.path):
             if cautious and (now - ws.created_at <= view.UNUSED_WORKTREE_GRACE
@@ -1664,7 +1664,7 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
             if not history.archive(db, ws, everyone, "worktree missing"):
                 done.append(f"kept the records of missing workspace {ws.id}: couldn't archive them")
                 continue
-            if os.path.isdir(ws.path) or sessions.worktree_retention_guard(db, ws.id):
+            if os.path.isdir(ws.path) or sessions.worktree_retention_guard(db, ws.id, defer_closed=cautious):
                 continue
             workspaces.settle_landed(db, ws)
             pipeline.on_workspace_cleanup(db, ws)
@@ -1684,13 +1684,13 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
         if dirty:
             done.append(f"kept {ws.branch}: merged, but {len(dirty)} uncommitted file(s) in {ws.path}")
             continue
-        if sessions.worktree_retention_guard(db, ws.id):
+        if sessions.worktree_retention_guard(db, ws.id, defer_closed=cautious):
             continue
         try:
             # Chosen from an earlier look: stop nothing, so a worker that is back
             # at work since keeps it (its CLI is then in use there).
-            removed = workspaces.remove(db, ws, stop=(),
-                                        guard=lambda: sessions.worktree_retention_guard(db, ws.id))
+            removed = workspaces.remove(db, ws, stop=(), guard=lambda: sessions.worktree_retention_guard(
+                db, ws.id, defer_closed=cautious))
         except (workspaces.WorkspaceError, git.GitError) as e:
             done.append(f"kept {ws.branch}: {e}")
             continue
