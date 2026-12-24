@@ -19,7 +19,7 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,6 +137,15 @@ def _closed_chat(a: Agent) -> bool:
     return a.parent_id is None and a.mode == "interactive" and a.dismissed_at is not None
 
 
+def _closed_owners(db: DB, members: list[Agent]) -> dict[str, Agent]:
+    from brindle import autopilot
+
+    roots = {a.id: a.id if a.parent_id is None else autopilot.root_of(db, a.id) for a in members}
+    owners = {a.id: a for a in members if a.parent_id is None}
+    owners.update(db.get_agents(set(roots.values()) - owners.keys()))
+    return {aid: owners[rid] for aid, rid in roots.items() if rid in owners and _closed_chat(owners[rid])}
+
+
 def _session_running(db: DB, members: list[Agent] | tuple[Agent, ...]) -> bool:
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
@@ -150,7 +159,7 @@ def subject_to_retention(a: Agent) -> bool:
 
 def worktree_retention_guard(db: DB, workspace_id: str, *, defer_closed: bool = False) -> str | None:
     members = db.list_agents(workspace_id)
-    if defer_closed and any(_closed_chat(a) for a in members):
+    if defer_closed and _closed_owners(db, members):
         return "the hourly sweep handles closed chats"
     if any(subject_to_retention(a) for a in members):
         return "a paused chat can still resume"
@@ -775,17 +784,29 @@ def _repoint_orphaned_tasks(db: DB, root_id: str) -> None:
         db.update_task(t.id, caller_ws_id=ws.id)
 
 
-def _unsaved_worktree(db: DB, members: list[Agent], *, saving: str | None = None) -> bool:
+def _exclusive_worktrees(db: DB, members: list[Agent], *,
+                         workspace_ids: set[str] | None = None) -> Iterator[Workspace]:
+    """Managed worktrees that only these session members use."""
+    from brindle import repos
+
     member_ids = {a.id for a in members}
-    for ws_id in {a.workspace_id for a in members} - {saving}:
+    if workspace_ids is None:
+        workspace_ids = {a.workspace_id for a in members}
+    for ws_id in workspace_ids:
         ws = db.get_workspace(ws_id)
         if (ws and ws.kind == "worktree" and os.path.isdir(ws.path)
+                and disk._owned(ws.repo_root, ws.path)
                 and all(a.id in member_ids for a in db.list_agents(ws.id))
                 and not any(db.list_agents(other.id) for other in
                             db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id))
-                and git.dirty_files(ws.path)):
-            return True
-    return False
+                and not repos.is_session_branch(db, ws.repo_root, ws.branch)):
+            yield ws
+
+
+def _pending_worktree(db: DB, members: list[Agent]) -> bool:
+    """Keep the rows that still make a worktree eligible for the sweep."""
+    return any(git.dirty_files(ws.path) or not workspaces._merged_into_base(ws, db)
+               for ws in _exclusive_worktrees(db, members))
 
 
 def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:
@@ -857,7 +878,7 @@ def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:
                               guard=lambda: removal_guard(ws.id))
         except (workspaces.WorkspaceError, git.GitError):
             pass
-    if member_changed() or (closed and _unsaved_worktree(db, s.members)):
+    if member_changed() or (closed and _pending_worktree(db, s.members)):
         return False
     if not history.archive(db, None, [a for a in s.members if db.get_agent(a.id)],
                            "session dropped"):
@@ -868,9 +889,9 @@ def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:
         if holds is None:
             return None
         if (not holds.isdisjoint(a.id for a in current)
-                or _unsaved_worktree(db, current) or _session_running(db, current) or member_changed()):
+                or _pending_worktree(db, current) or _session_running(db, current) or member_changed()):
             return False
-    else:
+    if not closed or s.workspace.kind == "worktree":
         from brindle import autopilot as pilot
 
         pilot.remove_goals_file(db, s.root.id)   # archived above

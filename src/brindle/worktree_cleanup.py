@@ -178,21 +178,22 @@ def _workspace_done(db, ws, now: float) -> _Judged | None:
     if repos.is_session_branch(db, ws.repo_root, ws.branch):
         return None
     everyone = db.list_agents(ws.id)
-    if not _all_finished(everyone) or _alive(db, everyone):
+    closed_owners = sessions._closed_owners(db, everyone)
+    others = [a for a in everyone if a.id not in closed_owners]
+    if not _all_finished(others) or _alive(db, everyone):
         return None
     tip = _tip(ws.repo_root, f"refs/heads/{ws.branch}")
     if not tip:
         return None
     merged = db.merged_sha(ws.id) == tip or workspaces._merged_into_base(ws, db)
-    closed = bool(everyone) and all(a.dismissed_at is not None for a in everyone)
-    if not (merged or closed):
+    if not merged and (not everyone or any(a.dismissed_at is None for a in others)):
         return None
     if not everyone and now - ws.created_at <= view.UNUSED_WORKTREE_GRACE:
         return None
     if now - disk._last_activity(ws.repo_root, ws.path, ws.branch, [ws]) < disk.FRESH:
         return None
-    chats = tuple(sorted((a.id, a.dismissed_at) for a in everyone if sessions._closed_chat(a)))
-    return _Judged(ws.id, ws.path, ws.branch, tip, chats)
+    closed = {(a.id, a.dismissed_at) for a in closed_owners.values()}
+    return _Judged(ws.id, ws.path, ws.branch, tip, tuple(sorted(closed)))
 
 
 def _sharing_live(db, ws) -> bool:
@@ -220,8 +221,10 @@ def _workspace_changed(db, judged: _Judged, now: float, saved: str | None = None
             members = [a for root_id, _ in judged.closed_chats for a in agents.tree(db, root_id)]
             if not holds.isdisjoint(a.id for a in members) or sessions._session_running(db, members):
                 return "a closed session is still running or held for recovery"
-            if sessions._unsaved_worktree(db, members, saving=ws.id):
-                return "a closed session has unsaved changes in another worktree"
+            descendants = {child.workspace_id for a in members if a.workspace_id == ws.id
+                           for child in agents.tree(db, a.id) if child.workspace_id != ws.id}
+            if next(sessions._exclusive_worktrees(db, members, workspace_ids=descendants), None):
+                return "a closed session still has a worker's worktree to clear"
         if _sharing_live(db, ws) or _in_use(db, ws.path, own=ws):
             return "something is in it"
         if saved is not None and snapshot(ws.path) != saved:
@@ -235,7 +238,9 @@ def sweep_workspaces(db, now: float) -> list[str]:
     from brindle import agents, workspaces
 
     done = []
-    for ws in db.find_workspaces():
+    # Workers usually get their worktrees after their caller. Visit the newer
+    # ones first so an exclusive session can be cleared in this pass.
+    for ws in reversed(db.find_workspaces()):
         try:
             judged = _workspace_done(db, ws, now)
         except git.GitError:

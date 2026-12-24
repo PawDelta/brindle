@@ -1040,7 +1040,7 @@ def _drop_if_merged(ws, force: bool) -> tuple[bool, str | None]:
 
 def _delete_record(db: DB, ws: Workspace, expected_agents: set[str]) -> None:
     if not db.delete_workspace(ws.id, expected_agents=expected_agents):
-        raise WorkspaceError(f"{ws.name} is kept: an agent joined its workspace")
+        raise WorkspaceError(f"{ws.name}'s workspace record is kept: an agent joined its workspace")
 
 
 def _forget(db: DB, ws: Workspace, removed: Removed, expected_agents: set[str] | None = None,

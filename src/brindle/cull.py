@@ -1650,7 +1650,8 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
     done = []
     for ws in db.find_workspaces():
         everyone = db.list_agents(ws.id)
-        if any(sessions.subject_to_retention(a) or (cautious and sessions._closed_chat(a)) for a in everyone):
+        if (any(sessions.subject_to_retention(a) for a in everyone)
+                or (cautious and sessions._closed_owners(db, everyone))):
             continue  # the session retention pass owns these rows and their branches
         if not os.path.isdir(ws.path):
             if cautious and (now - ws.created_at <= view.UNUSED_WORKTREE_GRACE
