@@ -46,19 +46,19 @@ export function personTone(key: string): string {
 export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = false, you = false }: PersonAvatarProps): ReactElement {
   const box = size === "sm" ? "size-4 text-[7.5px]" : "size-6 text-[10px]";
   if (kind === "brindle") {
-    return <span role="img" aria-label="brindle" title="brindle" data-avatar="brindle" className="inline-flex flex-none"><BrindleAvatar small={size === "sm"} /></span>;
+    return <span role="img" aria-label="brindle" title="brindle" data-avatar="brindle" className="inline-flex flex-none"><BrindleAvatar small={size === "sm"} quiet={quiet} /></span>;
   }
   const letters = name.trim() ? initials(name) : sub ? subInitials(sub) : "?";
   const shape = kind === "person" || kind === "slack" ? "rounded-full" : "rounded-[5px]";
   if (quiet) {
     const tone = kind === "agent" ? "border border-dashed border-ink-3 font-mono font-medium text-ink-3"
       : kind === "supervisor" ? "bg-[color-mix(in_srgb,var(--branch)_12%,transparent)] font-mono font-medium text-branch"
-      : you ? "bg-[color-mix(in_srgb,var(--pass)_12%,transparent)] font-semibold text-pass"
+      : you ? "bg-pass-soft font-semibold text-pass"
       : "bg-surface-2 font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--line)]";
     return (
       <span aria-hidden="true" title={name || sub} data-avatar={kind} data-you={you || undefined}
         className={`inline-grid flex-none place-items-center leading-none ${shape} ${tone} ${size === "sm" ? "size-5 text-[10px] tracking-tighter" : "size-7 text-[11px]"}`}>
-        {letters}
+        {letters === "?" && /^\p{L}/u.test(name.trim()) ? name.trim()[0].toUpperCase() : letters}
       </span>
     );
   }

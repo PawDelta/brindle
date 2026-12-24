@@ -29,6 +29,7 @@ export interface MessageListProps {
   /* Shown when there are no messages yet. */
   empty?: ReactNode;
   label: string;
+  thread?: boolean;
 }
 
 /* A message chosen to be shown (a search hit): its seq in this log. */
@@ -48,7 +49,7 @@ function dayLabel(at: number): string {
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
+export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label, thread = false }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
@@ -88,25 +89,30 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
 
   let lastDay = "";
   let gapAt = 0;                                     // the next of `gaps` to show
+  const spacing = thread ? "gap-4" : "gap-5";
   return (
     <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
+      className={`flex min-h-0 flex-1 flex-col overflow-y-auto pb-3 [&>*]:w-full [&>*]:max-w-[760px] [&>*]:shrink-0 ${spacing} ${thread ? "px-5 pt-4" : "px-7 pt-5"}`}>
       {more && <div className="flex justify-center py-2"><button type="button" className={`${quiet} text-xs`} onClick={onOlder}>Show older messages</button></div>}
       {messages.length === 0 && pending.length === 0 && empty}
       {messages.map((m) => {
         const day = dayOf(m.at);
-        const divider = day && day !== lastDay ? <div className="flex items-center gap-3 px-4 pb-1 pt-3 text-[11.5px] font-medium text-ink-3" role="separator"><span className="h-px flex-1 bg-line" />{dayLabel(m.at!)}<span className="h-px flex-1 bg-line" /></div> : null;
+        const divider = !thread && day && day !== lastDay ? (
+          <div className="flex items-center gap-3 text-[11px] font-semibold uppercase leading-none tracking-[0.08em] text-ink-3" role="separator">
+            {dayLabel(m.at!)}<span className="h-px flex-1 bg-line" />
+          </div>
+        ) : null;
         if (day) lastDay = day;
         let gap: number | undefined;
         while (gapAt < gaps.length && m.seq > gaps[gapAt]) gap = gaps[gapAt++];
-        return <div key={m.seq}>
+        return <div key={m.seq} className={`flex flex-col ${spacing}`}>
           {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
           {divider}{renderRow(m)}
         </div>;
       })}
       {pending.map((p) => (
         <div key={p.client_id} data-testid="pending-row" data-state={p.state ?? "waiting"}>
-          {renderPending ? renderPending(p) : <p className="px-4 py-2 text-[14px] text-ink-2">{p.text}</p>}
+          {renderPending ? renderPending(p) : <p className="text-sm text-ink-2">{p.text}</p>}
         </div>
       ))}
     </div>

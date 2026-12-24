@@ -6,14 +6,13 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
-import { quiet } from "../../components/ui";
-import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
+import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
 import { saveLastConv } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
-import { ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
+import { ChannelHeader, convTitle } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
 import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
@@ -21,7 +20,7 @@ import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
-import { ReplyBox } from "./ReplyBox";
+import { ReplyBox, threadTitle } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
 import { ChatScope, useChatWindow, useScrollTarget } from "./useChat";
@@ -95,12 +94,11 @@ export function LinkNotice({ conv }: { conv: string }) {
   );
 }
 
-/* The footer under a message with replies. The conversation's row holds only when the last one came, so
-   its author is named while the thread's window holds it (a thread counts its replies by thread_seq). */
-function Replies({ conv, root, count, at, onOpen }: { conv: string; root: number; count: number; at?: number | null; onOpen(): void }) {
-  const newest = useAppState((s) => { const rows = chatWindow(s.chat, conv, root)?.messages; return rows?.[rows.length - 1]; });
-  const known = newest && newest.seq >= count && !newest.deleted ? newest : undefined;
-  return <ReplyBox count={count} last={known ?? (at ? { seq: 0, at } : undefined)} onOpen={onOpen} />;
+/* A thread's cached tail can have a newer reply than the channel's summary. */
+function Replies({ conv, message, count, onOpen }: { conv: string; message: ChatPostDTO; count: number; onOpen(): void }) {
+  const newest = useAppState((s) => chatWindow(s.chat, conv, message.seq)?.messages.at(-1));
+  const knownAt = newest && newest.seq >= count && !newest.deleted ? newest.at : undefined;
+  return <ReplyBox title={threadTitle(message)} count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
 }
 
 function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
@@ -217,11 +215,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onRename={row.type === "channel" ? rename : undefined}
-          slots={<>
-            <MuteToggle conv={row} onMute={mute} />
-            {/* UC-45: the channel's board, in this channel's order. */}
-            {row.type === "channel" && <button type="button" className={quiet} data-testid="channel-library" onClick={() => navigate({ screen: "knowledge", view: "docs", conv })}>Library</button>}
-          </>} />
+          onMute={mute} onLibrary={() => navigate({ screen: "knowledge", view: "docs", conv })} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         <LinkNotice conv={conv} />
         {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
@@ -242,10 +236,10 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
               onReply={() => openThread(m.seq)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
               onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
-              footer={m.replies ? <Replies conv={conv} root={m.seq} count={m.replies} at={m.last_reply_at} onOpen={() => openThread(m.seq)} /> : null} />
+              footer={m.replies ? <Replies conv={conv} message={m} count={m.replies} onOpen={() => openThread(m.seq)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
-          empty={w && !w.stale && !row.behind && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
+          empty={w && !w.stale && !row.behind && <p className="py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
         />
         <div className="shrink-0 px-4 pb-4">
           <Composer value={text} onText={setText} onSend={send}

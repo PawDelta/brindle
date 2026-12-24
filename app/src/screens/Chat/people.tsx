@@ -126,7 +126,7 @@ export function byName(m: Pick<ChatPostDTO, "by">, person?: ChatPrincipalDTO): s
   const by = m.by;
   if (!by) return "Someone";
   if (by.kind === "brindle") return "brindle";
-  const own = personName(by) || personName(person);
+  const own = by.name || person?.name || personName(by) || personName(person);
   if (by.kind === "supervisor") {
     const owner = by.name || person?.name || own;
     return owner ? `${owner}'s session` : "A session";
