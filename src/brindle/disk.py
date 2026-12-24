@@ -562,7 +562,7 @@ class CantClean(ValueError):
 
 
 def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
-                now: float | None = None) -> dict:
+                now: float | None = None, defer_closed: bool = False) -> dict:
     """Remove the worktree at ``path`` whole, and its local branch, keeping the
     branch's tip under ``refs/brindle-archive/<branch>`` first. Its state is
     looked at again here, so a worktree that changed since a report was
@@ -589,7 +589,8 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
         if os.path.realpath(ws.path) == os.path.realpath(path):
             try:
                 workspaces.remove(db, ws, delete_branch=False, stop=(),
-                                  guard=lambda: sessions.worktree_retention_guard(db, ws.id))
+                                  guard=lambda: sessions.worktree_retention_guard(db, ws.id,
+                                                                                   defer_closed=defer_closed))
             except workspaces.WorkspaceError as e:
                 raise CantClean(f"kept {path}: {e}") from e
     if os.path.isdir(path):
@@ -626,7 +627,7 @@ def clean(db, *, path: str | None = None, abandoned: bool = False, here: str | N
     return {"removed": removed, "kept": kept}
 
 
-def sweep_merged(db, now: float | None = None) -> list[dict]:
+def sweep_merged(db, now: float | None = None, defer_closed: bool = False) -> list[dict]:
     """Remove every merged worktree that can go (``remove_tree``), quietly:
     what the hourly sweep and the upgrade sweep do."""
     now = time.time() if now is None else now
@@ -635,7 +636,7 @@ def sweep_merged(db, now: float | None = None) -> list[dict]:
         if t.state != MERGED or t.reason or now - t.last_activity < FRESH:
             continue   # (the pipeline removes what it merges itself: this is for what it left)
         try:
-            done.append(remove_tree(db, t.path, states=(MERGED,), now=now))
+            done.append(remove_tree(db, t.path, states=(MERGED,), now=now, defer_closed=defer_closed))
             log.info("brindle: removed merged worktree %s (%s)", t.path, t.branch)
         except (CantClean, git.GitError) as e:
             log.info("brindle: %s", e)
@@ -1291,7 +1292,7 @@ def now_and_then(db, now: float | None = None) -> None:
         marker.touch()
         os.utime(marker, (now, now))
         retain()
-        sweep_merged(db, now)
+        sweep_merged(db, now, True)  # the guarded worktree sweep below owns closed sessions
         cache_marker = marker.with_name(_CACHES_RETAINED)
         if not cache_marker.exists() or now - cache_marker.stat().st_mtime >= DAY:
             cache_marker.touch()
