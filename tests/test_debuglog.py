@@ -197,7 +197,7 @@ def test_debuglog_account_switch_to_non_staff_stops_uploads(server):
 
 
 @pytest.mark.parametrize("revocation", [
-    "staff",
+    pytest.param("staff", marks=pytest.mark.variant("a saved denial must win over a stale ping copy of the grant")),
     pytest.param("write-fails", marks=pytest.mark.variant("a failed staff answer write leaves the saved grant stale")),
     pytest.param("remove-fails", marks=pytest.mark.variant("denial still applies locally when the grant cannot be removed")),
     pytest.param("sign-in", marks=pytest.mark.variant("revoked refresh credentials invalidate the sign-in marker")),
