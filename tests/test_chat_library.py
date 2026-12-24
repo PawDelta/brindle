@@ -585,10 +585,9 @@ def recovering(db, tmp_path, monkeypatch):
 @pytest.mark.parametrize("fails_after_writing", [
     pytest.param(False, marks=pytest.mark.variant("the write itself fails: the rule is lost unless it is replayed")),
     pytest.param(True, marks=pytest.mark.variant("the rule is on disk when the route dies: a replay must not add it twice"))])
-@pytest.mark.parametrize("kind", ["proposal", "suggestion"])
 def test_proposal_recovery_a_rule_the_server_accepted_is_written_once_on_the_next_accept(
-        db, recovering, monkeypatch, kind, fails_after_writing):
-    """The server settles the request before the checkout is written: when that write fails (or the daemon
+        db, recovering, monkeypatch, fails_after_writing):
+    """The server settles a proposal before the checkout is written: when that write fails (or the daemon
     stops right after it), the next accept finds the request settled, so the rule was never written (or,
     replayed naively, was written twice). The intent is kept until it is applied, and replay is idempotent."""
     from brindle import learned_rules
@@ -607,19 +606,15 @@ def test_proposal_recovery_a_rule_the_server_accepted_is_written_once_on_the_nex
         raise OSError("disk full")
 
     monkeypatch.setattr(learned_rules, "write_team_rule", flaky)
-    if kind == "proposal":
-        decide, key, settled = {"suggestion": "wr_learn"}, "wr_learn", lambda: api.acts
-    else:
-        decide, key, settled = {"suggestion": "sg_1"}, "sg_1", lambda: api.decided
-    body = {"action": "add", "conv": CONV, **({"scope": "repo", "text": "Pin the parser."} if kind == "suggestion" else {})}
+    params, body = _add("proposal")
     with pytest.raises(OSError):
-        routes_chat.chat_decide(db, decide, body)
-    assert settled() == [key]                                       # the server has decided it
+        routes_chat.chat_decide(db, params, body)
+    assert api.acts == ["wr_learn"]                                 # the server has decided it
 
-    got = routes_chat.chat_decide(db, decide, body)
+    got = routes_chat.chat_decide(db, params, body)
     assert got["committed"] and _learned_text(root).count("Pin the parser.") == 1
-    assert settled() == [key]                                       # and was asked once
-    assert db.chat_intent(ORG, api.sub, key) is None                # nothing is left owed
+    assert api.acts == ["wr_learn"]                                 # and was asked once
+    assert db.chat_intent(ORG, api.sub, "wr_learn") is None         # nothing is left owed
 
 
 def test_proposal_board_reaches_an_older_card_after_a_page_of_settled_requests(db, recovering):

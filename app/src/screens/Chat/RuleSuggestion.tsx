@@ -67,6 +67,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");          // the last press
   const [unread, setUnread] = useState("");        // the last read
+  const [reading, setReading] = useState(false);
   const asked = useRef(0);
   // Read again when the Inbox says this card's row turned (someone decided or undid), on a new connection, and
   // when Team chat's link to the server changes.
@@ -76,6 +77,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const read = async () => {
     if (proposal || !rule.suggestion || !fresh()) return;
     const ask = ++asked.current;                   // only the newest read's answer is shown
+    setReading(true);
     try {
       const got = await client.chatSuggestion(rule.suggestion, conv, requireAccount());
       if (ask !== asked.current || !fresh()) return;
@@ -85,6 +87,8 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
       if (ask !== asked.current || !fresh()) return;
       setUnread(why(e));
       setKnown((was) => (was?.decision ? was : undefined));     // never the open card on a failed read
+    } finally {
+      if (ask === asked.current) setReading(false);
     }
   };
   useEffect(() => {
@@ -171,7 +175,9 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
         </p>
       ) : !known ? (
         <>
-          <p role="status" className="text-[13.5px] text-ink-2">{unread ? "Couldn't read what was decided." : "Reading what was decided…"}</p>
+          <p role="status" className="text-[13.5px] text-ink-2">{unread ? "Couldn't read what was decided." : "Reading what was decided…"}
+            {unread && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} disabled={reading} onClick={() => void read()}>Try again</button>}
+          </p>
           <div className="flex gap-2">
             <button type="button" className={main} disabled>Add as a team rule</button>
             <button type="button" className={button} disabled>Not now</button>

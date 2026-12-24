@@ -313,16 +313,25 @@ describe("Chat draft_isolation", () => {
   };
   const press = (card: HTMLElement, name: string) => act(async () => { fireEvent.click(within(card).getByRole("button", { name })); });
 
-  it("a card that couldn't read what was decided offers nothing, and reads again when the link changes", async () => {
+  it("a card that couldn't read what was decided offers nothing until it reads: on a link change, or asked to", async () => {
     const { store, chat, client } = sender();
     const read = client.chatSuggestion.bind(client);
-    client.chatSuggestion = async () => { throw new DaemonError("not_found", "no such route", 404); };
+    const failing = async () => { throw new DaemonError("not_found", "no such route", 404); };
+    const link = (to: "live" | "offline") => act(() => store.dispatch({ type: "chat_state", state: { ...chat.state, link: to } }));
+    client.chatSuggestion = failing;
     chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
     const [card] = await suggested(client, store);
     expect(card.dataset.state).toBe("unread");
-    expect((within(card).getAllByRole("button") as HTMLButtonElement[]).map((b) => b.disabled)).toEqual([true, true]);
+    expect(["Add as a team rule", "Not now"].map((name) => (within(card).getByRole("button", { name }) as HTMLButtonElement).disabled))
+      .toEqual([true, true]);
     client.chatSuggestion = read;
-    act(() => store.dispatch({ type: "chat_state", state: { ...chat.state, link: "offline" } }));
+    link("offline");
+    await waitFor(() => expect(card.dataset.state).toBe("open"));
+    client.chatSuggestion = failing;
+    link("live");
+    await waitFor(() => expect(card.dataset.state).toBe("unread"));
+    client.chatSuggestion = read;
+    await press(card, "Try again");
     await waitFor(() => expect(card.dataset.state).toBe("open"));
   });
 
