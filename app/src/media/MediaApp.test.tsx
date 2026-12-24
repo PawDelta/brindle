@@ -132,10 +132,15 @@ it("drops a finished login's status once the account needs signing in again", as
     fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
     await waitFor(() => expect(screen.getByRole("region", { name: "@own details" }).querySelector(`[data-state=${shown}]`)).toBeTruthy());
   };
-  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "connected" }];
+  daemon.mediaOfficial = [
+    { account_id: "server", platform: "bluesky", handle: "@own", status: "connected" },
+    { account_id: "namesake", platform: "bluesky", handle: "@own", status: "connected" },
+  ];
   await visit("connected");
+  expect(within(screen.getByRole("region", { name: "Bluesky" })).getAllByRole("button", { name: /@own/ })).toHaveLength(2);
   daemon.mediaOfficialUnavailable = true;
   await visit("unknown");
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("opens Set up with a disconnected handle and leaves it disconnected if sign-in is unavailable", async () => {
@@ -186,6 +191,9 @@ it("opens from the slim rail a Mac with no code project starts on", async () => 
   show({ screen: "new" }, daemon);
   const rail = await screen.findByTestId("slim-rail");
   fireEvent.click(within(rail).getByTestId("product-switch"));
+  expect(document.activeElement).toBe(within(rail).getByTestId("product-dev"));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(within(rail).getByTestId("product-encore"));
   fireEvent.click(within(rail).getByTestId("product-encore"));
   await screen.findByRole("navigation", { name: "Media" });
 });

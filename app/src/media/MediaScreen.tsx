@@ -4,7 +4,7 @@ import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
-import { accountIdentity, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
+import { accountIdentity, connectedLoginAccount, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -273,19 +273,20 @@ const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook
    be asked again (`stale`), the accounts it last listed stay, but not as connected: only `justConnected` are sure. */
 function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[], stale: boolean): MediaAccount[] {
   const older = (listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id));
-  const known = new Map([...older, ...justConnected].map((a) => [accountIdentity(a.platform, a.handle), a]));
+  // Each server account is one row, matched to at most one of the engine's: two can share a handle.
+  const known = new Set([...older, ...justConnected]);
   const state = (a: OfficialAccount): MediaAccount["state"] =>
     stale && !justConnected.includes(a) ? "unknown" : a.status === "connected" ? "connected" : "reconnect";
   const merged = accounts.map((a): MediaAccount => {
     const identity = accountIdentity(a.platform, a.handle);
-    const match = known.get(identity);
+    const match = [...known].find((o) => accountIdentity(o.platform, o.handle) === identity);
     if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null || stale ? "unknown" : "not-connected" };
-    known.delete(identity);
+    known.delete(match);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
     // the account, which signing in again ends.
     return { ...a, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
   });
-  for (const a of known.values()) {
+  for (const a of known) {
     if (!NETWORKS.includes(a.platform)) continue;
     merged.push({ id: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
       handle: a.handle, state: state(a), settings: [] });
@@ -375,7 +376,10 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
     return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed, officialLoad.stale);
   }, [client, engineAccounts, officialLoad.data, officialLoad.stale, connect.confirmed]);
   const listed = officialLoad.data;
-  useEffect(() => { if (listed) officialAccountsListed(listed.revision, listed.accounts); }, [listed]);
+  useEffect(() => { if (listed) officialAccountsListed(listed.revision); }, [listed]);
+  // A finished login says so only while the lists agree.
+  const login = connect.phase !== "connected" || !accounts || connectedLoginAccount(accounts, connect.account)?.state === "connected"
+    ? connect : { ...connect, phase: "idle" as const, target: undefined, account: undefined };
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;
@@ -423,7 +427,7 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
       {shown === "accounts" && accounts && <AccountsView accounts={accounts} engineAccounts={engineAccounts} client={client} focus={item} visit={visit}
         onAdd={() => go("setup")} onPause={(id) => go("pause", id)}
         onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform }))}
-        connecting={connecting} login={connect} connectionWarning={connectionWarning} />}
+        connecting={connecting} login={login} connectionWarning={connectionWarning} />}
       {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} />}
       {shown === "setup" && client && (!saved || !accounts) && <Waiting title="Set up" load={saved ? accountsLoad : savedLoad} />}
       {shown === "pause" && client && !accounts && <Waiting title="Pause" load={accountsLoad} />}
@@ -435,7 +439,7 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
           focusAccount={item}
           onConnect={beginConnect && ((account) => beginConnect({ view: "setup", accountId: account.id, platform: account.platform }))}
           connecting={connecting}
-          login={connect}
+          login={login}
           connectionWarning={connectionWarning}
           onLater={() => go("today")}
           onFinish={async (result) => {

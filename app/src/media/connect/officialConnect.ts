@@ -28,7 +28,7 @@ export function accountIdentity(platform: Platform, handle: string) {
   return `${platform}:${handle.replace(/^@/, "").toLowerCase()}`;
 }
 
-export function connectedLoginAccount(accounts: Pick<MediaAccount, "id" | "platform" | "handle">[], account?: OfficialAccount) {
+export function connectedLoginAccount<A extends Pick<MediaAccount, "id" | "platform" | "handle">>(accounts: A[], account?: OfficialAccount) {
   if (!account) return undefined;
   const identity = accountIdentity(account.platform, account.handle);
   return accounts.find((a) => a.id === account.account_id)
@@ -72,15 +72,10 @@ function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   show(snapshot.phase);
 }
 
-/* A list asked for at `revision` has answered: from here on it says what is connected, on every later visit too, so
-   a finished login it no longer holds as connected leaves the screen. */
-export function officialAccountsListed(revision: number, accounts: OfficialAccount[]) {
+/* A list asked for at `revision` has answered: from here on it says what is connected, on every later visit too. */
+export function officialAccountsListed(revision: number) {
   const confirmed = snapshot.confirmed.filter((c) => c.revision > revision);
-  const id = snapshot.phase === "connected" ? snapshot.account?.account_id : undefined;
-  const ended = id !== undefined && !confirmed.some((c) => c.account.account_id === id)
-    && !accounts.some((a) => a.account_id === id && a.status === "connected");
-  if (ended) show("idle", { target: undefined, account: undefined, confirmed });
-  else if (confirmed.length !== snapshot.confirmed.length) show(snapshot.phase, { confirmed });
+  if (confirmed.length !== snapshot.confirmed.length) show(snapshot.phase, { confirmed });
 }
 
 function expired() {

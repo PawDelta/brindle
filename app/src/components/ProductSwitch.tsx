@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckIcon } from "./icons";
 import { ChevronsUpDownIcon } from "../media/icons";
 import { useDismiss } from "../media/useDismiss";
@@ -17,6 +17,20 @@ export function ProductSwitch({ current, onSwitch, compact }: { current: Product
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useDismiss(open, () => setOpen(false), root);
+  const items = () => [...root.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]") ?? []];
+  useEffect(() => { if (open) items().find((item) => item.getAttribute("aria-checked") === "true")?.focus(); }, [open]);
+  const onArrow = (e: React.KeyboardEvent) => {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const all = items();
+    all[(all.indexOf(document.activeElement as HTMLElement) + step + all.length) % all.length].focus();
+  };
+  const choose = (id: Product) => {
+    setOpen(false);
+    if (id !== current) onSwitch(id);
+    else root.current?.querySelector("button")?.focus();
+  };
   const here = PRODUCTS.find((p) => p.id === current)!;
   return (
     <div ref={root} className="relative">
@@ -27,11 +41,11 @@ export function ProductSwitch({ current, onSwitch, compact }: { current: Product
         <ChevronsUpDownIcon size={compact ? 12 : 14} className={`shrink-0 text-ink-3 ${compact ? "" : "ml-1"}`} />
       </button>
       {open && (
-        <div role="menu" aria-label="Switch product" className={`absolute top-full z-20 mt-1.5 w-[312px] rounded-[14px] border border-line-strong bg-[var(--popover)] p-1.5 shadow-[var(--popover-shadow)] ${compact ? "left-1" : "-left-1.5"}`}>
+        <div role="menu" aria-label="Switch product" onKeyDown={onArrow} className={`absolute top-full z-20 mt-1.5 w-[312px] rounded-[14px] border border-line-strong bg-[var(--popover)] p-1.5 shadow-[var(--popover-shadow)] ${compact ? "left-1" : "-left-1.5"}`}>
           {PRODUCTS.map((p) => (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === current} data-testid={`product-${p.id}`}
-              onClick={() => { setOpen(false); if (p.id !== current) onSwitch(p.id); }}
-              className="flex w-full items-center gap-3 rounded-[10px] px-2.5 py-2.5 text-left hover:bg-surface-2">
+              onClick={() => choose(p.id)}
+              className="flex w-full items-center gap-3 rounded-[10px] px-2.5 py-2.5 text-left outline-none hover:bg-surface-2 focus-visible:bg-surface-2">
               <span aria-hidden className={`product-tile product-${p.id}`}><Logo mark className="text-[13.6px]" /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[14px] font-semibold leading-5 tracking-[-0.01em] text-ink">brindle{p.name && <span className={p.ink}> {p.name}</span>}</span>
