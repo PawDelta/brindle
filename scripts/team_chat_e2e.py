@@ -2044,18 +2044,23 @@ USE_CASE_IDS = tuple(
 REQUIRED_SUPPLEMENTARY = {"UC-50", "UC-83"}
 BROWSER = "app/e2e/chat.e2e.ts"
 B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
+B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
+        "answer buttons")
 B_B2 = (f"{BROWSER}::b2 a channel linked to Slack carries the mark and its pop-up, and a message from Slack is tagged "
         "via Slack")
 B_OFF = f"{BROWSER}::r2 with Team chat switched off for the organization, the Channels and Direct messages groups are gone"
 CHAT = "app/src/screens/Chat"
+ACTIVE = f"{CHAT}/ActiveWork.test.tsx::s3 "
 MARKS = (f"{CHAT}/ChatMarks.test.tsx::c2 a mention raises the Inbox number, marks the channel and notifies; an "
          "ordinary message, a muted channel, a non-member mention and pause each behave as specified")
 INBOX_KINDS = "app/src/screens/Inbox/InboxQueue.test.tsx::c2 each chat Inbox kind renders from its shape"
 INBOX_A3 = ("app/src/screens/Inbox/InboxQueue.test.tsx::a3 a work request's row opens it with Accept and Reject, and "
             "Reject sends the reason")
-TOLD = "app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds"
+TOLD = ("app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and "
+        "a teammate reading sees no answer buttons")
 BOARD = ("app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after "
          "reload and a drop on another column is refused")
+BOARD_LINKS = "app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways"
 ASK = (f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate excludes former members, queues a plan request "
        "and exposes a refusal in the channel")
 TAKE = ("app/src/screens/Library/LibraryBoard.take.test.tsx::taking a card keeps it in Approved under the taker and "
@@ -2080,17 +2085,23 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-13": [f"{CHAT}/Chat.test.tsx::c1 a reply opens in the thread panel", POSTED],
     "UC-14": [INBOX_KINDS],
     "UC-15": [POSTED],
-    "UC-19": [NOTICE],
+    "UC-16": [ACTIVE + "Active work lists a teammate's session", B_S3],
+    "UC-17": [BOARD_LINKS],
+    "UC-18": [ACTIVE + "Tell and Check status work from a row", B_S3],
+    "UC-19": [ACTIVE + "Tell and Check status work from a row", NOTICE, B_S3],
+    "UC-20": [ACTIVE + "the picker finds a teammate's session by its goal, and picking it mentions the session"],
+    "UC-21": [ACTIVE + "the picker finds a teammate's session by its goal, and picking it mentions the session"],
     "UC-22": [MARKS],
     "UC-23": [INBOX_KINDS],
-    "UC-24": [PERMISSION],
-    "UC-25": [TOLD],
+    "UC-24": [PERMISSION, B_S3],
+    "UC-25": [TOLD, B_S3],
     "UC-26": [INBOX_KINDS, "tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
     "UC-27": ["tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
     "UC-28": [INBOX_KINDS],
     "UC-29": [B_C2],
+    "UC-30": [ACTIVE + "a tag rename leaves earlier messages unchanged"],
     "UC-31": [INBOX_A3],
-    "UC-32": [TOLD],
+    "UC-32": [TOLD, B_S3],
     "UC-33": [MARKS],
     "UC-34": ["app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save"],
     "UC-36": [f"{CHAT}/LibraryCard.test.tsx::l2 a member without access sees the title and kind, no Open, and asks "
@@ -2105,6 +2116,7 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-47": [BOARD],
     "UC-48": [ASK],
     "UC-50": [TAKE],
+    "UC-51": [BOARD_LINKS],
     "UC-52": [BOARD, ASK, TAKE],
     "UC-53": [WORK],
     "UC-54": [SUGGESTION],
@@ -2120,9 +2132,11 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-65": [TOLD, "app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn"],
     "UC-66": ["tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame"],
     "UC-69": [NOTICE],
+    "UC-71": [ACTIVE + "the chip shows the tag and the goal"],
     "UC-80": [MARKS, "app/src/screens/Inbox/notify.test.ts::c2 pause holds a notification and raises it when the "
               "pause ends"],
     "UC-82": [CHAT_LIBRARY],
+    "UC-86": [ACTIVE + "Active work lists a teammate's session", B_S3],
     "UC-88": [SUGGESTION],
     "UC-90": [PERMISSION],
     "UC-92": [f"{ROUTES}test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable", B_OFF],
@@ -2210,9 +2224,10 @@ NOTES.insert(-1,
     "needs the session the request concerns (`as`), which only the request_status verb sends, so UC-44's step "
     "sends that same act as the member.")
 
-# The Library from the sidebar's foot (UC-87) and the house style of Team chat's screens (UC-89), in the
-# app's own tests.
+# Active work's empty line (UC-67, beside s3's journey step), the Library from the sidebar's foot (UC-87) and the
+# house style of Team chat's screens (UC-89), in the app's own tests.
 ELSEWHERE.update({
+    "UC-67": [ACTIVE + "a channel whose repository has no sessions shows Active work's empty line"],
     "UC-87": [SCREENS + "c1 the Library opens from the Library button at the foot of the sidebar"],
     "UC-89": [SCREENS + "c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing "
               "text area, confirms in place, an inline status line and the settings rail"],
