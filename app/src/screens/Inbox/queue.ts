@@ -147,7 +147,6 @@ export function ageOf(ms: number): string {
 }
 
 /* An agent's wait past thirty minutes: its age turns orange. */
-export const LONG_WAIT_MS = 30 * 60 * 1000;
 
 /* ---- The person's triage, kept for the day in this window's storage ---- */
 

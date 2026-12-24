@@ -267,7 +267,6 @@ export function phaseFolds(milestones: MilestoneDTO[], isDone: (m: MilestoneDTO)
   return folds;
 }
 
-/* Engine stages stay distinct; checks share working's display word and colour. */
 export type Stage = "working" | "checks" | "review" | "merging";
 const STAGES: readonly string[] = ["working", "checks", "review", "merging"];
 const isStage = (s: string | null | undefined): s is Stage => !!s && STAGES.includes(s);
@@ -324,7 +323,7 @@ function PhaseFoldList({ folds, open, onToggle, isDone, large, rowsClass, row, r
         const isOpen = open[f.key] ?? (f.state === "active" || (!large && f.state === "done"));
         const passed = f.milestones.filter(isDone).length;
         const n = f.milestones.length;
-        const count = f.state === "done" ? `✓ ${n} of ${n}` : f.state === "todo" ? `${n} upcoming` : `${passed} of ${n}`;
+        const count = f.state === "todo" ? `${n} upcoming` : `${passed} of ${n}`;
         return (
           <li key={f.key} data-st={f.state}>
             <div>
@@ -335,7 +334,10 @@ function PhaseFoldList({ folds, open, onToggle, isDone, large, rowsClass, row, r
                   <StateMark mark={f.state === "active" ? "working" : "none"} fraction={passed / n}
                     label={f.state === "active" ? `${passed} of ${n} complete` : undefined} />
                 )}
-                <span className="k">{count}</span>
+                <span className="k inline-flex items-center gap-1">
+                  {f.state === "done" && (large ? "✓ " : <StateMark mark="done" label="Done" />)}
+                  {count}
+                </span>
               </button>
             </div>
             {isOpen && <ul className={`${rowsClass} ms-kids`}>{children()}</ul>}
@@ -565,6 +567,7 @@ export interface GoalPanelProps {
 }
 
 export function GoalPanel({ client, repo, root, store, compact = false, title, loadingTitle, request, onReview, openUrl = openExternal, onCloseSession, onOpenDocs }: GoalPanelProps) {
+  const goalAlert = compact ? "rounded-md bg-surface-2 px-s2 py-s1 text-fail" : alert;
   const { goal, error: loadError, refresh } = useGoalRead(client, repo, root, store);
   const loaded = goal !== undefined;
   // The docs this session wrote or used; null while unknown or unreachable (the line stays hidden).
@@ -617,7 +620,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
   if (!loaded && loadError) {
     return (
       <section className={`${compact ? "px-s1 py-1" : `${card} px-s2 py-s1`} flex items-center gap-s2`} aria-label="Goal">
-        <p className={`${alert} flex-1`}>Could not load the goal: {loadError}</p>
+        <p className={`${goalAlert} flex-1 text-sm`}>Could not load the goal: {loadError}</p>
         <button
           type="button"
           className={button}
@@ -768,16 +771,18 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
     const sideRow = (m: MilestoneDTO) => {
       const state = stateOf(m);
       const active = activeStage.has(m.id);
-      const engineStage = active ? activeStage.get(m.id) : null;
-      const stage = engineStage === "checks" ? "working" : engineStage;
+      const stage = state === "done" ? null : activeStage.get(m.id) ?? (m.status === "running" ? "checks" : null);
+      const check = checkState(m);
+      const markState = state === "done" ? "done" : stage ?? (check === "regressed" ? "failed" : check ?? "");
+      const appearance = stateAppearance(markState);
       const label = finished ? "Done" : isPending(m) ? "Pending" : checkLabel(m);
-      const appearance = stateAppearance(state === "done" ? "done" : engineStage ?? (state === "pending" ? "pending" : "idle"));
+      const markLabel = appearance.mark === "stopped" ? "Failed" : stage ?? label;
       const tip = [m.title, label, m.state_why ?? (active ? m.detail || m.check_cmd : null)].filter(Boolean).join(" · ");
       return (
         <li key={m.id} className="m" data-state={state} data-active={active || undefined} data-testid="milestone" title={tip}>
-          <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? stage ?? label : undefined} />
+          <StateMark {...appearance} label={appearance.mark === "none" ? undefined : markLabel} />
           <span className="t" title={m.title}>{m.title}</span>
-          {active && stage && <span className={`shrink-0 font-mono text-[10px] font-normal ${appearance.wordClass}`} data-testid="goal-stage" data-state={engineStage}>{stage}</span>}
+          {stage && <span className={`tag ${appearance.wordClass}`} data-testid="goal-stage" data-state={stage}>{stage}</span>}
         </li>
       );
     };
@@ -798,7 +803,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
                 aria-expanded={expanded}
                 onClick={() => setPendingOpen((o) => ({ ...o, [key]: !expanded }))}
               >
-                <span className="w-2.5 shrink-0" aria-hidden />
+                <span className="size-2.5 shrink-0" aria-hidden />
                 <span className="n">{pending.length} pending</span>
                 {CHEV}
               </button>
@@ -829,7 +834,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
         </div>
         <PhaseScroll folds={folds} isDone={isDone} className="flex min-h-0 flex-col gap-1.5 overflow-auto pb-1 [&>*]:shrink-0">
         {showPhase && <div className="flex shrink-0 items-center justify-between gap-s1 px-0.5 text-[11px] text-ink-3">
-          <span data-testid="goal-phase">{phaseLabel}</span>
+          <span className={stateAppearance(phase).wordClass} data-testid="goal-phase">{phaseLabel}</span>
         </div>}
         {fullGoal}
         {total > 0 && folds ? (
@@ -844,7 +849,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
         {docsLine}
         {closeSession}
         {step}
-        {shownError && <p className={`${alert} line-clamp-2 break-words text-xs`} title={shownError}>{shownError}</p>}
+        {shownError && <p className={`${goalAlert} line-clamp-2 break-words text-xs`} title={shownError}>{shownError}</p>}
         {goal.note && <p className="line-clamp-2 break-words px-0.5 text-[11px] text-ink-3" title={goal.note}>{goal.note}</p>}
         </PhaseScroll>
       </section>

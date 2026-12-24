@@ -254,6 +254,7 @@ describe("the Inbox queue", () => {
     // What's stopped comes first: the agent's question before the review request.
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "review_requested", "shared_with_you"]);
     expect(within(team).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["signoff_progress", "shared_doc_comment"]);
+    expect(within(row("question")).getByRole("img", { name: "Waiting on you" })).toBeTruthy();
     const pips = within(row("signoff_progress")).getByTestId("signoff-pips");
     expect([pips.dataset.signed, pips.dataset.required]).toEqual(["2", "3"]);
     expect(pips.querySelectorAll("i.on")).toHaveLength(2);
@@ -350,7 +351,7 @@ describe("the Inbox queue", () => {
     vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
     const write = vi.spyOn(client, "writeSharedDesign").mockResolvedValue(design);
     vi.spyOn(client, "markInboxRead").mockRejectedValue(new Error("Library refused the read mark"));
-    await screen.findByTestId("inbox-news");
+    await screen.findByRole("button", { name: "Inbox, New from the team" });
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));
     const body = await within(row("shared_doc_comment")).findByTestId("thread-form");
     expect(within(body).getAllByTestId("thread-msg")).toHaveLength(2);
@@ -358,16 +359,16 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
     await waitFor(() => expect(row("shared_doc_comment")).toBeNull());
-    expect(screen.queryByTestId("inbox-news")).toBeNull();
+    expect(screen.getByRole("button", { name: "Inbox" })).toBeTruthy();
 
     await act(async () => sync.refresh());
     expect(row("shared_doc_comment")).toBeNull();
-    expect(screen.queryByTestId("inbox-news")).toBeNull();
+    expect(screen.getByRole("button", { name: "Inbox" })).toBeTruthy();
 
     daemon.data.inbox = [{ ...item, excerpt: "What if the cap is per project?" }];
     await act(async () => sync.refresh());
     expect(row("shared_doc_comment")).toBeTruthy();
-    expect(screen.getByTestId("inbox-news")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox, New from the team" })).toBeTruthy();
   });
 
   it("shows the brindle identity on a supervisor-authored plan thread", async () => {
@@ -486,7 +487,7 @@ describe("the Inbox queue", () => {
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
-    expect(screen.getByTestId("inbox-news")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox, 1 needing you, New from the team" })).toBeTruthy();
     expect(counts).toEqual([1]);
 
     vi.useFakeTimers();
@@ -497,7 +498,7 @@ describe("the Inbox queue", () => {
         expect(row(kind)).toBeNull();
       }
       expect(screen.queryByTestId("inbox-badge")).toBeNull();
-      expect(screen.queryByTestId("inbox-news")).toBeNull();
+      expect(screen.getByRole("button", { name: "Inbox" })).toBeTruthy();
       expect(counts).toEqual([1, 0]);
 
       unmount();
@@ -506,7 +507,7 @@ describe("the Inbox queue", () => {
       expect(counts).toEqual([1, 0]);
       act(() => vi.advanceTimersByTime(1));
       expect(screen.getByTestId("inbox-badge").textContent).toBe("1");
-      expect(screen.getByTestId("inbox-news")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Inbox, 1 needing you, New from the team" })).toBeTruthy();
       expect(counts).toEqual([1, 0, 1]);
       view();
       expect(row("question")).toBeTruthy();

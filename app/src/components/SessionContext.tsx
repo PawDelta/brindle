@@ -122,7 +122,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
               />
             ) : (
               <>
-                <SessionGoal key={`${repo}:${root}:${row?.request}`} text={row?.request || goal?.goal || row?.goal} title={row?.name || goal?.goal || row?.goal || undefined} className={`w-full ${row?.name ? "block truncate" : "line-clamp-2 break-words"} text-left text-[13px] font-medium ${here ? "text-ink" : "text-ink/90 hover:text-ink"}`} onOpen={onOpen}>
+                <SessionGoal key={`${repo}:${root}:${row?.request}`} text={row?.request || goal?.goal || row?.goal} title={row?.name || goal?.goal || row?.goal || undefined} className={`block w-full truncate text-left text-[13px] font-medium ${here ? "text-ink" : "text-ink/90 hover:text-ink"}`} onOpen={onOpen}>
                   {heading || <span className="italic text-ink-3">No goal set</span>}
                 </SessionGoal>
                 <button type="button" className="shrink-0 text-[11px] text-ink-3 hover:text-ink" aria-label="Rename session" title="Rename session" onClick={() => setRenaming(true)}>
@@ -138,7 +138,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
         onOpenDocs={() => navigate({ screen: "knowledge", view: "docs", session: root, from: { root, repo } })}
       />
       {renameError && (
-        <p role="alert" className="shrink-0 text-[11px] text-sap">
+        <p role="alert" className="shrink-0 text-[11px] text-fail">
           {renameError}
         </p>
       )}
@@ -172,25 +172,25 @@ function ChangesRow({ client, root, store, open, onOpen }: { client: DaemonClien
       <button
         type="button"
         aria-pressed={open}
-        className="flex min-w-0 flex-1 items-baseline gap-s1 rounded-md px-s1 py-1 text-left text-[13px] hover:bg-surface-2 aria-pressed:bg-surface-2"
+        className="flex min-w-0 flex-1 items-baseline gap-s1 rounded-md px-s1 py-1 text-left text-[13px] hover:bg-surface-2 aria-pressed:bg-here aria-pressed:hover:bg-here"
         onClick={() => onOpen(!open)}
         data-testid="changes-row"
       >
         <span className="font-medium text-ink">Changes</span>
         {!diff ? (
-          <span className="text-xs text-ink-3">…</span>
+          <span className="text-xs text-ink-2">…</span>
         ) : files.length === 0 ? (
-          <span className="text-xs text-ink-3">none yet</span>
+          <span className="text-xs text-ink-2">none yet</span>
         ) : (
           <span className="truncate font-mono text-xs" data-testid="changes-count">
-            <span className="text-ink-3">
+            <span className="text-ink-2">
               {files.length} {files.length === 1 ? "file" : "files"}
             </span>{" "}
-            <span className="text-pass">+{added}</span> <span className="text-sap">−{removed}</span>
+            <span className="text-pass">+{added}</span> <span className="text-fail">−{removed}</span>
           </span>
         )}
         <span className="flex-1" />
-        <span className="text-ink-3" aria-hidden>
+        <span className="text-ink-2" aria-hidden>
           {open ? "‹" : "›"}
         </span>
       </button>
@@ -264,7 +264,7 @@ function ChatPrivacy({ client, root, account }: { client: DaemonClient; root: st
       data-state={privState.kind === "idle" && logDelete ? `delete-${logDelete}` : privState.kind} data-offered={share.offered}
       title="A private session shares no status or log with teammates, and what it uploaded is deleted.">
       <button type="button" role="switch" aria-checked={share.private} aria-label="Keep this session private" disabled={privState.kind === "busy"}
-        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-surface-2" onClick={() => switchPrivate(!share.private)}>
+        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-here" onClick={() => switchPrivate(!share.private)}>
         {share.private ? "Private ✓" : "Private"}
       </button>
       <span data-testid="chat-offer">{share.offered ? "Shared with the team" : "Not shared with the team"}</span>
@@ -272,13 +272,13 @@ function ChatPrivacy({ client, root, account }: { client: DaemonClient; root: st
         <span role="status">The uploaded log is deleted as soon as the server answers.</span>
       )}
       {logDelete === "unconfirmed" && (
-        <span role="alert" className="text-sap">
+        <span role="alert" className="text-fail">
           The uploaded log may not be deleted yet.
           <button type="button" className="ml-1 underline" disabled={privState.kind === "busy"} onClick={() => switchPrivate(true)}>Delete again</button>
         </span>
       )}
       {privState.kind === "error" && (
-        <span role="alert" className="text-sap">{privState.text}</span>
+        <span role="alert" className="text-fail">{privState.text}</span>
       )}
     </div>
   );

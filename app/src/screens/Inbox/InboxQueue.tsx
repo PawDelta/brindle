@@ -26,12 +26,13 @@ import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { initials } from "../../components/PersonAvatar";
+import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  LONG_WAIT_MS, TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -94,7 +95,6 @@ export interface InboxQueueProps {
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
 const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
-const STOPPED = ["question", "waiting"];
 /* A question asked through Claude's menu (its item carries `choices`): the card names no session. */
 /* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
 const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
@@ -687,7 +687,7 @@ function DoneLine({ line, onBack }: { line: Line; onBack(): void }) {
   return (
     <div className="iq-item doneline" data-testid="inbox-line" data-key={line.key} data-what={entry.what}>
       <div className="iq-r">
-        <span className="iq-u" /><span className="iq-av tick"><CheckIcon /></span>
+        <span className="iq-u" /><span className="iq-av tick"><StateMark mark="done" label="Done" /></span>
         <div className="iq-tx"><div className="iq-t">{entry.what} {quoted(entry) ? `“${entry.text}”` : `· ${entry.text}`}</div>{line.meta && <div className="iq-m">{line.meta}</div>}</div>
         <div className="iq-end">
           {entry.back
@@ -737,7 +737,9 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
       <div className="iq-r" data-testid="row-summary" role="button" tabIndex={-1} aria-expanded={open} onClick={onToggle}>
-        <span className="iq-u" />
+        <span className="iq-u">
+          {row.part === "wait" ? <StateMark mark="waiting" label="Waiting on you" /> : isNew && <StateMark mark="waiting" label="Unread" />}
+        </span>
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">{title}</div>
@@ -750,13 +752,13 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
               <button type="button" className={`iq-ib${menu ? " on" : ""}`} title="Later (H)" aria-label="Later" data-testid="row-later" aria-haspopup="menu" aria-expanded={menu} onClick={stop(onLater)}><ClockIcon /></button>
             </span>
           )}
-          <span className={`iq-age${STOPPED.includes(row.kind) && age > LONG_WAIT_MS ? " long" : ""}`}>{ageOf(age)}</span>
+          <span className="iq-age">{ageOf(age)}</span>
           {!open && go}
         </div>
       </div>
       {menu && <LaterMenu row={row} onPick={onLaterAt} />}
       {open && <RowBody {...props} title={title} />}
-      {note && <p className={`iq-note ${note.failed ? "text-sap" : "text-pass"}`} role={note.failed ? "alert" : "status"}>{note.text}</p>}
+      {note && <p className={`iq-note ${note.failed ? "text-fail" : "text-pass"}`} role={note.failed ? "alert" : "status"}>{note.text}</p>}
     </div>
   );
 }
@@ -1079,7 +1081,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
       <>
         <div className="iq-thread" data-testid="thread">
           {row.items.map((i) => <Msg key={itemKey(i)} who={personName(i.from_person)} at={null} text={i.excerpt ?? i.reason} />)}
-          {failed && <p className="text-sap" role="alert">{failed}</p>}
+          {failed && <p className="text-fail" role="alert">{failed}</p>}
         </div>
         <div className="iq-acts">{rest}</div>
       </>
@@ -1129,7 +1131,7 @@ function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: Pla
       </div>
       <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" value={text} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} /></div>
-      {error && <p className="text-sap" role="alert">{error}</p>}
+      {error && <p className="text-fail" role="alert">{error}</p>}
       <div className="iq-acts"><button type="submit" className="btn btn-primary text-xs" data-testid="reply-send" disabled={busy}>Reply <Kbd k="⏎" /></button>{after}</div>
     </form>
   );

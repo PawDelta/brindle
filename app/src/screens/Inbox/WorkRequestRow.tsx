@@ -2,6 +2,7 @@
 
 import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
+import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
 import { useChatFeature } from "../Chat/people";
 import { WorkRequest, useWorkRequest } from "../Chat/WorkRequest";
@@ -49,7 +50,7 @@ export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, 
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-state="waiting" data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} asks for work`}>
       <div className="iq-r">
-        <span className="iq-u" />
+        <span className="iq-u"><StateMark mark="waiting" label="Waiting on you" /></span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
