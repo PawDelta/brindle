@@ -414,6 +414,9 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
     assert plans.holding(db, ROOT) is None
     with db.tx() as c:
         assert db.next_plan_rev(c, plan) == 3
+    # A new draft over the discarded one is still one nobody has written in, so a sync takes the Library's text.
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    assert shared_docs._unwritten_draft(db, plans.get(db, plan), {"local_rev": 1})
 
 
 @pytest.mark.variant("a draft the person discarded must not count as their edits: the supervisor's next revision, "

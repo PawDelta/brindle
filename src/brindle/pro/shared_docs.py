@@ -1685,8 +1685,9 @@ def _require_share_head(c, plan_id: str, share_: dict) -> None:
 
 
 def _written_past(db: DB, plan_id: str, local_rev: int) -> bool:
-    """Whether the plan has a stored revision past ``local_rev``, the one the Library holds."""
-    return db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
+    """Whether the plan has a stored revision past ``local_rev``, the one the Library holds, a
+    discarded draft's aside."""
+    return db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>? AND discarded_at IS NULL",
                            (plan_id, local_rev)).fetchone() is not None
 
 

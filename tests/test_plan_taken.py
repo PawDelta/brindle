@@ -471,26 +471,39 @@ def test_admin_release_persists_on_retained_build_without_an_inbox(db, session, 
     assert taken_events(db, pid) == 1
 
 
-@pytest.mark.parametrize("claimed,reports", [
-    pytest.param(1, 1, marks=pytest.mark.variant(
+@pytest.mark.parametrize("claimed,refused", [
+    pytest.param(1, False, marks=pytest.mark.variant(
         "the claim held is of an earlier version (this Build never reached the Library): its last report is still "
         "corrected, or every release is refused once the workers are stopped")),
-    pytest.param(3, 0, marks=pytest.mark.variant(
-        "the claim is another copy's, of a newer version: nothing here is reported under it, and the Library answers"))])
-def test_a_release_under_another_versions_claim_is_not_stuck(db, session, library, checkout, claimed, reports):
+    pytest.param(1, True, marks=pytest.mark.variant(
+        "that report names a worker the earlier version lacks, so the Library refuses it: the smaller one must follow")),
+    pytest.param(3, False, marks=pytest.mark.variant(
+        "the claim is of a newer version, built from another copy: giving that up from here would record this "
+        "copy's merged workers as done on it"))])
+def test_a_release_under_another_versions_claim(db, session, library, checkout, monkeypatch, claimed, refused):
     boss, _ = session
     pid = built_here(db, boss)
-    launch(db, pid, "schema", checkout)
-    if reports:
-        assert plan_progress.publish_progress(db, pid)
-        library.clear()
+    worker = launch(db, pid, "schema", checkout)
+    assert plan_progress.publish_progress(db, pid)
+    library.clear()
     with db.tx() as c:
         c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
         c.execute("UPDATE plan_shares SET review=json_set(review, '$.build.rev', ?) WHERE plan_id=?", (claimed, pid))
+    if claimed == 3:
+        with pytest.raises(ServiceError) as e:
+            po.release(db, "doc", stop_workers=True, push=False)
+        assert e.value.code == po.BUILT_ELSEWHERE and library == []
+        assert db.get_workspace(worker.id) and plans.get(db, pid)["state"] == "approved"
+        return
+    replay = ad._call
 
+    def refused_once(method, path, body=None, **kw):
+        monkeypatch.setattr(ad, "_call", replay)
+        return 422, {"error": "invalid_request"}
+    if refused:
+        monkeypatch.setattr(ad, "_call", refused_once)
     po.release(db, "doc", stop_workers=True, push=False)
-
-    assert [call[:2] for call in library] == [("PUT", "progress")] * reports + [("POST", "release")]
+    assert [call[:2] for call in library] == [("PUT", "progress"), ("POST", "release")]
 
 
 @pytest.mark.variant("returning a taken plan has its own inbox write to the removed session")

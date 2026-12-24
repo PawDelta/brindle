@@ -82,6 +82,8 @@ PROGRESS_UNSENT = "progress_unsent"           # local only, 503: release or assi
                                               # it reports and releases
 RELEASE_RUNNING = "release_running"           # local only, 409: release or assign of a build while another
                                               # release or assign of it is still under way (plan_releases)
+BUILT_ELSEWHERE = "built_elsewhere"           # local only, 409: release or assign of a build from a copy of
+                                              # the plan that builds an older version than the claim's
 # TAKEN (409, extra holder and since) is also the server's code for a take that lost.
 
 # Refusals every server route may give (fixtures common.<code>.json); the server's
@@ -1317,15 +1319,10 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     last report it took shows a worker running) is a definite refusal, the stopped workers handed back.
     So that the last report it took doesn't keep a worker running for good, a refused body is followed
     by the smallest one it must take, the ids of that last report with their states now
-    (``plan_progress.publish_stopped``); one of those that doesn't land refuses the release as above.
-    A claim of a newer version is another copy's build: nothing here is progress of it, and the
-    server answers the release by that copy's own report."""
+    (``plan_progress.publish_stopped``); one of those that doesn't land refuses the release as above."""
     from brindle import plan_progress
 
     if not stopped and not _library_may_show_running(db, plan_id):
-        return
-    share = plan_progress._share(db, plan_id)
-    if share and plan_progress.claim_here(db, plan_id, share[1], giving_up=True) is None:
         return
     if plan_progress.publish_progress(db, plan_id, giving_up=True, client=client, store=store):
         return
@@ -1723,7 +1720,13 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     try:
-        _refuse_known(_loads(row["review"]), action, body, members)
+        review = _loads(row["review"])
+        _refuse_known(review, action, body, members)
+        if (plan_progress.claim_of(review) is not None
+                and plan_progress.claim_here(db, plan_id, review, giving_up=True) is None):
+            # Given up from here, this copy's merged workers would be recorded as done on the newer version.
+            raise ServiceError(BUILT_ELSEWHERE, "A newer version of this plan is being built from another copy of "
+                               "it, so release or assign it there.", 409)
     except ServiceError as e:
         # An earlier press may have stopped workers, and its request may have landed with its reply lost.
         hands, block = _earlier_press(db, p, row, client=client, store=store)
