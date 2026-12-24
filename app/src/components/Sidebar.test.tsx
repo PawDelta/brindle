@@ -540,12 +540,11 @@ describe("Sidebar", () => {
   });
 
   it("leads with one Inbox · N entry at the very top, the only thing about attention in the sidebar, which opens the Inbox page", async () => {
-    // A teammate's unread sign-off waits on no one: not counted, a dot beside the count instead.
+    // A teammate's unread sign-off belongs in the accessible name, outside the waiting count.
     const signoff: InboxItemDTO = { kind: "signoff_progress", reason: "1 of 2 signed off", inbox_group: "from_team", doc: "d1", item_key: "signoffs:d1", read: false };
     const { daemon, navigate } = mount({ workspaces: [root, worker], inbox: [question, waiting, permission, signoff] }, { screen: "new" });
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("3"));
-    expect(screen.getByTestId("inbox-news")).toBeTruthy();
-    const inbox = screen.getByTestId("inbox-link");
+    const inbox = screen.getByRole("button", { name: "Inbox, 3 needing you, New from the team" });
     // As C2b has it: the entry right under the logo, above the session's context, the handle and the tree.
     const side = screen.getByRole("complementary", { name: "Sidebar" });
     expect(side.compareDocumentPosition(inbox) & Node.DOCUMENT_POSITION_CONTAINED_BY).toBeTruthy();
@@ -562,7 +561,7 @@ describe("Sidebar", () => {
     daemon.data.inbox = [question, { kind: "shared_with_you", reason: "Shared with you", doc: "ad_fyi", share_role: "view", read: false }];
     daemon.publish("inbox.changed", {});
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
-    expect(screen.getByTestId("inbox-news")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox, 1 needing you, New from the team" })).toBe(inbox);
     daemon.data.inbox.push({ kind: "shared_with_you", reason: "Shared with you", doc: "ad_feedback", share_role: "comment" });
     daemon.publish("inbox.changed", {});
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("2"));
@@ -570,7 +569,7 @@ describe("Sidebar", () => {
     daemon.data.inbox = [];
     daemon.publish("message.queued", { agent_id: "sup1" });
     await waitFor(() => expect(screen.queryByTestId("inbox-badge")).toBeNull());
-    expect(screen.queryByTestId("inbox-news")).toBeNull();
+    expect(screen.getByRole("button", { name: "Inbox" })).toBe(inbox);
   });
 
   it("shows the session's change counts and toggles the diff in the chat's place", async () => {

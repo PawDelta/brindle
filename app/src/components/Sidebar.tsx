@@ -194,7 +194,7 @@ function LibraryButton({ open, waiting, onToggle }: { open: boolean; waiting: nu
       onClick={onToggle}
     >
       <LibraryIcon size={14} />
-      {needs && <span className="absolute right-0.5 top-0.5 size-[7px] rounded-full bg-branch ring-2 ring-canvas-2" data-testid="library-dot" aria-hidden />}
+      {needs && <span className="absolute right-0.5 top-0.5 size-[7px] rounded-full bg-ink ring-2 ring-canvas-2" data-testid="library-dot" aria-hidden />}
     </button>
   );
 }
@@ -714,7 +714,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
    the Inbox page's. "empty" when nothing waits. The app's own update item
    counts too (store/appUpdates.ts). */
 function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  // Only waits count; what the team did that stops nothing is a dot beside the count.
+  // Count waits and announce unread team activity separately.
   const total = useInboxAttention(waitingCount);
   const news = useInboxAttention(teamNews);
   const on = route.screen === "inbox";
@@ -737,15 +737,15 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     <button
       type="button"
       className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-here text-ink" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : on ? "font-medium" : "font-medium text-ink-3"}`}
+      aria-label={["Inbox", total > 0 && `${total} needing you`, news && "New from the team"].filter(Boolean).join(", ")}
       aria-current={on ? "page" : undefined}
       data-testid="inbox-link"
       data-walkthrough="inbox"
       onClick={() => navigate({ screen: "inbox" })}
     >
       <span className="flex-1">Inbox</span>
-      {news && <span className="side-new" title="New from the team" data-testid="inbox-news" />}
       {total > 0 ? (
-        <span key={pulse} className="side-nb" data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-label={`${total} needing you`}>
+        <span key={pulse} className="side-nb" data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
           {total}
         </span>
       ) : null}

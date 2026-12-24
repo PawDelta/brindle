@@ -221,12 +221,10 @@ body {
   }
   input[type="checkbox"],
   input[type="radio"] {
-    accent-color: var(--branch);
+    accent-color: var(--ink);
   }
-  /* The focus ring: branch, as the fields' focus border and the sidebar's
-     selection, so green stays the action and the pass and nothing else. */
   :focus-visible {
-    outline: 2px solid var(--branch);
+    outline: 2px solid var(--ink);
     outline-offset: 2px;
   }
   /* Scrollbars that sit quietly on either ground. */
@@ -240,7 +238,7 @@ body {
    in Geist Sans 13px, and four roles. The one main action (primary) is pass
    text on a 12% pass wash with a 40% pass hairline; secondary is a hairline;
    quiet is text only; destructive is primary's shape in fail. Hover deepens
-   the wash and the line, pressed deeper still; focus is the branch ring;
+   the wash and the line, pressed deeper still; focus uses an ink outline;
    disabled is 45% and inert. In the components layer, so a utility on the
    element (px-s1, text-xs, rounded-r-none) still wins. ui.ts names them. */
 @layer components {
@@ -265,7 +263,7 @@ body {
   .btn.text-xs { min-height: 24px; }
   /* In the drawn session view a button sits in a 10px card, so it takes the 6px control radius. */
   .native-view .btn { border-radius: var(--r-ctl); }
-  .btn:focus-visible { outline: 2px solid var(--branch); outline-offset: 2px; }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .btn-primary { background: color-mix(in srgb, var(--pass) 12%, transparent); border-color: color-mix(in srgb, var(--pass) 40%, transparent); color: var(--pass); }
@@ -387,7 +385,7 @@ body {
   .side .side-h { padding-top: 2px; padding-bottom: 2px; }
 }
 .side-handle i { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
-.side-handle:hover i, .side-handle[data-dragging="true"] i, .side-handle:focus-visible i { background: var(--branch); }
+.side-handle:hover i, .side-handle[data-dragging="true"] i, .side-handle:focus-visible i { background: var(--ink); }
 .side-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-3); }
 /* The root's centre shares the tree's 12px inset. Extend the trunk behind
    the solid dot to bridge the row's lower half and the 1px gap below it. */
@@ -402,15 +400,13 @@ body {
 .session-tree-node::after { content: ""; position: absolute; left: 0; top: 13px; width: 10px; height: 1px; background: var(--line-strong); }
 /* Five levels in, the tree stops stepping right: deeper rows would have no width left to say anything. */
 .session-tree-node .session-tree-node .session-tree-node .session-tree-node .session-tree-node > .session-tree { margin-left: -14px; }
-.side-dot[data-tone="work"] { background: var(--branch); }
+.side-dot[data-tone="work"] { background: var(--work); }
 .side-dot[data-tone="wait"] { background: var(--sap); }
 .side-dot[data-tone="done"] { background: var(--pass); }
 .side-dot[data-tone="fail"] { background: var(--fail); }
 .side-dot[data-tone="paused"] { background: transparent; border: 1.5px solid var(--ink-3); width: 7px; height: 7px; }
 .side-h { display: flex; align-items: center; gap: 8px; padding: 6px 8px 4px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
 .side-nb { color: var(--on-sap); background: var(--sap); border-radius: 999px; min-width: 20px; padding: 0 6px; text-align: center; font-family: var(--mono); font-size: 11px; font-weight: 700; line-height: 20px; }
-/* Something new from the team: a small dot beside the Inbox's count, which counts only waits. */
-.side-new { width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--ink-2); flex: none; }
 /* A new inbox item: the pill (sidebar) or the card (Inbox page) glows once. */
 @keyframes inbox-pulse {
   0% { box-shadow: 0 0 0 0 var(--sap); }
@@ -537,7 +533,7 @@ body {
 .iq-note { padding: 0 14px 8px 70px; font-size: 12px; }
 .iq-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; font: 400 11.5px/1.6 var(--mono); color: var(--ink-3); }
 .iq-box { border: 1px solid var(--line-strong); border-radius: 6px; background: var(--field); }
-.iq-box:focus-within { border-color: var(--branch); }
+.iq-box:focus-within { border-color: var(--ink); }
 .iq-box textarea { display: block; width: 100%; min-height: 60px; padding: 10px 12px; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
 .iq-box textarea::placeholder { color: var(--ink-3); }
 .iq-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

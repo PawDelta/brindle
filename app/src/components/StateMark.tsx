@@ -58,7 +58,7 @@ export function stateAppearance(state: string, fraction?: number): StateAppearan
 }
 
 const markClass: Record<Mark, string> = {
-  working: "rounded-full border border-current text-work",
+  working: "rounded-full text-work",
   done: "text-pass",
   waiting: "rounded-full bg-ink",
   stopped: "rounded-full bg-fail",
@@ -75,7 +75,10 @@ export function StateMark(props: StateMarkProps | { tone: DotTone; className?: s
   return (
     <span
       className={`inline-grid size-2.5 shrink-0 place-items-center ${markClass[mark]} ${className}`}
-      style={mark === "working" ? { backgroundImage: `conic-gradient(currentColor ${fill}turn, transparent 0)` } : undefined}
+      style={mark === "working" ? {
+        backgroundImage: `conic-gradient(currentColor ${fill}turn, color-mix(in srgb, currentColor 28%, transparent) 0)`,
+        maskImage: "radial-gradient(closest-side, transparent calc(100% - 2.5px), black calc(100% - 2px) calc(100% - 0.5px), transparent)",
+      } : undefined}
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}

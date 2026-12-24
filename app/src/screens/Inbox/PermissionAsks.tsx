@@ -49,7 +49,7 @@ const SHAPE = "min-h-8 gap-2 px-4";
 const BTN = SHAPE;
 const DENY = quiet;
 const PLAIN = button;
-const LINK = "text-xs text-branch hover:underline disabled:opacity-50";
+const LINK = "text-xs text-ink underline underline-offset-2 disabled:opacity-50";
 
 const GROUP_NAMES: Record<string, string> = { files: "Files", shell: "Shell", git: "Git", network: "Network", mcp: "MCP" };
 const ITEM_NAMES: Record<string, string> = {
@@ -184,7 +184,7 @@ function decided(g: AskGroupDTO, got: AskDecisionDTO, duration: string): string 
 }
 
 /* The one permission card: who asks for what, its chip, why it reached the person, the actions it is
-   given, and the details collapsed. `window` (an agent's own prompt) is branch-coloured, a held request sap. */
+   given, and the details collapsed. */
 export function PermissionCard({ label, source, isNew, id, dataKey, who, what, chip, age, why, note, details, children }: {
   label: string;
   source: "hook" | "window";
@@ -201,9 +201,8 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   details: ReactNode;
   children?: ReactNode;
 }) {
-  const window = source === "window";
   return (
-    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex max-w-[960px] scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-branch`}>
+    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex max-w-[960px] scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold leading-[1.4]">
@@ -211,7 +210,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
             {who} <span className="font-normal text-ink-2">{what}</span>
           </h3>
           {chip && (
-            <span className={`mt-2 inline-flex items-center text-xs ${window ? "text-branch" : "text-ink-2"}`} data-testid="permission-chip">
+            <span className="mt-2 inline-flex items-center text-xs text-ink-2" data-testid="permission-chip">
               {chip}
             </span>
           )}
@@ -529,10 +528,10 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: 
             </p>
           )}
           {window && (
-            <div className="flex items-center gap-2 rounded-lg bg-branch-soft px-3 py-2 text-[13px] font-medium text-branch" data-testid="permission-terminal">
+            <div className="flex items-center gap-2 rounded-lg bg-here px-3 py-2 text-[13px] font-medium text-ink" data-testid="permission-terminal">
               <span className="flex-1">Answer in the agent’s window</span>
               {onGo && (
-                <button type="button" className={`${BTN} min-h-7 border-line-strong px-3 text-branch`} onClick={onGo}>
+                <button type="button" className={`${BTN} min-h-7 border-line-strong px-3 text-ink underline underline-offset-2`} onClick={onGo}>
                   Open {who}
                 </button>
               )}
@@ -590,7 +589,7 @@ function StallBanner({ groups }: { groups: AskGroupDTO[] }) {
       <span>
         <strong className="font-medium">{workers(distinct(items))} waiting</strong> · {requests(items.length)} in {groups.length} item{groups.length === 1 ? "" : "s"}
       </span>
-      <button type="button" className="ml-auto rounded-md px-2 py-0.5 text-branch hover:bg-surface-2" onClick={review}>
+      <button type="button" className="ml-auto rounded-md px-2 py-0.5 text-ink underline underline-offset-2 hover:bg-surface-2" onClick={review}>
         Review all
       </button>
     </div>
