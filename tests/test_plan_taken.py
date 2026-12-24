@@ -519,12 +519,16 @@ def test_a_release_under_another_versions_claim(db, session, library, checkout, 
     assert [call[:2] for call in library] == [("GET", "design"), ("PUT", "progress"), ("POST", "release")]
 
 
-@pytest.mark.parametrize("action", ["release", "assign"])
-@pytest.mark.parametrize("answer,code", [
-    (3, po.BUILT_ELSEWHERE),
-    pytest.param("released", po.CONFLICT, marks=pytest.mark.variant(
+@pytest.mark.parametrize("action,answer,code", [
+    ("release", 3, po.BUILT_ELSEWHERE),
+    pytest.param("assign", 3, po.BUILT_ELSEWHERE, marks=pytest.mark.variant("an assignment gives the build up too")),
+    pytest.param("release", "claimed again", po.CONFLICT, marks=pytest.mark.variant(
+        "released and built again on another computer at the same version: only the claim's time differs")),
+    pytest.param("release", "in review", po.NOT_APPROVED, marks=pytest.mark.variant(
+        "a newer version waits for approval: the server refuses the release whoever builds")),
+    pytest.param("release", "released", po.CONFLICT, marks=pytest.mark.variant(
         "an admin released the build meanwhile: there is no claim left to compare versions with")),
-    pytest.param(None, "upstream", marks=pytest.mark.variant(
+    pytest.param("release", None, "upstream", marks=pytest.mark.variant(
         "the answer names no build: whose it is now is unknown, so nothing is stopped for it"))])
 def test_a_build_moved_since_the_last_sync_stops_no_worker(db, session, library, checkout, monkeypatch, action,
                                                            answer, code):
@@ -544,6 +548,11 @@ def test_a_build_moved_since_the_last_sync_stops_no_worker(db, session, library,
         if answer == "released":
             return 200, {"ownership": ownership("admin-release")}
         block = mine(ownership("build"))
+        if answer == "claimed again":
+            return 200, {"ownership": {**block, "build": {**block["build"], "rev": 2, "at": block["build"]["at"] + 60}}}
+        if answer == "in review":
+            return 200, {"ownership": {**block, "build": {**block["build"], "rev": 2},
+                                       "can": {**block["can"], "release": False}}}
         return 200, {"ownership": {**block, "build": {**block["build"], "rev": answer}}}
 
     monkeypatch.setattr(ad, "_call", moved)
@@ -554,6 +563,19 @@ def test_a_build_moved_since_the_last_sync_stops_no_worker(db, session, library,
             po.assign(db, "doc", "u_priya", stop_workers=True, push=False)
     assert e.value.code == code and library == []
     assert db.get_workspace(worker.id) and [w["state"] for w in po._work(db, plans._row(db, pid))] == ["working"]
+
+
+def test_a_release_that_already_landed_still_stops_a_worker_started_since(db, session, library, checkout, monkeypatch):
+    """Its reply was lost and a worker started: the press again stops it, and the Library answers as a repeat."""
+    boss, _ = session
+    pid = built_here(db, boss)
+    worker = launch(db, pid, "schema", checkout)
+    replay, landed = ad._call, ownership("release")
+    landed["last_release"]["by"] = {"id": "me", "name": "Me"}
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        (200, {"ownership": landed}) if path.endswith("/design") else replay(method, path, body, **kw)))
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert db.get_workspace(worker.id) is None and plans.get(db, pid)["state"] == po.TAKEN
 
 
 @pytest.mark.variant("returning a taken plan has its own inbox write to the removed session")

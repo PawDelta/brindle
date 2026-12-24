@@ -1392,6 +1392,32 @@ def _earlier_press(db, p: dict, share, *, client=None, store=None) -> tuple[str,
     return (OURS, None) if _owner_id(block) == share["owner"] else (MOVED, block)
 
 
+def _landed(block: dict, account: str, action: str, body: dict) -> bool:
+    """Whether ``block`` shows the action already in place, as the server tells a repeat: this account's own
+    release of a plan nobody owns, or a plan the assignee owns."""
+    if action == ASSIGN:
+        return _owner_id(block) == body.get("to")
+    last = block.get("last_release")
+    by = last.get("by") if isinstance(last, dict) else None
+    return not _owner_id(block) and not block.get("build") and isinstance(by, dict) and by.get("id") == account
+
+
+def _refuse_moved(stored: dict, block: dict, account: str, action: str) -> None:
+    """The server's refusals that ``block``, just read, tells and the block ``stored`` here could not: the
+    build is no longer this account's, or was claimed again at the same version (built on another computer);
+    it shipped; or a newer version waits for approval (``can.release``, which running workers don't change)."""
+    from brindle import plan_progress
+
+    before, now = stored.get("build") or {}, block.get("build") or {}
+    if plan_progress.builder_of(block) != account or (
+            now.get("rev") == before.get("rev") and now.get("at") != before.get("at")):
+        raise ServiceError(CONFLICT, "This plan changed hands since you read it.", 409)
+    if now.get("state") == "shipped":
+        raise ServiceError(SHIPPED, "This plan has shipped.", 409)
+    if action == RELEASE and (block.get("can") or {}).get("release") is False:
+        raise ServiceError(NOT_APPROVED, "A plan in review keeps its owner; an admin can release it.", 409)
+
+
 def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: Exception, *,
                  unsure: bool = False) -> None:
     """A release or assign definitely refused, by the Library or failed on this machine before it was
@@ -1730,10 +1756,12 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
 
-    def known(review: dict) -> dict | None:
+    def known(review: dict, fresh: bool = False) -> dict | None:
         """The refusals ``review``, the plan's ownership as stored or as just read, already tells: None
         when there is none, or the reply when an earlier press did what this one asks."""
         try:
+            if fresh:
+                _refuse_moved(_loads(row["review"]), review, row["owner"], action)
             _refuse_known(review, action, body, members)
             if (plan_progress.claim_of(review) is not None
                     and plan_progress.claim_here(db, plan_id, review, giving_up=True) is None):
@@ -1787,14 +1815,15 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     trashed_entries: list[dict] = []    # each trashed worker's trash entry, where one was made
     left: list[str] = []
     if running:
-        # The stored block is as old as the last sync: read again, so no worker is stopped for a build that
-        # moved meanwhile, nor when that can't be told (the read's failure is passed on, nothing touched).
-        block = _read_design(row["doc_id"], client=client, store=store).get("ownership")
+        # The stored block is as old as the last sync: read again, so workers are stopped only for a request
+        # the Library would take, or took already (its reply lost), and never when that can't be told.
+        try:
+            block = _read_design(row["doc_id"], client=client, store=store).get("ownership")
+        except Refused as e:
+            return refused(e)
         if not isinstance(block, dict) or "owner" not in block:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
-        if plan_progress.builder_of(block) != row["owner"]:
-            return refused(ServiceError(CONFLICT, "This plan changed hands since you read it.", 409))
-        if (reply := known(block)) is not None:
+        if not _landed(block, row["owner"], action, body) and (reply := known(block, fresh=True)) is not None:
             return reply
     try:
         for w in running:
