@@ -119,7 +119,15 @@ def test_session_start_checks_the_configured_memory_folder(db, memory_project):
     assert str(local / "MEMORY.md") in _start(db, workspace, config, "local-folder")["additionalContext"]
 
 
-@pytest.mark.parametrize("excluded", ["small", "worker", "headless", "environment", "user", "project", "directory"])
+@pytest.mark.parametrize("excluded", [
+    pytest.param("small", marks=pytest.mark.variant("one line under the threshold must not ask")),
+    "worker",
+    pytest.param("headless", marks=pytest.mark.variant("a headless run has no person to tidy up after")),
+    "environment",
+    pytest.param("user", marks=pytest.mark.variant("turned off in the launch config folder")),
+    pytest.param("project", marks=pytest.mark.variant("turned off in the project's shared settings")),
+    "directory",
+])
 def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, excluded):
     workspace, config, index = memory_project
     if excluded == "directory":
