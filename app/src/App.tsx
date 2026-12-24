@@ -60,6 +60,7 @@ import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
+import { usePresenceReport } from "./screens/Chat/presence";
 import { useChatSync } from "./screens/Chat/useChat";
 import { WorkRequestPage } from "./screens/Chat/WorkRequest";
 import { InboxScreen } from "./screens/Inbox";
@@ -337,6 +338,8 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
   }, []);
   // Team chat's conversation rows, kept in step with the daemon (Chat/useChat.ts).
   useChatSync(client, store);
+  // Tell the daemon while the person is using brindle, for Team chat's presence (Chat/presence.ts).
+  usePresenceReport(client);
   // The Media switch is the engine's: ask it, so the sidebar follows `brindle media on|off` too.
   // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
   useEffect(() => {

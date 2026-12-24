@@ -6,6 +6,7 @@
 import { expect, it } from "vitest";
 import bootstrap from "../../../tests/fixtures/team_brindle/bootstrap_features.json";
 import answer from "../../../tests/fixtures/team_brindle/message_sources.json";
+import present from "../../../tests/fixtures/team_brindle/member_presence.json";
 import person from "../../../tests/fixtures/team_brindle/person_ai.json";
 import member from "../../../tests/fixtures/team_brindle/person_ai_member.json";
 import request from "../../../tests/fixtures/team_brindle/request_via.json";
@@ -23,6 +24,7 @@ answer satisfies Sent<ChatPostDTO, "sources" | "kind" | "by">;
 answer.sources satisfies Sent<ChatSourceDTO, "kind" | "id" | "title" | "detail" | "linked">[];
 person satisfies Sent<ChatPrincipalDTO, "sub" | "handle" | "name" | "member" | "ai">;
 member satisfies Sent<ChatMemberDTO, "sub" | "handle" | "name" | "ai">;
+present satisfies Sent<ChatMemberDTO, "sub" | "handle" | "name" | "presence">;
 request satisfies Sent<ChatRequestDTO, "request" | "kind" | "state" | "from" | "to" | "title" | "about" | "via">;
 
 it("the server's answer shows a source the reader can open and one they can't", () => {

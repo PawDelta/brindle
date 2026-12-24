@@ -73,6 +73,7 @@ ROUTES: dict[str, tuple[str, str]] = {
     "chatRead": ("PUT", "/chat/conversations/{conv}/read"),
     "chatPrefs": ("PUT", "/chat/conversations/{conv}/prefs"),
     "chatMe": ("PUT", "/chat/me"),
+    "chatPresence": ("POST", "/chat/presence"),
     "chatRequests": ("GET", "/chat/requests"),
     "chatRequest": ("GET", "/chat/requests/{request}"),
     "chatAct": ("POST", "/chat/requests/{request}/act"),
@@ -323,6 +324,7 @@ class Recorder:
         repo = self.checkout("search", "github.com/acme/search")
         self.repo = repo
         self.call(self.owner, "chatLinks", f"/chat/conversations/{self.conv}/links", {"repos": [str(repo)]})
+        self.call(self.owner, "chatPresence", "/chat/presence", {})
         self.call(self.owner, "chatMembers", f"/chat/conversations/{self.conv}/members")
         self.call(self.owner, "chatAddMembers", f"/chat/conversations/{self.conv}/members",
                   {"add": [{"kind": "person", "id": self.member_sub}]})

@@ -4268,6 +4268,7 @@
       "type": "object"
     },
     "ChatMemberDTO": {
+      "description": "A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.",
       "properties": {
         "ai": {
           "default": false,
@@ -4318,6 +4319,18 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "presence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Presence"
         },
         "size": {
           "anyOf": [
@@ -29939,6 +29952,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/presence"
     },
     {
       "method": "GET",

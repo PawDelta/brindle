@@ -134,6 +134,7 @@ it("the fake daemon's answers to the Team chat routes", async () => {
   const made = await call("chatCreate", "POST", "/chat/conversations", { type: "channel", name: "contract", visibility: "open", members: [] });
   await call("chatPatch", "PATCH", `/chat/conversations/${made.conv}`, { topic: "the contract run", if_version: made.version });
   await call("chatLinks", "PUT", `/chat/conversations/${conv}/links`, { repos: [search] });
+  await call("chatPresence", "POST", "/chat/presence", {});
   await call("chatMembers", "GET", `/chat/conversations/${conv}/members`);
   await call("chatAddMembers", "POST", `/chat/conversations/${conv}/members`, { add: [{ kind: "person", id: "u_jon" }] });
   await call("chatCreate", "POST", "/chat/conversations", { type: "dm", members: [{ kind: "person", id: "u_maya" }] });
