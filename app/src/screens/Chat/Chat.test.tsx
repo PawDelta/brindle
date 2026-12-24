@@ -161,13 +161,17 @@ describe("Chat", () => {
     const store = createAppStore();
     const as = (link: ChatStateDTO["link"], behind = false): ChatStateDTO => ({ on: true, link, org: "org_a",
       me: { sub: "usr_me", handle: "me" }, conversations: [{ conv: "c_general", type: "channel", name: "general", behind }] });
-    store.dispatch({ type: "chat_state", state: as("live") });
+    store.dispatch({ type: "chat_state", state: as("live", true) });
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const empty = () => document.querySelector('[data-state="empty"]');
+    const loading = () => document.querySelector('[data-state="loading"]');
     const notice = () => screen.queryByTestId("link-notice")?.dataset.state;
     await waitFor(() => expect(store.getState().chat.open.c_general?.loaded).toBe(true));
     expect(empty()).toBeNull();
-    expect(document.querySelector('[data-state="loading"]')).toBeTruthy();
+    expect(loading()).toBeTruthy();
+    await act(async () => store.dispatch({ type: "chat_state", state: as("live") }));
+    expect(empty()).toBeNull();
+    expect(loading()).toBeTruthy();
     have = 1;
     await act(async () => store.dispatch({ type: "stream", message: {
       type: "event", id: 1, ts: 1, kind: "chat.changed",
@@ -175,6 +179,7 @@ describe("Chat", () => {
       root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
     } }));
     await waitFor(() => expect(empty()).toBeTruthy());
+    expect(loading()).toBeNull();
 
     vi.useFakeTimers();
     try {
@@ -187,6 +192,7 @@ describe("Chat", () => {
       await act(async () => { store.dispatch({ type: "chat_state", state: as("live", true) }); });
       expect(notice()).toBeUndefined();
       expect(empty()).toBeNull();
+      expect(loading()).toBeTruthy();
       await act(async () => { vi.advanceTimersByTime(LINK_GRACE_MS); });
       expect(notice()).toBe("behind");
     } finally {
@@ -1197,7 +1203,7 @@ describe("Chat screens", () => {
     expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private", members: [{ kind: "person", id: "u_maya" }] }]);
 
     // Any member adds a person from Members in the header; the list shows them.
-    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Members" }));
+    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: /members?$/i }));
     const sheet = await screen.findByTestId("members");
     await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
     fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
