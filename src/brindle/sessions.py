@@ -6,8 +6,9 @@ worktrees, CLI conversations) stays on disk for `brindle continue`. Paused
 sessions use no memory, but their worktrees use disk. The person's retention
 setting applies to chats they left paused.
 
-Cleaning up never merges or commits anything. Branches always stay. The hourly
-worktree sweep saves any uncommitted changes before removing a worktree.
+The hourly worktree sweep saves uncommitted changes before removing a closed
+session's worktree. It archives and deletes local branches with merged work
+when their reflog shows they advanced from their starting commit.
 """
 
 from __future__ import annotations
@@ -804,12 +805,11 @@ def _exclusive_worktrees(db: DB, members: list[Agent], *,
 
 
 def _pending_worktree(db: DB, members: list[Agent]) -> bool:
-    """Keep the rows that still make a worktree eligible for the sweep."""
-    return any(git.dirty_files(ws.path) or not workspaces._merged_into_base(ws, db)
-               for ws in _exclusive_worktrees(db, members))
+    """Keep the rows until the guarded hourly sweep removes the worktree."""
+    return next(_exclusive_worktrees(db, members), None) is not None
 
 
-def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:
+def _forget(db: DB, s: Session) -> bool | None:
     """Drop a session's records. The hourly sweep handles closed worktrees first."""
     closed = _closed_chat(s.root)
     try:   # its goal, with its goal file's text, before anything of it goes
@@ -869,7 +869,7 @@ def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:
 
     for ws in worktrees.values():
         workspaces.settle_landed(db, ws)   # its workers go below, even if it stays
-        if keep_worktrees or removal_guard(ws.id):
+        if closed or removal_guard(ws.id):
             continue
         if os.path.isdir(ws.path) and git.dirty_files(ws.path):
             continue  # uncommitted work: keep it, quietly
@@ -927,7 +927,7 @@ def retention_seconds() -> float:
     return _days_as_seconds(config.paused_session_retention() if value is None else value)
 
 
-def drop_expired(db: DB, root: Agent, ws: Workspace, now: float, *, hourly: bool = False) -> bool | None:
+def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
     """Forget a closed or expired session under its resume lock. None stops the pass."""
     age = now - (root.status_since or root.created_at)
     closed = _closed_chat(root)
@@ -957,21 +957,21 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float, *, hourly: bool
         if (closed or current.status == "failed") and _session_running(db, tree if closed else (current,)):
             return False
         session = Session(current, ws, tree, [])
-        removed = _forget(db, session, keep_worktrees=True) if hourly and closed else _forget(db, session)
+        removed = _forget(db, session)
     if removed:
         debuglog.record("sessions", "info", "Dropped session",
                         {"root": root.id, "reason": "closed" if closed else "age", "paused_seconds": age})
     return removed
 
 
-def _drop_expired_in_repo(db: DB, repo_root: str, now: float, *, hourly: bool = False) -> int:
+def _drop_expired_in_repo(db: DB, repo_root: str, now: float) -> int:
     if _recovery_holds() is None:
         return 0
     dropped = 0
     candidates = [(a, ws) for ws in db.find_workspaces(repo_root) for a in db.list_agents(ws.id)
                   if _closed_chat(a) or subject_to_retention(a)]
     for a, ws in sorted(candidates, key=lambda item: item[0].status_since or item[0].created_at, reverse=True):
-        removed = drop_expired(db, a, ws, now, hourly=hourly)
+        removed = drop_expired(db, a, ws, now)
         if removed is None:
             break
         dropped += removed
