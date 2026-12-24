@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, autopilot as pilot, disk, git, pipeline, pool, sessions, workspaces
+from brindle import agents, autopilot as pilot, config, disk, git, pipeline, pool, sessions, workspaces, worktree_cleanup
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 from brindle.service import sessions as service
 
@@ -48,14 +48,15 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
 @pytest.mark.slow("real git reflog and cleanup work per row; over 10s under heavy load on main too")
 @pytest.mark.parametrize("case", [
     pytest.param("retention", marks=pytest.mark.variant("expiry of a closed session must preserve its goal")),
+    pytest.param("sweep", marks=pytest.mark.variant("the hourly sweep is the close path that lost session 18's goal")),
     pytest.param("kill", marks=pytest.mark.variant("killing a supervisor is a separate close path that must archive too")),
-    pytest.param("retention-no-commits", marks=pytest.mark.variant("a branch with no commits of its own must still be told apart on reopen")),
+    pytest.param("sweep-no-commits", marks=pytest.mark.variant("a branch with no commits of its own must still be told apart on reopen")),
     pytest.param("reflog-expired", marks=pytest.mark.variant("restoring must not depend on the branch's reflog")),
-    pytest.param("main", marks=pytest.mark.variant("a session on the default branch in the person's own checkout restores there")),
+    pytest.param("main", marks=pytest.mark.variant("the hourly pass clears a closed chat in the person's checkout without changing their work")),
     "config-locked",
 ])
 def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo, monkeypatch, case):
-    """Close a paused supervisor with milestones, then expire or kill it.
+    """Close a paused supervisor with milestones, then sweep, expire or kill it.
     Started again on the same branch (one with no commits of its own, one
     whose reflog has since expired, the default branch in the person's own
     checkout), the session has its goal back: the same milestones, checks
@@ -64,23 +65,38 @@ def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo,
     config locked) keeps the session for a later one."""
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
-    ws = _session_with_goal(db, repo, on_main=case == "main", commit=case != "retention-no-commits")
+    ws = _session_with_goal(db, repo, on_main=case == "main", commit=case != "sweep-no-commits")
     agents.pause(db, "c497329d", stop_procs=False, stop_local_models=False)
     service.close_session(db, "c497329d")
-    expired = time.time() + 8 * disk.DAY
+    now = time.time()
+    sweep_time = now + 2 * disk.FRESH
     if case == "config-locked":
         lock = Path(repo) / ".git" / "config.lock"
         lock.write_text("")
-        assert sessions.enforce(db, ws.repo_root, now=expired) == 0
+        worktree_cleanup.sweep_workspaces(db, sweep_time)
+        assert Path(ws.path).is_dir() and db.get_workspace(ws.id) and db.get_autopilot("c497329d").goal
         with pytest.raises(workspaces.WorkspaceError) as refused:   # any other removal refuses too
             workspaces.remove(db, ws, force=True, delete_branch=False, stop=())
         assert isinstance(refused.value.__cause__, GoalArchiveError)
-        assert Path(ws.path).is_dir() and db.get_autopilot("c497329d").goal
+        assert Path(ws.path).is_dir() and db.get_workspace(ws.id) and db.get_autopilot("c497329d").goal
         lock.unlink()
-    if case in ("kill", "main"):
+    if case == "kill":
         agents.kill(db, "c497329d")
+    elif case == "main":
+        config.set_user("paused_session_retention", "forever")
+        (repo / "app.py").write_text("print('uncommitted work')\n")
+        goal_file = pilot.session_goals_path(db, "c497329d")
+        goal_text = goal_file.read_text()
+        tip = git.head(str(repo))
+        worktree_cleanup.sweep(db, now + disk.FRESH)
+        assert db.get_workspace(ws.id) is not None and git.head(str(repo)) == tip
+        assert (repo / "app.py").read_text() == "print('uncommitted work')\n"
+        assert goal_file.read_text() == goal_text
     else:
-        assert sessions.enforce(db, ws.repo_root, now=expired) == 1
+        if case == "retention":
+            assert sessions.enforce(db, ws.repo_root, now=now + 8 * disk.DAY) == 1
+        else:
+            worktree_cleanup.sweep_workspaces(db, sweep_time)
         assert db.get_workspace(ws.id) is None and not Path(ws.path).exists()
     assert db.get_agent("c497329d") is None and git.branch_exists(str(repo), ws.branch)
     if case == "reflog-expired":

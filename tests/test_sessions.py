@@ -1711,7 +1711,7 @@ def test_dropping_a_session_spares_a_pane_that_now_belongs_to_a_launching_chat(d
     (None, False, True),
     pytest.param('{"paused_session_retention": "30"}', False, False, marks=pytest.mark.variant("A longer choice keeps an eight-day-old session")),
     pytest.param('{"paused_session_retention": "forever"}', False, False, marks=pytest.mark.variant("Keeping paused sessions indefinitely disables their age cleanup")),
-    pytest.param('{"paused_session_retention": "forever"}', True, True, marks=pytest.mark.variant("A closed chat on the main checkout still expires at seven days")),
+    pytest.param('{"paused_session_retention": "forever"}', True, True, marks=pytest.mark.variant("A closed transferred chat in the main checkout ignores the age limits")),
     pytest.param('{"paused_session_retention": []}', False, False, marks=pytest.mark.variant("An invalid setting fails closed")),
     pytest.param('{', False, False, marks=pytest.mark.variant("Malformed config fails closed")),
 ])
@@ -1726,16 +1726,13 @@ def test_retention_uses_age_for_paused_and_moved_sessions(db, root, monkeypatch,
     add(db, root, "old", since=now - 8 * 86_400)
     if closed:
         db.update_agent("old", dismissed_at=now)
-        db.update_agent("paused0", dismissed_at=now)
     db.set_mark("old", sessions.TRANSFERRED_TO, "paused0")
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
     if setting is not None:
         config.user_config_path().write_text(setting)
     if closed:
-        monkeypatch.setenv("BRINDLE_SESSION_DAYS", "30")
-        assert sessions.enforce(db, root.repo_root, now=now) == 0
-        monkeypatch.delenv("BRINDLE_SESSION_DAYS")
+        monkeypatch.setenv("BRINDLE_SESSION_DAYS", "forever")
 
     assert sessions.enforce(db, root.repo_root, now=now) == int(expires)
     assert (db.get_agent("old") is None) == expires
