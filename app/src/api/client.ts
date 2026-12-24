@@ -911,6 +911,7 @@ interface WireListedDoc {
   created_at?: number;
   updated_at?: number;
   scope?: DocScope;
+  scopes?: DocScope[];
 }
 
 interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
@@ -947,6 +948,7 @@ export interface AnalysisDoc {
   title?: string;
   kind?: string;
   scope?: DocScope;
+  scopes?: DocScope[];
   summary?: string;
   topics?: string[];
   /* A short label ("Security", "Desktop updates") the server's reader model

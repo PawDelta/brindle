@@ -202,7 +202,7 @@ async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
   }
 }
 
-function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null) {
+export function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null) {
   const [state, setState] = useState<{ conv: string; order: ChatOrderDTO } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const asked = useRef(0);

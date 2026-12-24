@@ -38,6 +38,7 @@ export interface ChatPeople {
   /* The channel's name, when the conversation is one. */
   channel?: string;
   rows: ReadonlyMap<string, ChatPrincipalDTO>;
+  teamIds: ReadonlySet<string>;
   /* How many reads have answered. */
   reads: number;
   /* A sender none of the rows name: read them again, once for each. */
@@ -61,7 +62,7 @@ export function useDirectoryAccount(conv?: string) {
 }
 
 export function ChatPeopleProvider({ client, conv, channel, children }: { client: DaemonClient; conv: string; channel?: string; children: ReactNode }) {
-  const [read, setRead] = useState<{ rows: ReadonlyMap<string, ChatPrincipalDTO>; reads: number }>({ rows: new Map(), reads: 0 });
+  const [read, setRead] = useState({ rows: new Map<string, ChatPrincipalDTO>(), teamIds: new Set<string>(), reads: 0 });
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
   const me = useAppState((s) => s.chat.me);
@@ -76,7 +77,7 @@ export function ChatPeopleProvider({ client, conv, channel, children }: { client
       Promise.resolve().then(async () => current() ? (await client.chatMembers(conv, account)).members ?? [] : []),
     ]).then((answers) => {
       const got = answers.flatMap((a) => (a.status === "fulfilled" ? a.value : []));
-      if (!current() || got.length === 0) return;
+      if (!current()) return;
       setRead((before) => {
         const rows = new Map(before.rows);
         for (const p of got) {
@@ -85,7 +86,11 @@ export function ChatPeopleProvider({ client, conv, channel, children }: { client
             rows.set(p.sub, { ...p, handle: p.handle || known?.handle, name: p.name || known?.name });
           }
         }
-        return { rows, reads: before.reads + 1 };
+        const roster = answers[1];
+        const teamIds = roster.status === "fulfilled"
+          ? new Set(roster.value.flatMap((p) => p.kind === "team" && p.sub && p.member !== false ? [p.sub] : []))
+          : new Set<string>();
+        return { rows, teamIds, reads: before.reads + Number(got.length > 0) };
       });
     });
     return () => { live = false; };
@@ -100,7 +105,7 @@ export function ChatPeopleProvider({ client, conv, channel, children }: { client
     const rows = me?.sub && !read.rows.has(me.sub)
       ? new Map(read.rows).set(me.sub, { kind: "person" as const, sub: me.sub, handle: me.handle, name: me.name })
       : read.rows;
-    return { conv, channel, rows, reads: read.reads, missing };
+    return { conv, channel, rows, teamIds: read.teamIds, reads: read.reads, missing };
   }, [conv, channel, read, me, missing]);
   return <People.Provider value={value}>{children}</People.Provider>;
 }
