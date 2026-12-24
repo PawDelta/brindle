@@ -1,0 +1,48 @@
+{
+  "note": "Read by tests/media/test_emoji.py and app/src/media/emoji/emoji.test.tsx: both must count and cut these the same way. In `cuts`, the text is `pad` letters x followed by `text`; `kept` is what stays after the pad when the post is cut to `limit`, `next` is the whole piece that no longer fits, and `used` is what the kept post counts as. X weighs emoji as twitter-text does, with twemoji-parser's old data, so some emoji are not what a newer table would say; the rows here are what the package returns.",
+  "counts": [
+    { "name": "precomposed accent", "text": "café", "x": 4, "bluesky": 4, "linkedin": 4, "youtube": 5 },
+    { "name": "combining accent", "text": "café", "x": 4, "bluesky": 4, "linkedin": 5, "youtube": 6 },
+    { "name": "decomposed Hangul", "text": "한", "x": 2, "bluesky": 1, "linkedin": 3, "youtube": 9 },
+    { "name": "thai sara am", "text": "กำ", "x": 2, "bluesky": 1, "linkedin": 2, "youtube": 6 },
+    { "name": "ZWJ family", "text": "👨‍👩‍👧", "x": 2, "bluesky": 1, "linkedin": 8, "youtube": 18 },
+    { "name": "flag", "text": "🇺🇸", "x": 2, "bluesky": 1, "linkedin": 4, "youtube": 8 },
+    { "name": "two flags", "text": "🇺🇸🇬🇧", "x": 4, "bluesky": 2, "linkedin": 8, "youtube": 16 },
+    { "name": "skin tone", "text": "👍🏽", "x": 2, "bluesky": 1, "linkedin": 4, "youtube": 8 },
+    { "name": "keycap", "text": "1️⃣", "x": 2, "bluesky": 1, "linkedin": 3, "youtube": 7 },
+    { "name": "rainbow flag", "text": "🏳️‍🌈", "x": 2, "bluesky": 1, "linkedin": 6, "youtube": 14 },
+    { "name": "joiner between letters", "text": "a‍b", "x": 3, "bluesky": 2, "linkedin": 3, "youtube": 5 },
+    { "name": "CRLF", "text": "a\r\nb", "x": 4, "bluesky": 3, "linkedin": 4, "youtube": 4 },
+    { "name": "link in the body", "text": "see example.com/a?b=c today", "x": 33, "bluesky": 27, "linkedin": 27, "youtube": 27 },
+    { "name": "link ends before CJK", "text": "https://example.com/日本語", "x": 29, "bluesky": 23, "linkedin": 23, "youtube": 29 },
+    { "name": "emoji with a combining mark", "text": "🔥́", "x": 3, "bluesky": 1, "linkedin": 3, "youtube": 6 },
+    { "name": "newer emoji with a skin tone", "text": "🫶🏿", "x": 4, "bluesky": 1, "linkedin": 4, "youtube": 8 },
+    { "name": "bare country domain", "text": "claude.ai", "x": 23, "bluesky": 9, "linkedin": 9, "youtube": 9 },
+    { "name": "dots that are not a link", "text": "a.b.c", "x": 5, "bluesky": 5, "linkedin": 5, "youtube": 5 },
+    { "name": "link before a full stop", "text": "x.com/p.", "x": 24, "bluesky": 8, "linkedin": 8, "youtube": 8 },
+    { "name": "link in parentheses", "text": "(https://en.wikipedia.org/wiki/A_(b))", "x": 25, "bluesky": 37, "linkedin": 37, "youtube": 37 },
+    { "name": "email address", "text": "user@example.com", "x": 16, "bluesky": 16, "linkedin": 16, "youtube": 16 }
+  ],
+  "strip": [
+    { "name": "a byte order mark is not whitespace to the engine", "text": " ﻿ab ", "stripped": "﻿ab" },
+    { "name": "NEL, no-break and ideographic spaces are", "text": "\u0085 ab　", "stripped": "ab" }
+  ],
+  "cuts": [
+    { "name": "X: an emoji with a combining mark weighs three, not two", "platform": "x", "limit": 280, "pad": 278, "text": "🔥́ tail", "kept": "", "next": "🔥́", "used": 278 },
+    { "name": "X: a newer emoji with a skin tone weighs four, not two", "platform": "x", "limit": 280, "pad": 277, "text": "🫶🏿 tail", "kept": "", "next": "🫶🏿", "used": 277 },
+    { "name": "X: a family does not fit the last room", "platform": "x", "limit": 280, "pad": 279, "text": "👨‍👩‍👧 tail", "kept": "", "next": "👨‍👩‍👧", "used": 279 },
+    { "name": "X: a family fits the last two", "platform": "x", "limit": 280, "pad": 278, "text": "👨‍👩‍👧 tail", "kept": "👨‍👩‍👧", "next": " ", "used": 280 },
+    { "name": "X: a link that does not fit is left out whole", "platform": "x", "limit": 280, "pad": 270, "text": " https://example.com/a/b/c/d more", "kept": " ", "next": "https://example.com/a/b/c/d", "used": 271 },
+    { "name": "X: a link that fits stays whole", "platform": "x", "limit": 280, "pad": 256, "text": " https://example.com/a/b/c/d more", "kept": " https://example.com/a/b/c/d", "next": " ", "used": 280 },
+    { "name": "Bluesky: a flag is one grapheme", "platform": "bluesky", "limit": 300, "pad": 299, "text": "🇺🇸👍🏽", "kept": "🇺🇸", "next": "👍🏽", "used": 300 },
+    { "name": "Bluesky: a combining accent stays with its letter", "platform": "bluesky", "limit": 300, "pad": 299, "text": "éx", "kept": "é", "next": "x", "used": 300 },
+    { "name": "Bluesky: decomposed Hangul is one grapheme", "platform": "bluesky", "limit": 300, "pad": 299, "text": "한x", "kept": "한", "next": "x", "used": 300 },
+    { "name": "LinkedIn: a skin tone does not fit the last three", "platform": "linkedin", "limit": 3000, "pad": 2997, "text": "👍🏽!", "kept": "", "next": "👍🏽", "used": 2997 },
+    { "name": "LinkedIn: a skin tone fits the last four", "platform": "linkedin", "limit": 3000, "pad": 2996, "text": "👍🏽!", "kept": "👍🏽", "next": "!", "used": 3000 },
+    { "name": "LinkedIn: a family fits the last eight", "platform": "linkedin", "limit": 3000, "pad": 2992, "text": "👨‍👩‍👧!", "kept": "👨‍👩‍👧", "next": "!", "used": 3000 },
+    { "name": "YouTube: bytes, an accented letter is two", "platform": "youtube", "limit": 5000, "pad": 4998, "text": "éx", "kept": "é", "next": "x", "used": 5000 },
+    { "name": "YouTube: an accented letter does not fit the last byte", "platform": "youtube", "limit": 5000, "pad": 4999, "text": "é", "kept": "", "next": "é", "used": 4999 },
+    { "name": "YouTube: room for part of a family keeps none of it", "platform": "youtube", "limit": 5000, "pad": 4988, "text": "👨‍👩‍👧", "kept": "", "next": "👨‍👩‍👧", "used": 4988 },
+    { "name": "Instagram: UTF-16 like LinkedIn", "platform": "instagram", "limit": 2200, "pad": 2198, "text": "🇺🇸", "kept": "", "next": "🇺🇸", "used": 2198 }
+  ]
+}

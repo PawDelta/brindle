@@ -160,7 +160,7 @@ ROUTES = [Route("/v1/meta", meta), Route("/v1/engine/restart", restart_engine, m
           Route("/v1/sessions/attached", session_attached, methods=["POST"]),
           *routes_read.ROUTES, *ACTIVE_PING_ROUTES, *JOB_ROUTES,
           WebSocketRoute("/v1/events", events), WebSocketRoute("/v1/pty_view", pty_view),
-          *__import__("brindle.daemon.routes_theme", fromlist=["ROUTES"]).ROUTES, *GOAL_ROUTES, *ACTIONS, *HOLD_ROUTES, *LAUNCH_ENV_ROUTES, *ORG_PERMISSION_ROUTES, *VISUAL_ROUTES,
+          *__import__("brindle.daemon.routes_theme", fromlist=["ROUTES"]).ROUTES, *__import__("brindle.daemon.routes_profile", fromlist=["ROUTES"]).ROUTES,*__import__("brindle.daemon.routes_media", fromlist=["ROUTES"]).ROUTES, *GOAL_ROUTES, *ACTIONS, *HOLD_ROUTES, *LAUNCH_ENV_ROUTES, *ORG_PERMISSION_ROUTES, *VISUAL_ROUTES,
           *CHAT_ROUTES]
 
 

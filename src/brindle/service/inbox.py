@@ -29,6 +29,9 @@ from brindle.service.dto import (
     InboxActionDTO,
     InboxChoiceDTO,
     InboxItemDTO,
+    MediaDraftDTO,
+    MediaOfferDTO,
+    MediaStoryDTO,
     PermissionChoiceDTO,
     PermissionDTO,
     PlanOfferDTO,
@@ -383,7 +386,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "preflight", "plan_version", "plan_writing"):
+              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -563,7 +566,72 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
-            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
+            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items(hidden)
+
+
+def _media_items(hidden: set[str]) -> list[InboxItemDTO]:
+    from contextlib import closing
+    from sqlite3 import Error
+
+    from brindle.media import batch, digest, missed, outreach
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            batches = batch.inbox_items(store)
+            digests = [
+                InboxItemDTO(
+                    kind="media_digest", product=batch.PRODUCT, request_id=report.week,
+                    reason=f"Media digest · Week of {report.week}",
+                    detail=digest.inbox_text(report), inbox_group="from_team",
+                )
+                for report in digest.inbox_items(store)
+            ]
+            offers = [
+                InboxItemDTO(kind="media_offer", product=batch.PRODUCT, request_id=offer["id"],
+                             reason=offer["title"], inbox_group="needs_you", media_offer=MediaOfferDTO.model_validate(offer))
+                for offer in outreach.pending_offers(store)
+            ]
+            notes = []
+            if store.switched_on() and store.exists():
+                for row in store.conn.execute(
+                    """SELECT q.id, q.text, q.state FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id
+                       WHERE q.revision = d.revision AND (
+                           (q.state = 'blocked' AND (q.hosted_scope IS NOT NULL OR q.hosted_problem IS NOT NULL)
+                            AND d.state = 'scheduled') OR q.hosted_problem = 'server_cancelled'
+                       )
+                       ORDER BY q.due_at, q.id"""
+                ):
+                    reason = "Media post cancelled" if row["state"] == "cancelled" else "Media post blocked"
+                    note = InboxItemDTO(kind="media_post_blocked", product=batch.PRODUCT, request_id=row["id"],
+                                        reason=reason, inbox_group="needs_you", detail=row["text"])
+                    if _dismiss_key(note) not in hidden:
+                        notes.append(note)
+            if interest := missed.hosted_interest(store):
+                note = InboxItemDTO(kind="media_hosting_interest", product=batch.PRODUCT, request_id=interest,
+                                    reason="Hosted drafting interest saved", inbox_group="from_team",
+                                    detail="Your interest is saved on this Mac. Hosted drafting is still in development.")
+                if _dismiss_key(note) not in hidden:
+                    notes.append(note)
+    except (Error, OSError, ValueError, KeyError):
+        # A damaged or unavailable Media store must not break the Dev Inbox.
+        return []
+    return [
+        InboxItemDTO(
+            kind="media_batch", product=item.product, reason=item.title,
+            request_id=item.batch_id, detail=item.day.isoformat(), inbox_group="needs_you",
+            media_stories=[
+                MediaStoryDTO(
+                    id=group.story_id, title=group.title,
+                    drafts=[MediaDraftDTO(id=draft.id, platform=draft.platform.value,
+                                          text=draft.text, revision=draft.revision)
+                            for draft in group.drafts],
+                )
+                for group in item.groups
+            ],
+        )
+        for item in batches
+    ] + digests + offers + notes
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

@@ -3,12 +3,15 @@ import { SETTINGS_TABS, visibleSettingsTab, type RailPage, type SettingsTab } fr
 import { useAppState } from "../store/useStore";
 import { memberOrgId } from "../store/store";
 import { initials as personInitials } from "./PersonAvatar";
+import { useMediaEnabled } from "../media/enabled";
+import { ProfileAvatar } from "./ProfilePhoto";
 
 const ICONS: Record<SettingsTab, string> = {
   notifications: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   account: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2",
   usage: "M4 19h16M7 16V10M12 16V6M17 16v-4",
   general: "M12 3v3M12 18v3M3 12h3M18 12h3M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  automation: "M13 3 5 13h6l-1 8 8-10h-6z",
   providers: "M4 5h16v5H4zM4 14h16v5H4z",
   permissions: "M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z",
   format: "M6 3h9l4 4v14H6zM9 10h7M9 14h7M9 18h4",
@@ -34,9 +37,14 @@ export function AccountAvatar() {
   const letters = name ? personInitials(name) : email ? personInitials(email) : "";
   const initials = letters === "?" ? "" : letters;
   return (
-    <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
-      {initials || <Icon id="account" />}
-    </span>
+    <ProfileAvatar
+      size={28}
+      fallback={
+        <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
+          {initials || <Icon id="account" />}
+        </span>
+      }
+    />
   );
 }
 
@@ -50,10 +58,13 @@ export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBac
   const account = useAppState((s) => s.account);
   // Notifications are Team chat's (c2): shown while chat is on.
   const chat = useAppState((s) => s.chat.on);
-  const tab = requested && visibleSettingsTab(requested, chat);
+  const media = useMediaEnabled();
+  const visible = requested && visibleSettingsTab(requested, chat);
+  // With Media off Automation is not offered, and the page falls back to General (SettingsScreen): so does the rail.
+  const tab = visible === "automation" && !media ? "general" : visible;
   const orgAdmin = account?.signed_in && (account.role === "owner" || account.role === "admin");
   const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || orgAdmin || memberOrgId(account))
-    && (item.id !== "notifications" || chat));
+    && (item.id !== "notifications" || chat) && (item.id !== "automation" || media));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
       <button type="button" onClick={onBack} className="rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">

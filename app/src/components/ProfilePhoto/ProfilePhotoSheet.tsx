@@ -1,0 +1,198 @@
+/* The profile photo's sheet: choose an image (the file picker, or drop one on the window), drag and
+   zoom it inside a round window, Save or Remove. The crop is kept as a 256px JPEG the engine stores
+   (PUT /v1/profile/photo); the arithmetic is crop.ts's, the browser calls are image.ts's. */
+
+import { useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import type { DaemonClient } from "../../api/client";
+import { button as mediaButton, main as mediaMain } from "../../media/parts";
+import { plain } from "../../api/wording";
+import { LoadingButton } from "../LoadingButton";
+import { Sheet } from "../Sheet";
+import { alert, danger, main, quiet } from "../ui";
+import { MAX_ZOOM, MIN_ZOOM, VIEW, clampZoom, cropRect, frame, scaleOf, type Framing } from "./crop";
+import { ACCEPTED, MAX_PICK_BYTES, loadPhoto, renderPhoto, type Picked } from "./image";
+import { photoStoreOf, useProfilePhoto } from "./store";
+
+const STEP = 12;
+const START: Framing = { zoom: MIN_ZOOM, x: 0, y: 0 };
+
+/* `media` draws the buttons as Media's; the sheet's surface follows from Media's root (media/palette.css). */
+export function ProfilePhotoSheet({ client, onClose, media = false }: { client: DaemonClient; onClose(): void; media?: boolean }) {
+  const kept = useProfilePhoto();
+  const input = useRef<HTMLInputElement>(null);
+  const drag = useRef<{ pointer: number; from: { x: number; y: number }; at: Framing } | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(null);
+  const [framing, setFraming] = useState<Framing>(START);
+  const [over, setOver] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  // The latest file chosen: an earlier one still being read when a newer is chosen is dropped when it lands.
+  const selection = useRef(0);
+  const [reading, setReading] = useState(false);
+  // Save and Remove share one guard: while either is out, the other (and a second press) does nothing.
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+
+  const choose = async (file: File | undefined) => {
+    if (!file) return;
+    const mine = ++selection.current;
+    if (!ACCEPTED.includes(file.type) || file.size > MAX_PICK_BYTES) {
+      setReading(false);
+      return setProblem(ACCEPTED.includes(file.type) ? "That image is too big." : "Pick a PNG, JPEG or WebP image.");
+    }
+    setReading(true);
+    try {
+      const next = await loadPhoto(file);
+      if (mine !== selection.current) return;
+      setPicked(next);
+      setFraming(START);
+      setProblem(null);
+    } catch (e) {
+      if (mine === selection.current) setProblem(plain(e instanceof Error ? e.message : String(e)));
+    } finally {
+      if (mine === selection.current) setReading(false);
+    }
+  };
+
+  const send = async (action: () => Promise<{ photo: string | null }>) => {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setProblem(null);
+    try {
+      const { photo } = await action();
+      photoStoreOf(client).set(photo);
+      onClose();
+    } catch (e) {
+      setProblem(plain(e instanceof Error ? e.message : String(e)));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+
+  const move = (next: Partial<Framing>) => picked && setFraming((was) => frame(picked, { ...was, ...next }));
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setOver(false);
+    void choose(e.dataTransfer.files[0]);
+  };
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (!picked) return;
+    drag.current = { pointer: e.pointerId, from: { x: e.clientX, y: e.clientY }, at: framing };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (d && d.pointer === e.pointerId) move({ x: d.at.x + e.clientX - d.from.x, y: d.at.y + e.clientY - d.from.y });
+  };
+  const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.pointer === e.pointerId) drag.current = null;
+  };
+  const onWheel = (e: WheelEvent) => picked && move({ zoom: clampZoom(framing.zoom - e.deltaY / 400) });
+  const onArrow = (e: KeyboardEvent) => {
+    const by = { ArrowLeft: [STEP, 0], ArrowRight: [-STEP, 0], ArrowUp: [0, STEP], ArrowDown: [0, -STEP] }[e.key];
+    if (!picked || !by) return;
+    e.preventDefault();
+    move({ x: framing.x + by[0], y: framing.y + by[1] });
+  };
+
+  const save = () => picked && !reading && send(() => client.saveProfilePhoto(renderPhoto(picked, cropRect(picked, framing))));
+  const remove = () => send(() => client.removeProfilePhoto());
+
+  const scale = picked ? scaleOf(picked, framing.zoom) : 1;
+  return (
+    <Sheet
+      label="Profile photo"
+      title="Profile photo"
+      fixed
+      testId="profile-photo-sheet"
+      onClose={onClose}
+      footer={
+        <>
+          <LoadingButton className={media ? mediaMain : main}disabled={!picked || reading || busy} busy={busy} onClick={save}>
+            Save
+          </LoadingButton>
+          {kept && (
+            <LoadingButton className={danger} disabled={busy} busy={busy} onClick={remove}>
+              Remove
+            </LoadingButton>
+          )}
+        </>
+      }
+    >
+      <div
+        className="flex flex-1 flex-col items-center justify-center gap-s2"
+        data-state={picked ? "editing" : "empty"}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={onDrop}
+      >
+        <div
+          role="group"
+          aria-label="Crop"
+          tabIndex={picked ? 0 : -1}
+          data-testid="photo-crop"
+          className={`relative touch-none select-none overflow-hidden rounded-full bg-surface-2 outline-offset-4 ${picked ? "cursor-grab active:cursor-grabbing" : ""} ${over ? "ring-2 ring-branch" : "ring-1 ring-line-strong"}`}
+          style={{ width: VIEW, height: VIEW }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+          onWheel={onWheel}
+          onKeyDown={onArrow}
+        >
+          {picked ? (
+            <img
+              src={picked.src}
+              alt=""
+              draggable={false}
+              className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
+              style={{ width: picked.width * scale, height: picked.height * scale, transform: `translate(calc(-50% + ${framing.x}px), calc(-50% + ${framing.y}px))` }}
+            />
+          ) : kept ? (
+            <img src={kept} alt="" className="size-full object-cover" />
+          ) : (
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="size-full p-[72px] text-ink-3" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2" />
+            </svg>
+          )}
+        </div>
+        {picked && (
+          <input
+            type="range"
+            aria-label="Zoom"
+            min={MIN_ZOOM}
+            max={MAX_ZOOM}
+            step={0.01}
+            value={framing.zoom}
+            onChange={(e) => move({ zoom: Number(e.target.value) })}
+            className="w-[min(240px,100%)] accent-[var(--branch)]"
+          />
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept={ACCEPTED.join(",")}
+          aria-label="Choose image"
+          className="sr-only"
+          onChange={(e) => {
+            void choose(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        <button type="button" className={media ? mediaButton : quiet}onClick={() => input.current?.click()}>
+          {picked ? "Choose another" : "Choose image"}
+        </button>
+        {problem && (
+          <p role="alert" className={alert}>
+            {problem}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}

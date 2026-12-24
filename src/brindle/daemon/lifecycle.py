@@ -1528,6 +1528,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     from brindle.daemon import health
     from brindle.daemon.session_review import ReadinessWatch
     from brindle.jobs import JOB_MONITOR_INTERVAL
+    from brindle.media.missed import HEARTBEAT_EVERY
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
 
     # Compared with the install this process started on, not as it is now: a
@@ -1538,6 +1539,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     monitor = health.Monitor(clock)
     hook_due = clock() + CODEX_HOOK_EVERY
     shared_due = clock()
+    media_due = time.time()
+    media_interval = HEARTBEAT_EVERY.total_seconds()
+    media_pending = False
     cull_due = clock() + CULL_EVERY
     jobs_started = clock()
     jobs_due = jobs_started + JOB_MONITOR_INTERVAL
@@ -1546,6 +1550,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    media: asyncio.Task | None = None
+    release_link: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
     kept_folders = getattr(getattr(activity, "state", None), "kept_folders", None)
     inviting: asyncio.Task | None = None
@@ -1590,6 +1596,17 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        # Wall time advances across Mac suspension even if the watch clock does not.
+        wall_now = time.time()
+        if wall_now >= media_due or wall_now < media_due - media_interval:
+            media_due = wall_now + media_interval
+            await asyncio.to_thread(_media_heartbeat)
+            media_pending = True
+            if release_link is None or release_link.done():
+                release_link = asyncio.create_task(asyncio.to_thread(_release_link_sweep))
+        if media_pending and (media is None or media.done()):
+            media_pending = False
+            media = asyncio.create_task(asyncio.to_thread(_media_sweep))
         if (kept_folders is not None and (refreshing_folders is None or refreshing_folders.done())
                 and sweep_timing.run("kept_folders_pending", kept_folders.pending)):
             refreshing_folders = asyncio.create_task(
@@ -1603,9 +1620,70 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             _restart_on_update(server, clock())
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
+              and (media is None or media.done())
+              and (release_link is None or release_link.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
+
+
+def _publish_media_missed() -> None:
+    from contextlib import closing
+
+    from brindle import bus
+    from brindle.db import DB
+
+    db = DB()
+    with closing(db.conn):
+        bus.publish(db, "media.missed_changed")
+
+
+def _media_heartbeat() -> None:
+    from contextlib import closing
+
+    from brindle.media import missed
+    from brindle.media.clock import SystemClock
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            if missed.heartbeat(store, SystemClock()):
+                _publish_media_missed()
+    except Exception as exc:  # noqa: BLE001 - background failures must not stop the watch
+        log.warning("Media heartbeat failed (%s)", type(exc).__name__)
+
+
+@sweep_timing.timed("media")
+def _media_sweep(*, first_setup: bool = False) -> None:
+    from contextlib import closing
+
+    from brindle.daemon.routes_media_support import publish_drafts_changed
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            if store.switched_on():
+                from brindle.media import entry, missed
+                from brindle.media.clock import SystemClock
+
+                with spawn.after_response(), spawn.waits_for_room():
+                    result = entry.tick(store, SystemClock(), app=True, first_setup=first_setup,
+                                        on_drafts_changed=publish_drafts_changed)
+                if result.new_items and missed.report(store)["report"]:
+                    _publish_media_missed()
+    except Exception as exc:  # noqa: BLE001 - background failures must not stop the watch
+        log.warning("Media pass failed (%s)", type(exc).__name__)
+
+
+@sweep_timing.timed("media-release-link")
+def _release_link_sweep() -> None:
+    from brindle.media import release_link
+
+    try:
+        with spawn.waits_for_room():
+            release_link.tick()
+    except Exception as exc:
+        log.warning("Media release link pass failed (%s)", type(exc).__name__)
 
 
 @sweep_timing.timed("jobs")

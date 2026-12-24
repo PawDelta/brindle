@@ -78,6 +78,8 @@ import { ProviderUpdatesSetting } from "./ProviderUpdatesSetting";
 import { debugState, setDebugLogging } from "../../api/debug";
 import { connected, factsOf, settingsNote, turnedOff } from "../../api/providers";
 import { VisualsSetting } from "./VisualsSetting";
+import { MediaSetting, useMediaEnabled } from "../../media";
+import { MediaAutomation } from "../../media/outreach/AutomationView";
 import type { Install } from "../../api/providersInstall";
 import type { About as AboutInfo, AppUpdater, AppUpdates, CliLink, ReleaseBuildUpdater } from "../../api/tauri";
 import { plain } from "../../api/wording";
@@ -184,6 +186,7 @@ const LEDE: Record<SettingsTab, string> = {
   account: "Your brindle plan, sign-in and what brindle is spending.",
   usage: "Each provider's subscription windows: how much is used and when it resets.",
   general: "Your settings apply to every project; a project can override them.",
+  automation: "What Media may do without asking, each with its own switch.",
   providers: "How brindle reaches each model and your repositories.",
   permissions: "How Claude's permission requests are handled, your rules, and your organization's limits.",
   format: "The templates plans start from, how they are named, and what an empty required section stops.",
@@ -1241,7 +1244,10 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   const wanted: SettingsTab = routedTab ?? section ?? (routed ? "project" : "general");
   const chat = useAppState((s) => s.chat.on);
   const [requested, setTab] = useState<SettingsTab>(wanted);
-  const tab = visibleSettingsTab(requested, chat);
+  // Automation is Media's: with Media off its tab is not offered, and a route or history entry for it lands on General.
+  const media = useMediaEnabled();
+  const visible = visibleSettingsTab(requested, chat);
+  const tab: SettingsTab = visible === "automation" && !media ? "general" : visible;
   // Every navigation here (a new `visit`) opens its tab again, even one to the same route.
   useEffect(() => {
     setTab(wanted);
@@ -1509,6 +1515,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         {tab === "general" && <ProviderUpdatesSetting key={account?.org_id ?? ""} client={client} />}
         <VisualsSetting client={client} field="visuals_enabled" />
         <VisualsSetting client={client} />
+        <MediaSetting client={client} active={tab === "general"} onAutomation={() => (onTab ? onTab("automation") : setTab("automation"))} />
       <div className="border-t border-line">
         <Row label="Appearance">
           <ThemeToggle choices />
@@ -1566,6 +1573,9 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       <Integrations client={client} />
       </Pane>
 
+      <Pane id="automation" {...panes}>
+        {media && tab === "automation" && <MediaAutomation client={client} />}
+      </Pane>
       <Pane id="permissions" {...panes}>
           {config && (
             <Section id="you" title="How your agents ask you" blurb="For each CLI, whether its requests wait for you or it decides more itself. A profile's own permission mode wins." testId="user-settings">

@@ -185,6 +185,29 @@ def _choice_caller(caller: Agent | None) -> str | None:
 
 
 @mcp.tool()
+async def launch_with_media(
+    name: str, day: str, notes: str, page_url: str | None = None, idempotency_key: str | None = None,
+) -> str:
+    """Launch with Media when the person asks to hand off a launch.
+
+    Pass the launch name, day (YYYY-MM-DD), a few lines of notes, and an
+    optional page URL. The same brief uses the same idempotency key by
+    default. Show the returned launch link to the person in this session.
+    """
+    from brindle.media import launch_handoff
+    from brindle.service.errors import ServiceError
+
+    caller = _calling_agent()
+    if caller is None or caller.parent_id or caller.mode != "interactive":
+        raise ToolError("Only a session supervisor can hand off a launch to Media.")
+    try:
+        link = await asyncio.to_thread(launch_handoff.launch, name, day, notes, page_url, idempotency_key)
+    except ServiceError as e:
+        raise ToolError(str(e)) from None
+    return link if link is not None else "Connect Media in Settings"
+
+
+@mcp.tool()
 def request_doc_read(doc: int | str, why: str, section: str | None = None) -> str:
     """Ask the person to read a document, optionally at a section.
     Use an integer for a local knowledge document or a string for a server

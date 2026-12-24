@@ -34,11 +34,13 @@ import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { useMediaEnabled } from "../media/enabled";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
 import { useLibraryDocs } from "./useLibraryDocs";
 import { useLibraryChanges } from "../store/libraryReader";
 import { docQueue, stageCounts } from "../screens/Library/libraryStages";
+import { ProfilePhotoSheet } from "./ProfilePhoto";
 import { AccountAvatar, SettingsRail } from "./SettingsRail";
 import { pruneAside, pruneShown, seenKey } from "../screens/Inbox/items";
 import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
@@ -125,21 +127,28 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
   }, [client, connection, store]);
   const name = account?.signed_in ? account.name?.trim() : "";
   const email = account?.signed_in ? account.email?.trim() : "";
+  const [editing, setEditing] = useState(false);
+  // The avatar is its own button laid over the pill's (a button can't hold one): it opens the photo's
+  // sheet, the rest of the pill goes on to Usage.
   return (
-    <button
-      type="button"
-      aria-label="Open Account › Usage"
-      data-testid="profile-pill"
-      data-walkthrough="profile"
-      aria-current={settingsTab(route) ? "page" : undefined}
-      title={account?.signed_in ? name || email || "Signed in" : "Sign in"}
-      className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch"
-      onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}
-    >
-      <AccountAvatar />
-      {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-sap ring-2 ring-canvas-2" />}
-      <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label="Open Account › Usage"
+        data-testid="profile-pill"
+        data-walkthrough="profile"
+        aria-current={settingsTab(route) ? "page" : undefined}
+        title={account?.signed_in ? name || email || "Signed in" : "Sign in"}
+        className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch"
+        onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}
+      >
+        <AccountAvatar />
+        {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-sap ring-2 ring-canvas-2" />}
+        <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
+      </button>
+      <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-[3px] top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-branch" onClick={() => setEditing(true)} />
+      {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
+    </>
   );
 }
 
@@ -200,6 +209,7 @@ const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const total = useInboxAttention(waitingCount);
   const terminals = useTerminals();
+  const media = useMediaEnabled();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
       <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />
@@ -207,6 +217,11 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
         <InboxIcon size={18} />
         {total > 0 && <span className="side-nb absolute -right-1 -top-1 scale-75">{total}</span>}
       </button>
+      {media && (
+        <button type="button" className={`${RAIL_BUTTON} w-auto px-1.5 text-[12.5px] font-medium`} data-testid="media-link" onClick={() => navigate({ screen: "media" })}>
+          Media
+        </button>
+      )}
       <button type="button" className={RAIL_BUTTON} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings" })}>
         <GearIcon size={18} />
       </button>
@@ -902,6 +917,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const chatAccount = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const railOpen = inProfileRail(route);
   const libraryOpen = inLibrary(route);
+  const media = useMediaEnabled();
   const back = useCallback(() => (onBackFromSettings ? onBackFromSettings() : navigate({ screen: "new" })), [onBackFromSettings, navigate]);
   const toggleLibrary = useCallback(() => {
     if (onToggleLibrary) onToggleLibrary();
@@ -1098,6 +1114,17 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
+      {media && (
+        <button
+          type="button"
+          className={`mx-1 flex items-center rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] font-medium ${route.screen === "media" ? "bg-surface-2 text-ink" : "text-ink-3 hover:bg-surface-2"}`}
+          aria-current={route.screen === "media" ? "page" : undefined}
+          data-testid="media-link"
+          onClick={() => navigate({ screen: "media" })}
+        >
+          Media
+        </button>
+      )}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
       <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
@@ -1197,7 +1224,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </nav>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
-        <div className="@container/foot flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="@container/foot relative flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
           <PauseMarker />
           <span className="flex-1" />
