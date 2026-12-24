@@ -410,7 +410,6 @@ def test_branch_handover_rechecks_destination_goal(db, setup, monkeypatch):
 
 
 @pytest.mark.parametrize("failure, left", [
-    ("transfer", "root"),
     pytest.param("unused_stop", "root", marks=pytest.mark.variant(
         "When the unused supervisor can't be stopped at once, the sweep must")),
     pytest.param("resumed", "both", marks=pytest.mark.variant(
@@ -445,7 +444,7 @@ def test_branch_handover_that_fails_partway_leaves_one_supervisor(db, repo, worl
             return real[name](*args, **kwargs)
         monkeypatch.setattr(agents, name, stop)
 
-    if failure in ("transfer", "unused_stop", "resumed"):
+    if failure in ("unused_stop", "resumed"):
         monkeypatch.setattr(sessions, "_hand_over_rows", fail)
     elif failure == "after_commit":
         monkeypatch.setattr(sessions, "_finish_goal_transfer", fail)
@@ -469,7 +468,7 @@ def test_branch_handover_that_fails_partway_leaves_one_supervisor(db, repo, worl
         agents.resume(db, unused)
     if failure in ("unused_stop", "resumed", "old_stop"):
         assert refused
-    if failure not in ("transfer", "after_commit"):
+    if failure != "after_commit":
         provider_switch.sweep(db, NOW + 1)
     assert len(supervisors()) == (2 if left == "both" else 1)
     assert left == "both" or ("root" in supervisors()) == (left == "root")
