@@ -7,8 +7,9 @@ import re
 import stat
 from pathlib import Path
 from time import time
+from typing import Callable
 
-from brindle import git, paths
+from brindle import git, paths, safe_dir
 from brindle.db import Agent, DB
 
 log = logging.getLogger(__name__)
@@ -46,15 +47,25 @@ def _index_size(path: Path) -> str | None:
     return ""
 
 
-def _settings(path: Path) -> dict:
+def _settings(open_file: Callable[[], int]) -> dict:
     try:
-        with open(path, "rb", opener=_open_nonblocking) as file:
+        with os.fdopen(open_file(), "rb") as file:
             if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 return {}
             settings = json.loads(file.read(_MAX_SETTINGS_BYTES))
+    except safe_dir.LinkError:
+        raise
     except (OSError, ValueError):
         return {}
     return settings if isinstance(settings, dict) else {}
+
+
+def _project_settings(checkout: Path, name: str) -> dict:
+    """LinkError if the file or its folder is a link: a repository can point one anywhere."""
+    def open_file() -> int:
+        with safe_dir.open_root(checkout) as top, top.child(".claude") as folder:
+            return folder.open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    return _settings(open_file)
 
 
 def _memory_root(cwd: Path) -> Path:
@@ -97,15 +108,15 @@ def _memory_folder(project: Path, cwd: Path, root: Path) -> Path | None:
     Claude to ignore it when auto memory is off.
     """
     config = project.parent.parent
-    # Claude lets the main checkout's local settings win over a linked checkout's.
-    files = [root / ".claude" / "settings.local.json", cwd / ".claude" / "settings.local.json",
-             cwd / ".claude" / "settings.json"]
-    if any(p.is_symlink() or p.parent.is_symlink() for p in files):
+    try:
+        # Claude applies the main checkout's local settings to its linked checkouts too.
+        in_project = [_project_settings(root, "settings.local.json"),
+                      _project_settings(cwd, "settings.local.json"), _project_settings(cwd, "settings.json")]
+    except safe_dir.LinkError:
         return None
-    in_project = [_settings(path) for path in files]
-    user = _settings(config / "settings.json")
-    enabled = (on for s in (*in_project, user) if isinstance(on := s.get("autoMemoryEnabled"), bool))
-    if not next(enabled, True) or any("autoMemoryDirectory" in s for s in in_project):
+    user = _settings(lambda: _open_nonblocking(config / "settings.json", os.O_RDONLY))
+    if (any(s.get("autoMemoryEnabled") is False for s in (*in_project, user))
+            or any("autoMemoryDirectory" in s for s in in_project)):
         return None
     directory = user.get("autoMemoryDirectory")
     if isinstance(directory, str) and (Path(directory).is_absolute() or directory.startswith("~/")):

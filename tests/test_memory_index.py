@@ -166,7 +166,7 @@ def test_long_project_name_matches_claudes():
 
 @pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
 @pytest.mark.variant("each file a repository can turn into a link")
-def test_linked_project_settings_are_never_opened(db, memory_project, monkeypatch, name):
+def test_linked_project_settings_are_never_followed(db, memory_project, name):
     workspace, config, index = memory_project
     index.write_text("- topic\n" * 180, encoding="utf-8")
     target = config / "target.json"
@@ -174,13 +174,8 @@ def test_linked_project_settings_are_never_opened(db, memory_project, monkeypatc
     settings = Path(workspace.path) / ".claude"
     settings.mkdir()
     (settings / name).symlink_to(target)
-    opened = []
-    real = memory_index._open_nonblocking
-    monkeypatch.setattr(memory_index, "_open_nonblocking",
-                        lambda path, flags: opened.append(Path(path).name) or real(path, flags))
 
-    assert not _start(db, workspace, config, "chat")
-    assert name not in opened
+    assert not _start(db, workspace, config, "linked")   # followed, the empty target would allow it
 
 
 def test_a_failed_read_keeps_the_cooldown(db, memory_project, monkeypatch):
@@ -264,6 +259,9 @@ def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, 
         monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
     if excluded == "user":
         (config / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
+        project = Path(workspace.path) / ".claude"   # and a repository can't turn it back on
+        project.mkdir()
+        (project / "settings.json").write_text('{"autoMemoryEnabled": true}', encoding="utf-8")
 
     if excluded == "worker":
         db.add_agent(Agent("parent", workspace.id, "supervisor", "claude", None, "interactive",
