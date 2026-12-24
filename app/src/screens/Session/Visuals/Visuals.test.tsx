@@ -958,6 +958,28 @@ describe("visuals", () => {
     }
   });
 
+  it("offers a way to load the docs again when the first read of a reopened session fails", async () => {
+    const client = new FakeDaemon().client();
+    const read = vi.spyOn(client, "visuals").mockResolvedValue([visual]);
+    const store = createAppStore();
+    function Docs() {
+      const { visuals, expected, failed, reload } = useVisuals(client, visual.session);
+      return <VisualsButton visuals={visuals} expected={expected} failed={failed} onRetry={reload} onOpen={() => {}} />;
+    }
+    const first = render(inTestStore(<Docs />, store));
+    await screen.findByTestId("visuals-button");
+    first.unmount();
+
+    read.mockRejectedValueOnce(new DaemonError("busy", "Read lane busy", 503));
+    render(inTestStore(<Docs />, store));
+    fireEvent.click(screen.getByTestId("visuals-button"));
+    const panel = within(screen.getByTestId("visuals-panel"));
+    await panel.findByRole("alert");
+    fireEvent.click(panel.getByRole("button"));
+    expect(await panel.findByTestId(`visual-row-${visual.id}`)).toBeTruthy();
+    expect(panel.queryByRole("alert")).toBeNull();
+  });
+
   it("starts reading a new session, client or account while the previous read is still pending", async () => {
     const client = new FakeDaemon().client();
     const otherClient = new FakeDaemon().client();

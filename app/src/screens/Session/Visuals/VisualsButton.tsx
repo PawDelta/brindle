@@ -12,7 +12,7 @@ import { formatAge } from "../../../store/overview";
 import { VisualAuthor } from "./chrome";
 import { decided } from "./useVisuals";
 
-export function VisualsButton({ visuals: read, expected = false, onOpen }: { visuals: VisualDTO[] | null; expected?: boolean; onOpen(id: string): void }) {
+export function VisualsButton({ visuals: read, expected = false, failed = false, onRetry, onOpen }: { visuals: VisualDTO[] | null; expected?: boolean; failed?: boolean; onRetry?(): void; onOpen(id: string): void }) {
   const [open, setOpen] = useState(false);
   const [foldOpen, setFoldOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -53,7 +53,13 @@ export function VisualsButton({ visuals: read, expected = false, onOpen }: { vis
       {open && (
         <div className={`${panel} absolute right-0 top-full z-20 mt-1 flex max-h-[60vh] w-80 flex-col gap-px overflow-y-auto overscroll-contain p-1`} role="group" aria-label="Docs" data-testid="visuals-panel" data-popover>
           {holding && <Holding v={holding} onPick={pick} />}
-          {!read && <p role="status" className="px-s1 py-1 text-xs text-ink-3">Loading docs…</p>}
+          {!read && !failed && <p role="status" className="px-s1 py-1 text-xs text-ink-3">Loading docs…</p>}
+          {!read && failed && (
+            <div className="flex items-center justify-between gap-s1 px-s1 py-1 text-xs text-ink-3">
+              <p role="alert">Couldn't load the docs.</p>
+              <button type="button" className={`${button} px-2 py-0.5 text-xs`} onClick={onRetry}>Try again</button>
+            </div>
+          )}
           {read && pending.length === 0 && !holding && <p className="px-s1 py-1 text-xs text-ink-3">Nothing waits on you here.</p>}
           {pending.map((v) => (
             <Row key={v.id} v={v} onPick={pick} />

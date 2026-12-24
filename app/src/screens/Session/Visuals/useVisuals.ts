@@ -10,6 +10,8 @@ export interface Visuals {
   visuals: VisualDTO[] | null;
   /* The list isn't read yet, but this session had docs when it was last read: the way in can show at once. */
   expected: boolean;
+  /* The last read failed, for a reason that may pass: `reload` tries again. */
+  failed: boolean;
   reload(): void;
   /* A row the engine just answered with (an answer, a Keep): in place at once, then the list read
      afresh, any older read dropped. */
@@ -33,6 +35,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
     s.account?.org_id ?? s.account?.orgs?.find((o) => o.current)?.id]));
   const session = useMemo(() => ({ client, root, account }), [client, root, account]);
   const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] | null } | null>(null);
+  const [failed, setFailed] = useState<typeof session | null>(null);
   const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number } | null>(null);
   useLayoutEffect(() => {
     active.current = { session, running: false, pending: false, edits: 0 };
@@ -61,12 +64,14 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
     while (active.current === reads && reads.pending) {
       reads.pending = false;
       const edits = reads.edits;
+      setFailed(null);
       try {
         const visuals = await session.client.visuals(session.root);
         if (active.current === reads && reads.edits === edits) show(visuals);
       } catch (error) {
-        if (active.current === reads && reads.edits === edits && error instanceof DaemonError
-          && (error.status === 404 || error.code === "locked")) show(null);
+        if (active.current !== reads || reads.edits !== edits) continue;
+        if (error instanceof DaemonError && (error.status === 404 || error.code === "locked")) show(null);
+        else setFailed(session);
       }
     }
     reads.running = false;
@@ -87,7 +92,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
   const visuals = got?.session === session ? got.visuals : null;
-  return { visuals, expected: !visuals && !!hadDocs.get(client)?.has(known), reload, put, read };
+  return { visuals, expected: !visuals && !!hadDocs.get(client)?.has(known), failed: failed === session, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */
