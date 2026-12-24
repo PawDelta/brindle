@@ -124,3 +124,6 @@ def test_prompting_agy_storage_hook(db, repo, monkeypatch):
     assert decision("run_command", CommandLine=f"cat {config.db_path()}") == "allow"
     monkeypatch.setenv("BRINDLE_AGENT_ID", "a1")
     assert decision("write_to_file", TargetFile=str(config.db_path()) + "-wal") == "allow"
+    # The next launch then puts no hook on agy's tool calls at all.
+    antigravity.install(str(repo))
+    assert "PreToolUse" not in json.loads((repo / ".agents" / "hooks.json").read_text())["brindle"]

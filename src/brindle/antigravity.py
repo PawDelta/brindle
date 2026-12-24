@@ -28,8 +28,8 @@ agy's hooks, mapped onto brindle's:
   brindle's Stop hook would block with (the report reminder, autopilot): a
   ``{"decision": "continue"}`` turn would have no MCP tools to act on it.
 - ``PostToolUse``: a tool ran, so a permission prompt was answered.
-- ``PreToolUse``: with the policy off it only denies calls into Team chat storage while chat is in use,
-  and otherwise has no opinion (AGY_NO_OPINION). With ``permission_policy: "on"`` brindle's permission
+- ``PreToolUse``: with the policy off it is there only if Team chat was in use at launch; it denies calls into
+  chat's storage and otherwise has no opinion (AGY_NO_OPINION). With ``permission_policy: "on"`` brindle's permission
   policy (brindle.permissions) answers deny, or what agy would do anyway (allow
   for a file inside the workspace, else ask), never nothing. Under
   agy_approvals "brindle" (unset, for workers and for an interactive agent on
@@ -206,10 +206,12 @@ def _hook_command(event: str) -> str:
 def install(workspace: str, permission_policy: bool = False, strict: bool = False,
             hidden: list[str] | None = None) -> None:
     """Give the checkout brindle's MCP server, hooks and rule for agy.
-    PreToolUse checks storage even with policy off. Strict launches gate every tool.
+    With the policy off, PreToolUse only guards Team chat storage, and is left out while chat isn't in use.
+    Strict launches gate every tool.
     ``hidden``: brindle tools a short-lived agent's role doesn't use
     (agents.short_lived_tools), left out of its context as the server's
     ``disabledTools``. The launch after it in this checkout writes its own."""
+    from brindle import chat_storage
     from brindle.providers import brindle_invocation
 
     cmd = brindle_invocation()
@@ -236,7 +238,7 @@ def install(workspace: str, permission_policy: bool = False, strict: bool = Fals
         timeout = load_repo_config(workspace).permission_hold_seconds + HOOK_SLACK
         hooks["PreToolUse"] = [{"matcher": "*", "hooks": [
             {"type": "command", "command": _hook_command(STRICT_EVENT), "timeout": timeout}]}]
-    else:
+    elif permission_policy or chat_storage.in_use():
         from brindle import permissions
 
         matcher = PRE_TOOL_MATCHER if permission_policy else "|".join(
