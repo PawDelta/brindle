@@ -20,6 +20,7 @@ def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path,
 
     folder = chat_cache.files_dir("org", "conv")
     folder.mkdir(parents=True)
+    (folder / "cached.txt").touch()     # chat is in use: there is something to protect
     alias = tmp_path / "shared"
     alias.symlink_to(folder, target_is_directory=True)
     assert chat_storage.protected(alias / "report.txt")
