@@ -223,7 +223,7 @@ describe("team rules", () => {
 
     const card = within(screen.getByTestId("rule-suggestion"));
     fireEvent.change(card.getByLabelText("Rule text"), { target: { value: "Set a timeout on every outbound HTTP call." } });
-    fireEvent.click(card.getByRole("radio", { name: /Every repository the team works in/ }));
+    fireEvent.change(card.getByRole("combobox", { name: "Applies to" }), { target: { value: "org" } });
     fireEvent.click(card.getByRole("button", { name: "Add as a team rule" }));
     await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("added"));
     cleanup();
