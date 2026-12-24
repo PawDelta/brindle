@@ -24,6 +24,7 @@ export interface WorkRequestProps {
   inboxShowsBrindle?: boolean;
   inboxTitle?: string;
   holdInboxRow?(hold: boolean): void;
+  navigate?(route: Route): void;
   onOpen?(): void;
   openLabel?: string;
   /* After an accept: the session started for it, in the checkout picked. */
@@ -57,7 +58,7 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
   return repos[index]?.repo_root;
 }
 
-export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
+export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, navigate, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
   const store = useContext(StoreContext);
   // useWorkRequest unmounts this card when the account that read it changes.
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
@@ -90,7 +91,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. What @brindle passes on is
      work, whichever plan it is about. */
-  const plan = !passed && typeof request.about?.plan === "string" ? request.about.plan : null;
+  const planId = typeof request.about?.plan === "string" && request.about.plan ? request.about.plan : null;
+  const plan = !passed ? planId : null;
+  const viewPlan = planId && navigate ? () => {
+    if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request });
+  } : undefined;
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
   const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
   const chooseCheckout = !plan && !target;
@@ -211,7 +216,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         ? "Accepting sends your answer. The plan's owner does not change."
         : <>Accept starts an agent on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
       </p>}
-      {(canAccept || canDelete || open) && (
+      {(canAccept || canDelete || open || viewPlan) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {canAccept && (
             <>
@@ -225,6 +230,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
               {actions.includes("reject") && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
             </>
           )}
+          {viewPlan && <button type="button" className="ml-1 shrink-0 text-xs text-ink underline underline-offset-2" onClick={viewPlan}>View the plan</button>}
           {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
           {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
             onClick={() => act({ action: "delete" })}>Delete the request</button>}
@@ -328,7 +334,7 @@ export function WorkRequestCard({ client, request, title, navigate }: { client: 
   return (
     <div className="mt-1" data-kind="work_request">
       {got.request
-        ? <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload} onOpen={open}
+        ? <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload} onOpen={open} navigate={navigate}
             onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />
         : <button type="button" className="max-w-full break-words text-left text-sm font-semibold text-ink hover:underline" onClick={open}>{title || "A work request"}</button>}
     </div>
@@ -347,7 +353,7 @@ export function WorkRequestPage({ client, request, navigate }: WorkRequestPagePr
     <main className="mx-auto grid w-full max-w-2xl gap-4 p-6" data-testid="work-request-page">
       {got.error && <p className={alert} role="alert">{got.error}</p>}
       {got.request && (
-        <WorkRequest request={got.request} client={client} repos={got.repos} onDone={got.reload}
+        <WorkRequest request={got.request} client={client} repos={got.repos} onDone={got.reload} navigate={navigate}
           onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />
       )}
     </main>

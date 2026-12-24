@@ -48,6 +48,7 @@ export interface InboxScreenProps {
   onNavigate?(route: Route): void;
   /* Only what waits in this session (its root agent id), from its bar's count; null for everything. */
   session?: string | null;
+  workRequest?: string;
   /* Back to everything. */
   onShowAll?(): void;
   /* Settings › Permissions with a rule's editor open (none: the unmatched setting). */
@@ -58,7 +59,7 @@ export interface InboxScreenProps {
   openUrl?: OpenUrl;
 }
 
-export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
+export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
@@ -207,6 +208,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             client={client}
             refresh={refresh}
             ctx={ctx}
+            workRequest={workRequest}
             waitingExtra={permissionCards}
             waitingExtraCount={askGroups.length + permissions.length}
           />

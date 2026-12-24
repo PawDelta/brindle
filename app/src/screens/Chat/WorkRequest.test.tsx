@@ -63,6 +63,24 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it.each([undefined, "brindle"] as const)("opens the work request's plan without answering it (via %s)", async (via) => {
+  const request = { ...waiting, via, about: { plan: "doc_index" } };
+  const { client, change } = live(request);
+  const navigate = vi.fn();
+  render(<WorkRequestCard client={client} request={request.request} title={request.title ?? ""} navigate={navigate} />);
+  const card = await screen.findByTestId("work-request");
+  const view = within(card).getByRole("button", { name: "View the plan" });
+  expect(view.previousElementSibling).toBe(within(card).getByRole("button", { name: "Decline" }));
+  fireEvent.click(view);
+  expect(navigate).toHaveBeenCalledWith({ screen: "shared-design", doc: "doc_index", workRequest: request.request });
+  expect(client.chatAct).not.toHaveBeenCalled();
+  expect(card.dataset.state).toBe("submitted");
+
+  await change({ ...request, state: via ? "rejected" : "accepted", actions: [] });
+  await waitFor(() => expect(card.dataset.state).toBe(via ? "rejected" : "accepted"));
+  expect(within(card).getByRole("button", { name: "View the plan" })).toBeTruthy();
+});
+
 it("pending_decision blocks both answers across remount and clears when settled", async () => {
   const queued = { ...waiting, pending_decision: "accept" as const, actions: [] };
   const { client, change } = live(queued);

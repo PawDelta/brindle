@@ -117,7 +117,7 @@ it("names only the reviewer who still owes an approval after a plan is sent back
   sharedDesign.mockResolvedValue({ lede: "Clean up old records.", split: [], threads: [],
     teammate_names: { u_tomas: "Tomás", u_wei: "Wei Chen" } } as unknown as SharedDesign);
 
-  const stuck = await screen.findByRole("heading", { name: "Stuck" });
-  fireEvent.click(within(stuck.parentElement!).getByRole("button", { name: secondPlan.title }));
+  const stuck = await screen.findByRole("region", { name: "Stuck" });
+  fireEvent.click(within(stuck).getByRole("button", { name: /Clean up old records/ }));
   expect(await screen.findByText("Wei Chen hasn't approved it yet.")).toBeTruthy();
 });

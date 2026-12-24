@@ -4,16 +4,18 @@ import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { useSessions } from "../../store/sessions";
 import { folderOf, placedFolders } from "../Library/libraryStages";
 import { BackButton, message } from "../Session/Visuals/chrome";
+import { sharedPlanUnavailable } from "../Session/Visuals/docSource";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 
-type Resolution = { kind: "ready"; repo?: string } | { kind: "failed"; error: string };
+type Resolution = { kind: "ready"; repo?: string } | { kind: "unavailable"; message: string } | { kind: "failed"; error: string };
 
-export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, onOpenAccount, refresh }: {
+export function InboxDesign({ client, docId, title, repo, sessionRoot, backLabel = "Inbox", onBack, onOpenAccount, refresh }: {
   client: DaemonClient;
   docId: string;
   title?: string;
   repo?: string;
   sessionRoot?: string;
+  backLabel?: string;
   onBack(): void;
   onOpenAccount?(): void;
   refresh?(): Promise<void>;
@@ -36,32 +38,33 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, o
     if (waitingForSession) return;
     let live = true;
     // A plan without a session repo can still belong to a project through its Library folder.
-    client.doc(docId).then(async (doc) => {
+    const resolving = client.doc(docId).then(async (doc): Promise<Resolution> => {
       const folder = folderOf(doc);
-      if (!folder) return undefined;
-      const { scopes } = await client.libraryFolders();
-      return placedFolders(scopes).find((entry) => entry.key === folder)?.repo ?? undefined;
-    }).then(
-      (repo) => {
-        if (!live) return;
-        const result: Resolution = !repo && sessionError ? { kind: "failed", error: sessionError } : { kind: "ready", repo };
-        setResolved({ client, docId, result });
-      },
+      const repo = folder ? placedFolders((await client.libraryFolders()).scopes).find((entry) => entry.key === folder)?.repo ?? undefined : undefined;
+      return !repo && sessionError ? { kind: "failed", error: sessionError } : { kind: "ready", repo };
+    }, (error): Resolution => {
+      const unavailable = sharedPlanUnavailable(error);
+      return unavailable ? { kind: "unavailable", message: unavailable } : { kind: "failed", error: message(error) };
+    });
+    resolving.then(
+      (result) => { if (live) setResolved({ client, docId, result }); },
       (error) => { if (live) setResolved({ client, docId, result: { kind: "failed", error: message(error) } }); },
     );
     return () => { live = false; };
   }, [client, docId, linkedRepo, ready, sessionError, waitingForSession, orgVersion]);
 
   if (result?.kind === "ready") {
-    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel="Inbox" hideSidebar />;
+    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar />;
   }
   const error = result?.kind === "failed" ? result.error : null;
+  const unavailable = result?.kind === "unavailable" ? result.message : null;
   return (
     <div className="p-s3">
-      <BackButton onBack={onBack} label="Inbox" />
-      {error ? (
+      <BackButton onBack={onBack} label={backLabel} />
+      {error || unavailable ? (
         <div className="mt-9 max-w-[780px]">
-          <p className="text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${error}`}</p>
+          {unavailable ? <p className="text-sm text-ink-3" role="status" data-state="plan-unavailable">{unavailable}</p>
+            : <p className="text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${error}`}</p>}
           <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mt-s1" refresh={refresh}
             onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
         </div>

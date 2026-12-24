@@ -229,7 +229,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
@@ -269,7 +269,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "new":
       return <NewSession key={`${route.repo ?? ""}|${route.add ?? ""}|${route.add ? visit : ""}`} client={client} onOpen={openSession} onStarted={(root, repo) => navigate({ screen: "session", root, repo, launched: true })} initialRepo={route.repo} add={route.add} pickFolder={pickFolder} refresh={refresh} onSignIn={() => navigate({ screen: "settings", section: "providers", ask: ++providerAsks })} />;
     case "inbox":
-      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
+      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} workRequest={route.workRequest} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
     case "chat":
       return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} refresh={refresh} />;
     case "channels":
@@ -377,7 +377,9 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
     }
     if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
     setVisit((n) => n + 1);
-    setRoute(to);
+    setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
+      ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
+      : to);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const navigate = useCallback((to: Route) => {

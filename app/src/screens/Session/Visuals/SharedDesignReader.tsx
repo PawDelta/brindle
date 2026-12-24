@@ -12,7 +12,7 @@ import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { designLinkTarget } from "./ShareLink";
 import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
-import { sharedSource } from "./docSource";
+import { sharedPlanUnavailable, sharedSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
@@ -142,6 +142,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
     </>
   );
   const heading = title ?? shown?.title ?? "Plan";
+  const unavailable = failure?.source === source ? sharedPlanUnavailable(failure.error) : null;
   return (
     <ReaderClientContext.Provider value={client}>
     <OwnName.Provider value={(shown?.me && shown.teammate_names?.[shown.me] !== "A teammate" && shown.teammate_names?.[shown.me]) || ""}>
@@ -163,7 +164,8 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
               <strong>Delivery unconfirmed</strong> · {changeNames[item.tail]} · Revision {item.rev}. Delivery will be checked when access returns.
             </p>)}
           <div className="mx-s3 max-w-[780px] pt-8">
-            <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
+            {unavailable ? <p className="pb-s3 text-sm text-ink-3" role="status" data-state="plan-unavailable">{unavailable}</p>
+              : <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>}
             <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
               onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
           </div>

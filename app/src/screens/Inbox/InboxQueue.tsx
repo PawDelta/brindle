@@ -88,6 +88,7 @@ export interface InboxQueueProps {
   client: DaemonClient;
   refresh(): Promise<void>;
   ctx: QueueContext;
+  workRequest?: string;
   /* What else waits on the person, drawn first in Waiting on you (permission requests), and how many. */
   waitingExtra?: ReactNode;
   waitingExtraCount?: number;
@@ -275,7 +276,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   }
 }
 
-export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
+export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const { org, me, gen, on } = chat;
@@ -386,10 +387,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   useEffect(() => {
     if (!synced || waitingForChatInbox || openKey !== undefined) return;
+    const returning = workRequest && order.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request === workRequest);
     const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
-    const first = (request ?? waitRows[0])?.key ?? null;
+    const first = (returning || request || waitRows[0])?.key ?? null;
     setOpenKey((current) => current === undefined ? first : current);
-  }, [synced, waitingForChatInbox, openKey, waitRows]);
+  }, [synced, waitingForChatInbox, openKey, order, waitRows, workRequest]);
 
   /* Read for this person in the Library; false, with the reason on the row, when the Library didn't take it. */
   const markRowsRead = (rows: Row[]): Promise<boolean> => {

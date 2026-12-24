@@ -29,7 +29,7 @@ function Opened({ client, request, passed, title, onOpen, openLabel, navigate, h
   if (got.error) return <p className="text-xs text-ink-3" role="alert">{got.error}</p>;
   if (!got.request) return <p className="text-xs text-ink-3" role="status">Reading the request…</p>;
   return <WorkRequest compact inboxShowsBrindle={passed} inboxTitle={title} request={got.request} client={client} repos={got.repos} onDone={got.reload}
-    onOpen={onOpen} openLabel={openLabel} holdInboxRow={hold} onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />;
+    onOpen={onOpen} openLabel={openLabel} holdInboxRow={hold} navigate={navigate} onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />;
 }
 
 export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, hold }: WorkRequestRowProps): ReactElement {
