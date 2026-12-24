@@ -42,9 +42,11 @@ export function useRailWidth(fold = 900) {
 
 /* The rail's shell: a column on the right, or under the page when folded. The plan review's rail and a
    chat thread (Chat/ThreadPanel.tsx) sit in it. */
-export function RailShell({ label, testId, folded, children }: { label: string; testId: string; folded: boolean; children: ReactNode }) {
+export function RailShell({ label, testId, folded, children, railStyle = "w-[304px]" }: {
+  label: string; testId: string; folded: boolean; children: ReactNode; railStyle?: string;
+}) {
   return <aside aria-label={label} data-testid={testId} data-folded={folded}
-    className={folded ? "flex shrink-0 flex-col border-t border-line" : "flex w-[304px] min-h-0 shrink-0 flex-col border-l border-line"}>
+    className={folded ? "flex shrink-0 flex-col border-t border-line" : `flex min-h-0 shrink-0 flex-col border-l border-line ${railStyle}`}>
     {children}
   </aside>;
 }

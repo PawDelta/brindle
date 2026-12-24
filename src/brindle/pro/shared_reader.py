@@ -64,7 +64,7 @@ def _reply(r: Any, me: str) -> dict | None:
     if not isinstance(r, dict) or not isinstance(r.get("id"), int) or not isinstance(r.get("author"), str):
         return None
     return {"id": r["id"], "author": _who(r["author"], me), "text": mask(r.get("text") or ""), "at": _at(r.get("at")),
-            "from_supervisor": r.get("from_supervisor") is True}
+            "author_name": sd.written_name(r.get("author_name")), "from_supervisor": r.get("from_supervisor") is True}
 
 
 def _thread(t: Any, me: str) -> dict | None:
@@ -78,6 +78,7 @@ def _thread(t: Any, me: str) -> dict | None:
     out = {"id": t["id"], "kind": t["kind"], "rev": t["rev"] if isinstance(t.get("rev"), int) else 0,
            "author": _who(t["author"], me), "text": mask(t.get("text") or ""), "anchor": anchor,
            "status": t["status"], "at": _at(t.get("at")), "question": t.get("question") is True,
+           "author_name": sd.written_name(t.get("author_name")),
            "replies": [r for r in (_reply(x, me) for x in t.get("replies") or []) if r]}
     if t["kind"] == "suggestion":
         out.update(before=anchor.get("quote", ""), after=mask(t.get("after") or ""))
@@ -155,6 +156,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
                and r.get("source") in REVISION_SOURCES]
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
+    written = {}                                # the names the Library wrote win over the directory's
     for thread in threads:
         anchor = thread["anchor"]
         if anchor["kind"] == "diagram":
@@ -164,7 +166,13 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
             if figure and figure["kind"] in plan_docs.DIAGRAMS:
                 anchor.update(plan_docs._pin_where(sd._anchor(anchor, None) or {}, figure["markdown"], figure["kind"]))
         for row in [thread, *thread["replies"]]:
-            row["author_name"] = (names or {}).get(row["author"], "A teammate") if row["author"] != plan_docs.PERSON else None
+            if row["author"] == plan_docs.PERSON:
+                row["author_name"] = None
+                continue
+            if row["author_name"]:
+                written[row["author"]] = row["author_name"]
+            else:
+                row["author_name"] = (names or {}).get(row["author"], "A teammate")
     sign_off = view.get("sign_off") if review else None
     raw_sign_offs = view.get("sign_offs") if review else None
     sign_offs = [{"sub": s["sub"], "rev": s["rev"], "at": _at(s.get("at")), "optional": s.get("optional")}
@@ -179,7 +187,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         revisions=[{"rev": r["rev"], "author": _who(r.get("author"), me), "source": r["source"],
                     "title": mask(r["title"]) if isinstance(r.get("title"), str) else None,
                     "changed": r.get("changed") or [], "at": _at(r.get("at"))} for r in history],
-        threads=threads, teammate_names=names or {},
+        threads=threads, teammate_names={**(names or {}), **written},
         gate=_gate(view, me) if review else None, me=me,
         author=_who(author, me) if isinstance(author, str) else None,
         can_edit=_can(view, me, "can_edit"),     # may write in its live draft (the reader's Editing)

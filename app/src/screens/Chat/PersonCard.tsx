@@ -2,7 +2,7 @@
    their name on it: their name, @handle and place in the channel, and Message, which opens the direct
    conversation with them. It closes on Escape or a click outside. */
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -26,16 +26,54 @@ export interface PersonCardProps {
   onClose(): void;
 }
 
-const WIDTH = 300;
+const WIDTH = 240;
 
-export function PersonCard({ client, navigate, sub, name, handle, role, ai, anchor, onClose }: PersonCardProps): ReactElement {
+/* The roster and the person card open a DM the same way. Closing the surface while it is
+   being created still lists the conversation, but the reply no longer owns navigation. */
+export function MessagePerson({ client, sub, onOpen }: { client: DaemonClient; sub: string; onOpen(conv: string): void }): ReactElement | null {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const [account] = useState(() => verifiedChatAccount(chat));
   const active = account && chatAccountFresh(chat, account);
-  const card = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const open = useRef(false);
+  useLayoutEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
+
+  const message = () => {
+    const before = store.getState().chat;
+    if (!account || !chatAccountFresh(before, account)) return;
+    setBusy(true);
+    setError(null);
+    client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
+      const current = store.getState().chat;
+      if (!chatAccountFresh(current, account)) return;
+      if (!chatCreationFresh(current, before.rejoins, made.conv)) {
+        if (open.current) setBusy(false);
+        return;
+      }
+      store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
+      if (open.current) onOpen(made.conv);
+    }, (e: unknown) => {
+      if (!open.current || !chatAccountFresh(store.getState().chat, account)) return;
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    });
+  };
+
+  if (!active || account.sub === sub) return null;
+  return <>
+    <button type="button" className={`${button} px-2 text-xs`} disabled={busy} onClick={message}>Message</button>
+    {error && <p role="alert" className="basis-full break-words text-xs text-sap">{error}</p>}
+  </>;
+}
+
+export function PersonCard({ client, navigate, sub, name, handle, role, ai, anchor, onClose }: PersonCardProps): ReactElement {
+  const you = useAppState((s) => s.chat.me?.sub === sub);
+  const card = useRef<HTMLDivElement>(null);
 
   const close = useRef(onClose);
   close.current = onClose;
@@ -59,48 +97,18 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, anch
     };
   }, [anchor]);
 
-  // A conversation made after the card closed is listed, but doesn't take the screen.
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => { open.current = false; };
-  }, []);
-
-  const message = () => {
-    const before = store.getState().chat;
-    if (!account || !chatAccountFresh(before, account)) return;
-    setBusy(true);
-    setError(null);
-    client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account).then((made) => {
-      const current = store.getState().chat;
-      if (!chatAccountFresh(current, account)) return;
-      if (!chatCreationFresh(current, before.rejoins, made.conv)) {
-        if (open.current) setBusy(false);
-        return;
-      }
-      store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
-      if (!open.current) return;
-      close.current();
-      navigate({ screen: "chat", conv: made.conv });
-    }, (e: unknown) => {
-      if (!open.current || !chatAccountFresh(store.getState().chat, account)) return;
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    });
-  };
-
   // Under the name, or above it near the window's foot.
   const at = anchor.getBoundingClientRect();
   const left = Math.max(8, Math.min(at.left, window.innerWidth - WIDTH - 8));
   const place = at.bottom > window.innerHeight - 160 ? { left, bottom: window.innerHeight - at.top + 4 } : { left, top: at.bottom + 4 };
   return createPortal(
     <div ref={card} role="dialog" aria-label={name} tabIndex={-1} data-testid="person-card" style={{ ...place, width: WIDTH }}
-      className="fixed z-30 grid gap-2.5 rounded-[var(--r)] border border-line-strong bg-surface p-3.5 text-[14px] shadow-xl outline-none">
-      <div className="flex items-center gap-2.5">
-        <PersonAvatar name={name} sub={sub} kind={ai ? "brindle" : "person"} />
+      className="fixed z-30 grid justify-items-start gap-2 rounded-[var(--r)] border border-line-strong bg-surface p-3 text-sm shadow-xl outline-none">
+      <div className="flex w-full min-w-0 items-center gap-2.5">
+        <PersonAvatar name={name} sub={sub} kind={ai ? "brindle" : "person"} quiet you={you} />
         <div className="min-w-0">
-          <b className="flex items-center gap-1.5 truncate font-semibold text-ink">{name}</b>
-          <small className="block text-[12px] text-ink-2">
+          <b className="block truncate font-semibold text-ink">{name}</b>
+          <small className="block break-words text-xs text-ink-3">
             {ai ? <><span className="font-mono">@brindle</span> · AI agent · a member of every channel</> : (
               <>
                 {handle && <span className="font-mono">@{handle}</span>}
@@ -110,8 +118,10 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, anch
           </small>
         </div>
       </div>
-      {!ai && active && account.sub !== sub && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={message}>Message</button></div>}
-      {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      {!ai && <MessagePerson client={client} sub={sub} onOpen={(conv) => {
+        close.current();
+        navigate({ screen: "chat", conv });
+      }} />}
     </div>,
     document.body,
   );

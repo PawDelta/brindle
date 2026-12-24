@@ -7,7 +7,7 @@
 import { useState, type ReactElement } from "react";
 import type { DaemonClient, TeamRuleScopeKind } from "../../api/client";
 import type { Route } from "../../routes";
-import { button, field, main, quiet } from "../../components/ui";
+import { main, quiet } from "../../components/ui";
 import type { ChatPostDTO } from "../../store/chat";
 import { useAccountGuard } from "./Pending";
 
@@ -26,13 +26,6 @@ const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
   { id: "channel", label: () => "This channel's linked repositories" },
   { id: "org", label: () => "Every repository the team works in" },
 ];
-
-/* Where an outside agent's proposed rule applies: the agent chose it, and accepting keeps it (server.md). */
-const PROPOSED_SCOPE: Record<TeamRuleScopeKind, (repo: string) => string> = {
-  repo: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit`,
-  channel: () => "This channel's linked repositories",
-  org: () => "Every repository the team works in",
-};
 
 export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggestionProps): ReactElement {
   const { fresh, requireAccount } = useAccountGuard(conv);
@@ -60,51 +53,51 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
   };
   const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", rule.people ? `${rule.people} ${rule.people === 1 ? "person" : "people"}` : ""].filter(Boolean);
   const busy = state.kind === "busy";
+  const resolved = state.kind === "added" || state.kind === "not_now";
+  const proposedLabel = SCOPES.find((s) => s.id === proposedScope)?.label(rule.repo ?? "");
   return (
-    <div className="mt-1 flex flex-col gap-2 rounded-md border border-line-strong bg-canvas-2 px-3 py-2.5" data-testid="rule-suggestion" data-state={state.kind}
+    <div className="mt-1 border-l-2 border-sap py-0.5 pl-3.5" data-testid="rule-suggestion" data-state={state.kind}
       data-proposal={proposal ?? undefined}>
-      <div className="flex flex-wrap items-baseline gap-x-2 text-[12.5px] text-ink-3">
-        <b className="font-medium text-ink" data-field="proposed-by">{agent ? `${learning ? "Learning" : "Rule"} proposed by ${agent}` : "Suggested team rule"}</b>
-        {rule.repo && <span className="font-mono">{rule.repo}</span>}
-        {seen.length > 0 && <span>· seen on {seen.join(" by ")}</span>}
-      </div>
       {state.kind === "added" ? (
-        <p role="status" className="text-[13.5px] text-ink">
-          {state.committed ? <>Written to <code className="font-mono text-xs">{state.committed}</code>. Commit it to share it with the repository.</> : "Added as a team rule."}
-          {!state.committed && navigate && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "knowledge", view: "rules" })}>Open Team rules</button>}
-        </p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p role="status" className="rounded-r-sm border-l-2 border-pass bg-pass-soft px-2.5 py-[3px] text-xs font-semibold text-ink">
+            {state.committed ? <>Written to <code className="font-mono text-xs">{state.committed}</code>. Commit it to share it with the repository.</> : "Added as a team rule."}
+          </p>
+          {!state.committed && navigate && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={() => navigate({ screen: "knowledge", view: "rules" })}>Open Team rules</button>}
+        </div>
       ) : state.kind === "not_now" ? (
-        <p role="status" className="text-[13.5px] text-ink-2">{proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}</p>
+        <p role="status" className="w-fit rounded-r-sm border-l-2 border-ink-3 bg-surface-2 px-2.5 py-[3px] text-xs font-semibold text-ink">
+          {proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}
+        </p>
       ) : proposal ? (
-        <>
-          {/* The agent's words, as data: nothing applies until a person adds it. */}
-          <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="proposal-text">{rule.text ?? message.text ?? ""}</blockquote>
-          {rule.why && <p className="text-[12.5px] text-ink-3" data-remote="proposal-why">Why: {rule.why}</p>}
-          <p className="text-[12.5px] text-ink-3" data-field="scope">Applies to: {PROPOSED_SCOPE[proposedScope](rule.repo ?? "")}</p>
-          {state.kind === "failed" && <p role="alert" className="text-[12.5px] text-sap">{state.error}</p>}
-          <div className="flex gap-2">
-            <button type="button" className={main} disabled={busy} onClick={() => decide("add")}>{busy ? "Saving…" : learning ? "Add the learning" : "Add as a team rule"}</button>
-            <button type="button" className={button} disabled={busy} onClick={() => decide("not_now")}>Not now</button>
-          </div>
-        </>
+        <blockquote className="whitespace-pre-wrap break-words text-sm text-ink" data-remote="proposal-text">{rule.text ?? message.text ?? ""}</blockquote>
       ) : (
-        <>
-          <textarea className={`${field} min-h-12 text-[13.5px]`} aria-label="Rule text" maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
-          <fieldset className="flex flex-col gap-1 text-[12.5px]" disabled={busy}>
-            <legend className="mb-0.5 text-ink-3">Applies to</legend>
-            {SCOPES.map((s) => (
-              <label key={s.id} className="flex items-center gap-2">
-                <input type="radio" name={`rule-scope-${message.seq}`} value={s.id} checked={scope === s.id} onChange={() => setScope(s.id)} />
-                {s.label(rule.repo ?? "")}
-              </label>
-            ))}
-          </fieldset>
-          {state.kind === "failed" && <p role="alert" className="text-[12.5px] text-sap">{state.error}</p>}
-          <div className="flex gap-2">
-            <button type="button" className={main} disabled={busy || !text.trim() || !rule.suggestion} onClick={() => decide("add")}>{busy ? "Saving…" : "Add as a team rule"}</button>
-            <button type="button" className={button} disabled={busy || !rule.suggestion} onClick={() => decide("not_now")}>Not now</button>
-          </div>
-        </>
+        <textarea className="block min-h-12 w-full resize-y border-b border-transparent bg-transparent text-sm text-ink [field-sizing:content] supports-[field-sizing:content]:min-h-0 focus:border-branch focus:outline-none"
+          rows={1} aria-label="Rule text"
+          maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+      )}
+      <p className="mt-0.5 break-words text-xs text-ink-2">
+        <b className="font-medium" data-field="proposed-by">{agent ? `${learning ? "Learning" : "Rule"} proposed by ${agent}` : "Suggested team rule"}</b>
+        {rule.repo && <> · <span className="font-mono">{rule.repo}</span></>}
+        {seen.length > 0 && <> · seen on {seen.join(" by ")}</>}
+        {proposal && !resolved && <>
+          <span data-field="scope"> · Applies to: {proposedLabel}</span>
+          {rule.why && <> · <span className="whitespace-pre-wrap" data-remote="proposal-why">Why: {rule.why}</span></>}
+        </>}
+      </p>
+      {state.kind === "failed" && <p role="alert" className="mt-0.5 text-xs text-sap">{state.error}</p>}
+      {!resolved && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || (!proposal && (!text.trim() || !rule.suggestion))}
+            onClick={() => decide("add")}>{busy ? "Saving…" : proposal && learning ? "Add the learning" : "Add as a team rule"}</button>
+          {!proposal && <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-branch"
+            aria-label="Applies to" value={scope} disabled={busy}
+            onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>
+            {SCOPES.map((s) => <option key={s.id} value={s.id}>{s.label(rule.repo ?? "")}</option>)}
+          </select>}
+          <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy || (!proposal && !rule.suggestion)}
+            onClick={() => decide("not_now")}>Not now</button>
+        </div>
       )}
     </div>
   );

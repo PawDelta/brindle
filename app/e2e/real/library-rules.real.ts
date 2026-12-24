@@ -284,9 +284,10 @@ step(1, "UC-54, UC-88 [channel] a rule suggestion in the channel: the owner pick
   await openConv("owner", made.conv!);
   const card = await suggestion(page("owner"), summary);
   await expect(card).toHaveAttribute("data-state", "open");
-  await expect(card.getByRole("radio")).toHaveCount(3);
-  await expect(card.getByRole("radio", { name: "This channel's linked repositories" })).toBeChecked();
-  await card.getByRole("radio", { name: "Every repository the team works in" }).check();
+  const scope = card.getByRole("combobox", { name: "Applies to" });
+  await expect(scope.getByRole("option")).toHaveCount(3);
+  await expect(scope).toHaveValue("channel");
+  await scope.selectOption("org");
   await card.getByRole("button", { name: "Add as a team rule" }).click();
   await expect(card).toHaveAttribute("data-state", "added");
   // A second click: the card no longer offers Add.

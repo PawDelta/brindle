@@ -118,7 +118,7 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
       aria-label={`${who}${where ? ` in ${where}` : ""}`}>
       <div className="iq-r">
         <span className="iq-u" />
-        <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} />
+        <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} quiet />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
             <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span className="text-ink-2">{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}

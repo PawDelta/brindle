@@ -1,6 +1,6 @@
 /* @brindle in the Inbox: its own messages, the requests it passes on, and old supervisors' rows. */
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
@@ -19,7 +19,7 @@ const props = { client: {} as DaemonClient, navigate: vi.fn(), onRead: vi.fn() }
 
 const storeWith = (features: string[]) => {
   const store = createAppStore();
-  store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", features } });
+  store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, features } });
   return store;
 };
 
@@ -40,11 +40,26 @@ it("a row for a request @brindle passed on says it came through @brindle", () =>
 });
 
 it.each([
-  ["brindle", ["brindle"], true], [undefined, ["brindle"], false], ["brindle", [], false],
-])("a work request's row says it came via %s, on a server with %j: %s", (via, features, passed) => {
+  ["brindle", ["brindle"], true, "brindle"],
+  [undefined, ["brindle"], false, undefined],
+  ["brindle", [], false, "brindle"],
+  [undefined, ["brindle"], false, "brindle"],
+])("a work request's row says it came via %s, on a server with %j: %s (request via %s)", async (via, features, passed, requestVia) => {
+  const client = {
+    chatRequest: async () => ({ request: "wr_1", via: requestVia, mine: "assignee", actions: ["accept", "reject"] }),
+    onBus: () => () => undefined,
+    repos: async () => [],
+  } as unknown as DaemonClient;
   render(<StoreContext.Provider value={storeWith(features)}>
-    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via })} {...props} />
+    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via })} {...props} client={client} />
   </StoreContext.Provider>);
-  expect(!!document.querySelector('[data-via="brindle"]')).toBe(passed);
-  expect(!!document.querySelector('[data-field="only-you"]')).toBe(passed);
+  const row = screen.getByTestId("chat-row");
+  expect(!!row.querySelector('[data-via="brindle"]')).toBe(passed);
+  expect(!!row.querySelector('[data-field="only-you"]')).toBe(passed);
+  fireEvent.click(screen.getByTestId("chat-row-show"));
+  await screen.findByRole("button", { name: "Accept" });
+  const showsBrindle = passed || (features.includes("brindle") && requestVia === "brindle");
+  expect(row.textContent?.match(/asks for work/g)).toHaveLength(1);
+  expect(row.querySelectorAll('[data-via="brindle"]')).toHaveLength(showsBrindle ? 1 : 0);
+  expect(screen.queryAllByText(/only you can accept/i)).toHaveLength(showsBrindle ? 1 : 0);
 });

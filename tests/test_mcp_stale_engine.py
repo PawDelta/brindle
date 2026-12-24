@@ -750,7 +750,9 @@ def _app_install(at, build):
 
     venv.create(at, with_pip=False, symlinks=os.name != "nt")
     site = next(at.glob("lib/python*/site-packages"), at / "Lib" / "site-packages")     # Windows: Lib\site-packages
-    shutil.copytree(os.path.dirname(brindle.__file__), site / "brindle", ignore=shutil.ignore_patterns("__pycache__"))
+    # With its __pycache__ (copy2 keeps the sources' mtimes, so it stays valid):
+    # without it each server compiles all of brindle before it can answer.
+    shutil.copytree(os.path.dirname(brindle.__file__), site / "brindle")
     with open(site / "brindle" / "mcp_server.py", "a") as f:
         f.write(_WHICH_BUILD.format(build=build))
     # A site dir, not a bare path: its own .pth files run too (Windows' pywin32 finds its modules through one).
@@ -825,7 +827,7 @@ class _Client:
 
 
 @pytest.mark.variant("real incident: the app updater moved the running engine's bundle away mid-session")
-@pytest.mark.slow("execs a real brindle mcp reload through a moved install; about 10 s on CI's macOS runners")
+@pytest.mark.slow("two real installs and real brindle mcp processes reloading between them: seconds on CI runners")
 @pytest.mark.parametrize("mid_call, old_deleted", [(False, False), (True, False), (False, True)])
 def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_path, mid_call, old_deleted):
     """The app updater renames the running app away (to a tauri_updated_app

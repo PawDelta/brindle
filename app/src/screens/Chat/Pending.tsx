@@ -142,7 +142,7 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
     work().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
   };
   return (
-    <div className={`grid grid-cols-[28px_minmax(0,1fr)] items-start gap-3 ${removed ? "px-4 py-2" : ""} ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
+    <div className={`grid items-start gap-3 ${removed ? "grid-cols-[24px_minmax(0,1fr)] px-4 py-2" : "grid-cols-[28px_minmax(0,1fr)]"} ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
       {removed && !me ? <span aria-hidden /> : <PersonAvatar name={name.replace(/^@/, "")} quiet you={!!me} />}
       <div className="min-w-0">
         {name && <p className="text-sm font-semibold text-ink">{name}</p>}
@@ -150,7 +150,7 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
         {action && <p className="text-[12.5px] font-medium text-ink-2">
           {action} {root ? "reply" : "message"}{seq != null && ` #${seq}`}
         </p>}
-        {content && <p className="whitespace-pre-wrap break-words text-sm leading-[21px] text-ink">{content}</p>}
+        {content && <p className={`whitespace-pre-wrap text-sm text-ink [overflow-wrap:anywhere] ${removed ? "leading-[22px]" : "leading-[21px]"}`}>{content}</p>}
         {refused ? (
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-xs text-sap">
             <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-sap" />Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
