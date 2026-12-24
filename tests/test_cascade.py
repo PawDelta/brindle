@@ -60,8 +60,9 @@ def test_a_route_reads_the_window_environment_once_and_the_next_route_again(db, 
     asked = []
     monkeypatch.setattr(tmux, "inherited_env", lambda session: asked.append(session) or {})
 
-    for routes in (1, 2):
-        autopilot.choose_profile(db, "boss", str(repo), task="task", weight="medium")
+    # The second as assign and handoff route: with the workspace the worker would launch in.
+    for routes, context in enumerate((None, {"mode": "assign", "workspace": boss}), start=1):
+        autopilot.choose_profile(db, "boss", str(repo), task="task", weight="medium", policy=context)
         assert len(asked) == routes
 
 
