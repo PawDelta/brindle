@@ -101,7 +101,25 @@ def test_session_start_uses_byte_limit_without_wake(db, memory_project):
     assert "watchPaths" not in reply
 
 
-@pytest.mark.parametrize("excluded", ["small", "worker", "headless", "environment", "user", "project", "local", "directory"])
+def test_session_start_checks_the_configured_memory_folder(db, memory_project):
+    workspace, config, index = memory_project
+    index.write_text("- unused default\n" * 180, encoding="utf-8")
+    local, user = config / "local-memory", config / "user-memory"
+    for folder, lines in ((local, 180), (user, 1)):
+        folder.mkdir()
+        (folder / "MEMORY.md").write_text("- topic\n" * lines, encoding="utf-8")
+    (config / "settings.json").write_text(json.dumps({"autoMemoryDirectory": str(user)}), encoding="utf-8")
+
+    assert not _start(db, workspace, config, "user-folder")
+
+    settings = Path(workspace.path) / ".claude"
+    settings.mkdir()
+    (settings / "settings.local.json").write_text(
+        json.dumps({"autoMemoryDirectory": str(local)}), encoding="utf-8")
+    assert str(local / "MEMORY.md") in _start(db, workspace, config, "local-folder")["additionalContext"]
+
+
+@pytest.mark.parametrize("excluded", ["small", "worker", "headless", "environment", "user", "project", "directory"])
 def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, excluded):
     workspace, config, index = memory_project
     if excluded == "directory":
@@ -112,14 +130,10 @@ def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, 
         monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
     if excluded == "user":
         (config / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
-    if excluded in ("project", "local"):
+    if excluded == "project":
         settings = Path(workspace.path) / ".claude"
         settings.mkdir()
-        if excluded == "project":
-            (settings / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
-        else:
-            (settings / "settings.local.json").write_text(
-                json.dumps({"autoMemoryDirectory": str(config / "custom")}), encoding="utf-8")
+        (settings / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
 
     if excluded == "worker":
         db.add_agent(Agent("parent", workspace.id, "supervisor", "claude", None, "interactive",

@@ -45,7 +45,8 @@ def _index_size(path: Path) -> str | None:
     return None
 
 
-def _uses_default_memory(config: Path, cwd: Path, root: Path, sources: list[str] | None) -> bool:
+def _memory_folder(config: Path, cwd: Path, root: Path, sources: list[str] | None) -> Path | None:
+    """Where this session keeps auto memory, or None when it is off or can't be told."""
     candidates = [Path(p) for p in managed_settings_paths()]
     if not sources or "local" in sources:
         # Current Claude versions can load the main checkout's local file
@@ -62,7 +63,7 @@ def _uses_default_memory(config: Path, cwd: Path, root: Path, sources: list[str]
     if not sources or "user" in sources:
         candidates.append(config / "settings.json")
 
-    enabled = None
+    enabled = folder = None
     for path in candidates:
         try:
             with open(path, "rb", opener=_open_nonblocking) as file:
@@ -70,7 +71,7 @@ def _uses_default_memory(config: Path, cwd: Path, root: Path, sources: list[str]
                     continue
                 data = file.read(_MAX_SETTINGS_BYTES + 1)
                 if len(data) > _MAX_SETTINGS_BYTES:
-                    return False
+                    return None
                 settings = json.loads(data)
         except (OSError, ValueError):
             continue
@@ -79,9 +80,12 @@ def _uses_default_memory(config: Path, cwd: Path, root: Path, sources: list[str]
         if enabled is None and isinstance(value := settings.get("autoMemoryEnabled"), bool):
             enabled = value
         directory = settings.get("autoMemoryDirectory")
-        if isinstance(directory, str) and (Path(directory).is_absolute() or directory.startswith("~/")):
-            return False
-    return enabled is not False
+        if folder is None and isinstance(directory, str) and (
+                Path(directory).is_absolute() or directory.startswith("~/")):
+            folder = Path(directory).expanduser()
+    if enabled is False:
+        return None
+    return folder or config / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(root)) / "memory"
 
 
 def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
@@ -115,12 +119,12 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
                 if any((p / ".git").exists() for p in (cwd, *cwd.parents)):
                     return None
                 root = cwd
-        slug = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
-        index = config / "projects" / slug / "memory" / "MEMORY.md"
+        folder = _memory_folder(config, cwd, root, _base_launch_profile(agent, ws).setting_sources)
+        if folder is None:
+            return None
+        index = folder / "MEMORY.md"
         size = _index_size(index)
         if size is None:
-            return None
-        if not _uses_default_memory(config, cwd, root, _base_launch_profile(agent, ws).setting_sources):
             return None
         context = (
             f"Claude's auto-memory index at `{index}` is {size}. Claude loads up to "
