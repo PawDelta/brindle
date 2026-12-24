@@ -2,12 +2,15 @@ import type { AnalysisDoc, DocHistoryEntry } from "../../api/client";
 import type { ChatConvDTO } from "../../store/chat";
 import { isPlanDoc, latestRows, needsYou, newestFirst, signOffs, stageOf, type DesignRecord, type Queue } from "../Library/libraryStages";
 
-export interface ChannelPlansInput {
+interface ChannelPlanVisibility {
   channel: Pick<ChatConvDTO, "links">;
   teamIds: ReadonlySet<string>;
   linkedDocIds: ReadonlySet<string>;
-  inaccessibleDocIds?: ReadonlySet<string>;
   org: string | null;
+}
+
+export interface ChannelPlansInput extends ChannelPlanVisibility {
+  inaccessibleDocIds?: ReadonlySet<string>;
   docs: readonly AnalysisDoc[];
   records: ReadonlyMap<string, DesignRecord>;
   queue: Queue;
@@ -33,17 +36,17 @@ const DAY = 86_400;
 const changedAt = (doc: AnalysisDoc) => doc.updated_at ?? doc.created_at;
 export const planTitle = (doc: AnalysisDoc) => doc.title || "Plan";
 
-export function channelPlanRows(input: Pick<ChannelPlansInput, "channel" | "teamIds" | "linkedDocIds" | "org" | "docs" | "records">): AnalysisDoc[] {
-  const { channel, teamIds, linkedDocIds, org, docs, records } = input;
-  const repos = new Set((channel.links ?? []).flatMap((link) => [link.address, link.repo_root]));
-  return latestRows(docs.filter((doc) => {
-    const record = records.get(doc.id);
-    if (doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
-    const scopes = [doc.scope, ...(doc.scopes ?? []), ...(record?.shared_with ?? [])];
-    return scopes.some((scope) => scope?.kind === "team" && teamIds.has(scope.id))
-      || (scopes.some((scope) => scope?.kind === "org" && scope.id === org)
-        && (linkedDocIds.has(doc.id) || (!!doc.plan_repo && repos.has(doc.plan_repo))));
-  }), new Map(records));
+/* The channel's Board and Plans rail use the same positive sharing evidence. */
+export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, org }: ChannelPlanVisibility): boolean {
+  if (doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
+  const scopes = [doc.scope, ...(doc.scopes ?? []), ...(record?.shared_with ?? [])];
+  const linkedRepo = !!doc.plan_repo && channel.links?.some((link) => doc.plan_repo === link.address || doc.plan_repo === link.repo_root);
+  return scopes.some((scope) => scope?.kind === "team" && teamIds.has(scope.id))
+    || (scopes.some((scope) => scope?.kind === "org" && scope.id === org) && (linkedDocIds.has(doc.id) || !!linkedRepo));
+}
+
+export function channelPlanRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records">): AnalysisDoc[] {
+  return latestRows(input.docs.filter((doc) => showsChannelPlan(doc, input.records.get(doc.id), input)), new Map(input.records));
 }
 
 export type StuckPlan = { at: number; reason: "no change" | "no answer" | "sent back"; who?: string; name?: string | null };

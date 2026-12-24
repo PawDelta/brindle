@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AnalysisDoc, DocHistoryEntry } from "../../api/client";
 import type { DesignRecord } from "../Library/libraryStages";
-import { groupChannelPlans, type ChannelPlanGroups } from "./channelPlans";
+import { groupChannelPlans, showsChannelPlan, type ChannelPlanGroups, type ChannelPlansInput } from "./channelPlans";
 
 it("uses the first applicable group for the channel's visible plans", () => {
   const now = 1_800_000_000;
@@ -51,7 +51,7 @@ it("uses the first applicable group for the channel's visible plans", () => {
     id, title: id, kind: "plan", scope: team, created_by: "teammate", created_at: now - day, ...fields,
   }));
   const records = new Map(rows.flatMap(([id, , record]) => record ? [[id, record]] : []));
-  const groups = groupChannelPlans({
+  const input: ChannelPlansInput = {
     channel: { links: [{ address: "github.com/acme/search", repo_root: "/search" }] },
     teamIds: new Set(["search"]),
     linkedDocIds: new Set(["company-linked", "private-linked", "other-team", "linked-without-access"]),
@@ -61,11 +61,15 @@ it("uses the first applicable group for the channel's visible plans", () => {
     queue: new Map([["approval", "review"]]),
     history: new Map(["return", "my-return", "new-version"].map((id) => [id, [returned]])),
     questionDocIds: new Set(["question", "private-linked"]),
-  });
+  };
+  const groups = groupChannelPlans(input);
   for (const [group, docs] of Object.entries(groups)) {
     const expected = rows.filter((row) => row[3] === group).map(([id]) => id);
     if (group === "shipped") expect(docs).toBe(expected.length);
     else expect((docs as AnalysisDoc[]).map((doc) => doc.id).sort()).toEqual(expected.sort());
   }
   expect(groups.stuck.map((doc) => doc.id)).toEqual(["return", "review-overdue", "quiet-mine"]);
+  const withoutTeamIds = { ...input, teamIds: new Set<string>() };
+  expect(docs.filter((doc) => showsChannelPlan(doc, records.get(doc.id), withoutTeamIds)).map((doc) => doc.id))
+    .toEqual(["company-repo", "company-linked"]);
 });

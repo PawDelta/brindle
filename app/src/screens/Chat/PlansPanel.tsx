@@ -20,7 +20,8 @@ import { channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
 
-const NO_TEAMS = new Set<string>();
+// The daemon's roster only lists people. The channel's team IDs need to come from the server.
+const NO_TEAMS: ReadonlySet<string> = new Set();
 const NO_HISTORY = new Map<string, DocHistoryEntry[]>();
 const noRefresh = async () => {};
 const titleClass = "text-left hover:underline";
@@ -47,7 +48,6 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const chat = useLibraryChat();
   const inbox = useAppState((s) => s.inbox);
   const people = useChatPeople();
-  const teamIds = people?.teamIds ?? NO_TEAMS;
   const org = chat?.account.org ?? null;
   const me = chat?.account.sub ?? "";
   const changes = useLibraryChanges();
@@ -84,7 +84,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     }
     return { linkedDocIds, inaccessibleDocIds };
   }, [messages]);
-  const source = { channel, teamIds, org, linkedDocIds, inaccessibleDocIds, docs: active ? docs : [], records };
+  const source = { channel, teamIds: NO_TEAMS, org, linkedDocIds, inaccessibleDocIds, docs: active ? docs : [], records };
   const rows = channelPlanRows(source);
   const visible = rows.filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id));
   const stage = (doc: AnalysisDoc) => stageOf(doc, queue, records.get(doc.id));
