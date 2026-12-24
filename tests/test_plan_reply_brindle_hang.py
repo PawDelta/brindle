@@ -285,6 +285,9 @@ def test_question_waits_for_the_reply_tool(db, lib, asker, monkeypatch, pipes, l
         assert agents._stop_decision(db, helper, {})["decision"] == "block"
         assert doc_questions.reply(db, helper, DOC, question["id"], "They own the design.")
     else:
+        now += 120      # a slow start that a provider still allows
+        shared_docs.sync_open(db)
+        assert not question["replies"]
         now += 120
     shared_docs.sync_open(db)
     shared_docs.sync_open(db)

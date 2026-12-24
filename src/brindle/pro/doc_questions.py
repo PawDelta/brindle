@@ -29,10 +29,12 @@ UNAVAILABLE = "Your supervisor couldn't answer this question. Check your provide
 PANE_OBSERVATION = "doc-question-pane-observation"
 BACKGROUND_WORK = "doc-question-background-work"
 REPLY_TOOL_READY = "doc-question-reply-tool-ready"
+# The longest a provider is given to start brindle's MCP server (Claude 180 s, Codex 120 s).
+STARTUP_ALLOWANCE = 180.0
 
 
 def _startup_expired(agent: Agent) -> bool:
-    return time.time() - (agent.reopened_at or agent.created_at) >= agents.HOOKS_GRACE
+    return time.time() - (agent.reopened_at or agent.created_at) >= STARTUP_ALLOWANCE
 
 
 def reply_tool_listed(agent: Agent) -> None:
