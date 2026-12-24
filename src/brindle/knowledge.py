@@ -290,7 +290,7 @@ def decisions(db: DB, repo_key: str, paths: list[str] | None = None, query: str 
                                    "AND state='refused'").fetchall())
     for d in out:
         if d["id"] in refused:
-            d["not_shared"] = f"the server refused it ({refused[d['id']]})"
+            d["not_shared"] = f"it never reached the Library ({refused[d['id']]})"
     if paths:
         out = [d for d in out if _scopes_overlap(d["scope"], paths)]
     if query:

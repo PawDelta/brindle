@@ -31,6 +31,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   let again = false;
   let lastOwner: ChatAccount | null | undefined;
   let lastInboxGen = store.getState().chat.gen;
+  let lastOrg: string | null = null;
   let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
 
@@ -41,6 +42,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     const chatOwner = verifiedChatAccount(chat);
     lastOwner = chatOwner;
     lastInboxGen = chat.gen;
+    lastOrg = chat.org;
     lastRejoins = chat.rejoins;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
@@ -128,9 +130,12 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     if (lastOwner === undefined) return;
     const { chat, account } = store.getState();
     // The org switch may refresh before the account read finishes. Replace
-    // the discarded feed on account switches and when chat turns off.
-    const reloadLibrary = lastInboxGen !== chat.gen && !chat.on && chat.whyOff !== "signed_out" && account?.signed_in;
+    // the discarded feed on account switches and when chat turns off. Chat already off at the start
+    // names its org only now: a feed read before that left out what was never sent.
+    const reloadLibrary = !chat.on && chat.whyOff !== "signed_out"
+      && ((lastInboxGen !== chat.gen && account?.signed_in) || (chat.org !== null && chat.org !== lastOrg));
     lastInboxGen = chat.gen;
+    lastOrg = chat.org;
     if (lastOwner && chatAccountFresh(chat, lastOwner) && lastRejoins === chat.rejoins) return;
     lastOwner = verifiedChatAccount(chat);
     lastRejoins = chat.rejoins;

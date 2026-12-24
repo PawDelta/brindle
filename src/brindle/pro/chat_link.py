@@ -1029,11 +1029,11 @@ class ChatLink:
             self.subscribed.clear()
             self._joining.clear()
             self._refused.clear()       # the next connection subscribes to them again
+            if was_live and not self._stopping:     # else an open conversation goes on looking current
+                await self._quietly(self._db(self._publish, "state"))
             await _shut(conn)
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
             await asyncio.gather(*pending, return_exceptions=True)
-            if was_live and not self._stopping:     # else an open conversation goes on looking current
-                await self._db(self._publish, "state")
 
     async def refresh(self) -> None:
         """Read the bootstrap: every conversation it no longer lists (or lists as ended) is deleted from
