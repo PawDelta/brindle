@@ -1087,12 +1087,24 @@ describe("Chat screens", () => {
     expect(screen.getByText("obsolete note")).toBeTruthy();
   });
 
-  it("c1 a channel opened from the sidebar shows the root address and its linked repositories in its header", async () => {
-    chatApp([channelRow("c_search", { name: "search", links: [
+  it("shows linked repositories and roster in the channel header and lets the signed-in person leave", async () => {
+    const { daemon, store } = chatApp([channelRow("c_search", { name: "search", links: [
       { address: "github.com/acme-search/search" }, { address: "github.com/acme-search/search-ui" }] })]);
+    daemon.data.chat!.members.c_search = [
+      { kind: "person", sub: "u_me", handle: "me", member: true },
+      { kind: "person", sub: "u_maya", handle: "maya", member: true },
+      { kind: "person", sub: "u_jon", handle: "jon", member: false },
+    ];
     fireEvent.click(await sidebarRow("c_search"));
     const header = await screen.findByTestId("channel-header");
     expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
+    const actions = within(header);
+    expect(await actions.findByRole("button", { name: /^2\b.*members$/i })).toBeTruthy();
+    fireEvent.click(actions.getByRole("button", { name: /#.*search/ }));
+    fireEvent.click(actions.getByRole("button", { name: "Leave channel" }));
+    await act(async () => { fireEvent.click(actions.getByRole("button", { name: "Leave" })); });
+    expect(store.getState().chat.convs.c_search).toBeUndefined();
+    expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
   it("removed_creation ignores a suggested channel lost while linking its project", async () => {
@@ -1173,8 +1185,8 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
-  it("creates a channel, adds members and lets the signed-in person leave", async () => {
-    const { daemon, created, store } = chatApp();
+  it("c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it", async () => {
+    const { daemon, created } = chatApp();
     fireEvent.click(await screen.findByRole("button", { name: "Create a channel" }));
     const form = await screen.findByTestId("create-channel");
     fireEvent.change(within(form).getByPlaceholderText("e.g. search"), { target: { value: "Search Infra" } });
@@ -1185,8 +1197,7 @@ describe("Chat screens", () => {
     expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private", members: [{ kind: "person", id: "u_maya" }] }]);
 
     // Any member adds a person from Members in the header; the list shows them.
-    const header = within(screen.getByTestId("channel-header"));
-    fireEvent.click(await header.findByRole("button", { name: /^2\b.*members$/i }));
+    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Members" }));
     const sheet = await screen.findByTestId("members");
     await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
     fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
@@ -1198,13 +1209,6 @@ describe("Chat screens", () => {
     await waitFor(() => expect(within(within(sheet).getByRole("list", { name: "Members" })).getByText("Ana")).toBeTruthy());
     expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_search-infra/members").map((r) => r.body))
       .toEqual([{ add: [{ kind: "person", id: "u_jon" }] }, { add: [{ kind: "team", id: "t_search" }] }]);
-
-    fireEvent.click(within(sheet).getByRole("button", { name: "Close sheet" }));
-    fireEvent.click(header.getByRole("button", { name: /#.*search-infra/ }));
-    fireEvent.click(header.getByRole("button", { name: "Leave channel" }));
-    await act(async () => { fireEvent.click(header.getByRole("button", { name: "Leave" })); });
-    expect(store.getState().chat.convs["c_search-infra"]).toBeUndefined();
-    expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
   it("c1 a direct conversation becomes a group conversation when a third person is added from Members", async () => {
