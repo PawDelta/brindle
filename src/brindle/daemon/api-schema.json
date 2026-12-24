@@ -3359,6 +3359,18 @@
           "title": "Conv",
           "type": "string"
         },
+        "expect_undecided": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expect Undecided"
+        },
         "scope": {
           "anyOf": [
             {

@@ -809,6 +809,7 @@ export interface ChatCreateConvDTO {
 export interface ChatDecideDTO {
   action: "add" | "not_now";
   conv: string;
+  expect_undecided?: boolean | null;
   scope?: ("repo" | "channel" | "org") | null;
   text?: string | null;
 }

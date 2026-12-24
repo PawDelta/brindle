@@ -4126,7 +4126,7 @@ export class FakeDaemon {
   chatAsks: { conv: string; to: string; doc: string; title: string; client_id: string }[] = [];
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
-  chatDecisions: { suggestion: string; action: string; scope?: string; conv: string }[] = [];
+  chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
   private chatJoining = new Set<string>();
   chatOpen: ChatConvDTO[] = [];   // open channels the person is not in
@@ -4398,7 +4398,7 @@ export class FakeDaemon {
       const inRepo = action === "add" && (proposal ? proposal.area === "learnings" || (proposal.area === "rules" && scope === "repo") : scope === "repo");
       const root = inRepo ? checkout((proposal ?? suggestion)!.repo) : null;
       if (inRepo && !root) return error("no_checkout", "this machine has no checkout of that repository: open it here to decide this", 409);
-      this.chatDecisions.push({ suggestion: id, action, ...(scope ? { scope } : {}), conv: where });
+      this.chatDecisions.push({ suggestion: id, action, ...(scope ? { scope } : {}), conv: where, ...(body.expect_undecided ? { expect_undecided: true } : {}) });
       const request = chat.requests?.find((r) => r.request === id);
       if (request) request.state = action === "add" ? "accepted" : "rejected";
       const text = String(body.text ?? "") || (proposal ?? suggestion)!.text || "";

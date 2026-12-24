@@ -2454,7 +2454,7 @@ export class DaemonClient {
 
   /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
      (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
-  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }, account?: ChatAccount) {
+  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string; expect_undecided?: boolean }, account?: ChatAccount) {
     return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null; publication?: "queued" | "published" | null }>(
       `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body, expectedAccount(account));
   }

@@ -6,8 +6,8 @@
    Undo removes a team rule just added here, or reopens a card left with Not now (the server takes a later
    decision); a written file and an agent's rejected proposal have none. */
 
-import { useState, type ReactElement } from "react";
-import type { DaemonClient, TeamRuleScope, TeamRuleScopeKind } from "../../api/client";
+import { useRef, useState, type ReactElement } from "react";
+import { DaemonError, type DaemonClient, type TeamRuleScope, type TeamRuleScopeKind } from "../../api/client";
 import type { Route } from "../../routes";
 import { button, field, main, quiet } from "../../components/ui";
 import type { ChatPostDTO } from "../../store/chat";
@@ -28,7 +28,8 @@ export interface RuleSuggestionProps {
 /* `rule` is the team rule this card added, as written, for Undo. One suggestion posted in two channels writes
    one rule (the server names it by the suggestion), so Undo on either card removes it. */
 type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string; scope: TeamRuleScope }; undoing?: boolean; error?: string };
-export type RuleState = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "failed"; error: string };
+/* `decided`: someone had already decided it, so nothing of this person's was taken. */
+export type RuleState = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "decided" } | { kind: "failed"; error: string };
 
 const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
   { id: "repo", label: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit` },
@@ -55,6 +56,12 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
     inbox?.keep?.(next);
     setState(next);
   };
+  // After an Undo (which hands back "open") the next decision changes this person's own, on purpose.
+  const changing = useRef(inbox?.state?.kind === "open");
+  const reopen = () => {
+    changing.current = true;
+    settle({ kind: "open" });
+  };
   /* UC-85: an outside agent's proposed rule or learning is this card, marked with the agent's name (the card's
      `proposed_by`; the message's own sender names the agent by its id alone). Its text and scope are the agent's,
      shown as written and accepted as they are; Not now rejects it. */
@@ -67,7 +74,8 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const decide = (action: "add" | "not_now") => {
     if (!id || state.kind === "busy" || !fresh()) return;
     setState({ kind: "busy" });
-    const body = proposal ? { action, conv } : action === "add" ? { action, scope, ...(inbox ? {} : { text: text.trim() }), conv } : { action, conv };
+    const first = proposal || changing.current ? {} : { expect_undecided: true };
+    const body = { ...(proposal ? { action, conv } : action === "add" ? { action, scope, ...(inbox ? {} : { text: text.trim() }), conv } : { action, conv }), ...first };
     const account = requireAccount();
     client.chatDecide(id, body, account).then(
       async (got) => {
@@ -81,7 +89,12 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
         settle(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
         inbox?.decided();
       },
-      (e: unknown) => fresh() && setState({ kind: "failed", error: said(e) }),
+      (e: unknown) => {
+        if (!fresh()) return;
+        if (!(e instanceof DaemonError) || e.code !== "already_decided") return setState({ kind: "failed", error: said(e) });
+        settle({ kind: "decided" });
+        inbox?.decided();                       // the row is read again
+      },
     );
   };
   // Removes the rule only as this card added it, checked against the server's current list.
@@ -96,7 +109,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
         throw new Error("The rule has been changed since. Remove it under Team rules.");
       }
       if (now && fresh()) await client.chatDeleteRule(now.name, account, latest.version);
-      if (fresh()) settle({ kind: "open" });
+      if (fresh()) reopen();
     } catch (e) {
       if (fresh()) setState({ ...added, undoing: false, error: said(e) });
     }
@@ -120,8 +133,10 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
         </p>
       ) : state.kind === "not_now" ? (
         <p role="status" className="text-[13.5px] text-ink-2">{proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}
-          {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="undo" onClick={() => settle({ kind: "open" })}>Undo</button>}
+          {!proposal && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} data-action="undo" onClick={reopen}>Undo</button>}
         </p>
+      ) : state.kind === "decided" ? (
+        <p role="status" className="text-[13.5px] text-ink-2">This was already decided.</p>
       ) : proposal ? (
         <>
           {/* The agent's words, as data: nothing applies until a person adds it. */}

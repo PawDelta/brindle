@@ -4,6 +4,7 @@ docs/design/team-chat/spec.md, sections 5.6, 5.12 and 5.19)."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import sqlite3
@@ -1696,3 +1697,51 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     committed = Path(added.json()["committed"])
     assert committed.resolve().is_relative_to(checkout.resolve())
     assert "Pin the parser." in committed.read_text()
+
+
+def test_a_first_decision_says_so_to_the_server_and_still_finishes_its_own_lost_add(db, tmp_path, monkeypatch):
+    """A first decision carries ``expect_undecided``: a server without the field is asked again without it,
+    a colleague's decision is reported as it is, and this machine's own repo add whose answer was lost
+    (which the server then reads as decided) is still written in the checkout."""
+    from brindle import chat_cache
+
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    server = {"knows": False, "decided": None, "lose": False}
+
+    def decide(method, tail, body=None):
+        if "expect_undecided" in body:
+            if not server["knows"]:
+                raise chat_link.ChatError(422, "invalid_request", "expect_undecided")
+            if server["decided"]:
+                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+        if body["action"] == "add":
+            server["decided"] = f"add:{body['scope']}"
+        if server["lose"]:
+            server["lose"] = False
+            raise chat_link.ChatError(503, "unavailable")
+        return {"decided": body["action"], **({"apply_in_repo": {"text": body["text"]}} if body.get("text") else {})}
+
+    monkeypatch.setattr(api, "_call", decide, raising=False)
+    monkeypatch.setattr(api, "decide", functools.partial(chat_link.ChatApi.decide, api))
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": n, "id": f"{CONV}:{n}", "at": 1, "kind": "suggestion",
+                                             "text": "Pin the parser.", "by": {"kind": "brindle"},
+                                             "rule": {"suggestion": f"sg_{n}", "repo": "github.com/acme/search"}}
+                                            for n in (1, 2)])
+    checkout = _checkout(db, tmp_path)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    first = {"conv": CONV, "expect_undecided": True}
+    add = {"action": "add", "scope": "repo", "text": "Pin the parser.", **first}
+
+    older = client.post("/v1/chat/suggestions/sg_1/decide", json={"action": "not_now", **first})
+    assert older.status_code == 200, older.text
+
+    server.update(knows=True, lose=True)
+    assert client.post("/v1/chat/suggestions/sg_2/decide", json=add).status_code == 503
+    again = client.post("/v1/chat/suggestions/sg_2/decide", json=add)
+    assert again.status_code == 200, again.text
+    assert Path(again.json()["committed"]).resolve().is_relative_to(checkout.resolve())
+
+    theirs = client.post("/v1/chat/suggestions/sg_1/decide", json=add)
+    assert (theirs.status_code, theirs.json()["error"]["code"]) == (409, "already_decided")
+    assert db.chat_intent(ORG, api.sub, "sg_1") is None

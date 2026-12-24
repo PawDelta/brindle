@@ -691,7 +691,7 @@ describe("the Inbox queue", () => {
     expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
     fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
     await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
-    expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general" }, expect.anything());
+    expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general", expect_undecided: true }, expect.anything());
     fireEvent.click(within(found).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
 

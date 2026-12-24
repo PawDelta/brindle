@@ -552,9 +552,16 @@ class ChatApi:
 
     def decide(self, suggestion: str, body: dict) -> dict:
         """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
-        fields = ("action", "scope", "text", "conv")
-        return self._call("POST", f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide",
-                          {k: body[k] for k in fields if body.get(k) is not None})
+        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
+        fields = ("action", "scope", "text", "conv", "expect_undecided")
+        sent = {k: body[k] for k in fields if body.get(k) is not None}
+        try:
+            return self._call("POST", path, sent)
+        except ChatError as e:
+            # A server that doesn't know the field refuses it: asked without, as before it existed.
+            if "expect_undecided" not in sent or e.status != 422 or e.code != "invalid_request":
+                raise
+            return self._call("POST", path, {k: v for k, v in sent.items() if k != "expect_undecided"})
 
     # a3
     def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:

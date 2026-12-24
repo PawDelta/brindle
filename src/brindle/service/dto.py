@@ -2413,6 +2413,8 @@ class ChatDecideDTO(_DTO):
     scope: Literal["repo", "channel", "org"] | None = None
     text: Annotated[str, Field(max_length=2000)] | None = None
     conv: str
+    # A first decision: refused as ``already_decided`` when someone got there first.
+    expect_undecided: bool | None = None
 
 
 class ChatDecidedDTO(_DTO):

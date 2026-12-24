@@ -353,8 +353,20 @@ describe("Chat draft_isolation", () => {
     await press(declined, "Not now");
     await press(declined, "Undo");
     await press(declined, "Add as a team rule");
-    expect(daemon.chatDecisions.filter((d) => d.suggestion === "sg_2").map((d) => d.action)).toEqual(["not_now", "add"]);
+    // A first decision asks the server to refuse it if someone got there first; a change of one's own does not.
+    expect(daemon.chatDecisions.filter((d) => d.suggestion === "sg_2").map((d) => [d.action, d.expect_undecided]))
+      .toEqual([["not_now", true], ["add", undefined]]);
     expect((await client.chatRules()).rules).toHaveLength(2);
+  });
+
+  it("a suggestion a colleague decided first reads as decided, with nothing left to press", async () => {
+    const { store, chat, client } = sender();
+    client.chatDecide = async () => { throw new DaemonError("already_decided", "already decided", 409); };
+    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
+    const [card] = await suggested(client, store);
+    await press(card, "Add as a team rule");
+    expect(card.dataset.state).toBe("decided");
+    expect(within(card).queryAllByRole("button")).toHaveLength(0);
   });
 
   it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {

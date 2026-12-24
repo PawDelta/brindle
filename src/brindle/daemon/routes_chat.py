@@ -1505,10 +1505,20 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, 
     reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
     shape = {"repo": address, "text": want.text or "", "reviews": reviews if isinstance(reviews, int) else 0}
     attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape})
+    sent = want.model_dump(exclude_none=True)
     try:
-        got = link.api.decide(suggestion, want.model_dump(exclude_none=True))
+        try:
+            got = link.api.decide(suggestion, sent)
+        except ChatError as e:
+            # Decided as this repo add, with a mark from an earlier try still here: that may be this
+            # machine's own add whose answer was lost, so it is added again for the text.
+            if attempt or e.code != "already_decided" or e.reply.get("decision") != "add:repo":
+                raise
+            got = link.api.decide(suggestion, {k: v for k, v in sent.items() if k != "expect_undecided"})
     except ChatError as e:
-        if e.status != 409:
+        if e.code == "already_decided":
+            db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # decided another way: nothing is owed here
+        elif e.status != 409:
             _abandon_intent(db, org, sub, suggestion, attempt, e)
         raise _refusal(e) from None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
