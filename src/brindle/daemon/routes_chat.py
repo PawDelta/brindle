@@ -2052,13 +2052,26 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
 
 def chat_act(db: DB, params: Params, body: Body) -> Any:
     from brindle.pro import session_log
+    from brindle.pro.auth import TransportError
 
     org, sub, link = _expected_account(db, params)
     memberships = link.write_memberships()
     request = params["request"]
     act = ChatActDTO.model_validate(body)
     with _request_lock(request):
-        view = _server(link.api.request, request).get("request") or {}
+        try:
+            view = _server(link.api.request, request).get("request") or {}
+        except (TransportError, ServiceError) as e:
+            # Stop works with no connection, never past a refusal: this machine's own mark says the person's
+            # session works on an outside request, so it is paused and the ``fail`` queued.
+            if act.action != "stop" or (isinstance(e, ServiceError) and e.http_status < 500):
+                raise
+            root = session_log.session_for_request(db, org, sub, request)
+            made = session_log.request_of(db, root) if root else None
+            if not made or not made.get("preset"):
+                raise
+            view = {"request": request, "conv": made.get("conv"), "state": "working", "from": {"kind": "agent"},
+                    "to": {"sub": sub}}
         conv = str(view.get("conv") or "")
 
         def live() -> bool:
