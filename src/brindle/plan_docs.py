@@ -1626,12 +1626,12 @@ def revision_dto(db: DB, plan_id: str, rev: Any) -> dict:
 
 
 def teammate_names(db: DB, plan_id: str) -> dict[str, str]:
-    names = {r["sub"]: r["name"] for r in db.conn.execute(
-        "SELECT sub, name FROM plan_teammate_names WHERE plan_id=?", (plan_id,))}
-    names.update((r["author"][len(TEAMMATE):], r["written_name"]) for r in db.conn.execute(
-        "SELECT author, written_name FROM plan_threads WHERE plan_id=? AND written_name IS NOT NULL ORDER BY id",
-        (plan_id,)))
-    return names
+    # One read: the member lookup's names first, then the names the Library wrote on threads, which win.
+    return {r["sub"]: r["name"] for r in db.conn.execute(
+        "SELECT sub, name, 0 AS o FROM plan_teammate_names WHERE plan_id=?"
+        " UNION ALL SELECT substr(author, ?), written_name, id FROM plan_threads"
+        " WHERE plan_id=? AND author LIKE ? AND written_name IS NOT NULL ORDER BY o",
+        (plan_id, len(TEAMMATE) + 1, plan_id, TEAMMATE + "%"))}
 
 
 def fields(db: DB, p: dict) -> dict:
