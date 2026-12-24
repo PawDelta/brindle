@@ -12,7 +12,7 @@ import { notice, button, card, field, main, quiet } from "./ui";
 
 export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
 
-const link = "text-ink underline-offset-2 hover:underline";
+const link = "text-ink underline underline-offset-2";
 
 /* What each refusal means to the person, in plain words. */
 function describe(e: unknown): string {

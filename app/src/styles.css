@@ -7,15 +7,13 @@
    keeps its name but is pass green; the tan it once was lives on only in
    the logo's threads (--thread-*). The look is quiet: near-monochrome,
    with green only in status dots, ticks and the one main action a screen
-   has (ui.ts `main`); focus, selection and links are branch. Grounds and
+   has (ui.ts `main`); focus and links use ink, while selection uses --here. Grounds and
    surfaces are one plane (the surface is the canvas), lines are neutral
    hairlines, and sections are dividers and whitespace, not boxes. Radii
    are crisp, 2px and 4px, and pills are a dot and text, never a box. The app
    adds what the site has no word for: a fail red beside the accents,
    on-branch / on-sap for text on those two, and for the terminal a raised
-   shell ground (its tab strip) and the shell's own fail red. The sidebar
-   sits on the same surfaces, with purple (branch) only as its accent for
-   what is selected or focused; the shell blocks take the theme's ground and
+   shell ground (its tab strip) and the shell's own fail red. The shell blocks take the theme's ground and
    ink too (--shell-*, set in both light blocks and dark :root). Every colour in the app is one of these tokens.
    Dark is the default; light under prefers-color-scheme or
    data-theme="light", and data-theme="dark" forces dark
@@ -35,6 +33,7 @@
   --sap: #e8875a; --sap-soft: rgba(232, 135, 90, 0.12);
   --pass: #5cba8c; --pass-soft: rgba(92, 186, 140, 0.13);
   --work: #74abe8;
+  /* Compatibility palette for Media and existing visuals. */
   --branch: #a99be0; --branch-soft: rgba(169, 155, 224, 0.12);
   --fail: #f08c88; --fail-soft: rgba(240, 140, 136, 0.12);
   --on-fawn: #03160e; --on-branch: #15102a; --on-sap: #1a0f08;
@@ -328,12 +327,12 @@ body {
 }
 
 /* The first launch's slim bar (screens/Onboarding/Starting.tsx): a short
-   stretch of ink sliding across while the engine starts. */
+   stretch of the working colour sliding across while the engine starts. */
 @keyframes onb-slide {
   from { transform: translateX(-100%); }
   to { transform: translateX(250%); }
 }
-.onb-bar i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--ink); animation: onb-slide 1.4s var(--ease) infinite; }
+.onb-bar i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--work); animation: onb-slide 1.4s var(--ease) infinite; }
 @media (prefers-reduced-motion: reduce) {
   .onb-bar i { animation: none; width: 100%; opacity: 0.5; }
 }
@@ -373,14 +372,9 @@ body {
 .logo-word { letter-spacing: -0.02em; }
 .logo .lm-in { stroke: var(--thread-in); } .logo .lm-top { stroke: var(--thread-top); } .logo .lm-mid { stroke: var(--thread-mid); } .logo .lm-bot { stroke: var(--thread-out); }
 
-/* The sidebar (components/Sidebar.tsx, SessionContext.tsx): the site's
-   surfaces, canvas-2 as its ground, with purple (branch) only as the
-   accent for the selected row and the current milestone; its vocabulary
-   (design/options-v2/M3b-multi's layout): one dot for a status (work
-   branch, wait sap, done pass, idle quiet, fail red, paused hollow), a
-   section heading, the needs-you badge, the milestone ring and bars, the
-   small button. The split between the context and the tree is a handle
-   that drags. Every colour here is a token. */
+/* The sidebar (components/Sidebar.tsx, SessionContext.tsx) uses canvas-2,
+   with StateMark for session and milestone status. The handle resizes the
+   split between the context and the tree. */
 .side-handle { cursor: row-resize; }
 .side-context { flex-shrink: 1; min-height: 100px; max-height: 55%; }
 /* The context gives way first when the window is short, however tall its split was dragged. */

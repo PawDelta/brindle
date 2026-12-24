@@ -24,8 +24,8 @@
    initials and usage and opens Account › Usage; the Library button and the terminal switch sit
    beside it. Open, the Library takes this column for its own navigation (LibraryRail), as
    Settings does (SettingsRail), each with "← Sessions". Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
-   where brindle's layer lives. The site's surfaces, purple (branch) only
-   as the accent (styles.css .side-*). */
+   where brindle's layer lives. The sidebar uses the app's selected-row tint
+   and ink focus ring (styles.css .side-*). */
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type { DaemonClient } from "../api/client";
@@ -144,14 +144,14 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
         data-walkthrough="profile"
         aria-current={settingsTab(route) ? "page" : undefined}
         title={account?.signed_in ? name || email || "Signed in" : "Sign in"}
-        className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch"
+        className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink"
         onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}
       >
         <AccountAvatar />
         {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-ink ring-2 ring-canvas-2" />}
         <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
       </button>
-      <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-[3px] top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-branch" onClick={() => setEditing(true)} />
+      <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-[3px] top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
   );
@@ -209,7 +209,7 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
    so the column narrows to the mark, the Inbox and Settings, and at its foot
    the terminal switch and the profile. The full sidebar comes back with the
    first project or practice run. */
-const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
+const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const total = useInboxAttention(waitingCount);
@@ -234,7 +234,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
       {terminals && (
         <button
           type="button"
-          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-branch text-branch" : "border-line text-ink-2 hover:text-ink"}`}
+          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-line-strong bg-here text-ink" : "border-line text-ink-2 hover:text-ink"}`}
           aria-label="Terminal"
           aria-pressed={terminals.open}
           disabled={!terminals.here}
@@ -244,7 +244,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
           &gt;_
         </button>
       )}
-      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-branch" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}>
+      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}>
         <AccountAvatar />
       </button>
     </aside>
@@ -255,10 +255,8 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
 const inTerminal = (target: EventTarget | null) => target instanceof Element && target.closest(".xterm") !== null;
 const onMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-/* The mockup's rows: the keyboard's cursor (a tone, not a box; the branch
-   ring comes back while the list has keyboard focus), the repo heading, the
-   foot's links. */
-const CURSOR = "in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-branch";
+/* Show the cursor's ink ring while the list has keyboard focus. */
+const CURSOR = "in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-ink";
 const REPO_HEADING = "px-s1 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3";
 
 /* The split: how tall the session's context is, kept for next time. */
@@ -1176,7 +1174,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           </span>
         )}
       </div>
-      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-branch" tabIndex={0} onKeyDown={keys}>
+      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
         {/* A close the engine refused: the session is back in its place, and this says why. */}
         {closeError && (
           <p className="px-s1 text-xs text-fail" data-testid="close-error">
@@ -1263,7 +1261,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
           <PauseMarker />
           <span className="flex-1" />
-          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
+          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
             <GearIcon size={15} />
           </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />

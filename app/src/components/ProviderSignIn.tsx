@@ -356,7 +356,7 @@ export function ProviderSignIn({ provider, loginContext, check, onDone, autoStar
   return (
     <div className="flex w-full flex-col gap-s1 rounded-md bg-canvas-2 px-s2 py-s1 text-sm" role="status" aria-label={`Sign in to ${name}`} data-testid="sign-in-flow" data-phase={phase.kind}>
       <div className="flex flex-wrap items-center gap-s1">
-        {busy && <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-ink border-t-transparent" aria-hidden />}
+        {busy && <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />}
         {phase.kind === "waiting" && <span>Finish signing in to {name} in your browser…</span>}
         {phase.kind === "checking" && <span>Confirming your sign-in…</span>}
         {phase.kind === "done" && <span className="font-medium text-pass">Signed in to {name} ✓</span>}

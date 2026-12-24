@@ -55,7 +55,7 @@ export interface OnboardingProps {
 type Step = "loading" | "signin" | "connect" | "install" | "provider-signin" | "ready" | "permissions" | "project";
 
 const big = `inline-flex items-center gap-1 rounded-md border px-s2 py-s1 ${mainTone}`;
-const link = "text-ink underline-offset-2 hover:underline";
+const link = "text-ink underline underline-offset-2";
 const fine = "text-xs text-ink-3";
 
 /* The provider's mark: its initial on its own colour (tokens only). */

@@ -22,5 +22,5 @@ export function Frame({ step, narrow = false, kicker, title, lede, children }: {
 }
 
 export function Spinner() {
-  return <span className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-ink border-t-transparent" aria-hidden />;
+  return <span className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />;
 }

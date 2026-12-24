@@ -746,7 +746,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
           {adding && <AddFolderForm pickFolder={pickFolder} busy={busy} onAdd={(path, isPrivate) => void addFolder(path, isPrivate)} onCancel={() => setAdding(false)} />}
           {pending.map((p) => (
             <p key={p.job} role="status" className={`${notice} flex items-center gap-s1`} data-testid="source-pending">
-              <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-pass/55 border-t-transparent" aria-hidden />
+              <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />
               {p.label}…
             </p>
           ))}
