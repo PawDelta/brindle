@@ -47,6 +47,7 @@ export interface ApiSchema {
   ChatMemberDTO: ChatMemberDTO;
   ChatMentionDTO: ChatMentionDTO;
   ChatMessageDTO: ChatMessageDTO;
+  ChatOpenChannelDTO: ChatOpenChannelDTO;
   ChatOrderColumnsDTO: ChatOrderColumnsDTO;
   ChatOrderDTO: ChatOrderDTO;
   ChatPageDTO: ChatPageDTO;
@@ -981,6 +982,17 @@ export interface ChatMentionDTO {
 export interface ChatMessageDTO {
   attachments?: ChatAttachmentDTO[];
   text: string;
+}
+/**
+ * The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOpenChannelDTO".
+ */
+export interface ChatOpenChannelDTO {
+  conv: string;
+  name: string;
+  topic: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
