@@ -215,11 +215,12 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
         else:
             delete = store.delete_workspace
 
-            def edit_after_delete(workspace_id):
-                delete(workspace_id)
+            def edit_after_delete(workspace_id, **kwargs):
+                deleted = delete(workspace_id, **kwargs)
                 if change == "interrupt":
                     raise RuntimeError("interrupted")
                 (Path(ws.path) / name).write_text("keep")
+                return deleted
 
             monkeypatch.setattr(store, "delete_workspace", edit_after_delete)
         return real(*args)
