@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, claude_scratch, config, cull, disk, git, history, services, workspaces, worktree_cleanup
+from brindle import agents, claude_scratch, config, cull, disk, git, history, services, sessions, workspaces, worktree_cleanup
 from brindle.db import Agent
 
 LATER = 2 * disk.FRESH   # past the quiet time a finished worktree is left alone for
@@ -190,6 +190,46 @@ def test_merged_cleanup_keeps_a_chat_reopened_during_teardown(db, repo, process_
 
     assert Path(ws.path).is_dir() and db.get_agent("chat").dismissed_at is None
     assert git.branch_exists(str(repo), ws.branch)
+
+
+@pytest.mark.parametrize("change", [
+    "joined",
+    pytest.param("joined-shared-path", marks=pytest.mark.variant(
+        "A worktree shared with a stale row still needs the guard before deleting its workspace row")),
+    pytest.param("reopened", marks=pytest.mark.variant("A reopened chat must keep its checkout and records")),
+    pytest.param("resumed", marks=pytest.mark.variant("A member may start running again during teardown")),
+])
+def test_session_expiry_rechecks_worktree_members_during_teardown(db, repo, process_scan, monkeypatch, change):
+    ws = workspaces.create(db, str(repo), "shared-session").workspace
+    now = time.time()
+    _agent(db, ws.id, id="old", mode="interactive", status="paused", result=None,
+           status_since=now - 8 * disk.DAY)
+    db.update_agent("old", dismissed_at=now)
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+    joined = change in ("joined", "joined-shared-path")
+
+    def change_membership(*_):
+        if joined:
+            _agent(db, ws.id, id="new", mode="interactive", status="paused", result=None)
+        elif change == "reopened":
+            db.update_agent("old", dismissed_at=None)
+        else:
+            db.set_status("old", "idle")
+
+    if change == "joined-shared-path":
+        db.add_workspace(dataclasses.replace(ws, id="proj/stale", name="stale", tmux_session="stale"))
+        monkeypatch.setattr(workspaces, "_rescue_sidebar", change_membership)
+    else:
+        monkeypatch.setattr(services, "down", change_membership)
+
+    assert sessions._drop_expired_in_repo(db, ws.repo_root, now) == int(joined)
+
+    if joined:
+        assert db.get_agent("old") is None
+        assert db.get_agent("new") is not None
+    else:
+        assert db.get_agent("old") is not None
+    assert db.get_workspace(ws.id) is not None and Path(ws.path).is_dir()
 
 
 @pytest.mark.parametrize("layout", ["long", pytest.param("short", marks=pytest.mark.variant(

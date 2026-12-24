@@ -896,11 +896,14 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             )
         if not live:
             # Only stale rows share the folder: drop this row, keep the worktree.
+            guarded()
             stop_them()
             if not keep_session:
                 _rescue_sidebar(db, ws)
+                guarded()
                 tmux.kill_session(ws.tmux_session)
             settle_landed(db, ws)
+            guarded()
             return _forget(db, ws, Removed(
                 False, f"worktree kept (shared with {sharing[0].id})", None))
 
