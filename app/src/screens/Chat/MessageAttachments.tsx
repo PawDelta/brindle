@@ -7,12 +7,13 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
-import { FileIcon } from "../../components/icons";
+import { quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
+import { AttachmentCard } from "./AttachmentCard";
 import { LibraryCard } from "./LibraryCard";
 
 export interface MessageAttachmentsProps {
@@ -71,17 +72,16 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
       if (cancel.current === abort) finish();
     }
   };
+  const fileSize = size(file.size);
+  const fileName = file.name || "file";
   return (
-    <li className="flex items-center gap-2 text-[12.5px]" data-testid="chat-file" data-file={file.file}>
-      <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
-        className="inline-flex max-w-[360px] items-center gap-1.5 rounded-md border border-line px-2 py-1 text-ink hover:bg-surface-2"
-        onClick={download}>
-        <FileIcon className="flex-none text-ink-3" />
-        <span className="truncate">{file.name || "file"}</span>
-        <span className="text-ink-3">{size(file.size)}</span>
-      </button>
-      {file.masked && <span className="text-ink-3" data-field="masked">secrets masked</span>}
-      {error && <span role="alert" className="text-sap">{error}</span>}
+    <li data-testid="chat-file" data-file={file.file}>
+      <AttachmentCard kind="File" title={fileName} mono
+        facts={(fileSize || file.masked) && <>{fileSize}{fileSize && file.masked && " · "}
+          {file.masked && <span data-field="masked">secrets masked</span>}</>}
+        action={<button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
+          aria-label={`Download ${fileName}`} className={`${quiet} px-[9px] text-xs`} onClick={download}>Download</button>} />
+      {error && <p role="alert" className="text-xs text-sap">{error}</p>}
     </li>
   );
 }
@@ -129,7 +129,7 @@ export function MessageAttachments({ message, client, navigate }: MessageAttachm
   if (!files.length && !library.length) return null;
   return (
     <div data-testid="message-attachments">
-      {files.length > 0 && <ul className="mt-1.5 grid gap-1">{files.map((f) => <FileChip key={f.file} client={client}
+      {files.length > 0 && <ul>{files.map((f) => <FileChip key={f.file} client={client}
         file={{ ...f, masked: f.masked || noted(message.text, f.name) }} />)}</ul>}
       {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} />)}
     </div>

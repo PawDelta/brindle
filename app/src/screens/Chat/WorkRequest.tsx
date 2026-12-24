@@ -7,7 +7,7 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore, type Rea
 import type { DaemonClient } from "../../api/client";
 import { CHAT_CHANGED } from "../../api/events";
 import { ReasonForm } from "../../components/ReasonForm";
-import { main, quiet, field, alert, notice } from "../../components/ui";
+import { main, quiet, field, alert, notice, pill } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -20,6 +20,9 @@ export interface WorkRequestProps {
   repos: string[];
   onDone(): void;
   compact?: boolean;
+  /* The Inbox row gives the sender, and may already say it came via @brindle. */
+  inboxShowsBrindle?: boolean;
+  onOpen?(): void;
   /* After an accept: the session started for it, in the checkout picked. */
   onStarted?(session: string, repo: string): void;
 }
@@ -51,7 +54,7 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
   return repos[index]?.repo_root;
 }
 
-export function WorkRequest({ request, client, repos, onDone, compact = false, onStarted }: WorkRequestProps): ReactElement {
+export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, onOpen, onStarted }: WorkRequestProps): ReactElement {
   const store = useContext(StoreContext);
   // useWorkRequest unmounts this card when the account that read it changes.
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
@@ -89,6 +92,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
   const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
   const chooseCheckout = !plan && !target;
+  const showState = !passed || mine || state !== "submitted";
+  const showSender = inboxShowsBrindle === undefined || !!plan;
+  const showVia = shown && !inboxShowsBrindle;
+  const canAccept = actions.includes("accept") && !rejecting && (!passed || mine);
+  const canDelete = actions.includes("delete");
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
   const generation = useRef(0);
@@ -122,18 +130,22 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   };
 
   return (
-    <article className={compact ? "grid gap-2" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
-      <header className="grid gap-0.5">
-        <div className="text-xs text-ink-3">
-          <b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}
-          {shown && <span data-via="brindle"> · via @brindle</span>}
-          {(!passed || mine || state !== "submitted") && <> · <span data-request-state={state}>{STATES[state] ?? state}</span></>}
-        </div>
-        <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
+    <article className={compact ? "grid gap-[3px]" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
+      <header className="grid gap-[3px]">
+        {(showSender || showVia || showState) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
+            {(showSender || showVia) && <span>
+              {showSender && <><b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}</>}
+              {showVia && <span data-via="brindle">{showSender && " · "}via @brindle</span>}
+            </span>}
+            {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
+          </div>
+        )}
+        <h3 className="break-words text-sm font-semibold text-ink">{request.title || "A work request"}</h3>
         {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
       </header>
       {request.text && (
-        <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="request-text">{request.text}</blockquote>
+        <blockquote className="whitespace-pre-wrap break-words border-l-2 border-line pl-3.5 text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>
       )}
       {!compact && !plan && (
         <p className="text-xs text-ink-3">
@@ -167,33 +179,35 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       )}
       {error && <p className={alert} role="alert">{error}</p>}
       {status && state === "submitted" && (
-        <p className="text-xs text-ink-3" data-state="waiting-for">Waiting for {to}, whose session would run the work · it does not expire</p>
+        <p className="flex gap-1 text-xs text-ink-2" data-state="waiting-for"><span aria-hidden="true" className="text-ink-3">↳</span>
+          <span>Waiting for {to}, whose session would run the work · it does not expire</span></p>
       )}
       {status && decision && (
-        <p className="text-xs text-ink-3" data-state={decision}>
-          {decision === "rejected" ? `Declined by ${to}${at} · @brindle told ${sender}`
-            : `Accepted by ${to}${at}${state === "working" ? ` · it starts as a session of theirs · @brindle tells ${sender} how it goes` : ""}`}
+        <p className="flex gap-1 text-xs text-ink-2" data-state={decision}><span aria-hidden="true" className="text-ink-3">↳</span>
+          <span>{decision === "rejected" ? `Declined by ${to}${at} · @brindle told ${sender}`
+            : `Accepted by ${to}${at}${state === "working" ? ` · it starts as a session of theirs · @brindle tells ${sender} how it goes` : ""}`}</span>
         </p>
       )}
       {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
-      {actions.includes("accept") && !rejecting && (!passed || mine) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {chooseCheckout && repos.length > 1 && (
-            <select className={field} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
-              {repos.map((r) => <option key={r} value={r}>{r}</option>)}
-            </select>
+      {(canAccept || canDelete || onOpen) && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {canAccept && (
+            <>
+              {chooseCheckout && repos.length > 1 && (
+                <select className={`${field} max-w-full text-xs!`} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
+                  {repos.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+              )}
+              <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || (chooseCheckout && !repo)}
+                onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
+              {actions.includes("reject") && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
+            </>
           )}
-          <button type="button" className={main} disabled={busy || (chooseCheckout && !repo)}
-            onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
-          {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
-          {shown && <span className="text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
-        </div>
-      )}
-      {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
-      {actions.includes("delete") && (
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={quiet} disabled={busy} data-action="request-delete"
-            onClick={() => act({ action: "delete" })}>Delete the request</button>
+          {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
+          {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
+            onClick={() => act({ action: "delete" })}>Delete the request</button>}
+          {onOpen && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={onOpen}>Open</button>}
+          {canAccept && showVia && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
       {rejecting && actions.includes("reject") && (!passed || mine) && (
@@ -288,13 +302,16 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
 /* The card in a message of kind `work_request` (MessageRow): read when shown; its title until then. */
 export function WorkRequestCard({ client, request, title, navigate }: { client: DaemonClient; request: string; title: string; navigate(route: Route): void }): ReactElement {
   const got = useWorkRequest(client, request);
+  const open = () => navigate({ screen: "chat-request", request });
   return (
-    <div className="mt-1 rounded-md border border-line p-3" data-kind="work_request">
+    <div className="mt-1" data-kind="work_request">
       {got.request
-        ? <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload}
+        ? <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload} onOpen={open}
             onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />
-        : <p className="text-[14px] text-ink">{title}</p>}
-      <button type="button" className={`${quiet} mt-1 px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "chat-request", request })}>Open</button>
+        : <>
+            <p className="text-sm font-semibold text-ink">{title}</p>
+            <button type="button" className={`${quiet} mt-2.5 px-[9px] text-xs`} onClick={open}>Open</button>
+          </>}
     </div>
   );
 }
