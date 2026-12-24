@@ -57,6 +57,14 @@ def session(db, tmp_path, monkeypatch):
     return boss, started
 
 
+@pytest.fixture
+def git_session(db, session, repo):
+    boss, _ = session
+    db.conn.execute("UPDATE workspaces SET path=?, repo_root=? WHERE id=?",
+                    (str(repo), str(repo), boss.workspace_id))
+    return session
+
+
 def work(db) -> dict:
     """assign's arguments for the plan's own work, a milestone of the session's goal: an open plan holds only that."""
     db.add_autopilot("boss", enabled=False)
@@ -194,12 +202,12 @@ def test_plan_board_links_dispatch_and_reads_recorded_checks(db, session, monkey
     monkeypatch.setattr(gates.git, "dirty_files", lambda path: [])
     monkeypatch.setattr(gates, "_scoped", lambda ws_, cmd, diff, sha=None, worker=False: cmd)
     run_queued = gates._run_queued
-    monkeypatch.setattr(gates, "_run_queued", lambda *a: (outcome[0], "recorded output"))
+    monkeypatch.setattr(gates, "_run_queued", lambda *a, **kw: (outcome[0], "recorded output"))
 
     def inconclusive():
         with monkeypatch.context() as execution:
             execution.setattr(gates, "_run_queued", run_queued)
-            execution.setattr(gates, "_run_once", lambda *a: (False, gates.autopilot.TIMED_OUT))
+            execution.setattr(gates, "_run_once", lambda *a, **kw: (False, gates.autopilot.TIMED_OUT))
             execution.setattr(gates, "_concurrency", lambda ws_: 1)
             assert gates.timed_out(gates.run_checked(db, ws, check, {}, 30, full=True)[1])
 
@@ -321,7 +329,7 @@ def test_assign_queues_behind_open_plan_until_the_person_approves(db, session, m
         # even with a sweep (another connection) running meanwhile, and leaves the plan open.
         queue, other, swept = plans._queue_message, DB(), []
 
-        def fail(c, root, text):
+        def fail(c, root, text, *, plan_id):
             swept.append(tasks.sweep(other))
             raise sqlite3.OperationalError("database is locked")
         monkeypatch.setattr(plans, "_queue_message", fail)
@@ -379,9 +387,10 @@ def test_big_goal_offers_a_planning_doc(accept, db, session, monkeypatch, connec
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         answer = {"root": "boss", "offer": offer.request_id, "accept": accept}
         assert client.post("/v1/goal/plan-offer", json=answer).status_code == 200
+        first = messages(db)
         assert client.post("/v1/goal/plan-offer", json=answer).status_code == 409   # answered once
         assert not [i for i in inbox.items(db, None) if i.kind == "plan_offer"]
-        assert messages(db)                                  # the supervisor is told either way
+        assert first and messages(db) == first  # a stale answer never queues a second decision
         if not accept:
             assert started == ["build the preset schema"] and grants() == []
             return
@@ -591,7 +600,7 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
     # same process can decide again at once.
     queue = plans._queue_message
 
-    def locked(c, root, text):
+    def locked(c, root, text, *, plan_id):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(plans, "_queue_message", locked)
     with pytest.raises(sqlite3.OperationalError):

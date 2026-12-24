@@ -1,0 +1,103 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { DaemonClient } from "../../api/client";
+import { ACCOUNTS } from "../fixtures";
+import { AccountsView } from "../AccountsView";
+import type { EmailAccount, EmailData } from "./types";
+
+afterEach(cleanup);
+
+const DATA: EmailData = {
+  providers: [
+    { key: "mailchimp", name: "Mailchimp", icon: "mailchimp", setupHelp: "Open your profile, then Extras, then API keys.", keyLabel: "API key", auth: "api_key", canSchedule: true, segments: true, stats: true },
+    { key: "klaviyo", name: "Klaviyo", icon: "klaviyo", setupHelp: "Open Settings, then API keys.", keyLabel: "Private API key", auth: "api_key", canSchedule: false, segments: false, stats: true },
+    { key: "stub", name: "Stubmail", icon: "stub", setupHelp: "Sign in with your Stubmail account.", keyLabel: "", auth: "oauth", canSchedule: true, segments: false, stats: false },
+    { key: "listmonk", name: "listmonk", icon: "listmonk", setupHelp: "Create an API user.", keyLabel: "API username and token", requiresUrl: true, auth: "api_key", canSchedule: true, segments: false, stats: false },
+  ],
+  accounts: [],
+};
+const ACCOUNT: EmailAccount = {
+  id: "mailchimp", provider: "mailchimp", name: "Mailchimp", icon: "mailchimp", state: "connected", live: false, audienceId: "L1", audienceName: "Readers",
+  senderName: "Acme", senderEmail: "news@acme.test", replyTo: "", canSchedule: true, segments: true,
+};
+
+function open(connect = vi.fn().mockResolvedValue(ACCOUNT), account = ACCOUNT) {
+  // the engine's list gains the account once the key has been taken
+  const mediaEmail = vi.fn(async () => (connect.mock.calls.length ? { ...DATA, accounts: [account] } : DATA));
+  const client = {
+    mediaEmail, connectMediaEmail: connect,
+    mediaEmailAudiences: vi.fn().mockResolvedValue({ canSegment: true, audiences: [] }),
+    startMediaEmailSignIn: vi.fn().mockRejectedValue(new Error("Stubmail does not sign in this way yet.")),
+  };
+  render(<AccountsView accounts={ACCOUNTS} client={client as unknown as DaemonClient} />);
+  return client;
+}
+
+it("lists the tools the engine offers, narrows them by search, and takes a pasted key with a line on where to find it", async () => {
+  const connect = vi.fn().mockResolvedValue(ACCOUNT);
+  open(connect);
+  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
+  expect(screen.getAllByRole("button", { name: /Mailchimp|Klaviyo|Stubmail/ }).length).toBe(3);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search email tools" }), { target: { value: "klav" } });
+  expect(screen.queryByRole("button", { name: /Mailchimp/ })).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search email tools" }), { target: { value: "" } });
+
+  fireEvent.click(screen.getByRole("button", { name: /Mailchimp/ }));
+  expect(screen.getByText(/Extras, then API keys/)).toBeTruthy();
+  const key = screen.getByLabelText(/Mailchimp api key/i) as HTMLInputElement;
+  expect(key.type).toBe("password");
+  expect((screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(key, { target: { value: " abc-us21 " } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(connect).toHaveBeenCalledWith("mailchimp", "abc-us21"));
+  // once connected the key box is gone and the tool's own settings are open
+  expect(await screen.findByRole("region", { name: "Mailchimp details" })).toBeTruthy();
+});
+
+it("shows a refused key as a plain sentence without the key, and a sign-in tool as a Connect button with no key box", async () => {
+  const client = open(vi.fn().mockRejectedValue(new Error("Mailchimp did not accept the key. Paste it again.")));
+  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Klaviyo/ }));
+  fireEvent.change(screen.getByLabelText(/Klaviyo private api key/i), { target: { value: "pk_secret_value" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).not.toContain("pk_secret_value");
+
+  fireEvent.click(screen.getByRole("button", { name: /Stubmail/ }));
+  expect(screen.queryByLabelText(/api key/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(client.startMediaEmailSignIn).toHaveBeenCalled());
+  expect((await screen.findByRole("alert")).textContent).toContain("does not sign in this way yet");
+});
+
+it("saves the sender on Enter, without leaving the field", async () => {
+  const connect = vi.fn().mockResolvedValue(ACCOUNT);
+  const client = open(connect) as ReturnType<typeof open> & { updateMediaEmailAccount?: ReturnType<typeof vi.fn> };
+  client.updateMediaEmailAccount = vi.fn(async () => ACCOUNT);
+  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Mailchimp/ }));
+  fireEvent.change(screen.getByLabelText(/Mailchimp api key/i), { target: { value: "abc-us21" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  const name = await screen.findByLabelText("Sender name");
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  fireEvent.keyDown(name, { key: "Enter" });
+  await waitFor(() => expect(client.updateMediaEmailAccount).toHaveBeenCalledTimes(1));
+});
+
+it("connects a self-hosted tool with the installation URL and the complete credential", async () => {
+  const install = "https://newsletter.example.com/listmonk";
+  const credential = "brindle:test-token ";
+  const account = { ...ACCOUNT, id: "listmonk-install", provider: "listmonk", name: "listmonk", icon: "listmonk" };
+  open(vi.fn(async (_provider, key, baseUrl) => {
+    if (baseUrl !== install || key !== credential) throw new Error("Incomplete connection details");
+    return account;
+  }), account);
+  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
+  fireEvent.click(screen.getByRole("button", { name: /listmonk/ }));
+  fireEvent.change(screen.getByLabelText(/API username and token/i), { target: { value: credential } });
+  const connect = screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement;
+  expect(connect.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(/installation URL/i), { target: { value: install } });
+  fireEvent.click(connect);
+  expect(await screen.findByRole("region", { name: "listmonk details" })).toBeTruthy();
+});

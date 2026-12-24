@@ -245,6 +245,17 @@ describe("NewSession", () => {
     expect(daemon.data.sessions.find((s) => s.id === "new1")?.name).toBe("Cache");
   });
 
+  it("keeps the project it first showed when a later read orders the list another way", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj", last_used: 2 }, { repo_root: OTHER, name: "other", last_used: 1 }], sessions: [], workspaces: [root] });
+    setup(daemon);
+    fireEvent.click(await screen.findByRole("button", { name: "Project: proj" }));
+    // Used elsewhere meanwhile: it leads the picker on the next read.
+    daemon.data.repos[1].last_used = 3;
+    act(() => void daemon.publish("providers.usable", { repo_root: OTHER }));
+    await waitFor(() => expect(screen.getAllByRole("menuitemradio")[0].textContent).toMatch(/^other/));
+    expect(screen.getByRole("button", { name: "Project: proj" })).toBeTruthy();
+  });
+
   it("hides the demo repo from the project options", async () => {
     const demo = { repo_root: "/home/u/.brindle/demo/textkit-1", name: "textkit-1", demo: true };
     setup(new FakeDaemon({ repos: [demo, { repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [live], workspaces: [root, worker] }));

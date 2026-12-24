@@ -1,12 +1,18 @@
 """The daemon's Media endpoints: the switch round-trip and the app's three screens' data."""
 
 import json
-from contextlib import closing
+import time
+from contextlib import closing, nullcontext
+from datetime import datetime, timezone
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
 from brindle.daemon.app import build_app
+from brindle.media import entry, server_client, settings
+from brindle.media.clock import SystemClock
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
 
@@ -22,17 +28,184 @@ def api():
     return lambda method, path, **kw: client.request(method, path, headers=BEARER, **kw)
 
 
+def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
+    class Vault:
+        record = None
+
+        def load(self):
+            return self.record
+
+        def save(self, record):
+            self.record = record
+
+        def delete(self):
+            self.record = None
+            return True
+
+    token = "signed-team-session"
+    code, expired_code, verifier = "desktop-code", "second-desktop-code", "v" * 43
+    remote = {
+        "/api/media/switch": {"enabled": True},
+        "/api/media/today": {"posts": [{"id": "team-post"}]},
+        "/api/media/review": {"stories": [{"id": "team-story"}]},
+    }
+    version = {"id": "team-email-version"}
+    version_request = {"accountId": "team-email", "parentId": "team-post", "revision": 1, "kind": "post"}
+    missing = {"detail": "Not Found"}
+    rejected = False
+
+    class Connection:
+        def __init__(self, host, port, **options):
+            self.host = host
+
+        def request(self, method, path, *, headers, body):
+            self.status = None
+            if path == "/auth/signin/brindle/exchange":
+                self.data = None
+                if self.host == "media.getbrindle.io" and method == "POST" and "Authorization" not in headers:
+                    payload = json.load(body)
+                    if payload == {"code": code, "code_verifier": verifier}:
+                        self.data = {"session_token": token}
+                    elif payload == {"code": expired_code, "code_verifier": verifier}:
+                        self.data = {"session_token": "expired-session"}
+                return
+            authorized = self.host == "media.getbrindle.io" and headers["Authorization"] == f"Bearer {token}"
+            if not authorized or rejected:
+                self.data = None
+            elif method == "POST" and path == "/api/media/email/versions" and json.load(body) == version_request:
+                self.data = version
+            elif method == "POST" and path == "/api/media/review/story/decision":
+                self.status, self.data = 404, missing
+            else:
+                self.data = remote[path]
+
+        def getresponse(self):
+            data = BytesIO(json.dumps(self.data).encode())
+            response = SimpleNamespace(
+                status=self.status or (200 if self.data is not None else 401),
+                getheader=lambda name, default: default,
+                read=data.read,
+                close=data.close,
+            )
+            return closing(response)
+
+        def close(self):
+            pass
+
+    vault = Vault()
+    monkeypatch.setattr(server_client, "_vault", lambda: vault)
+    monkeypatch.setattr(server_client.keystore, "backend_name", lambda: "keychain")
+    monkeypatch.setattr(server_client.http.client, "HTTPSConnection", Connection)
+    client = TestClient(build_app(TOKEN), headers=BEARER)
+
+    def media(resource, method="GET", **kw):
+        return client.request(method, f"/v1/media/{resource}", params={"_media_source": "server-if-connected"}, **kw)
+
+    for resource, field in (("today", "posts"), ("review", "stories")):
+        assert media(resource).json()[field] == []
+    assert client.put("/v1/media/switch", json={"enabled": True}).json()["enabled"] is True
+
+    session = "/v1/media/server/session"
+    assert client.post(session, json={"code": code, "code_verifier": verifier}).json() == {
+        "connected": True, "available": True,
+    }
+    assert media("switch").json() == {"enabled": True, "available": True}
+    for resource in ("today", "review"):
+        assert media(resource).json() == remote[f"/api/media/{resource}"]
+    assert media("email/versions", "POST", json=version_request).json() == version
+    failed_write = media("review/story/decision", "POST", json={"versions": [], "email": {}})
+    assert failed_write.status_code == 404
+    assert failed_write.json()["error"]["message"] == missing["detail"]
+    assert not MediaStore().switched_on()
+    assert client.put("/v1/media/switch", json={"enabled": True}).status_code == 409
+    assert media("release-link").json()["connected"] is False
+
+    write_text = server_client.private_file.write_text
+
+    def full(path, text):
+        if path == settings.server_session_path():
+            raise OSError("disk full")
+        write_text(path, text)
+
+    with monkeypatch.context() as failing:      # signing in again, but the new session can't be recorded
+        failing.setattr(server_client.private_file, "write_text", full)
+        with pytest.raises(OSError):
+            server_client.set_session(token)
+    assert media("today").json() == remote["/api/media/today"]      # the one before still works
+    invalid_session = client.post(session, json={"code": expired_code, "code_verifier": verifier})
+    assert (invalid_session.status_code, invalid_session.json()["error"]["code"]) == (403, "signed_out")
+    rejected = True
+    refusal = media("review")
+    assert refusal.status_code == 403
+    assert refusal.json()["error"]["code"] == "signed_out"
+
+    assert client.delete(session).json()["connected"] is False
+    assert not MediaStore().switched_on()
+    assert media("review").json()["stories"] == []
+
+
+@pytest.mark.parametrize("work", [
+    pytest.param("scheduled", marks=pytest.mark.variant(
+        "A scheduled social delivery must block team connection before the desktop sign-in code is redeemed",
+    )),
+    pytest.param("pending", marks=pytest.mark.variant("Provider processing still needs the local runner")),
+    pytest.param("unsettled", marks=pytest.mark.variant("A post whose status couldn't be read is settled by the local runner")),
+    pytest.param("hosted", marks=pytest.mark.variant("A post handed to the posting service still needs its local receipt")),
+    pytest.param("email", marks=pytest.mark.variant("Queued email is stored outside the social delivery queue")),
+    pytest.param("email sending", marks=pytest.mark.variant("An email on its way to its provider may need the local pass to settle it")),
+    pytest.param("email accepted", marks=pytest.mark.variant("An email its provider scheduled still needs its local receipt")),
+    pytest.param("busy", marks=pytest.mark.variant("An active local pass must block connection before the code is redeemed")),
+])
+def test_media_server_client_refuses_to_connect_with_scheduled_local_posts(api, monkeypatch, work):
+    def transport(*args, **kwargs):
+        pytest.fail("Media must keep the one-time code if the local queue blocks connection")
+
+    monkeypatch.setattr(server_client, "_request", transport)
+    monkeypatch.setattr(server_client.keystore, "backend_name", lambda: "keychain")
+    assert api("PUT", "/v1/media/switch", json={"enabled": True}).status_code == 200
+    with closing(MediaStore()) as store:
+        stamp = SystemClock().now().isoformat()
+        if work.startswith("email"):
+            store.conn.execute(
+                "INSERT INTO media_email_accounts (id, provider, created_at) VALUES ('news', 'mailchimp', ?)", (stamp,)
+            )
+            store.conn.execute(
+                """INSERT INTO media_email_drafts (id, account_id, subject, blocks_json, state, content_hash,
+                   delivery_state, due_at, created_at, updated_at) VALUES
+                   ('waiting', 'news', 'Newsletter', '[]', 'scheduled', 'hash', ?, ?, ?, ?)""",
+                ({"email": "queued", "email sending": "sending"}.get(work, "scheduled"), stamp, stamp, stamp),
+            )
+            if work == "email sending":
+                store.conn.execute("UPDATE media_email_drafts SET state = 'approved'")
+        elif work != "busy":
+            add_delivery(store, Platform.INSTAGRAM, "waiting", stamp, state="scheduled")
+            if work == "hosted":
+                store.conn.execute("UPDATE media_deliveries SET state = 'hosted' WHERE id = 'waiting'")
+            if work in ("pending", "unsettled"):
+                store.conn.execute(
+                    "UPDATE media_deliveries SET state = ?, pending_json = '{}' WHERE id = 'waiting'",
+                    ("pending" if work == "pending" else "reconcile_required",),
+                )
+
+        lock = entry._run_lock(store) if work == "busy" else nullcontext()
+        with lock:
+            response = api("POST", "/v1/media/server/session", json={"code": "desktop-code", "code_verifier": "v" * 43})
+    assert response.status_code == 409
+    if work != "busy":
+        assert response.json()["error"]["message"] == "1 posts are still scheduled on this Mac. Send or cancel them first."
+    assert api("GET", "/v1/media/server/session").json()["connected"] is False
+    assert MediaStore().switched_on()
+
+
 def test_switch_round_trips_through_the_engines_own_setting(api):
-    assert api("GET", "/v1/media/switch").json() == {"enabled": False}
-    # off: the screens read empty and nothing is written to disk
-    assert api("GET", "/v1/media/sources").json()["sources"] == []
-    assert not MediaStore().exists()
     assert api("PUT", "/v1/media/switch", json={"enabled": True}).json() == {"enabled": True}
     assert MediaStore().switched_on()          # the engine's marker, the one `brindle media on` writes
-    assert api("GET", "/v1/media/switch").json() == {"enabled": True}
     assert api("PUT", "/v1/media/switch", json={"enabled": "yes"}).status_code == 400
     assert api("PUT", "/v1/media/switch", json={"enabled": False}).json() == {"enabled": False}
     assert not MediaStore().switched_on()
+    # Off: the screens read empty and leave the database unopened.
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
+    assert not MediaStore().exists()
 
 
 def test_sources_accounts_and_rule_update(api):
@@ -61,33 +234,78 @@ def test_sources_accounts_and_rule_update(api):
     assert api("GET", "/v1/media/today").json()["posts"] == []
 
 
-def test_today_lists_the_days_deliveries(api):
-    from datetime import datetime, timezone
+@pytest.fixture
+def eastern(monkeypatch):
+    monkeypatch.setenv("TZ", "EST+5")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def hold_clock(monkeypatch, local):
+    """Stop the engine's clock at ``local`` (a wall time here), so nothing depends on when the test runs."""
+    now = local.astimezone(timezone.utc)
+    monkeypatch.setattr(SystemClock, "now", lambda self: now)
+    return now
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the local time zone cannot be set here")
+def test_times_shown_without_a_zone_are_the_local_ones(api, eastern, monkeypatch):
+    from brindle.media import onboarding, outreach
 
     api("PUT", "/v1/media/switch", json={"enabled": True})
-    stamp = datetime.now(timezone.utc).replace(hour=10, minute=30).isoformat()
+    now = hold_clock(monkeypatch, datetime(2026, 12, 16, 12))      # a Wednesday
+    # late this evening here, which is already tomorrow in UTC
+    stamp = datetime(2026, 12, 16, 23, 30).astimezone(timezone.utc).isoformat()
     with closing(MediaStore()) as store:
         add_delivery(store, Platform.X, "Coldframe 2.14 is out", stamp, state="sent")
+        # it left five minutes after it was due: what went out is shown at the time it went
+        left = datetime.fromisoformat(stamp).replace(minute=35).isoformat()
+        store.conn.execute("UPDATE media_deliveries SET sent_at = ?", (left,))
     today = api("GET", "/v1/media/today").json()
     [post] = today["posts"]
-    assert post["title"] == "Coldframe 2.14 is out" and post["slots"][0]["time"] == "10:30"
+    assert post["title"] == "Coldframe 2.14 is out" and post["slots"][0]["time"] == "23:35"
+    assert post["sent"] is True and "scheduled" not in post
     assert today["sentToday"] == 1 and today["events"][0]["done"] is True
+    assert today["events"][0]["time"] == "23:35"
+    receipts = api("GET", "/v1/media/results").json()["receipts"]
+    [send] = receipts["sends"]
+    assert (send["day"], send["time"]) == ("Wed", "23:35")
+    assert receipts["today"] == send["day"]
+    assert onboarding._when(stamp, now) == outreach._when(stamp, now) == "23:30"
 
 
-def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api):
-    from datetime import datetime, timedelta, timezone
-
+def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api, monkeypatch):
     api("PUT", "/v1/media/switch", json={"enabled": True})
-    now = datetime.now(timezone.utc)
+    now = hold_clock(monkeypatch, datetime(2026, 12, 16, 12))
+    # each wall time takes its own date's offset from UTC
+    due, sent_at = (at.astimezone(timezone.utc).isoformat()
+                    for at in (datetime(2026, 12, 15, 23, 55), datetime(2026, 12, 16, 0, 5)))
     with closing(MediaStore()) as store:
-        # due yesterday, sent today: counted; due today, not yet sent: not
-        add_delivery(store, Platform.X, "late", (now - timedelta(days=1)).isoformat(), state="sent")
-        store.conn.execute("UPDATE media_deliveries SET sent_at = ? WHERE id = 'late'", (now.isoformat(),))
+        # due five minutes before local midnight, sent five after: counted; due today, not yet sent: not
+        add_delivery(store, Platform.X, "late", due, state="sent")
+        store.conn.execute("UPDATE media_deliveries SET sent_at = ? WHERE id = 'late'", (sent_at,))
         add_delivery(store, Platform.BLUESKY, "pending", now.isoformat(), state="scheduled")
         store.conn.execute(
             "INSERT INTO media_sources (id, kind, name, visibility, created_at) "
             "VALUES ('s1', 'github', 'r', 'public', '2026-12-01T00:00:00+00:00')")
-    assert api("GET", "/v1/media/today").json()["sentToday"] == 1
+    today = api("GET", "/v1/media/today").json()
+    assert today["sentToday"] == 1
+    # what is counted as sent today is also listed, and drawn, at the time it went
+    [sent] = [post for post in today["posts"] if post.get("sent")]
+    assert sent["slots"][0]["time"] == "00:05"
+    assert [event["time"] for event in today["events"] if event.get("done")] == ["00:05"]
+    # no address is known, so none is made up; once one is, every screen's read carries it
+    assert "url" not in sent
+    link = "https://x.com/fern/status/1"
+    with closing(MediaStore()) as store:
+        store.conn.execute("UPDATE media_deliveries SET permalink = ?, dry_run = 0 WHERE id = 'late'", (link,))
+    today = api("GET", "/v1/media/today").json()
+    assert [post.get("url") for post in today["posts"] if post.get("sent")] == [link]
+    assert [event.get("url") for event in today["events"] if event.get("done")] == [link]
+    calendar = api("GET", "/v1/media/calendar").json()["posts"]
+    assert [slot.get("url") for post in calendar if post["status"] == "sent" for slot in post["slots"]] == [link]
 
     # another window already changed the rule: a write based on the old one is refused, and the new one stands
     assert api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Background only", "was": "Quote freely"}).status_code == 200
@@ -96,6 +314,25 @@ def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api):
     assert api("GET", "/v1/media/sources").json()["sources"][0]["rule"] == "Background only"
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the local time zone cannot be set here")
+def test_calendar_says_what_became_of_each_send(eastern):
+    from brindle.media.calendar import _composition
+
+    slot = {"sent_at": None, "due_at": "2026-12-14T11:00:00+00:00", "requested_at": None, "permalink": None,
+            "dry_run": 0, "handle": "@fern", "draft_id": "d", "draft_state": "scheduled", "account_id": "a"}
+    row = {"id": "p", "revision": 1, "text": "Hello.", "day": "2026-12-14", "details_json": "{}", "link": None,
+           "launch_id": None, "opening": None}
+    post = _composition(row, [
+        {**slot, "platform": "x", "state": "sent", "sent_at": "2026-12-14T09:00:00+00:00"},
+        {**slot, "platform": "bluesky", "state": "blocked"},
+    ])
+    assert post["status"] == "sent"
+    assert [(s["state"], s.get("flagged", False)) for s in post["slots"]] == [("sent", False), ("failed", True)]
+    # the send shows when it left, not when it was due
+    assert (post["slots"][0]["date"], post["slots"][0]["time"]) == ("2026-12-14", "04:00")
+
+
+@pytest.mark.variant("A competing source rule update must be locked out between the revision check and write")
 def test_rule_write_checks_and_writes_in_one_transaction(api, monkeypatch):
     # A second window's write lands between this one's read and its update: the read must already hold the lock.
     api("PUT", "/v1/media/switch", json={"enabled": True})
@@ -127,3 +364,400 @@ def test_rule_write_refuses_a_was_that_is_not_text(api):
             "INSERT INTO media_sources (id, kind, name, visibility, created_at) "
             "VALUES ('s1', 'github', 'r', 'public', '2026-12-01T00:00:00+00:00')")
     assert api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Quote freely", "was": 5}).status_code == 400
+
+
+# ---- Set up, Pause and Team: what the screens save in the store -----------
+
+
+SETUP = {
+    "accounts": [{"platform": "bluesky", "handle": "@coldframehq.bsky.social"}],
+    "sources": [{"kind": "github", "name": "coldframe/coldframe"}, {"kind": "feed", "name": "coldframe.dev/changelog.xml"}],
+    "samples": ["We shipped 2.14. Faster builds, fewer surprises."],
+    "neverSay": ["game-changer"],
+    "voice": "Plain",
+    "approve": True,
+}
+
+
+def test_setup_starts_the_first_pass_and_shows_the_newest_story_first(api, monkeypatch):
+    from brindle.daemon import routes_media
+    from brindle.media import entry
+    from brindle.media.drafts import WriterOutput
+    from brindle.media.types import Stakes
+
+    feed = b"""<rss><channel>
+        <item><guid>old</guid><title>Old</title><description>Old story.</description>
+        <pubDate>Mon, 14 Dec 2026 08:00:00 GMT</pubDate></item>
+        <item><guid>new</guid><title>New</title><description>New story.</description>
+        <pubDate>Tue, 15 Dec 2026 08:00:00 GMT</pubDate></item>
+        </channel></rss>"""
+    drafting = []
+
+    def write(self, request):
+        with closing(MediaStore()) as store:
+            assert store.read_setting("setup_done") == "1"
+        today = routes_media.get_today(None, {}, {})
+        drafting.append((request.quotable[0].title, today["drafting"], len(today["posts"])))
+        return WriterOutput(request.quotable[0].text, Stakes.LOW)
+
+    monkeypatch.setattr(entry, "get_source", lambda url, **kw: (200, feed))
+    monkeypatch.setattr(entry.ModelDraftWriter, "write", write)
+    monkeypatch.setattr(entry.insights_report, "send", lambda *a, **kw: None)
+    hold_clock(monkeypatch, datetime(2026, 12, 16, 12))
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    setup = {**SETUP, "sources": SETUP["sources"][1:]}
+    assert api("PUT", "/v1/media/setup", json=setup).status_code == 200
+    assert drafting == [("New", True, 0), ("Old", True, 1)]
+    today = api("GET", "/v1/media/today").json()
+    assert len(today["posts"]) == 2 and not today["drafting"]
+
+
+@pytest.mark.parametrize("remaining", [
+    pytest.param(True, marks=pytest.mark.variant(
+        "A model failure must hide its private diagnostic and still let a manual drafting pass produce a draft",
+    )),
+    pytest.param(False, marks=pytest.mark.variant("the source can be paused before another pass")),
+])
+def test_failed_drafting_pass_appears_in_today_and_can_run_again(api, monkeypatch, remaining):
+    from brindle.media import entry
+
+    feed = b"<rss><channel><item><guid>release</guid><title>Release</title><description>CSV is available.</description></item></channel></rss>"
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("private model diagnostic")
+
+    monkeypatch.setattr(entry, "get_source", lambda url, **kw: (200, feed))
+    monkeypatch.setattr(entry.model_access, "ask", unavailable)
+    monkeypatch.setattr(entry.insights_report, "send", lambda *a, **kw: None)
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    setup = {**SETUP, "sources": SETUP["sources"][1:]}
+    assert api("PUT", "/v1/media/setup", json=setup).status_code == 200
+    today = api("GET", "/v1/media/today").json()
+    assert [issue["kind"] for issue in today.get("issues", [])] == ["drafting"]
+    assert "private model diagnostic" not in json.dumps(today)
+
+    if remaining:
+        monkeypatch.setattr(entry.model_access, "ask", lambda *a, **kw: "CSV is available.")
+    else:
+        with closing(MediaStore()) as store:
+            store.conn.execute("UPDATE media_sources SET paused = 1")
+            with monkeypatch.context() as offline:
+                offline.setattr(entry.airgap, "enabled", lambda: True)
+                entry.tick(store, SystemClock())
+                assert api("GET", "/v1/media/today").json()["issues"] == today["issues"]
+    assert api("POST", "/v1/media/today/draft").status_code == 200
+    today = api("GET", "/v1/media/today").json()
+    assert today["issues"] == []
+    assert len(today["posts"]) == int(remaining)
+
+
+@pytest.mark.parametrize("processing", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "A Bluesky 401 before provider acceptance must block the send and pause later deliveries without marking it uncertain",
+    )),
+    True,
+])
+def test_expired_account_appears_in_today(api, monkeypatch, processing):
+    from brindle import bus
+    from brindle.daemon import lifecycle
+    from brindle.db import DB
+    from brindle.media import entry, queue
+    from brindle.media.adapters import HttpResponse
+    from brindle.media.adapters.bluesky import BlueskyAdapter
+    from brindle.media.adapters.tiktok import TikTokAdapter
+    from .test_adapters import FakeHttp
+
+    hold_clock(monkeypatch, datetime(2026, 12, 16, 12))
+    monkeypatch.setattr(entry.insights_report, "send", lambda *a, **kw: None)
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    platform = Platform.TIKTOK if processing else Platform.BLUESKY
+    pending = json.dumps({"publish_id": "accepted", "checks": 1})
+    with closing(MediaStore()) as store:
+        manual = add_account(store, Platform.X)
+        gone = add_account(store, Platform.INSTAGRAM)
+        stamp = SystemClock().now().isoformat()
+        expired, _ = add_delivery(store, platform, "expired-send", stamp, state="scheduled")
+        store.write_setting("dry_run", "0")
+        with store.transaction() as conn:
+            conn.execute("UPDATE media_accounts SET paused = 1 WHERE id = ?", (manual.id,))
+            conn.execute("INSERT INTO media_pauses (account_id, kind, reason, paused_at) VALUES (?, 'manual', 'Holiday', ?)",
+                         (manual.id, stamp))
+            conn.execute("UPDATE media_accounts SET paused = 1, disconnected = 1 WHERE id = ?", (gone.id,))
+            if processing:
+                conn.execute("UPDATE media_deliveries SET state = 'pending', pending_json = ? WHERE id = 'expired-send'", (pending,))
+
+    transport = FakeHttp(HttpResponse(401))
+    adapter = TikTokAdapter(transport, dry_run=False) if processing else BlueskyAdapter(transport, did="did:plc:team", dry_run=False)
+    monkeypatch.setattr(entry, "build_adapters", lambda *a, **kw: {expired: adapter})
+    lifecycle._media_sweep()
+    issues = api("GET", "/v1/media/today").json().get("issues", [])
+    assert {issue["accountId"]: issue["disconnected"] for issue in issues if issue["kind"] == "account"} == {
+        expired: False, gone.id: True,
+    }
+    db = DB()
+    with closing(db.conn):
+        assert bus.tail(db, kinds=("media.drafts_changed",))
+    with closing(MediaStore()) as store:
+        receipt = store.conn.execute("SELECT state, pending_json FROM media_deliveries WHERE id = 'expired-send'").fetchone()
+        assert tuple(receipt) == (("reconcile_required", pending) if processing else ("blocked", None))
+        add_delivery(store, platform, "later-send", stamp, state="scheduled", account_id=expired)
+        assert queue.send_due(store, SystemClock(), {expired: adapter}) == []
+
+
+def test_held_send_stays_visible_from_the_attempt_time(api, monkeypatch):
+    from brindle import bus
+    from brindle.daemon import lifecycle
+    from brindle.db import DB
+    from brindle.media import entry
+    from brindle.media.adapters import HttpResponse
+    from brindle.media.adapters.x import XAdapter
+
+    class Reject:
+        def request(self, *args, **kwargs):
+            hold_clock(monkeypatch, datetime(2026, 12, 16, 12, 1))
+            return HttpResponse(403)
+
+    hold_clock(monkeypatch, datetime(2026, 12, 16, 12))
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    with closing(MediaStore()) as store:
+        account, _ = add_delivery(store, Platform.X, "rejected", "2026-12-15T12:00:00+00:00", state="scheduled")
+        store.write_setting("dry_run", "0")
+    adapter = XAdapter(Reject(), dry_run=False)
+    # The injected adapter drives real dispatch. Keep unrelated topic discovery offline.
+    monkeypatch.setattr(entry.airgap, "enabled", lambda: True)
+    monkeypatch.setattr(entry, "build_adapters", lambda *a, **kw: {account: adapter})
+    lifecycle._media_sweep()
+    db = DB()
+    with closing(db.conn):
+        assert bus.tail(db, kinds=("media.drafts_changed",))
+    for day in (16, 17):
+        hold_clock(monkeypatch, datetime(2026, 12, day, 12, 1))
+        [issue] = api("GET", "/v1/media/today").json()["issues"]
+        assert issue["deliveryId"] == "rejected" and not issue["uncertain"]
+    [send] = api("GET", "/v1/media/results", params={"delivery": issue["deliveryId"]}).json()["receipts"]["sends"]
+    assert send["id"] == "rejected" and send["state"] == "failed"
+    hold_clock(monkeypatch, datetime(2026, 12, 24, 12))
+    assert api("GET", "/v1/media/today").json()["issues"] == []
+    hold_clock(monkeypatch, datetime(2026, 12, 17, 12, 1))
+    with closing(MediaStore()) as store:
+        store.conn.execute(
+            """INSERT INTO media_deliveries (id, draft_id, revision, account_id, kind, due_at, state, sent_at, created_at, dry_run)
+               SELECT 'published', draft_id, revision + 1, account_id, kind, due_at, 'sent', ?, created_at, dry_run
+               FROM media_deliveries WHERE id = 'rejected'""",
+            (SystemClock().now().isoformat(),),
+        )
+    assert api("GET", "/v1/media/today").json()["issues"] == []
+
+
+def test_interrupted_send_can_be_opened_from_today_after_its_original_week(api, monkeypatch):
+    from brindle.daemon import lifecycle
+    from brindle.media import entry
+
+    hold_clock(monkeypatch, datetime(2026, 12, 16, 12))
+    monkeypatch.setattr(entry.airgap, "enabled", lambda: True)
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    with closing(MediaStore()) as store:
+        add_delivery(store, Platform.X, "interrupted", "2026-12-01T12:00:00+00:00", state="sending")
+        store.conn.execute("UPDATE media_drafts SET state = 'scheduled' WHERE id = 'interrupted'")
+        with entry._run_lock(store):
+            lifecycle._media_sweep()
+            assert store.conn.execute("SELECT state FROM media_deliveries").fetchone()[0] == "sending"
+
+    lifecycle._media_sweep()
+    [issue] = api("GET", "/v1/media/today").json().get("issues", [])
+    assert issue["kind"] == "delivery" and issue["deliveryId"] == "interrupted"
+    receipts = api("GET", "/v1/media/results", params={"delivery": issue["deliveryId"]}).json()["receipts"]
+    [send] = receipts["sends"]
+    assert send["id"] == "interrupted" and send["state"] == "unclear"
+    fixed = api("PUT", "/v1/media/results/receipts/interrupted/reconciliation",
+                json={"answer": "page", "link": "https://example.com/post"})
+    assert fixed.json()["state"] == "sent"
+    assert api("GET", "/v1/media/today").json()["issues"] == []
+
+
+def test_setup_saves_the_whole_result_and_marks_done_last(api, monkeypatch):
+    from brindle.media import entry
+
+    monkeypatch.setattr(entry.airgap, "enabled", lambda: True)
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    assert api("GET", "/v1/media/setup").json()["done"] is False
+    # a setup the engine refuses is not done, and leaves nothing behind
+    assert api("PUT", "/v1/media/setup", json={**SETUP, "voice": "Loud"}).status_code == 400
+    assert api("PUT", "/v1/media/setup", json={**SETUP, "accounts": []}).status_code == 400
+    assert api("GET", "/v1/media/setup").json()["done"] is False
+    assert api("GET", "/v1/media/accounts").json()["accounts"] == []
+
+    saved = api("PUT", "/v1/media/setup", json=SETUP).json()
+    first_id = saved["accounts"][0]["id"]
+    assert saved["done"] is True and saved["voice"] == "Plain" and saved["neverSay"] == ["game-changer"]
+
+    # "reopen Media": a later read, from the store alone, shows all of it
+    again = api("GET", "/v1/media/setup").json()
+    assert again == saved
+    assert [s["name"] for s in again["sources"]] == ["coldframe/coldframe", "coldframe.dev/changelog.xml"]
+    assert again["samples"] == SETUP["samples"] and again["approve"] is True
+    assert [a["handle"] for a in api("GET", "/v1/media/accounts").json()["accounts"]] == ["@coldframehq.bsky.social"]
+
+    # the same account on a second setup keeps its id; nothing is doubled
+    second = api("PUT", "/v1/media/setup", json={**SETUP, "approve": False, "neverSay": []}).json()
+    assert [a["id"] for a in second["accounts"]] == [first_id] and len(second["sources"]) == 2
+    assert second["approve"] is False and second["neverSay"] == []
+
+    # handles and names that slug to the same text are different accounts and sources: none overwrites another
+    both = {"accounts": [{"platform": "bluesky", "handle": "@brand.name"}, {"platform": "bluesky", "handle": "@brand-name"}],
+            "sources": [{"kind": "github", "name": "a/b-c"}, {"kind": "github", "name": "a-b/c"},
+                        {"kind": "feed", "name": "https://example.com/News"}, {"kind": "feed", "name": "https://EXAMPLE.com/news"},
+                        {"kind": "feed", "name": "https://example.com/news"}]}
+    api("PUT", "/v1/media/setup", json={**SETUP, **both})
+    third = api("PUT", "/v1/media/setup", json={**SETUP, **both}).json()
+    assert sorted(a["handle"] for a in third["accounts"]) == ["@brand-name", "@brand.name", "@coldframehq.bsky.social"]
+    assert len({a["id"] for a in third["accounts"]}) == 3
+    # two feed addresses differing in the path's case are two feeds; one differing only in the host's case is the same
+    assert len(third["sources"]) == 6 and len({s["id"] for s in third["sources"]}) == 6
+    assert [a["id"] for a in third["accounts"] if a["handle"] == "@coldframehq.bsky.social"] == [first_id]
+
+    # an address the feed and site connectors would always refuse (malformed, user info, a local host) is a 400 before
+    # anything is written, and a stored row that can't be read (an older install's) doesn't stop a valid setup
+    for bad in ("https://[example.com/feed", "https://user@example.com/f", "https://localhost/feed", "https://a b.example.com/"):
+        assert api("PUT", "/v1/media/setup", json={**SETUP, "sources": [{"kind": "feed", "name": bad}]}).status_code == 400
+    with closing(MediaStore()) as store:
+        store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, created_at) VALUES ('old', 'rss', 'old', "
+                           "'{\"url\": \"https://[broken\"}', '2026-12-01T00:00:00+00:00')")
+    fourth = api("PUT", "/v1/media/setup", json={**SETUP, **both})
+    assert fourth.status_code == 200 and len(fourth.json()["sources"]) == 6 + 1
+
+
+def _scheduled(store, ref, due, approved=None):
+    """A queued post due at `due`, queued (so approved) at `approved`, by default when it is due."""
+    from .media_fixtures import add_delivery
+
+    account = add_delivery(store, Platform.X, ref, due.isoformat(), state="scheduled", dry_run=False)[0]
+    if approved is not None:
+        store.conn.execute("UPDATE media_deliveries SET created_at = ? WHERE id = ?", (approved.isoformat(), ref))
+    return account
+
+
+def test_a_paused_account_is_skipped_by_the_queue_until_it_is_resumed(api):
+    from datetime import datetime, timedelta, timezone
+
+    from brindle.media import queue
+
+    class Later:
+        def now(self):
+            return datetime(2099, 1, 1, 12, tzinfo=timezone.utc)
+
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    now = datetime.now(timezone.utc)
+    with closing(MediaStore()) as store:
+        account = _scheduled(store, "stale", now - timedelta(days=3))
+        _scheduled(store, "fresh-1", now - timedelta(hours=2), approved=now - timedelta(hours=3))
+        _scheduled(store, "fresh-2", now - timedelta(hours=1), approved=now - timedelta(hours=3))
+        # due later: approved days ago (must ask again), and approved today (keeps its slot)
+        _scheduled(store, "later-old", now + timedelta(hours=3), approved=now - timedelta(days=3))
+        later = now + timedelta(hours=4)
+        _scheduled(store, "later-new", later, approved=now - timedelta(hours=1))
+
+    paused = api("PUT", f"/v1/media/accounts/{account}/pause", json={"paused": True, "reason": "Holiday"}).json()
+    assert paused["paused"] is True and paused["kind"] == "manual" and paused["reason"] == "Holiday"
+    assert [h["title"] for h in paused["held"] + paused["more"]] == ["stale", "fresh-1", "fresh-2", "later-old", "later-new"]
+    assert api("GET", "/v1/media/accounts").json()["accounts"][0]["state"] == "paused"
+    assert api("GET", f"/v1/media/accounts/{account}/pause").json()["paused"] is True
+    with closing(MediaStore()) as store:
+        assert queue.due(store, Later()) == []         # held, even a long time from now
+
+    # resume one at a time, asking again about what was approved over a day ago
+    resumed = api("PUT", f"/v1/media/accounts/{account}/pause",
+                  json={"paused": False, "mode": "one", "askAgain": True}).json()
+    assert resumed["paused"] is False and (resumed["mode"], resumed["askAgain"]) == ("one", True)
+    with closing(MediaStore()) as store:
+        due = {r["id"]: r["due_at"] for r in store.conn.execute("SELECT id, due_at FROM media_deliveries")}
+        assert "stale" not in due and "later-old" not in due     # approved over a day ago: back to awaiting approval
+        for ref in ("stale", "later-old"):
+            assert store.conn.execute("SELECT state FROM media_drafts WHERE id = ?", (ref,)).fetchone()[0] == "awaiting_approval"
+        assert datetime.fromisoformat(due["later-new"]) == later      # still due later: not brought forward
+        assert datetime.fromisoformat(due["fresh-2"]) - datetime.fromisoformat(due["fresh-1"]) >= timedelta(minutes=45)
+        assert [d.id for d in queue.due(store, Later())] == ["fresh-1"]    # one at a time, the rest wait their gap
+    assert api("GET", f"/v1/media/accounts/{account}/pause").json()["mode"] == "one"
+    assert api("PUT", "/v1/media/accounts/nope/pause", json={"paused": True}).status_code == 404
+
+
+@pytest.mark.variant("An old approval queued after a runner outage still needs fresh approval when the account resumes")
+def test_resume_asks_again_by_when_it_was_approved_not_when_the_runner_queued_it(api):
+    from datetime import datetime, timedelta, timezone
+
+    from brindle.media import queue
+    from brindle.media.clock import SystemClock
+
+    from .media_fixtures import add_account
+
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    now = datetime.now(timezone.utc)
+    with closing(MediaStore()) as store:
+        account = add_account(store, Platform.X)
+        for ref, approved in (("old", now - timedelta(days=3)), ("new", now - timedelta(hours=1))):
+            store.conn.execute(
+                "INSERT INTO media_drafts (id, account_id, platform, kind, text, stakes, state, content_hash, created_at, updated_at) "
+                "VALUES (?, ?, 'x', 'post', ?, 'low', 'approved', ?, ?, ?)", (ref, account.id, ref, ref, approved.isoformat(), approved.isoformat()))
+            queue.schedule(store, ref, SystemClock())      # the runner queues both just now, the old one after an outage
+
+    api("PUT", f"/v1/media/accounts/{account.id}/pause", json={"paused": True})
+    api("PUT", f"/v1/media/accounts/{account.id}/pause", json={"paused": False, "mode": "all", "askAgain": True})
+    with closing(MediaStore()) as store:
+        states = dict(store.conn.execute("SELECT id, state FROM media_drafts").fetchall())
+        assert states == {"old": "awaiting_approval", "new": "scheduled"}
+
+
+def _launch(store, approver_role="Approver", invite=None):
+    from datetime import datetime, timezone
+
+    from .media_fixtures import add_account, add_story
+
+    now = datetime.now(timezone.utc).isoformat()
+    add_story(store, "coldframe-3", "Roadmap for 3.0", visibility="private")
+    account = add_account(store, Platform.X)
+    store.conn.execute(
+        "INSERT INTO media_drafts (id, account_id, platform, kind, text, source_item_ids_json, stakes, state, content_hash, "
+        "created_at, updated_at) VALUES ('d1', ?, 'x', 'post', 'wait', '[\"coldframe-3\"]', 'low', 'embargoed', 'h', ?, ?)",
+        (account.id, now, now))
+    store.conn.execute("INSERT INTO media_team (id, name, role, invite, created_at) VALUES ('noor', 'Noor', ?, ?, ?)",
+                       (approver_role, invite, now))
+    store.conn.execute("INSERT INTO media_team (id, name, role, created_at) VALUES ('hannah', 'Hannah', 'Owner', '0')")
+
+
+def test_team_coverage_is_saved_per_person_and_checked_when_saved(api):
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    with closing(MediaStore()) as store:
+        _launch(store)
+    team = api("GET", "/v1/media/team").json()
+    assert team["launch"]["id"] == "coldframe-3" and team["coverage"] is None
+    assert [c["id"] for c in team["choices"]] == ["approver", "phone", "hold"]
+
+    # an invite is a pending row, never a mail, and a pending person can't cover a launch
+    invited = api("POST", "/v1/media/team/invites", json={"email": "sam@coldframe.dev"}).json()
+    sam = next(p for p in invited["people"] if p["name"] == "sam@coldframe.dev")
+    assert sam["pending"] is True and sam["role"] == "Viewer"
+    assert api("POST", "/v1/media/team/invites", json={"email": "not-an-address"}).status_code == 400
+    assert api("PUT", f"/v1/media/team/{sam['id']}/role", json={"role": "Approver"}).status_code == 200
+    refused = api("PUT", "/v1/media/team/coverage", json={"launchId": "coldframe-3", "choice": "approver", "personId": sam["id"]})
+    assert refused.status_code == 400
+    assert api("PUT", "/v1/media/team/coverage", json={"launchId": "nope", "choice": "hold"}).status_code == 404
+
+    saved = api("PUT", "/v1/media/team/coverage",
+                json={"launchId": "coldframe-3", "choice": "approver", "personId": "noor"}).json()
+    assert saved["coverage"] == {"launchId": "coldframe-3", "choice": "approver", "personId": "noor", "eligible": True}
+    # reopened: still saved; and when the person stops being an approver the row says it no longer covers
+    assert api("GET", "/v1/media/team").json()["coverage"]["personId"] == "noor"
+    assert api("PUT", "/v1/media/team/noor/role", json={"role": "Viewer"}).json()["coverage"]["eligible"] is False
+
+    # each choice is checked against the person named: an approver who is away, the phone for anyone but the owner,
+    # hold for anyone at all
+    api("PUT", "/v1/media/team/noor/role", json={"role": "Approver"})
+    with closing(MediaStore()) as store:
+        store.conn.execute("UPDATE media_team SET away = 'Thu 17' WHERE id = 'noor'")
+    cover = lambda choice, person: api("PUT", "/v1/media/team/coverage",  # noqa: E731
+                                       json={"launchId": "coldframe-3", "choice": choice, "personId": person})
+    assert api("GET", "/v1/media/team").json()["coverage"]["eligible"] is False        # away since it was saved
+    assert [cover("approver", "noor").status_code, cover("phone", "noor").status_code, cover("hold", "hannah").status_code,
+            cover("phone", None).status_code, cover("hold", "ghost").status_code, cover("hold", "").status_code] == [400] * 6
+    done = cover("phone", "hannah").json()["coverage"]
+    assert (done["choice"], done["personId"], done["eligible"]) == ("phone", "hannah", True)

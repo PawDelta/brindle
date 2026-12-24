@@ -22,11 +22,14 @@ class _DTO(BaseModel):
 
 class RepoDTO(_DTO):
     """A repo brindle has worked in. ``demo``: brindle's practice repo (under the
-    demo folder), which the app does not offer as a project to start in."""
+    demo folder), which the app does not offer as a project to start in.
+    ``last_used``: when brindle last worked there (epoch seconds), for the
+    pickers' recent-first order; the list itself keeps first-opened order."""
 
     repo_root: str
     name: str
     demo: bool = False
+    last_used: float | None = None
 
 
 class OrgIdentityDTO(_DTO):
@@ -316,11 +319,140 @@ class MediaStoryDTO(_DTO):
     drafts: list[MediaDraftDTO]
 
 
+class MediaPostingChoicesDTO(_DTO):
+    platform: str
+    format: Literal["text", "image", "video", "thread", "link"]
+    weekday: int
+    hour: int
+    length: int
+    hashtagCount: int
+    mentionCount: int
+    tone: str | None
+
+
+class MediaTopicSuggestionDTO(_DTO):
+    id: str
+    topicId: str
+    title: str
+    kind: Literal["trending", "evergreen"]
+    reason: str
+    choices: MediaPostingChoicesDTO
+    score: float
+    decision: Literal["accepted"] | None = None   # an accepted suggestion stays listed so it can be drafted
+
+
+class MediaTopicsDTO(_DTO):
+    suggestions: list[MediaTopicSuggestionDTO]
+
+
+class MediaTopicDecisionDTO(_DTO):
+    id: str
+    decision: Literal["accepted", "dismissed"]
+
+
+MediaSure = Literal["very sure", "fairly sure", "early sign", "too early to say"]
+
+
+class MediaInsightWeekDTO(_DTO):
+    start: str                  # its Monday
+    ratio: float | None         # the week's typical views over usual; null with nothing measured
+    posts: int
+
+
+class MediaBestTimeDTO(_DTO):
+    weekday: int                # Monday is 0
+    hour: int
+    ratio: float
+    days: list[float | None]    # each weekday's typical ratio, Monday first
+    nextWeekday: int | None
+    sure: MediaSure
+    posts: int
+
+
+class MediaFindingDTO(_DTO):
+    """A claim about the posts sharing one choice: how far from usual they land, and how sure that is."""
+    feature: str                # format, topic_kind, weekday, length or hashtag_count
+    bucket: str
+    ratio: float | None
+    otherBucket: str | None     # what it is compared with, when it is a comparison
+    otherRatio: float | None
+    sure: MediaSure
+    posts: int
+
+
+class MediaInsightPostDTO(_DTO):
+    id: str
+    title: str
+    platform: str
+    sentAt: str
+    format: Literal["text", "image", "video", "thread", "link"]
+    topicKind: str | None
+    picture: str | None
+    ratio: float | None
+    likes: int | None
+    replies: int | None
+    usualLikes: float | None    # only for an idea on a network that reports no views
+    url: str | None = None      # the live post, where the network gave its address
+
+
+class MediaNetworkInsightDTO(_DTO):
+    platform: str
+    measure: Literal["reach", "likes"]
+    posts: int
+    line: list[float | None]    # the last four full weeks: views over usual, or likes a post
+    finding: MediaFindingDTO | None
+    best: MediaInsightPostDTO | None
+
+
+class MediaInsightIdeaDTO(_DTO):
+    """An accepted suggestion that went out. ``score`` is the result over usual, null until it can be judged."""
+    post: MediaInsightPostDTO
+    score: float | None
+
+
+class MediaCustomerInsightsDTO(_DTO):
+    through: str                # the last day covered
+    weeks: list[MediaInsightWeekDTO]
+    weeksAbove: int             # how many of the latest weeks in a row beat usual
+    bestTime: MediaBestTimeDTO | None
+    networks: list[MediaNetworkInsightDTO]
+    ideas: list[MediaInsightIdeaDTO]
+    ideasDidWell: int
+    ideasJudged: int
+    notes: list[MediaFindingDTO]
+
+
+class MediaOfferExampleDTO(_DTO):
+    handle: str
+    text: str
+    when: str
+    tone: int | None = None   # which colouring of the faces the person wears
+
+
+class MediaOfferDTO(_DTO):
+    """An offer to stop asking about one kind of Media message: what was approved as written so far, what would go
+    out by itself and what would still ask. Accepting it adds ``rule_name`` to the account's automation rules."""
+
+    id: str
+    title: str
+    platform: str
+    handle: str
+    when: str
+    examples: list[MediaOfferExampleDTO]
+    more: int      # approved as written beyond the examples shown
+    sends: list[str]
+    asks: list[str]
+    rule_group: str
+    rule_name: str
+    rule_applies: str
+
+
 class InboxItemDTO(_DTO):
     kind: str
     reason: str
     product: Literal["media"] | None = None
     media_stories: list[MediaStoryDTO] | None = None
+    media_offer: MediaOfferDTO | None = None   # a media_offer item's offer
     # Which part of the Inbox the row belongs in: "needs_you" or "from_team".
     # Unrelated to ``section``, a document request's heading.
     inbox_group: str | None = None
@@ -865,7 +997,7 @@ class PlanVersionSummaryDTO(_DTO):
 
     version: int | None = None
     rev: int
-    state: Literal["draft", "asking", "approved", "building", "paused", "archived"]
+    state: Literal["draft", "asking", "approved", "building", "paused", "shipped", "archived"]
     draft: bool = False
     latest: bool = False
     asked_by: str | None = None
@@ -935,6 +1067,9 @@ class PlanDTO(_DTO):
     gate: PlanGateDTO | None = None
     # The Team plan it was shared under has ended: a personal doc, with no gate, until it comes back.
     team_ended: bool = False
+    # Someone besides the person must approve (a required reviewer or an org rule): the reader
+    # then keeps Ask for approval, Approve and Build as their own presses.
+    needs_approvers: bool = False
     # "Running alongside this plan": tasks assigned outside it while it was open, oldest first.
     alongside: list[PlanAlongsideDTO] = []
     # Set while a new draft pauses the version that was building: the reader's banner.
@@ -942,7 +1077,7 @@ class PlanDTO(_DTO):
     # Where the plan is (plans.phase): draft, or its latest version's state. ``version``: that
     # latest version (None before the first ask); ``versions``: all of them, newest first, the
     # open draft first (plan_docs._version_summaries). A version's text is read with GET .../versions/{n}.
-    phase: Literal["draft", "asking", "approved", "building", "paused"] = "draft"
+    phase: Literal["draft", "asking", "approved", "building", "paused", "shipped"] = "draft"
     version: PlanVersionSummaryDTO | None = None
     versions: list[PlanVersionSummaryDTO] = []
 
@@ -958,7 +1093,7 @@ class PlanVersionActionDTO(_DTO):
     plan_id: str
     rev: int
     version: int | None = None
-    phase: Literal["draft", "asking", "approved", "building", "paused"]
+    phase: Literal["draft", "asking", "approved", "building", "paused", "shipped"]
     # approve: this call approved it; build: this call started the build (False: already building);
     # start: it opened the draft (False: one was open already).
     changed: bool = True
@@ -1693,8 +1828,8 @@ class ActivePingStatusDTO(_DTO):
     ("login_profile_unread") or is turned off ("login_profile_off"), so
     the person runs `brindle privacy forget` in a terminal; else None.
     ``notice_due``: the app
-    shows the notice (unseen, and only the region's opt-in, if anything,
-    holds the sends). ``consent_required``:
+    shows the notice (unseen, or seen without the opt-in this region needs,
+    and only that opt-in, if anything, holds the sends). ``consent_required``:
     this machine's region sends nothing without an explicit opt-in (then
     ``active_ping`` is on only once given); ``consent``: "granted" once the
     person turned it on (``consent_at``, the local day), else None.
@@ -1720,3 +1855,4 @@ class ActivePingStatusDTO(_DTO):
     forget_blocked: str | None = None
     policy_url: str
     policy_version: str
+    supports_legacy_decline: bool = False

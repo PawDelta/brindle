@@ -112,12 +112,15 @@ function signed(view: View): Map<string, number> {
 }
 
 /* The review's standing as this account sees it (shared_reader._gate over plans.tally). */
-export function gate(view: View, me: string): PlanGateDTO {
+export function gate(view: View, me: string, scope: "current" | "history" = "current"): PlanGateDTO {
   const read = reviewRows(view);
   const [people, rules] = read ?? [new Map<string, boolean>(), []];
   const asked = new Map<string, number>();
   for (const t of list(view.threads)) {
-    if (isObj(t) && t.status === "open" && !t.question && str(t.author)) asked.set(t.author, Math.max(asked.get(t.author) ?? 0, at(t.at)));
+    if (!isObj(t) || t.status !== "open" || t.question || !str(t.author)) continue;
+    // Only discard known earlier feedback. Legacy threads may have no revision.
+    if (scope === "current" && isInt(t.rev) && isInt(view.rev) && t.rev < view.rev) continue;
+    asked.set(t.author, Math.max(asked.get(t.author) ?? 0, at(t.at)));
   }
   const signs = signed(view);
   const withdrawn = list(view.revisions).some(r => isObj(r) && r.rev === view.rev && r.withdrawn === true);

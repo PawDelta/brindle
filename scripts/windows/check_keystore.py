@@ -46,6 +46,7 @@ def round_trip(title: str, store) -> bool:
 def main() -> int:
     home = Path(tempfile.mkdtemp(prefix="brindle-keystore-"))
     os.environ["BRINDLE_HOME"] = str(home)
+    os.environ["BRINDLE_NO_ACTIVE_PING"] = "1"
     from brindle import keystore
     from brindle.pro import auth, credentials, license, team_seat
 

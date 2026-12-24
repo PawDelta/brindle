@@ -4,6 +4,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from brindle import bus
+from brindle.daemon import auth
 from brindle.daemon.app import build_app
 from brindle.daemon.auth import WS_UNAUTHORIZED
 
@@ -162,7 +163,7 @@ def _readiness_slow_gh_is_parallel_and_bounded(db, monkeypatch, caplog):
     for (future, _, _), result in zip(scheduled, results, strict=True):
         future.set_result(result)
     for future in review._merge_checks.values():
-        assert future.result() is False
+        assert future.result() is None
     assert not any(record.exc_info for record in caplog.records)
 
 
@@ -299,6 +300,41 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
     assert asked == ["https://github.com/o/r/pull/0"]
 
 
+@pytest.mark.variant("The app must hear that recording changed even when no agent did")
+def test_liveness_reports_recording_changes_without_agent_changes(db, monkeypatch):
+    from brindle import debuglog
+    from brindle.daemon.events import Feed, LIVENESS_SECONDS
+
+    recording = False
+    monkeypatch.setattr(debuglog, "enabled", lambda: recording)
+    feed = Feed(db, panes=list)
+    assert feed.tick(0) == [{"type": "liveness", "agents": {}, "debug_enabled": False}]
+
+    recording = True
+    assert feed.tick(LIVENESS_SECONDS) == [
+        {"type": "liveness", "agents": {}, "gone": [], "debug_enabled": True},
+    ]
+    assert not feed.tick(2 * LIVENESS_SECONDS)
+
+
+def test_liveness_reports_recording_off_when_settings_are_malformed(db, monkeypatch):
+    from brindle import active_ping, config
+    from brindle.daemon.events import Feed, LIVENESS_SECONDS
+
+    monkeypatch.setattr(active_ping, "debug_account", lambda: (True, True))
+    feed = Feed(db, panes=list)
+    assert feed.tick(0)[0]["debug_enabled"] is True
+
+    settings = config.user_config_path()
+    settings.write_text("{", encoding="utf-8")
+    assert feed.tick(LIVENESS_SECONDS) == [
+        {"type": "liveness", "agents": {}, "gone": [], "debug_enabled": False},
+    ]
+
+    settings.write_text("{}", encoding="utf-8")
+    assert feed.tick(2 * LIVENESS_SECONDS)[0]["debug_enabled"] is True
+
+
 def _session_changed_tracks_head_and_index_without_status_changes(db, tmp_path, memory):
     from brindle import git
     from brindle.daemon.events import Feed
@@ -396,6 +432,15 @@ def test_missing_token_is_rejected(db):
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     assert closed.value.code == WS_UNAUTHORIZED
+
+
+def test_first_frame_deadline_closes_event_socket(db, monkeypatch):
+    monkeypatch.setattr(auth, "FIRST_FRAME_TIMEOUT", 0)
+    with TestClient(build_app(TOKEN)) as client, \
+            client.websocket_connect("/v1/events") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == 4408
 
 
 @pytest.mark.parametrize("since,first", [(1, ["event", "event"])])

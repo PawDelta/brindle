@@ -20,6 +20,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,6 +134,7 @@ class LaunchContext:
     mcp_recovery: bool = False  # a fresh reviewer after a failed MCP connection
     chrome_chosen: bool | None = None  # claude_chrome_chosen of the pane's environment, where it's known
     resolved_model: str | None = None  # Claude model already checked in the launch context
+    launch_token: str | None = None  # fences Claude's mail hooks to this process launch
 
 
 def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
@@ -197,8 +199,10 @@ def _codex_configured_model(config: dict, active: dict) -> str | None:
     return model.strip() if isinstance(model, str) and model.strip() else None
 
 
-def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str | None:
-    """Select the effective config model, then apply the default precedence."""
+def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
+                        upgrade: Callable[[str], str] = str) -> str | None:
+    """Select the effective config model, then apply the default precedence
+    (``upgrade`` as in default_launch_model)."""
     from brindle import codex_hook, model_catalog
 
     fallback = model_catalog.default_model("codex")
@@ -209,14 +213,12 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str |
             active = _active_codex_profile(cfg)
             if model := _codex_configured_model(cfg, active):
                 return model
-            if not model_catalog.PREFER_CLI_DEFAULTS:
-                return fallback
             params = {"includeHidden": True}
             provider = active.get("model_provider") or cfg.get("model_provider")
             if provider:
                 params["modelProvider"] = provider
             seen = set()
-            while True:
+            while model_catalog.PREFER_CLI_DEFAULTS:
                 result = server.call("model/list", params)
                 for entry in result["data"]:
                     model = entry.get("model")
@@ -234,11 +236,13 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None) -> str |
         active = _active_codex_profile(cfg)
         if model := _codex_configured_model(cfg, active):
             return model
-    return fallback
+    return upgrade(fallback) if fallback else None
 
 
-def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None) -> str | None:
-    """Resolve an unpinned CLI profile to the model Brindle can pass explicitly."""
+def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None,
+                         upgrade: Callable[[str], str] = str, repo_root: str | None = None) -> str | None:
+    """Resolve an unpinned CLI profile to the model Brindle can pass explicitly. ``upgrade`` moves
+    a version brindle chose itself to a newer one the launch can run, never one the person set."""
     from brindle import company_login, model_catalog
 
     provider = profile.provider
@@ -250,19 +254,45 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         # Codex reads effective (possibly worktree-local) configuration itself.
         if env is None:
             effective["CODEX_HOME"] = profile.env.get("CODEX_HOME") or codex_home()
-        return codex_default_model(cwd, env=effective)
+        return codex_default_model(cwd, env=effective, upgrade=upgrade)
     if provider == "opencode":
         from brindle import opencode
 
-        return opencode.configured_model(cwd, effective) or fallback
+        return opencode.configured_model(cwd, effective) or upgrade(fallback)
     if model := company_login.claude_model(None, cwd):
         return model
     model = _claude_configured_model(profile, cwd, effective)
     if not model:
         implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
-        return implicit or fallback
-    if model in ("haiku", "sonnet", "opus"):
-        return effective.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL") or model_catalog.ALIASES.get(model, model)
+        if implicit:
+            return implicit
+        # Resolve the default's alias through the org's grants, as a profile naming it does;
+        # only an unresolved alias (no policy) falls back to the shipped version.
+        alias = model_catalog._PROVIDER_DEFAULTS["claude"]
+        granted = claude_launch_model(alias, cwd, repo_root=repo_root, upgrade=upgrade)
+        return granted if granted and granted != alias else upgrade(fallback)
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        family = model.removesuffix("[1m]")
+        override = effective.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL")
+        if override and model.endswith("[1m]"):
+            return override.removesuffix("[1m]") + "[1m]"
+        return override or model
+    if model == "haiku":
+        return (effective.get("ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                or upgrade(model_catalog.BUILTIN_ALIASES[model]))
+    return model
+
+
+def claude_launch_model(model: str | None, cwd: str | None, *, repo_root: str | None = None,
+                        upgrade: Callable[[str], str] | None = None) -> str | None:
+    from brindle import company_login, model_catalog
+
+    model = company_login.claude_model(model, cwd)
+    if model in model_catalog.CLAUDE_FLOATING_ALIASES:
+        from brindle.pro.team_policy import claude_alias_model
+
+        resolved = claude_alias_model(repo_root or cwd or os.getcwd(), model)
+        return upgrade(resolved) if upgrade and resolved and resolved != model else resolved
     return model
 
 
@@ -1073,6 +1103,9 @@ class Provider:
 
         return bool(prompt_answer.TOOL_PERMISSION.search("\n".join(prompt_answer.plain(screen).splitlines()[-25:])))
 
+    # Whether input_ready needs ``screen``'s styling (capture-pane -e).
+    styled_input_ready = False
+
     def input_ready(self, screen: str) -> bool:
         """Whether ``screen`` shows the CLI's own input box, so its launch is
         past any startup prompt."""
@@ -1110,11 +1143,16 @@ class Provider:
         from brindle import prompt_answer
 
         lines = prompt_answer.plain(screen).splitlines()
-        start, end = self._composer_bounds(lines)
+        start, end = self._draft_bounds(screen, lines)
         if start < 0 or end == len(lines):
             return None
         match = self.INPUT_LINE.match(lines[start])
         return "\n".join([match.group(1).lstrip(), *lines[start + 1:end]]).rstrip()
+
+    def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
+        """``_composer_bounds`` for ``composer_text``, for a provider that also
+        needs the captured ``screen``'s styling."""
+        return self._composer_bounds(lines)
 
     def clear_input(self, target: str, *, server) -> None:
         """Discard a multiline draft before retrying a worker's first brief."""
@@ -1815,21 +1853,23 @@ def _short_path(path: str) -> str:
     return buffer.value if windll and windll.kernel32.GetShortPathNameW(path, buffer, len(buffer)) else path
 
 
-def _status_command() -> str | None:
+def _status_command(auth: str | None = None) -> str | None:
     """Claude Code's status line command (providers.status_line). Unlike a hook
     it is always a line for a shell. On Windows that is Git Bash or PowerShell,
     so it is only words both read alike: None when Python's path can't be one."""
     from brindle import subscription_usage
 
     name, identity = subscription_usage.STATUS_IDENTITY, subscription_usage.identity() or ""
+    binding = f"{subscription_usage.STATUS_AUTH}={'subscription' if auth == 'subscription' else 'auto'}"
     if not pidctl.WINDOWS:
-        return f"{name}={shlex.quote(identity)} " + " ".join(
+        return f"{name}={shlex.quote(identity)} {binding} " + " ".join(
             shlex.quote(a) for a in [*brindle_invocation(), "_statusline"])
     exe, *args = brindle_invocation()
     exe = (exe if " " not in exe else _short_path(exe)).replace("\\", "/")
     if not re.fullmatch(r"[\w:./~+-]+", exe):
         return None
-    return " ".join([exe, *args, entry.WITH_ENV, f"{entry.HEX}{name}:{identity.encode().hex()}", "--", "_statusline"])
+    return " ".join([exe, *args, entry.WITH_ENV, f"{entry.HEX}{name}:{identity.encode().hex()}", binding,
+                     "--", "_statusline"])
 
 
 def _credential_file_denies() -> list[str]:
@@ -1846,7 +1886,7 @@ def _credential_file_denies() -> list[str]:
 
 
 def _pre_tool_matcher(ctx: "LaunchContext") -> str:
-    """Which tools Claude Code's PreToolUse hook sees: Bash always, the edit
+    """Which tools the general Claude Code PreToolUse hook sees: Bash always, the edit
     tools for a plan_first worker, every tool the permission policy rules on
     (the file, fetch and MCP tools, by name pattern: agents._pre_tool_policy
     denies or forces the prompt there) when the policy is on, and the file
@@ -1966,28 +2006,35 @@ class ClaudeCode(Provider):
         return prompt_answer.next_key(menu, prompt_answer.Decision("decline", option))
 
     def hooks_disabled(self, cwd: str | None, setting_sources: list[str] | None = None) -> str | None:
-        # brindle's hooks come in through --settings, which disableAllHooks
-        # (also what /hooks writes) turns off from any settings file Claude
-        # Code loads, as does a managed allowManagedHooksOnly. --setting-sources
-        # limits which of the person's own files it loads; managed ones always count.
+        # Claude takes the highest-precedence disableAllHooks value. The
+        # flags file adds brindle's hooks without setting that key, and
+        # managed allowManagedHooksOnly can also suppress them.
         config = claude_config_dir()
-        files = [(p, ("disableAllHooks", "allowManagedHooksOnly")) for p in managed_settings_paths()]
-        sources = {"user": [os.path.join(config, "settings.json")]}
+        files = [(p, True) for p in managed_settings_paths()]
+        sources = {"user": os.path.join(config, "settings.json")}
         if cwd:
-            sources["project"] = [os.path.join(cwd, ".claude", "settings.json")]
-            sources["local"] = [os.path.join(cwd, ".claude", "settings.local.json")]
-        for source in setting_sources or ("user", "project", "local"):
-            files += [(p, ("disableAllHooks",)) for p in sources.get(source, [])]
-        for path, keys in files:
+            sources["project"] = os.path.join(cwd, ".claude", "settings.json")
+            sources["local"] = os.path.join(cwd, ".claude", "settings.local.json")
+        files += [(sources[source], False) for source in ("local", "project", "user")
+                  if source in sources and (not setting_sources or source in setting_sources)]
+        for path, managed in files:
             try:
                 data = _read_json(path)
             except (OSError, ValueError):
                 continue
-            key = next((k for k in keys if isinstance(data, dict) and data.get(k) is True), None)
-            if key:
-                home = os.path.expanduser("~")
-                shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
-                return f"{key} in {shown}"
+            if not isinstance(data, dict):
+                continue
+            if managed and data.get("allowManagedHooksOnly") is True:
+                key = "allowManagedHooksOnly"
+            elif data.get("disableAllHooks") is True:
+                key = "disableAllHooks"
+            elif data.get("disableAllHooks") is False:
+                return None
+            else:
+                continue
+            home = os.path.expanduser("~")
+            shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
+            return f"{key} in {shown}"
         return None
 
     @classmethod
@@ -2010,7 +2057,7 @@ class ClaudeCode(Provider):
 
     @staticmethod
     def _hook(event: str, agent_id: str, waiter: bool = False, timeout: int | None = None,
-              fail_closed: bool = False, waiter_only: bool = False) -> list[dict]:
+              fail_closed: bool = False, waiter_only: bool = False, launch_token: str | None = None) -> list[dict]:
         # The agent's id (and where brindle keeps its state) go in the command
         # itself, not just the pane's environment: Claude Code may run the
         # session in a process its background daemon started earlier, whose
@@ -2021,6 +2068,8 @@ class ClaudeCode(Provider):
 
         def command(name: str, block: bool = False) -> dict:
             hook = ["_hook", name, "--agent", agent_id]
+            if launch_token is not None:
+                hook += ["--launch-token", launch_token]
             if pidctl.WINDOWS:
                 # With ``args`` Claude Code starts the program itself: there the
                 # shell may be Git Bash or PowerShell, and neither reads the other.
@@ -2093,34 +2142,39 @@ class ClaudeCode(Provider):
             self._require_exec_hooks()
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
+        launch = {"launch_token": ctx.launch_token} if ctx.launch_token else {}
         settings = {
             "hooks": {
-                "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter),
-                "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id),
-                "Stop": self._hook("stop", ctx.agent_id, waiter=waiter),
-                "Notification": self._hook("notification", ctx.agent_id),
+                "SessionStart": self._hook("session-start", ctx.agent_id, waiter=waiter, **launch),
+                "UserPromptSubmit": self._hook("prompt-submit", ctx.agent_id, **launch),
+                "Stop": self._hook("stop", ctx.agent_id, waiter=waiter, **launch),
+                "Notification": self._hook("notification", ctx.agent_id, **launch),
                 # After a permission prompt is answered, the tool runs; flip
                 # 'waiting' back to 'processing'.
-                "PostToolUse": self._hook("tool-done", ctx.agent_id),
+                "PostToolUse": self._hook("tool-done", ctx.agent_id, **launch),
                 # A turn that ends on an API error (e.g. the usage limit) runs
                 # this instead of Stop.
-                "StopFailure": self._hook("stop-failure", ctx.agent_id),
+                "StopFailure": self._hook("stop-failure", ctx.agent_id, **launch),
                 # The agent's own built-in subagents (its Agent tool), so the
                 # sidebar can nest them under it.
-                "SubagentStart": self._hook("subagent-start", ctx.agent_id),
-                "SubagentStop": self._hook("subagent-stop", ctx.agent_id),
+                "SubagentStart": self._hook("subagent-start", ctx.agent_id, **launch),
+                "SubagentStop": self._hook("subagent-stop", ctx.agent_id, **launch),
                 # A shell command whose every part matches the profile's
                 # allowed_tools is approved here, so `cd sub && pytest`
                 # doesn't prompt (Claude Code's own rules match a compound
                 # command only as a whole). Anything else is left to Claude
-                # Code's permission system. The one thing brindle denies is a
-                # file edit by a plan_first worker whose plan isn't approved,
-                # so only those agents run the hook on edit tools too.
+                # Code's permission system. The hook also checks explicit
+                # helper models and gates edits for plan_first workers.
                 # A profile's write or read scope (brindle Pro guardrails)
                 # puts the file tools it covers under the hook too.
-                "PreToolUse": [{"matcher": _pre_tool_matcher(ctx),
-                                **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                                    start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)))[0]}],
+                "PreToolUse": [
+                    {"matcher": _pre_tool_matcher(ctx),
+                     **self._hook("pre-tool", ctx.agent_id, fail_closed=(
+                         start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]},
+                    # Claude Code matches tool names before it can inspect their inputs.
+                    # A helper with no model to check must survive a hook startup failure.
+                    {"matcher": "Agent|Workflow", **self._hook("pre-tool", ctx.agent_id, **launch)[0]},
+                ],
                 # When a tool would prompt, brindle's permission policy (off
                 # unless permission_policy is "on"; see brindle.permissions)
                 # may answer allow or deny from the structured request; no
@@ -2128,17 +2182,18 @@ class ClaudeCode(Provider):
                 # open it holds the request for the app's answer for the
                 # repo's permission_hold_seconds: Claude Code must let it.
                 "PermissionRequest": self._hook("permission-request", ctx.agent_id,
-                                                timeout=_permission_hook_timeout(ctx.cwd)),
+                                                timeout=_permission_hook_timeout(ctx.cwd), **launch),
                 # A person's chat: brindle writes its poke file (watched
                 # through the SessionStart hook's watchPaths) to start a
                 # waiter when none is live, instead of typing (wake.poke).
-                **({"FileChanged": self._hook(wake.EVENT, ctx.agent_id, waiter_only=True)}
+                **({"FileChanged": self._hook(wake.EVENT, ctx.agent_id, waiter_only=True, **launch)}
                    if wake.applies_poke(self.name, ctx.mode, bool(ctx.profile.headless)) else {}),
             },
             # Claude Code only tells status lines how much of the plan's usage
             # is spent. brindle's records that, then runs the person's own
             # status line, so what they see doesn't change.
-            **({"statusLine": {"type": "command", "command": status}} if (status := _status_command()) else {}),
+            **({"statusLine": {"type": "command", "command": status}}
+               if (status := _status_command(ctx.profile.auth)) else {}),
             # brindle's panes are one agent, one conversation. The agent view
             # (background sessions, "← for agents") lets a pane's foreground
             # session change, or show a task-launcher that looks like an
@@ -2166,6 +2221,12 @@ class ClaudeCode(Provider):
             # sign-in a real lapse needs (cloud_login.sign_in) instead.
             "gcpAuthRefresh": "",
         }
+        # Use the same repo config as PR creation, including in linked worktrees.
+        # An unreadable config must not prevent a Claude launch.
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            cwd = ctx.cwd or os.getcwd()
+            if user_config.load_repo_config(linked_main(cwd) or cwd).pr_footer:
+                settings["attribution"] = {"commit": "", "pr": f"{user_config.PR_LOGO} {user_config.PR_FOOTER}"}
         if ctx.mode != "interactive":
             # A worker's file tools may not touch the credential stores its
             # shell commands are denied (permissions.prints_credentials):
@@ -2193,13 +2254,15 @@ class ClaudeCode(Provider):
         # off from the next launch.
         if not (claude_chrome_chosen(p.env) if ctx.chrome_chosen is None else ctx.chrome_chosen):
             argv.append("--no-chrome")
+        allowed_tools = ["mcp__brindle__reply_doc_question"] if ctx.mode == "doc_question" else [
+            "mcp__brindle", *codemap.ALLOWED_TOOLS, *(p.allowed_tools or []),
+            # `//` makes the path absolute. These directories are read-only.
+            *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or []),
+        ]
         argv += [
             "--settings", json.dumps(settings),
             "--mcp-config", json.dumps(mcp),
-            "--allowedTools", ",".join(["mcp__brindle", *codemap.ALLOWED_TOOLS,
-                                        *(ctx.profile.allowed_tools or []),
-                                        # `//` makes the path absolute; reads only.
-                                        *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or [])]),
+            "--allowedTools", ",".join(allowed_tools),
         ]
         if p.hidden_brindle_tools:
             # The brindle tools a short-lived agent's role doesn't use
@@ -2235,12 +2298,9 @@ class ClaudeCode(Provider):
         # launcher then couldn't start, and the session sat dead until a sweep paused it.
         argv += (["--append-system-prompt-file", _system_prompt_file(ctx.agent_id, system)] if pidctl.WINDOWS
                  else ["--append-system-prompt", system])
-        from brindle import company_login
-
         model = ctx.resolved_model
         if model is None:
-            model = (company_login.claude_model(p.model, ctx.cwd) if p.model else
-                     default_launch_model(p, ctx.cwd or os.getcwd()))
+            model = claude_launch_model(p.model or default_launch_model(p, ctx.cwd or os.getcwd()), ctx.cwd)
         if model:
             argv += ["--model", model]
         argv += ["--permission-mode", start_mode]
@@ -2651,12 +2711,12 @@ def backend_label(backend: str) -> str:
     return {"keychain": "keychain", "secret-service": "secret service"}.get(backend, "key file")
 
 
-def claude_credential() -> Credential:
+def claude_credential(*, auth: str | None = None) -> Credential:
     """Which credential Claude Code uses in a brindle pane, in its own order of
     precedence: an org's managed settings, a cloud provider, ANTHROPIC_AUTH_TOKEN,
-    ANTHROPIC_API_KEY (exported, else stored with `brindle keys`), else the
+    ANTHROPIC_API_KEY (exported, else stored when auth permits it), else the
     subscription login. Names only; no value is read out."""
-    from brindle import keystore
+    from brindle import connections, keystore
 
     org = claude_org_managed()
     if org:
@@ -2666,10 +2726,17 @@ def claude_credential() -> Credential:
             return Credential("cloud", name, "environment")
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return Credential("subscription", "CLAUDE_CODE_OAUTH_TOKEN", "environment")
+    # A profile's auth takes precedence over the saved connection. The
+    # background /usage command still sees inherited environment credentials.
+    if auth is None:
+        use_stored = (connections.saved("claude").get("method") != "sign_in"
+                      or connections.org_managed("claude"))
+    else:
+        use_stored = auth not in ("subscription", "cloud")
     for name, kind in (("ANTHROPIC_AUTH_TOKEN", "token"), ("ANTHROPIC_API_KEY", "api key")):
         if os.environ.get(name):
             return Credential(kind, name, "environment")
-        if _stored_key(name):
+        if use_stored and _stored_key(name):
             try:
                 backend = keystore.backend_name()
             except keystore.CredentialError:
@@ -2813,9 +2880,15 @@ def trust_codex_project(repo_root: str, *, override: bool = False) -> bool:
     person gave Codex is kept unless ``override`` (they chose to trust it in
     the app). Edits only that one value, and writes only when the result
     parses to exactly the old config plus it. Returns whether it's trusted
-    now; leaves a missing Codex home alone."""
+    now, or False if the Codex home is missing or the trust guard blocks
+    the operation."""
     import stat
     import tomllib
+
+    from brindle import codex_hook
+
+    if not codex_hook._can_auto_trust():
+        return False
 
     path, key = codex_config_path(), os.path.realpath(repo_root)
     if not os.path.isdir(os.path.dirname(path)):
@@ -3221,21 +3294,52 @@ class Codex(Provider):
                           r"|grant these permissions|send input to (?:the existing )?terminal)")
     ANSI_SGR = re.compile(r"\x1b\[([0-9;]*)m")
     INPUT_LINE = re.compile(r"^[ \t]*›(.*)$")
-    FOOTER = re.compile(r"^[ \t]*(?:\? for shortcuts|\d+% context left)")
+    FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
+    WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
+    # A narrow pane wraps model · path · title, and the hint row under them
+    # loses "? for shortcuts" or changes altogether.
+    HINT_ROW = re.compile(r"^  (?:← for agents|tab to queue message)(?=\s*(?:⚠|$))")
+    # Codex draws the model and the path in two different 256 or true colours
+    # with a plain " · " between them, and colours every row the line wraps
+    # onto. A themed draft is coloured too, but in one colour.
+    STATUS_HEAD = re.compile(r"\x1b\[[0-9;]*38;([25];[0-9;]+)m[^\x1b]*\x1b\[(?:0|39)m · "
+                             r"(?!\x1b\[[0-9;]*38;\1m)\x1b\[[0-9;]*38;[25];")
+    STATUS_COLOUR = re.compile(r"\x1b\[[0-9;]*38;[25];")
 
-    def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
+    def _draft_bounds(self, screen: str, lines: list[str]) -> tuple[int, int]:
+        return self._composer_bounds(lines, screen.splitlines())
+
+    def _composer_bounds(self, lines: list[str], styled: list[str] | None = None) -> tuple[int, int]:
         prompts = [i for i, line in enumerate(lines) if self.INPUT_LINE.match(line)]
         start = prompts[-1] if prompts else -1
         end = next((i for i in range(len(lines) - 1, start, -1)
                     if self.FOOTER.match(lines[i])), len(lines))
         # Current Codex puts model/path above shortcuts, in a status block
         # separated from the draft by a blank row. Retain all other rows.
-        footer_start = end
+        block_end = end
+        while end == len(lines) and block_end > start + 1 and not lines[block_end - 1].strip():
+            block_end -= 1
+        footer_start = block_end
         while footer_start > start + 1 and lines[footer_start - 1].strip():
             footer_start -= 1
-        if end < len(lines) and footer_start < end and self.MODEL_PATH.match(lines[footer_start]):
-            end = footer_start
+        if footer_start < block_end and self.MODEL_PATH.match(lines[footer_start]):
+            # Codex hides shortcuts as soon as the delivery lead is typed.
+            # Only accept a detached final status block, never a path-like
+            # continuation followed by more draft text.
+            # Model names are configurable. Without shortcuts, require a
+            # nonempty prompt so a path-like draft can never look empty.
+            has_input = start >= 0 and lines[start].strip() != "›"
+            rows = lines[footer_start + 1:block_end]
+            warnings_only = all(self.WARNING_ROW.fullmatch(line) for line in rows)
+            # A wrapped status line reads like draft text, so only Codex's
+            # colours prove what it is. The hint row under it can be plain.
+            hint = bool(rows) and bool(self.HINT_ROW.match(rows[-1]))
+            status = (styled or [])[footer_start:block_end - hint]
+            proven = (bool(status) and bool(self.STATUS_HEAD.search(status[0]))
+                      and all(self.STATUS_COLOUR.search(line) for line in status[1:]))
+            if footer_start > start + 1 and (proven or warnings_only and (end < len(lines) or has_input)):
+                end = footer_start
         return start, end
 
     def paste_blocked(self, screen: str, interactive: bool) -> str | None:
@@ -3244,7 +3348,7 @@ class Codex(Provider):
         plain = self.ANSI_SGR.sub("", screen)
         lines = screen.splitlines()
         plain_lines = plain.splitlines()
-        start, end = self._composer_bounds(plain_lines)
+        start, end = self._composer_bounds(plain_lines, lines)
         # A returned chat composer and its footer supersede old approval
         # dialogs in the transcript. A selected numbered menu choice is
         # still an approval, even if a shortcuts footer is visible below it.
@@ -3355,6 +3459,8 @@ class Codex(Provider):
     def tool_permission(self, screen: str) -> bool:
         return super().tool_permission(screen) or bool(self.APPROVAL.search(self.ANSI_SGR.sub("", screen)))
 
+    styled_input_ready = True  # a wrapped status line is proven by its colour
+
     def input_ready(self, screen: str) -> bool:
         return self.launch_ready(screen)
 
@@ -3370,7 +3476,12 @@ class Codex(Provider):
         footer = "\n".join(lines[start:])
         return bool(re.search(r"\d+% context left|esc to interrupt", footer, re.I)
                     or (any(self.MODEL_PATH.match(line) for line in lines[start + 1:])
-                        and any(self.FOOTER.match(line) for line in lines[start + 1:])))
+                        and any(self.FOOTER.match(line) for line in lines[start + 1:]))
+                    # A narrow pane's hint row drops "? for shortcuts". A draft
+                    # can say the same, so it counts only inside a found footer:
+                    # one holding a hint row was proven by its colour.
+                    or any(self.HINT_ROW.match(line)
+                           for line in lines[self._draft_bounds(screen, lines)[1]:]))
 
     def after_launch(self, target: str) -> bool:
         # Same situation as Claude Code: a new worktree of the user's own repo.
@@ -3382,12 +3493,12 @@ class Codex(Provider):
         while time.time() < deadline:
             time.sleep(0.5)
             try:
-                screen = tmux.capture(target, lines=60)
+                screen = tmux.capture(target, lines=60, escapes=True)
             except tmux.TmuxError:
                 return False
-            screen = self.ANSI_SGR.sub("", screen)
             if self.launch_ready(screen):
                 return True
+            screen = self.ANSI_SGR.sub("", screen)
             if self.TRUST_DIALOG.search(screen):
                 if self.TRUST_SELECTED.search(screen):
                     tmux.send_keys(target, "Enter")

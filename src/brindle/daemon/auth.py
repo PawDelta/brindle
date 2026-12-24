@@ -70,6 +70,7 @@ from brindle.daemon import peer
 APP_ORIGINS = ("tauri://localhost", "http://tauri.localhost")
 FIRST_FRAME_TIMEOUT = 10.0      # seconds a WebSocket has to send its token
 WS_UNAUTHORIZED = 4401          # close code for a WebSocket whose first frame isn't the token
+WS_FIRST_FRAME_TIMEOUT = 4408   # close code when the first frame misses its deadline
 CALLER_TTL = 5.0                # seconds a caller's agent check is reused
 CALLER_CHECK_LIMIT = 20.0        # includes time queued behind other caller checks
 # Process-wide, so guards cannot grow a separate pool for every connection.
@@ -293,7 +294,8 @@ class Guard:
         try:
             first = await asyncio.wait_for(receive(), FIRST_FRAME_TIMEOUT)
         except asyncio.TimeoutError:
-            first = {"type": "timeout"}
+            await send({"type": "websocket.close", "code": WS_FIRST_FRAME_TIMEOUT})
+            return
         if first["type"] == "websocket.disconnect":
             return
         if first["type"] != "websocket.receive" or not self._token_ok(first.get("text")):

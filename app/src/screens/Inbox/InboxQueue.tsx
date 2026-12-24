@@ -34,7 +34,8 @@ import {
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
-import { OpenPr, itemControls, itemDetail } from "./rowActions";
+import { MediaOffer } from "./MediaOffer";
+import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 
 /* What the queue reads about an item's agent, session and repo, and where it can go from a row. */
@@ -114,6 +115,9 @@ function titleOf(row: Row): string {
       return n > 1 ? `${n} notices from your ${item.detail || "admin"}` : item.reason;
     case "media_batch":
     case "media_digest":
+    case "media_offer":
+    case "media_hosting_interest":
+    case "media_post_blocked":
       return item.reason;
     case "signoff_progress":
     case "shared_with_you":
@@ -231,7 +235,11 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "provider_update":
       return [item.detail];
     case "media_digest":
+    case "media_hosting_interest":
+    case "media_post_blocked":
       return [];
+    case "media_offer":
+      return ["Media", item.media_offer?.handle];
     case "pr_ready":
       return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ctx.repoName(item), ...prFacts(item), branch && <span className="mono">{branch}</span>];
     case "pr_opened":
@@ -273,6 +281,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [tab, setTab] = useState("all");
   /* undefined: not chosen yet (the first waiting row opens once the inbox is read). */
   const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
+  // Opening a PR can remove its row before the person has followed the link.
+  const [reviewRoot, setReviewRoot] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
@@ -349,7 +359,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   const done = (row: Row) => {
     const title = titleOf(row);
-    if (row.part === "team") {
+    if (row.part === "team" && row.kind !== "media_hosting_interest") {
       if (pending.current.has(row.key)) return;
       const token = {};
       pending.current.set(row.key, token);
@@ -399,6 +409,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (reviewRoot !== null) {
+      // A control can disappear as the sheet changes steps, leaving focus on the body.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setReviewRoot(null);
+      }
+      return;
+    }
     const target = e.target as HTMLElement | null;
     if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
@@ -446,7 +464,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return out.map((x) => ("row" in x
       ? <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
-          onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} />
+          onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} onReviewRoot={setReviewRoot} />
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
 
@@ -536,11 +554,13 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       <div className="iq-keys" aria-label="Keys">
         <span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>⏎</kbd> send or open</span><span><kbd>E</kbd> done</span><span><kbd>H</kbd> later</span><span><kbd>U</kbd> put back</span>
       </div>
+      {reviewRoot !== null && <InboxReviewSheet key={reviewRoot} root={reviewRoot} openUrl={ctx.openUrl} onClose={() => setReviewRoot(null)} />}
     </>
   );
 }
 
-const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch"
+/* An offer is answered with Allow or Keep asking, either of which dismisses it: no Done of its own. */
+const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
   && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
@@ -579,6 +599,7 @@ interface RowProps {
   client: DaemonClient;
   refresh(): Promise<void>;
   onToggle(): void;
+  onReviewRoot(root: string): void;
   onDone?(): void;
   /* Its Done is out, waiting for the Library: Done waits too. */
   doing?: boolean;
@@ -720,8 +741,10 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "pr_failed": {
       const url = item.url;
       if (url && ctx.openUrl) return btn("Open on GitHub", () => { void ctx.openUrl!(url); actions.run(item, "pr-not-now", {}); });
-      // No link and no session to review it in: Done is all there is.
-      return item.kind === "pr_failed" && ctx.review(item) ? btn("Review & open PR", ctx.review(item)) : null;
+      if (item.kind !== "pr_failed") return null;
+      const review = ctx.review(item);
+      if (review) return btn("Review & open PR", review);
+      return !inBody && !url && (item.root_id ?? item.agent_id) ? btn("Review & open PR", onToggle) : null;
     }
     case "plan":
     case "plan_paused":
@@ -772,6 +795,21 @@ function RowBody(props: RowProps & { title: string }) {
   if (row.kind === "media_batch") return <div className="iq-body" data-testid="row-body">
     <MediaBatch item={item} client={props.client} refresh={refresh} />
     <div className="iq-acts">{triage}</div>
+  </div>;
+  if (row.kind === "media_offer" && item.media_offer) return <div className="iq-body" data-testid="row-body">
+    <MediaOffer key={item.media_offer.id} offer={item.media_offer} client={props.client} refresh={refresh}
+      onOpenRules={nav && (() => nav({ screen: "settings", tab: "automation" }))} />
+  </div>;
+  if (row.kind === "media_hosting_interest") return <div className="iq-body" data-testid="row-body">
+    <div className="rounded-2xl bg-surface-2 px-4 py-3"><p>{item.detail}</p></div>
+    <div className="iq-acts">{triage}</div>
+  </div>;
+  if (row.kind === "media_post_blocked") return <div className="iq-body" data-testid="row-body">
+    <p className="whitespace-pre-wrap break-words">{item.detail}</p>
+    <div className="iq-acts">
+      {nav && <button type="button" className="btn btn-quiet" onClick={() => nav({ screen: "media", view: "sent", item: item.request_id ?? undefined })}>See what went out</button>}
+      {triage}
+    </div>
   </div>;
   if (row.kind === "media_digest") return <div className="iq-body" data-testid="row-body">
     <p className="whitespace-pre-wrap break-words">{item.detail}</p>
@@ -861,7 +899,9 @@ function RowBody(props: RowProps & { title: string }) {
 
   // Every other kind: its detail and its own controls, the way to its session, and triage.
   const detail = itemDetail(item);
-  const controls = itemControls({ item, actions, repo: ctx.repo(item), onDone: () => void refresh(), onGo: go, onReview: ctx.review(item), onNavigate: nav, openUrl: ctx.openUrl });
+  const root = item.root_id ?? item.agent_id;
+  const review = ctx.review(item) ?? (item.kind === "pr_failed" && !item.url && root ? () => props.onReviewRoot(root) : undefined);
+  const controls = itemControls({ item, actions, repo: ctx.repo(item), onDone: () => void refresh(), onGo: go, onReview: review, onNavigate: nav, openUrl: ctx.openUrl });
   const primary = controls === null && goOf(props, true);
   // The way to the session, unless the row's one action already is it.
   const toSession = !opensVisual(item) && (controls !== null || ELSEWHERE.includes(row.kind));

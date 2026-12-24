@@ -179,7 +179,7 @@ def prefetch(repo_root: str) -> Future[str]:
     tip, as just fetched), fetched on a thread of its own under the request's
     deadline, so a start's checks run while it fetches (start's ``fetched``)."""
     done: Future[str] = Future()
-    work = spawn.carry(session_sync.fresh_start)
+    work = spawn.carry_deadline(session_sync.fresh_start)
 
     def run() -> None:
         try:
@@ -824,12 +824,22 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     Conflict listing them). A live session there with failed agents (or the
     one ``session_id`` names) gets those restarted instead. Other sessions
     live in the checkout keep running either way."""
-    from brindle import keystore, secrets
+    from brindle import keystore, secrets, session_switch
+
+    if session_id:
+        named = [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
+                 if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id)]
+        match = next((a for a in named if a.id == session_id), named[0] if len(named) == 1 else None)
+        if match:
+            session_switch.check_ready_to_resume(db, match.id)
 
     chats = (a for a in reversed(db.list_agents(ws.id))
              if a.mode == "interactive" and (not session_id or a.id.startswith(session_id))
+             and not db.mark(a.id, sessions_mod.TRANSFERRED_TO)
              and (agents.is_alive(a) or a.status == "failed"))
-    live = (None if session_id else agents.find_running(db, ws, "supervisor")) or next(chats, None)
+    live = None if session_id else agents.find_running(db, ws, "supervisor")
+    if not live or db.mark(live.id, sessions_mod.TRANSFERRED_TO):
+        live = next(chats, None)
     live_needs_recovery = False
     if live:
         workers = agents.tree(db, live.id)
@@ -842,6 +852,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
+        session_switch.check_ready_to_resume(db, live.id)
         if home := db.get_workspace(live.workspace_id):
             pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
@@ -863,6 +874,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         return Conflict("paused", "Paused sessions:", PAUSED_CHOICES, available)
     else:
         chosen = available[0]
+    session_switch.check_ready_to_resume(db, chosen.root.id)
     others = [s for s in available if s.root.id != chosen.root.id]
     notes = pause_transferred(db, ws)
     notes += pull_main(db, chosen.workspace)
@@ -985,22 +997,19 @@ def send(db: DB, agent_id: str, message: str) -> str:
 
 def merge(db: DB, ws: Workspace, squash: bool = False) -> str:
     """Merge the workspace branch into its base branch locally."""
-    from brindle import autopilot, pipeline
+    from brindle import autopilot, milestone_gate, pipeline
 
     home = session_sync.session_checkout(db, ws)
-    if home is None:
-        return workspaces.merge_back(db, ws, squash)
     with pipeline.base_lock(ws.repo_root, ws.base_branch):
-        try:
-            old = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
-        except git.GitError:
-            log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-            return workspaces.merge_back(db, ws, squash)
-        target = workspaces.merge_back(db, ws, squash)
-        try:
-            autopilot.recheck_after_merge(db, home, old, git.head(target))
-        except Exception:
-            log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
+        gate = milestone_gate.for_branch(db, ws)
+        target, old, _, _ = pipeline.land_workspace(db, ws, squash, gate, track_base=home is not None)
+        if home is not None:
+            try:
+                if old is not None:
+                    autopilot.recheck_after_merge(db, home, old, git.head(target))
+            except Exception:
+                log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
+            session_sync.start_checks(db, home)
         return target
 
 

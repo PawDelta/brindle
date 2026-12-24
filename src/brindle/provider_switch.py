@@ -38,10 +38,12 @@ import uuid
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from functools import cache
+from itertools import islice
 from pathlib import Path
 
-from brindle import identity_lock, quota
+from brindle import identity_lock, quota, session_switch
 from brindle.db import DB, Agent
 from brindle.service.dto import InboxActionDTO, InboxChoiceDTO, InboxItemDTO
 
@@ -56,6 +58,10 @@ KIND_BACK = "provider_switch_back"
 # What the handoff note quotes from brindle's records.
 RECENT_MESSAGES = 10         # inbox rows to or from the old supervisor
 TRANSCRIPT_TAIL_ENTRIES = 40  # text turns from the old supervisor's transcript (agents.transcript_file)
+HANDOFF_PROMPT_BYTES = 64 * 1024
+ORIGINAL_REQUEST = "provider-switch-original-request"
+HANDOFF_ARCHIVE = "provider-switch-handoff:"
+HANDOFF_STARTUP = "provider-switch-handoff-startup"
 
 
 @dataclass
@@ -101,19 +107,19 @@ def _key_billed(profile) -> bool:
 
 
 def limited_until(provider: str, now: float, model: str | None = None, *,
-                  repo_root: str | None = None, env: dict[str, str] | None = None) -> float | None:
+                  repo_root: str | None = None, env: dict[str, str] | None = None,
+                  auth: str | None = None) -> float | None:
     """When ``provider`` (running ``model``) can take a supervisor again, or
     None while it can now: ``provider_health.limit``, the definition routing
     and the reviewer check use too (limited, closing, rate limited or
-    erroring, each until it lifts). An API-key Claude
-    (``quota._key_billed``) is never out of quota, though it can still be
-    rate limited or erroring."""
+    erroring, each until it lifts). An API-key Claude can hit a recorded
+    limit on its own route."""
     if provider not in SUPERVISOR_PROVIDERS:
         return None
     from brindle import provider_health
 
     sweep = _current_sweep.get()
-    health = provider_health.limit(provider, model, now=now, repo_root=repo_root, env=env,
+    health = provider_health.limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth,
                                    observe_quota=sweep.observe_quota if sweep else None)
     if sweep:
         sweep.observe(health.until)
@@ -122,36 +128,25 @@ def limited_until(provider: str, now: float, model: str | None = None, *,
     return None if health.ok else health.until
 
 
-def _supervisor_profile(provider: str, repo_root: str | None, name: str | None = None):
-    """The profile a supervisor launched on ``provider`` would use: the
-    configured supervisor choice, on that provider."""
+def _supervisor_route(provider: str, repo_root: str | None,
+                      name: str | None = None) -> tuple[dict[str, str] | None, str | None]:
+    """The supervisor's connection environment and auth from its profile."""
     from brindle import agents
-    from brindle.profiles import load_profile
-
-    profile = load_profile(name or agents.SUPERVISOR, repo_root)
-    if repo_root:
-        profile = agents._with_supervisor_choice(profile, provider, repo_root)
-    return replace(profile, provider=provider)
-
-
-def _supervisor_env(provider: str, repo_root: str | None, name: str | None = None) -> dict[str, str] | None:
-    """The profile/connection env a supervisor on ``provider`` runs with, or None."""
-    from brindle import connections
 
     try:
-        profile = connections.apply(_supervisor_profile(provider, repo_root, name), repo_root)
+        profile = agents.supervisor_launch_profile(provider, repo_root, name)
     except Exception:  # noqa: BLE001 - never fail switch checks over a missing profile
-        return None
-    return dict(profile.env) if profile.env else None
+        return None, None
+    return dict(profile.env) if profile.env else None, profile.auth
 
 
 def _supervisor_model(provider: str, repo_root: str | None, name: str | None = None) -> str | None:
     """The model a supervisor on ``provider`` runs, for one-model caps; None
     when it can't be told."""
-    from brindle import autopilot
+    from brindle import agents, autopilot
 
     try:
-        profile = _supervisor_profile(provider, repo_root, name)
+        profile = agents.supervisor_launch_profile(provider, repo_root, name)
     except (KeyError, OSError, ValueError):
         return None
     return autopilot.effective_profile_model(profile, repo_root) or None
@@ -165,57 +160,77 @@ def usable(provider: str, repo_root: str | None) -> bool:
     return provider in SUPERVISOR_PROVIDERS and not preflight.check(provider, repo_root)
 
 
-def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
-    """Eligible targets, ordered by headroom with a stable provider tie break."""
-    from brindle import airgap, autopilot, connections, policy
+def target_policy(repo_root: str | None):
+    from brindle import airgap
     from brindle.config import load_repo_config
-    from brindle.pro import managed_models
     from brindle.service.routing import RoutingPolicy
 
     cfg = load_repo_config(repo_root) if repo_root else None
     gate = RoutingPolicy.load(repo_root or "")
-    if gate.access.error or (cfg and airgap.enabled(cfg)):
+    return cfg, gate, not (gate.access.error or (cfg and airgap.enabled(cfg)))
+
+
+def target_allowed(provider: str, cfg, gate) -> bool:
+    return not (cfg and provider in cfg.exclude_providers) and gate.access.allows(provider)
+
+
+def target_profile(provider: str, repo_root: str | None, gate, *, name=None, agent_name=None):
+    from brindle import agents
+    from brindle.pro import managed_models
+
+    profile = agents.supervisor_launch_profile(provider, repo_root, name, agent_name=agent_name)
+    if gate.managed is not None:
+        if managed_models.refusal(gate.managed, profile):
+            return None
+        profile = managed_models.apply_profile(gate.managed, profile)
+    return profile
+
+
+def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg, gate) -> bool:
+    from brindle import policy
+
+    if not gate.access.allows_profile(profile.name, profile.provider, model):
+        return False
+    if cfg is None:
+        return True
+    info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
+                             provider=profile.provider, model=model, mode="handoff")
+    return policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info)).allowed
+
+
+def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
+    """Eligible targets, ordered by headroom with a stable provider tie break."""
+    from brindle import autopilot
+    from brindle.pro import managed_models
+
+    cfg, gate, allowed = target_policy(repo_root)
+    if not allowed:
         return []
     targets = []
     for provider in SUPERVISOR_PROVIDERS:
-        if (provider == current or (cfg and provider in cfg.exclude_providers)
-                or not gate.access.allows(provider)
-                or not usable(provider, repo_root)):
+        if provider == current or not target_allowed(provider, cfg, gate) or not usable(provider, repo_root):
             continue
         # Judge the identity a supervisor launched with this provider would use,
         # including a configured supervisor choice and the org's managed route.
-        profile = _supervisor_profile(provider, repo_root)
-        if gate.managed is not None:
-            if managed_models.refusal(gate.managed, profile):
-                continue
-            profile = managed_models.apply_profile(gate.managed, profile)
-        profile = connections.apply(profile, repo_root)
+        profile = target_profile(provider, repo_root, gate)
+        if profile is None:
+            continue
         route_env = dict(profile.env) if profile.env else None
-        if not allow_limited and limited_until(provider, now, repo_root=repo_root, env=route_env) is not None:
+        route = {"repo_root": repo_root, "env": route_env, "auth": profile.auth}
+        if not allow_limited and limited_until(provider, now, **route) is not None:
             continue
         if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
                                           or _key_billed(profile)):
             continue
-        model = autopilot.effective_profile_model(profile, repo_root) or None
-        if not gate.access.allows_profile(profile.name, provider, model):
+        model = gate.access.launch_model(provider, autopilot.effective_profile_model(profile, repo_root) or None)
+        if not target_model_allowed(profile, model, repo_root, cfg, gate):
             continue
-        if not allow_limited and model and limited_until(provider, now, model, repo_root=repo_root, env=route_env) is not None:
+        if not allow_limited and model and limited_until(provider, now, model, **route) is not None:
             continue    # a cap on the model this supervisor would run
-        if cfg is not None:
-            info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
-                                     provider=provider, model=model, mode="handoff")
-            decision = policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))
-            if not decision.allowed:
-                continue
-        if quota._non_subscription_route(provider, repo_root=repo_root, env=route_env):
+        if quota._non_subscription_route(provider, **route):
             q = None
         else:
-            q_kw = {}
-            if repo_root is not None:
-                q_kw["repo_root"] = repo_root
-            if route_env is not None:
-                q_kw["env"] = route_env
-            q = quota.get(provider, **q_kw)
+            q = quota.get(provider, **{key: value for key, value in route.items() if value is not None})
         window = quota.fullest(q, now=now) if q else None
         if q and (sweep := _current_sweep.get()):
             sweep.observe_quota(q)
@@ -276,7 +291,8 @@ def pick_target(current: str, repo_root: str | None, now: float) -> str | None:
 
 
 def confirmed_until(provider: str, now: float, model: str | None = None, *,
-                    repo_root: str | None = None, env: dict[str, str] | None = None) -> float | None:
+                    repo_root: str | None = None, env: dict[str, str] | None = None,
+                    auth: str | None = None) -> float | None:
     """When ``provider``'s confirmed limit lifts, or None while there is
     none: a recorded limit, or a full account window (or a full one-model
     cap on ``model``). Only this moves a supervisor away. A forecast
@@ -288,7 +304,7 @@ def confirmed_until(provider: str, now: float, model: str | None = None, *,
     from brindle import provider_health
 
     sweep = _current_sweep.get()
-    until = provider_health.limited_until(provider, model, now=now, repo_root=repo_root, env=env,
+    until = provider_health.limited_until(provider, model, now=now, repo_root=repo_root, env=env, auth=auth,
                                           observe_quota=sweep.observe_quota if sweep else None)
     if sweep:
         sweep.observe(until)
@@ -316,8 +332,8 @@ def out_of_quota(db: DB, root_id: str, now: float, *, recheck: bool = False) -> 
     if sweep and not recheck:
         return sweep.confirmed(*route)
     model = sweep.model(*route) if sweep else _supervisor_model(*route)
-    env = sweep.env(*route) if sweep else _supervisor_env(*route)
-    return confirmed_until(root.provider, now, model, repo_root=repo_root, env=env)
+    env, auth = sweep.route(*route) if sweep else _supervisor_route(*route)
+    return confirmed_until(root.provider, now, model, repo_root=repo_root, env=env, auth=auth)
 
 
 # -- offers ----------------------------------------------------------------------
@@ -339,6 +355,8 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
     """Offer to switch ``root_id`` when its provider is out of quota and
     ``pick_target`` finds another. Idempotent: an offer already open for the
     session is returned as is. None (and no row) when there is nothing to offer."""
+    if session_switch.pinned_provider(db, root_id):
+        return None
     if existing := open_offer(db, root_id):
         return existing
     until = out_of_quota(db, root_id, now)
@@ -355,6 +373,8 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
         return None
     offer_id = uuid.uuid4().hex
     with db.tx() as c:
+        if session_switch.pinned_provider(db, root_id):
+            return None
         # Serialize the history check and insert: dismissals and failed starts
         # consume this limit, and concurrent detections share the active offer.
         # Follow handovers so an early switch back cannot repeat this limit.
@@ -388,7 +408,8 @@ def maybe_offer_back(db: DB, now: float, *, switch_id: str | None = None) -> lis
             continue
         root = db.get_agent(original.new_root_id) if original.new_root_id else None
         if (root is None or not _active_root(root)
-                or root.provider != original.to_provider or identity_lock.locked_by(root.id)):
+                or root.provider != original.to_provider or identity_lock.locked_by(root.id)
+                or session_switch.pinned_provider(db, root.id)):
             continue
         ap = db.get_autopilot(root.id)
         if (ap and sessions.handed_away(ap)) or open_offer(db, root.id) is not None:
@@ -399,6 +420,8 @@ def maybe_offer_back(db: DB, now: float, *, switch_id: str | None = None) -> lis
             continue
         offer_id = uuid.uuid4().hex
         with db.tx() as c:
+            if session_switch.pinned_provider(db, root.id):
+                continue
             # Check history inside the write transaction too: concurrent sweeps
             # share one offer, and every terminal state consumes the back offer.
             inserted = c.execute(
@@ -455,7 +478,7 @@ class _Sweep:
         self.now = now
         self.next_check = float("inf")
         self.model = cache(_supervisor_model)
-        self.env = cache(_supervisor_env)
+        self.route = cache(_supervisor_route)
         self.targets = cache(_targets)
         self._limits: dict[tuple[str, str | None, str], float | None] = {}
         self.changed_offers: set[str] = set()
@@ -463,8 +486,9 @@ class _Sweep:
     def confirmed(self, provider: str, repo_root: str | None, profile: str) -> float | None:
         route = (provider, repo_root, profile)
         if route not in self._limits:
+            env, auth = self.route(*route)
             self._limits[route] = confirmed_until(provider, self.now, self.model(*route),
-                                                  repo_root=repo_root, env=self.env(*route))
+                                                  repo_root=repo_root, env=env, auth=auth)
         return self._limits[route]
 
     def observe(self, when: float | None) -> None:
@@ -553,6 +577,7 @@ def sweep(db: DB, now: float) -> list[Offer]:
         "SELECT a.id, a.provider, a.profile, w.repo_root FROM agents AS a "
         "LEFT JOIN workspaces AS w ON w.id=a.workspace_id "
         "WHERE a.parent_id IS NULL AND a.mode='interactive' "
+        "AND NOT EXISTS (SELECT 1 FROM session_provider_pins WHERE agent_id=a.id) "
         "AND a.status NOT IN ('paused', 'done') AND a.dismissed_at IS NULL "
         "ORDER BY a.created_at, a.id"))
     paths = {quota.path(), provider_health.path(), signin_pause._path()}
@@ -614,9 +639,11 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
             if offer.kind == "back":
                 back_root = db.get_agent(offer.root_id)
                 back_ws = db.get_workspace(back_root.workspace_id) if back_root else None
-                model = current.model(offer.to_provider, back_ws.repo_root if back_ws else None,
-                                      agents.SUPERVISOR)
-                if limited_until(offer.to_provider, now, model) is not None:
+                repo_root = back_ws.repo_root if back_ws else None
+                route = (offer.to_provider, repo_root, agents.SUPERVISOR)
+                model = current.model(*route)
+                env, auth = current.route(*route)
+                if limited_until(offer.to_provider, now, model, repo_root=repo_root, env=env, auth=auth) is not None:
                     continue
             try:
                 switch(db, offer.id, now, automatic=True)
@@ -631,53 +658,178 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
 # -- handoff ---------------------------------------------------------------------
 
 
-def handoff_note(db: DB, root_id: str, now: float) -> str:
+def _prompt_budget() -> int:
+    from brindle import pidctl
+
+    # Windows quotes the entire command again in its pane launcher. Leave
+    # space for quoting and provider flags, then check the actual argv there.
+    return 12 * 1024 if pidctl.WINDOWS else HANDOFF_PROMPT_BYTES
+
+
+def handoff_preview(text: str) -> str:
+    intro = ("[brindle provider handoff] Continue the transferred work. Call get_progress and list_agents.\n"
+             "Read the full current and earlier handoffs with read_messages(handoff_offset=0).")
+    if not text:
+        return intro
+    data = text.encode("utf-8")
+    remaining = _prompt_budget() - len(intro.encode("utf-8")) - 2
+    if len(data) > remaining:
+        marker = "[Earlier handoff text omitted]\n"
+        text = marker + data[-(remaining - len(marker)):].decode("utf-8", errors="ignore")
+    return f"{intro}\n\n{text}"
+
+
+def preview_digest(prompt: str) -> str:
+    from brindle.redact import mask
+
+    return hashlib.sha256(mask(prompt.removeprefix("brindle delivered this message: ")).strip().encode("utf-8")).hexdigest()
+
+
+def handoff_entry(prompt: str) -> str:
+    return f"{HANDOFF_ARCHIVE}{uuid.uuid4().hex}:{preview_digest(prompt)}"
+
+
+def save_handoff(c, root_id: str, entry: str, text: str, request: str) -> None:
+    c.execute("INSERT OR IGNORE INTO agent_marks VALUES (?, ?, ?)", (root_id, entry, text))
+    c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (root_id, ORIGINAL_REQUEST, request))
+
+
+def copy_handoffs(c, source_id: str, successor_id: str) -> None:
+    c.execute("INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) "
+              "SELECT ?, kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid",
+              (successor_id, source_id, HANDOFF_ARCHIVE + "*"))
+
+
+def read_handoff(db: DB, root_id: str, offset: int) -> str:
+    notes = db.conn.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind GLOB ? ORDER BY rowid DESC",
+                            (root_id, HANDOFF_ARCHIVE + "*")).fetchall()
+    return session_switch.instruction_text_page("\n\n".join(row[0] for row in notes), offset, "", "handoff_offset")
+
+
+def _switch_predecessor(db: DB, root: Agent) -> Agent | None:
+    """Find the startup handover's source when its transfer changed providers."""
+    from brindle import sessions
+
+    source = sessions.handover_source(root.task or "")
+    if not source or db.mark(source, sessions.TRANSFERRED_TO) != root.id:
+        return None
+    previous = db.get_agent(source)
+    return previous if previous and previous.provider != root.provider else None
+
+
+def original_request(db: DB, root: Agent) -> str:
+    seen = set()
+    while True:
+        seen.add(root.id)
+        saved = db.mark(root.id, ORIGINAL_REQUEST)
+        if saved is not None:
+            return saved
+        # Preserve the explicit note in an ordinary handover, or the full
+        # text of a pasted or legacy prompt when there is no verified switch.
+        previous = _switch_predecessor(db, root)
+        if previous is None or previous.id in seen:
+            return root.task or ""
+        root = previous
+
+
+def _archive_legacy_handoff(db: DB, root: Agent, note: str = "") -> str | None:
+    entry = db.mark(root.id, HANDOFF_STARTUP)
+    if entry:
+        return db.mark(root.id, entry)
+    if not root.task or not _switch_predecessor(db, root):
+        return None
+    with db.tx() as c:
+        if entry := db.mark(root.id, HANDOFF_STARTUP):
+            return db.mark(root.id, entry)
+        # This startup may be the only surviving copy of the old source's context.
+        entry = handoff_entry(handoff_preview(root.task) + note)
+        save_handoff(c, root.id, entry, root.task, original_request(db, root))
+        c.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", (root.id, HANDOFF_STARTUP, entry))
+    return root.task
+
+
+def supervisor_resume_prompt(db: DB, root: Agent, note: str) -> str | None:
+    if not root.task:
+        return None
+    if len(root.task.encode("utf-8")) > _prompt_budget():
+        full = _archive_legacy_handoff(db, root, note)
+        if full is not None:
+            return handoff_preview(full) + note
+    return root.task + note
+
+
+def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False) -> str:
     """What the new supervisor is told, from brindle's records only: the
     goal and each milestone with its last result, the workers it inherits
     (id, profile, status, branch), queued tasks, the last RECENT_MESSAGES
     inbox messages to or from ``root_id``, and the text of the last
     TRANSCRIPT_TAIL_ENTRIES turns of its transcript when brindle knows the
     file (Claude's JSONL: user/assistant text blocks). Passed to
-    ``sessions.handover_to`` as its ``note``."""
-    from brindle import agents
+    ``sessions.handover_to`` as its ``note``, before the startup preview is shortened."""
+    from brindle import agents, sessions
 
     root = db.get_agent(root_id)
     if root is None:
         raise agents.AgentError(f"no session {root_id}")
     ap = db.get_autopilot(root_id)
-    lines = [f"Session {root_id}, recorded at {now:g}", "", "Goal:",
-             ap.goal if ap and ap.goal else root.task or "No goal recorded."]
+    request = original_request(db, root)
+    recorded = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    lines = [f"Session {root_id}, recorded at {recorded}"]
+    if request:
+        lines.extend(("\nOriginal request:", request))
+    if ap and ap.goal and ap.goal.strip() != request.strip():
+        lines.extend(("\nGoal:", ap.goal))
     if ap and ap.detail:
-        lines.append(ap.detail)
-    lines.append("\nMilestones and last results:")
-    for m in db.milestones(root_id):
-        lines.append(f"- {m.title} [{m.status}]\n{m.output or 'No result recorded.'}")
-    lines.append("\nWorkers:")
+        lines.extend(("\nGoal details:", ap.detail))
+    if plans := sessions.live_plans(db, root_id):
+        lines.append(f"\nPlans you inherit: {', '.join(plans)}. Read them with read_plan_state and read_plan.")
+    milestones = [f"- {m.title} [{m.status}]\n{m.output or 'No result recorded.'}" for m in db.milestones(root_id)]
+    lines.extend(("\nMilestones and last results:", *milestones))
+    workers = []
     for worker in agents.tree(db, root_id)[1:]:
         ws = db.get_workspace(worker.workspace_id)
-        lines.append(f"- {worker.id}: {worker.profile}, {worker.status}, branch {ws.branch if ws else '?'}")
-    lines.append("\nQueued tasks:")
-    for task in db.list_tasks(state="pending"):
-        if task.caller_id == root_id:
-            lines.append(f"- {task.id} ({task.profile}): {task.task_text}")
-    lines.append("\nRecent inbox messages:")
+        workers.append(f"- {worker.id}: {worker.profile}, {worker.status}, branch {ws.branch if ws else '?'}")
+    lines.extend(("\nWorkers:", *workers))
+    tasks = [f"- {t.id} ({t.profile}): {t.task_text}" for t in db.list_tasks(state="pending") if t.caller_id == root_id]
+    lines.extend(("\nQueued tasks:", *tasks))
     messages = db.conn.execute("SELECT sender_id, agent_id, body FROM inbox "
-                               "WHERE agent_id=? OR sender_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
-                               (root_id, root_id, RECENT_MESSAGES)).fetchall()
-    for msg in reversed(messages):
-        lines.append(f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}")
-    lines.append("\nRecent conversation:")
-    lines.extend(_transcript_tail(db, root))
+                               "WHERE (agent_id=? OR sender_id=?) AND (NOT ? OR agent_id!=? OR delivered_at IS NOT NULL) "
+                               "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
+                               "ORDER BY created_at DESC, id DESC",
+                               (root_id, root_id, moving_inbox, root_id))
+    inbox = list(islice((f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}" for msg in messages),
+                       RECENT_MESSAGES + 1))
+    lines.append("\nRecent inbox messages:")
+    if len(inbox) > RECENT_MESSAGES:
+        lines.append("[Older inbox messages omitted]")
+    lines.extend(reversed(inbox[:RECENT_MESSAGES]))
+    lines.extend(("\nRecent conversation:", *_transcript_tail(db, root)))
     return "\n".join(lines)
+
+
+def _codex_startup_context(text: str) -> bool:
+    text = text.strip()
+    return ((text.startswith("<environment_context>\n") and text.endswith("\n</environment_context>"))
+            or (text.startswith("# AGENTS.md instructions") and "\n\n<INSTRUCTIONS>\n" in text
+                and text.endswith("\n</INSTRUCTIONS>")))
 
 
 def _transcript_tail(db: DB, root: Agent) -> list[str]:
     """Only conversation text from the files already used for usage tracking."""
-    from brindle import provider_homes, usage
+    from brindle import agents, provider_homes, usage
+    from brindle.providers import NO_BROWSER_NOTE
     from brindle.web.chat import _claude_message
 
     tail: deque[str] = deque(maxlen=TRANSCRIPT_TAIL_ENTRIES)
     omitted = ["Transcript tail omitted: no readable conversation transcript verified for this session."]
+    startup_prompts = [(root.task or "").strip()]
+    digest = None
+    if (entry := db.mark(root.id, HANDOFF_STARTUP)) and (archived := db.mark(root.id, entry)) is not None:
+        digest = entry.rpartition(":")[2]
+        if root.provider == "codex":
+            startup_prompts.append(handoff_preview(archived).strip())
+    first_user = True
+    truncated = False
     try:
         if root.provider == "codex":
             # Usage tracking may infer a rollout from cwd/time. A handoff must
@@ -720,9 +872,14 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                                 and payload.get("type") == "message"
                                 and payload.get("role") in ("user", "assistant")):
                             content = payload.get("content")
-                            text = "\n".join(b["text"] for b in content
-                                             if isinstance(b, dict) and b.get("type") in ("input_text", "output_text")
-                                             and isinstance(b.get("text"), str)) if isinstance(content, list) else ""
+                            blocks = [b["text"] for b in content
+                                      if isinstance(b, dict) and b.get("type") in ("input_text", "output_text")
+                                      and isinstance(b.get("text"), str)] if isinstance(content, list) else []
+                            # Codex can group several generated fragments in one user entry.
+                            if (first_user and payload["role"] == "user" and blocks and len(blocks) == len(content)
+                                    and all(_codex_startup_context(block) for block in blocks)):
+                                continue
+                            text = "\n".join(blocks)
                             if text.strip():
                                 message = {"role": payload["role"], "text": text.strip()}
                     elif isinstance(entry, dict) and root.provider == "antigravity":
@@ -731,10 +888,65 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                         if role and isinstance(entry.get("text"), str) and entry["text"].strip():
                             message = {"role": role, "text": entry["text"].strip()}
                     if message:
-                        tail.append(f"{message['role']}: {message['text']}")
+                        text = message["text"]
+                        if first_user and message["role"] == "user":
+                            first_user = False
+                            # Codex puts the profile before the startup prompt and the sandbox note after it.
+                            submitted = text
+                            if root.provider == "codex":
+                                submitted = submitted.removesuffix(f"\n\n{NO_BROWSER_NOTE}")
+                            task = submitted.removesuffix(agents.RESUME_NOTE)
+                            wrapped = root.provider == "codex" and task != text
+                            if any(startup and (task == startup or (wrapped and task.endswith(f"\n\n{startup}")))
+                                   for startup in startup_prompts) or (digest and preview_digest(submitted) == digest):
+                                continue
+                        truncated |= len(tail) == TRANSCRIPT_TAIL_ENTRIES
+                        tail.append(f"{message['role']}: {text}")
     except OSError:
         return ["Transcript tail omitted: the recorded transcript could not be read."]
+    if truncated:
+        return ["[Older conversation turns omitted]", *tail]
     return list(tail) or omitted
+
+
+def switch_lock(db: DB, root_id: str):
+    from brindle import pipeline
+
+    key = hashlib.sha256(f"{Path(db.path).resolve()}\0{root_id}".encode()).hexdigest()
+    return pipeline._file_lock("provider-switch-" + key)
+
+
+def switch_source(db: DB, root_id: str, *, fresh: bool = False, allow_paused: bool = False):
+    from brindle import agents
+
+    root = db.get_agent(root_id)
+    paused = (root and allow_paused and root.status == "paused" and root.parent_id is None
+              and root.mode == "interactive" and root.dismissed_at is None)
+    if root is None or not (_active_root(root) or paused):
+        raise agents.AgentError("the session can no longer switch providers")
+    identity_lock.ensure(root, fresh=fresh)
+    ws = db.get_workspace(root.workspace_id)
+    if ws is None:
+        raise agents.AgentError("the session's worktree no longer exists")
+    return root, ws
+
+
+def handover_supervisor(db: DB, root: Agent, ws, provider: str, now: float, *,
+                        automatic: bool = False, pause_old: bool = True, fresh: bool = False,
+                        before_release=None, worker_routes=None) -> Agent:
+    from brindle import active_ping, sessions
+
+    # A sweep continues the original launch. A manual switch uses the
+    # surface that requested it.
+    surface = active_ping.launch_surface(db, root.id if automatic else None)
+    with active_ping.app_session_launch(surface == "app"):
+        release = {"fresh": fresh, "before_release": before_release} if fresh or before_release is not None else {}
+        if worker_routes is not None:
+            release["worker_routes"] = worker_routes
+        _archive_legacy_handoff(db, root)
+        note = handoff_note(db, root.id, now, moving_inbox=worker_routes is not None)
+        return sessions.handover_to(db, root.id, ws, note,
+                                    provider=provider, pause_old=pause_old, **release).agent
 
 
 def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Agent:
@@ -745,15 +957,14 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
     row already switching or done returns that supervisor (waiting for an
     in-flight one) and starts nothing. A failed start marks it failed and
     reopens nothing: the person sees the failure on the card."""
-    from brindle import active_ping, agents, bus, pipeline, sessions
+    from brindle import agents, bus, session_switch
 
     offer = get(db, offer_id)
     if offer is None:
         raise agents.AgentError(f"no provider switch offer {offer_id}")
-    key = hashlib.sha256(f"{db.path}\0{offer.id}".encode()).hexdigest()
     # Keep the lock until the result is durable. Other presses wait here,
     # without holding a database transaction or interrupting the first start.
-    with pipeline._file_lock("provider-switch-" + key):
+    with switch_lock(db, offer.root_id):
         offer = get(db, offer_id)
         if offer is None:
             raise agents.AgentError(f"no provider switch offer {offer_id}")
@@ -787,26 +998,22 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
                           (target, now, offer.id))
             offer = replace(offer, to_provider=target)
         with db.tx() as c:
+            session_switch.check_incoming_claim(db, offer.root_id)
+            if session_switch.pinned_provider(db, offer.root_id):
+                raise agents.AgentError("the session is pinned to its provider")
             claimed = c.execute("UPDATE provider_switches SET state='switching', updated_at=? "
                                 "WHERE id=? AND state='open'", (now, offer_id)).rowcount
         if not claimed:
             raise agents.AgentError(f"provider switch offer is {offer.state}")
         try:
-            root = db.get_agent(offer.root_id)
-            if (root is None or root.parent_id is not None or root.mode != "interactive"
-                    or root.status in ("paused", "done") or root.dismissed_at is not None
-                    or root.provider != offer.from_provider or identity_lock.locked_by(root.id)):
+            root, ws = switch_source(db, offer.root_id)
+            if root.provider != offer.from_provider:
                 raise agents.AgentError("the session can no longer switch providers")
-            ws = db.get_workspace(root.workspace_id)
-            if ws is None or offer.to_provider not in _targets(
+            session_switch.check_transfer_source(db, root.id)
+            if offer.to_provider not in _targets(
                     root.provider, ws.repo_root, now, allow_limited=offer.kind == "back"):
                 raise agents.AgentError("the target provider is no longer available for this session")
-            # A sweep continues the original launch. A manual switch uses the
-            # surface that requested it.
-            surface = active_ping.launch_surface(db, root.id if automatic else None)
-            with active_ping.app_session_launch(surface == "app"):
-                new = sessions.handover_to(db, root.id, ws, handoff_note(db, root.id, now),
-                                           provider=offer.to_provider, pause_old=True).agent
+            new = handover_supervisor(db, root, ws, offer.to_provider, now, automatic=automatic)
             with db.tx() as c:
                 c.execute("UPDATE provider_switches SET state='done', new_root_id=?, updated_at=? WHERE id=?",
                           (new.id, now, offer_id))
@@ -884,7 +1091,8 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
         ws = db.get_workspace(root.workspace_id) if root else None
         if (root is None or ws is None or root.status in ("paused", "done")
                 or root.parent_id is not None or root.mode != "interactive" or root.dismissed_at is not None
-                or root.provider != offer.to_provider or identity_lock.locked_by(root.id)):
+                or root.provider != offer.to_provider or identity_lock.locked_by(root.id)
+                or session_switch.pinned_provider(db, root.id)):
             continue
         ap = db.get_autopilot(root.id)
         if ap and sessions.handed_away(ap):
@@ -895,6 +1103,8 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
         root = db.get_agent(offer.root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
         if root is None or ws is None or identity_lock.locked_by(root.id):
+            continue
+        if offer.state == "open" and session_switch.pinned_provider(db, root.id):
             continue
         if offer.state != "failed" and offer.kind == "switch" and (root.provider != offer.from_provider
                                        or out_of_quota(db, root.id, now) is None):
@@ -908,12 +1118,9 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
             alert(("back", offer.to_provider, offer.limited_until)).offers.append((offer, root, ws))
         else:
             alert(("limit", offer.from_provider, offer.limited_until)).offers.append((offer, root, ws))
-    for card in handover.inbox_items(db, None):
-        h = handover.get(db, card.request_id)
-        worker = db.get_agent(h.from_agent) if h else None
-        ws = db.get_workspace(worker.workspace_id) if worker else None
-        if h is not None and worker is not None and ws is not None:
-            alert(("limit", worker.provider, h.until_ts)).workers.append((h, worker, ws, card))
+    for h, worker, ws, card in handover.inbox_workers(db, None):
+        key = ("limit", worker.provider, h.until_ts)
+        alert(key).workers.append((h, worker, ws, card))
     return list(alerts.values())
 
 
@@ -978,7 +1185,7 @@ def _worker_entry(h, worker: Agent, ws) -> str:
 
     cost = " (billed per token)" if _bills(h, ws) else ""
     if h.state == handover.ASKING:
-        return f"{worker.id} → {h.to_profile}{cost}"
+        return f"{worker.id} → {h.to_profile}{cost}" if h.to_profile else f"{worker.id} (paused)"
     return (f"{worker.id} (out of handovers" + (f"; could continue on {h.to_profile}" if h.to_profile else "")
             + ("; billed per token" if cost else "") + ")")
 
@@ -1006,6 +1213,9 @@ def inbox_items(db: DB, repo_root: str | None, *, now: float | None = None) -> l
     items = []
     for a in _alerts(db, now):
         if repo_root is not None and repo_root not in a.repos():
+            continue
+        if a.kind == "manual":
+            items.append(a.workers[0][3])
             continue
         workers = (f" · {len(a.workers)}{WORKERS_MARK}" + ", ".join(_worker_entry(h, w, ws) for h, w, ws, _ in a.workers)
                    if a.workers else "")

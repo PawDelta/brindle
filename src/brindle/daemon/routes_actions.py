@@ -39,7 +39,7 @@ from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
-from brindle import session_sync
+from brindle import session_switch, session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -68,9 +68,11 @@ def _spawn(target: Callable[[], None]) -> None:
     threading.Thread(target=target, daemon=True).start()
 
 
-def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None, **fields) -> Job:
+def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
+              then: Callable[[], None] | None = None, **fields) -> Job:
     """Run ``work`` on its own thread (with its own DB connection) and
-    publish how it ended. ``fields``: the event's ids (workspace_id, root_id ...)."""
+    publish how it ended. ``then``: follow-up work once ``job.done`` is out, which
+    nobody waits for. ``fields``: the event's ids (workspace_id, root_id ...)."""
     job = job or Job(secrets.token_hex(8), kind)
 
     def run() -> None:
@@ -85,6 +87,11 @@ def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
                         **fields)
         else:
             bus.publish(db, "job.done", job=job.id, job_kind=kind, result=result, **fields)
+            if then is not None:
+                try:
+                    then()
+                except Exception:  # noqa: BLE001 - the job itself is done
+                    log.exception("after daemon job %s (%s)", job.id, kind)
         finally:
             db.conn.close()
 
@@ -125,15 +132,20 @@ def _call(fn: Action, params: dict[str, str], body: Body) -> Any:
         db.conn.close()
 
 
-def _endpoint(fn: Action):
+def _endpoint(fn: Action, body_limit: Callable[[], int] | None = None):
+    """``body_limit``: the most bytes this route reads; a bigger request is refused (413) as it streams in,
+    before any of it is buffered whole or parsed."""
     async def endpoint(request: Request) -> JSONResponse:
-        if fn is attach_agent:
-            from brindle.attachments import request_limit
+        if fn is attach_agent or body_limit is not None:
+            if fn is attach_agent:
+                from brindle.attachments import request_limit as limit
+            else:
+                limit = body_limit
 
             raw = bytearray()
             async for chunk in request.stream():
-                if len(raw) + len(chunk) > request_limit():
-                    return _error(ServiceError("too_large", "attachment request exceeds the size limit", 413))
+                if len(raw) + len(chunk) > limit():
+                    return _error(ServiceError("too_large", "the request exceeds the size limit", 413))
                 raw.extend(chunk)
         else:
             raw = await request.body()
@@ -278,7 +290,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     nothing starts. Only opening a session that is running now launches
     nothing, so only that isn't checked."""
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
-    name = _session_name(_get(body, "name"))     # checked with the rest, before anything launches
+    name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     fetched = None
     with svc.create_timing():
@@ -317,6 +329,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
         got.agent.name = name
         if name:
             db.update_agent(got.agent.id, name=name)
+            # The launch thread may have titled the window already, from the fallback.
+            sessions_mod.refresh_window_title(db, got.agent.id)
         return {**got.to_json(), "notes": _notes(got.notes)}
     return got
 
@@ -398,7 +412,8 @@ _DEMO_LOCK = threading.Lock()
 
 
 def continue_session(db: DB, params: dict, body: Body) -> Any:
-    _, ws = _root(db, params["root"])
+    root, ws = _root(db, params["root"])
+    session_switch.check_ready_to_resume(db, root.id)
     blocked = _blocked([(a, db.get_workspace(a.workspace_id) or ws)
                         for a in agents.tree(db, params["root"]) if a.status != "done"])
     if blocked:
@@ -418,17 +433,42 @@ def close_session(db: DB, params: dict, body: Body) -> Any:
     return {"closed": [a.id for a, _ in closed], "stopped": [a.id for a, was in closed if was]}
 
 
-def _session_name(raw: str | None) -> str | None:
-    """A session's name as kept: whitespace collapsed, at most 80 characters, None when empty."""
-    return " ".join((raw or "").split())[:80] or None
-
-
 def rename_session(db: DB, params: dict, body: Body) -> Any:
     """``name``: the session's new name; empty clears it (listed by its goal again)."""
     root, _ = _root(db, params["root"])
-    name = _session_name(_get(body, "name"))
-    db.update_agent(root.id, name=name)
+    name = sessions_mod.rename(db, root.id, _get(body, "name"))
     return {"id": root.id, "name": name}
+
+
+def _switch_root(db: DB, root_id: str) -> Agent:
+    root, _ = _root(db, root_id)
+    if root.parent_id is not None or root.mode != "interactive":
+        raise ServiceError("invalid", "Only a session supervisor can switch providers")
+    identity_lock.ensure(root)
+    return root
+
+
+def switch_provider_targets(db: DB, params: dict, body: Body) -> Any:
+    """List manual switch targets and the number of workers in scope."""
+    root = _switch_root(db, params["root"])
+    targets = session_switch.targets(db, root.id, time.time())
+    workers = [a.provider for a in agents.tree(db, root.id) if session_switch.worker_can_switch(a)]
+    return {"targets": [dict(t, workers=len(workers) - workers.count(t["provider"])) for t in targets],
+            "workers": len(workers)}
+
+
+def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
+    """Move the session to body.provider and return root_id and workers_moved."""
+    provider = _get(body, "provider", required=True).strip()
+    if not provider:
+        raise ServiceError("invalid", "provider is required")
+    root = _switch_root(db, params["root"])
+    per_token = body.get("per_token")
+    if not isinstance(per_token, bool):
+        raise ServiceError("invalid", "Review the provider billing before switching.")
+    with active_ping.app_session_launch():
+        return session_switch.switch(db, root.id, provider, time.time(), expected_per_token=per_token,
+                                     billing_revision=body.get("billing_revision"))
 
 
 def handover_session(db: DB, params: dict, body: Body) -> Any:
@@ -511,6 +551,8 @@ def provider_switch(db: DB, params: dict, body: Body) -> Any:
             else:
                 ps.dismiss(db, each.id, now)
         return {"accepted": False}
+    if (notice or offer.state == "open") and session_switch.pinned_provider(db, root.id):
+        raise ServiceError("unavailable", "the session is pinned to its provider", 409)
     if _get(body, "always", bool, default=False):
         config.set_user("quota_switch", "auto")
 
@@ -653,7 +695,8 @@ def _media_inbox_action(batch_id: str, action: str, body: Body) -> dict:
                 text = _get(body, "text", str, required=True)
                 revision = batch.edit(store, draft_id, text, clock, revision=revision, batch_id=batch_id)
             elif action == "media-approve":
-                batch.approve(store, draft_id, revision, clock, batch_id=batch_id)
+                batch.approve(store, draft_id, revision, clock, batch_id=batch_id,
+                              privacy=_get(body, "privacy", str))
             else:
                 batch.skip(store, draft_id, clock, revision=revision, batch_id=batch_id)
     except batch.DraftConflict as exc:
@@ -763,7 +806,17 @@ def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | 
 
 
 def message_agent(db: DB, params: dict, body: Body) -> Any:
-    return {"status": svc.send(db, _agent(db, params["id"]).id, _get(body, "text", required=True))}
+    from brindle import model_choice
+    from brindle.native.supervisor import is_native_supervisor
+
+    agent = _agent(db, params["id"])
+    text = _get(body, "text", required=True)
+    if _get(body, "typed", bool) and is_native_supervisor(agent) and agent.parent_id is None:
+        # The native loop can claim the message as soon as it is visible.
+        with db.tx() as c:
+            model_choice.note_person_words(c, agent.id, text, time.time())
+            return {"status": svc.send(db, agent.id, text)}
+    return {"status": svc.send(db, agent.id, text)}
 
 
 # -- chat-send owner: live CLI input; contract in brindle.chat ------------------
@@ -1566,7 +1619,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             "SELECT 1 FROM phase_prs WHERE root_id = ? AND phase = ? AND sha = ? AND state = 'pending'",
             (root.id, phase, sha)).fetchone():
         return {"landed": False}     # the session moved on (another branch, or a new goal) meanwhile
-    with contextlib.ExitStack() as held:
+    with contextlib.ExitStack() as release, contextlib.ExitStack() as held:
         try:
             held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
             held.enter_context(git.checkout_lock(ws.path, timeout=gates.LOCK_WAIT_S))
@@ -1594,6 +1647,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
                 reason = f"{sha[:12]} has no commits ahead of {base}"
                 _settle_phase_pr(db, root.id, phase, "refused", reason)
                 return {"landed": False, "refused": [reason]}
+            release.callback(session_sync.start_checks, db, ws)
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
@@ -1919,7 +1973,7 @@ PERMISSION_MODES = ("default", "auto")
 def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
     """``visuals`` ("on" or "off", offers only), ``claude_permission_mode`` ("default" or "auto"),
     ``opencode_permission_mode`` ("ask", "auto" or "autonomous"), ``quota_switch``
-    ("ask" or "auto") and/or ``login_shell_env``
+    ("ask" or "auto"), ``paused_session_retention`` ("7", "30" or "forever") and/or ``login_shell_env``
     ("on" or "off": the login shell's proxy and certificate settings for launched CLIs;
     "off" applies to the next launch, "on" from the next daemon start) into
     ~/.brindle/config.json; its other keys are kept."""
@@ -1928,6 +1982,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
 
     allowed = {"visuals": ("on", "off"), "visuals_enabled": ("on", "off"), "login_shell_env": ("on", "off"),
                "quota_switch": ("ask", "auto"),
+               "paused_session_retention": config.PAUSED_SESSION_RETENTION,
                "claude_permission_mode": PERMISSION_MODES,
                "opencode_permission_mode": config.OPENCODE_PERMISSION_MODES,
                provider_updates.SETTING: provider_updates.MODES}
@@ -1954,6 +2009,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
 
@@ -2283,8 +2339,9 @@ def _validate_profile_model(repo: str, name: str, provider: str, model: str | No
     access = RoutingPolicy.load(repo).access
     if access.org_id is not None or access.error:
         why = access.error or access.refusal(provider)
-        if not why and not access.allows_run(provider, model):
-            why = model_refusal(access.org_id, access.allowed_models, model or "no declared model",
+        if not why and not access.allows_run(provider, access.launch_model(provider, model)):
+            got = access.route_model(provider, model) or "no declared model"
+            why = model_refusal(access.org_id, access.allowed_models, got,
                                 who=f"profile {name!r}")
         if why:
             raise ServiceError("forbidden", why, 403)
@@ -2603,6 +2660,7 @@ class _SignIn:
         self.server = None          # its loopback.CallbackServer, once listening
         self.ended = False          # its job finished
         self.replaced = False       # a newer sign-in took its place
+        self.committed = False      # it has its tokens: nothing replaces it any more
 
     def live(self) -> bool:
         return not (self.ended or self.replaced)
@@ -2630,6 +2688,14 @@ class _SignIn:
         with _SIGN_IN_LOCK:
             return self.replaced
 
+    def commit(self) -> bool:
+        with _SIGN_IN_LOCK:
+            if self.replaced:
+                return False
+            self.committed = True
+            self.told = []          # nothing left for the person to do: a joiner opens no browser
+            return True
+
     def end(self) -> None:
         """Replaced by a new sign-in: its listener stops waiting, and it stops at its
         next step (auth.login checks ``cancelled``), its job failing as restarted."""
@@ -2654,12 +2720,14 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
     """Start a sign-in, or answer the one already waiting on the browser: a
     second click, a remounted sign-in screen or another screen's button gets
     its job (and what it said to do, again), not a second flow. ``restart``
-    (Try again) ends the one waiting and starts a fresh one."""
+    (Try again) ends the one waiting and starts a fresh one, unless the person
+    already did their part: then the daemon is only finishing, and a second
+    sign-in would throw away one that works."""
     device = _get(body, "device", bool, False)
     restart = _get(body, "restart", bool, False)
     with _SIGN_IN_LOCK:
         cur = _SIGN_IN[0] if _SIGN_IN and _SIGN_IN[0].live() else None
-        if cur is not None and not restart and cur.by_device == device:
+        if cur is not None and (cur.committed or (not restart and cur.by_device == device)):
             for payload in cur.told:   # the caller follows events from its request on: say it again
                 bus.publish(db, "job.progress", job=cur.job.id, **payload)
             return cur.job
@@ -2688,12 +2756,14 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
                 flow.ended = True
                 if _SIGN_IN and _SIGN_IN[0] is flow:
                     _SIGN_IN.clear()
+        return {"signed_in": True}
+
+    def then() -> None:
         from brindle.daemon import lifecycle
 
         lifecycle._poll_review_queue()
-        return {"signed_in": True}
 
-    return start_job("account.login", work, job=flow.job)
+    return start_job("account.login", work, job=flow.job, then=then)
 
 
 def account_logout(db: DB, params: dict, body: Body) -> Any:
@@ -2816,7 +2886,7 @@ _LIBRARY_SIGN_IN_CODES = {"not_logged_in", "invalid_grant", "invalid_token", "re
 
 def upstream_error(e: BaseException) -> ServiceError:
     """Map Library failures to a safe message and a code the app can act on."""
-    from brindle.pro.analysis_docs import NotEntitled, Refused
+    from brindle.pro.analysis_docs import NotEntitled, Refused, temporary_refusal_status
     from brindle.pro.auth import AuthError, TransportError
 
     if busy := _library_busy(e):
@@ -2832,10 +2902,11 @@ def upstream_error(e: BaseException) -> ServiceError:
             facts = {"refusal": e.facts}
             if e.status == 401:
                 return ServiceError("signed_out", _LIBRARY_ERRORS["signed_out"][1], 402)
-            if code == "key_unavailable":
-                return ServiceError(code, _LIBRARY_ERRORS[code][1], 503)
-            if e.status == 403 and not code:
-                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", 502,
+            temporary = temporary_refusal_status(e.status, e.code)
+            if temporary == 503:
+                return ServiceError("key_unavailable", _LIBRARY_ERRORS["key_unavailable"][1], temporary)
+            if temporary == 502:
+                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", temporary,
                                     **facts)
             if 400 <= e.status < 500:
                 _, message = _LIBRARY_ERRORS.get(code, _LIBRARY_ERRORS.get(e.status, _LIBRARY_ERRORS["bad_request"]))
@@ -2974,12 +3045,49 @@ def put_doc_format(db: DB, params: dict, body: Body) -> Any:
     return doc_templates.view(db, level)
 
 
+# The person's scopes, read once for SCOPES_KEPT_SECONDS (F-library-rules-6): every Library listing
+# (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
+# 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
+SCOPES_KEPT_SECONDS = 30.0
+_scopes_kept: dict[tuple[str, str], tuple[str, float, list[dict]]] = {}
+_scopes_asking: dict[tuple[str, str], threading.Lock] = {}
+_scopes_lock = threading.Lock()
+
+
+def forget_docs_scopes() -> None:
+    """Read the person's scopes from the server again next time."""
+    with _scopes_lock:
+        _scopes_kept.clear()
+
+
 def docs_scopes(repo: str | None = None) -> list[dict]:
     """Every scope the person reads, as the server lists them
-    (``{kind, id, name, can_share}``; their teams too, docs or not)."""
-    scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
-    return [s for s in scopes or [] if isinstance(s, dict) and s.get("kind") in DOC_SCOPES.values()
-            and isinstance(s.get("id"), str)]
+    (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
+    for SCOPES_KEPT_SECONDS per account and org; reads asked together are
+    one server call."""
+    from brindle.pro import auth, credentials
+
+    ent = _docs_entitlement(repo)
+    signin = credentials.request_signin_generation()
+    key = (ent.sub, ent.org_id)
+    with _scopes_lock:
+        asking = _scopes_asking.setdefault(key, threading.Lock())
+    with asking:
+        with _scopes_lock:
+            live = auth.signin_generation_or_none()
+            kept = _scopes_kept.get(key)
+            if kept is not None and (kept[0] != live or time.monotonic() - kept[1] >= SCOPES_KEPT_SECONDS):
+                del _scopes_kept[key]
+                kept = None
+        if kept is not None and signin == live:
+            return [dict(s) for s in kept[2]]
+        scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+        scopes = [s for s in scopes or [] if isinstance(s, dict)
+                  and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)]
+        with _scopes_lock:
+            if signin is not None and signin == auth.signin_generation_or_none():
+                _scopes_kept[key] = (signin, time.monotonic(), scopes)
+    return [dict(s) for s in scopes]
 
 
 def scope_spec(scope: dict) -> str:
@@ -2990,7 +3098,10 @@ def scope_spec(scope: dict) -> str:
 def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[dict]:
     """GET ``path`` (a list the server answers per scope) in each scope of
     :func:`docs_scopes`: the answers that came back. A scope that refuses
-    is skipped unless every one does."""
+    (a team without the feature) is skipped unless every one does; one
+    the server can't answer for now (:func:`refused_for_now`: rate
+    limited, down) fails the whole list, which would otherwise look like
+    that scope's docs had stopped being shared."""
     from concurrent.futures import ThreadPoolExecutor
 
     def ask(spec: str) -> tuple[Any, ServiceError | None]:
@@ -3004,10 +3115,18 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
         answers = list(pool.map(spawn.carry(ask), specs))
     got = [a for a, e in answers if e is None]
+    if for_now := next((e for _, e in answers if e is not None and refused_for_now(e)), None):
+        raise for_now
     refused = next((e for _, e in answers if e is not None), None)
     if refused and not got:
         raise refused
     return got
+
+
+def refused_for_now(e: ServiceError) -> bool:
+    """A Library refusal that says nothing about what the person may read: too many
+    requests, or the server or the sign-in not answering just now."""
+    return e.http_status == 429 or e.http_status >= 500
 
 
 def doc_scope(spec: str, sub: str) -> tuple[str, str]:
@@ -3222,6 +3341,66 @@ def _doc_has_shares(doc: dict) -> bool:
                for scope in doc.get("scopes") or [])
 
 
+def archive_plan(db: DB, params: dict, body: Body) -> Any:
+    from brindle import plans
+
+    return plans.archive(db, params["id"])
+
+
+def unarchive_plan(db: DB, params: dict, body: Body) -> Any:
+    from brindle import plans
+
+    return plans.unarchive(db, params["id"])
+
+
+def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
+    from brindle import plans
+    from brindle.pro import local_library
+
+    def delete_library_copy(plan: dict, repo: str, account: str | None) -> None:
+        def matches(doc: dict) -> bool:
+            source = doc.get("source") or {}
+            return (source.get("kind"), source.get("session"), source.get("ref")) == (
+                "goal", plan["root_id"], plan["id"])
+
+        linked = plan["library_doc_id"]
+        local = {r["doc_id"]: r for r in local_library.records() if matches(r)
+                 or (linked is not None and linked in (r["doc_id"], r.get("server_id")))}
+        mirrored = {r["server_id"] for r in local.values() if r.get("server_id")}
+        remote = {}
+        # Earlier approvals and unanswered first saves may have filed a copy before the plan stored its ID.
+        save_started = db.conn.execute(
+            "SELECT 1 FROM plan_library_saves WHERE plan_id=? AND claimed_at IS NOT NULL", (plan["id"],),
+        ).fetchone()
+        if account is not None and (linked or mirrored or save_started or (plan["state"] == "approved" and not local)):
+            try:
+                found = docs_api("GET", "/analysis-docs", repo=repo, scope="user",
+                                 query={"session": plan["root_id"]})
+                remote = {d["doc_id"]: d for d in found.get("docs") or [] if matches(d)}
+            except ServiceError as e:
+                if e.code != "not_entitled":
+                    raise
+        if any(r.get("shared") for r in local.values()) or any(_doc_has_shares(d) for d in remote.values()):
+            raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409)
+
+        if linked:
+            remote.setdefault(linked, {})
+        server_only = [doc_id for doc_id in remote if doc_id not in local and doc_id not in mirrored]
+        for doc_id in [*server_only, *local]:
+            try:
+                delete_doc(db, {"id": doc_id, "repo": repo}, {})
+            except ServiceError as e:
+                if e.code in ("shared_plan", "doc_shared"):
+                    raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409) from e
+                if e.http_status != 404:
+                    raise
+                # Authorization to delete the kept plan was checked before looking for its copies.
+                if doc_id in local:
+                    local_library.remove(doc_id)
+
+    return plans.delete_kept(db, params["id"], delete_library_copy)
+
+
 def delete_doc(db: DB, params: dict, body: Body) -> Any:
     """Delete a Library doc and its server copy if kept on this Mac.
 
@@ -3254,7 +3433,6 @@ def delete_doc(db: DB, params: dict, body: Body) -> Any:
     if kept is None:
         got = docs_api("DELETE", _doc_path(params), repo=repo, query=query)
     else:
-        _docs_entitlement(repo)
         if server_id:
             docs_api("DELETE", _doc_path({"id": server_id}), repo=repo, query=query)
         local_library.remove(params["id"])
@@ -4077,6 +4255,8 @@ ROUTES = [
     _post("/sessions/{root}/close", close_session),
     _post("/sessions/{root}/rename", rename_session),
     _post("/sessions/{root}/handover", handover_session),
+    Route("/v1/sessions/{root}/switch-provider", _endpoint(switch_provider_targets), methods=["GET"]),
+    _post("/sessions/{root}/switch-provider", switch_session_provider),
     _post("/sessions/{root}/transfer", transfer_session),
     _post("/sessions/{root}/provider-switch", provider_switch),
     _post("/handovers/{id}", handover_choice),
@@ -4171,6 +4351,9 @@ ROUTES = [
     Route("/v1/analysis-docs/{id}/share", _endpoint(unshare_doc), methods=["DELETE"]),
     _post("/analysis-docs/{id}/export", export_doc),
     Route("/v1/analysis-docs/{id}", _endpoint(delete_doc), methods=["DELETE"]),
+    Route("/v1/plans/{id}", _endpoint(delete_kept_plan), methods=["DELETE"]),
+    _post("/plans/{id}/archive", archive_plan),
+    _post("/plans/{id}/unarchive", unarchive_plan),
     # Like every route, refused to agent callers by the guard.
     _post("/providers/{provider}/login", provider_login),
     _post("/providers/{provider}/preflight", profile_preflight),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -28,6 +29,9 @@ from brindle.worker_models import TIER_PREFERENCES
 CONFIG_DIR = ".brindle"
 CONFIG_FILE = "config.json"
 LOCAL_CONFIG_FILE = "config.local.json"
+PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
+PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
+           'width="18" height="13" alt="">')
 
 PORT_RANGE_START = 20000
 PORT_BLOCK_SIZE = 10
@@ -146,7 +150,7 @@ class RepoConfig:
     check_timeout: int = 900           # seconds allowed for each check command
     wait_for_room: bool = True         # a new worker or check run waits while the machine is busy; false starts it at once
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
-    check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
+    check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0, or more than the host's pool: the host's shared pool)
     recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
     usage_limit: int = 100             # legacy routing setting kept for config compatibility
     limit_headroom: float = 0          # legacy routing setting kept for config compatibility
@@ -473,13 +477,14 @@ def _memory_gb() -> float:
     """Physical RAM in GiB, or 0.0 when it can't be told."""
     try:
         if pidctl.WINDOWS:     # which has no os.sysconf
-            return _windows_memory_bytes() / 2**30
+            return windows_memory()[0] / 2**30
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
     except (ValueError, OSError):
         return 0.0
 
 
-def _windows_memory_bytes() -> int:
+def windows_memory() -> tuple[int, int]:
+    """Windows' physical RAM and how much of it is available, in bytes."""
     import ctypes
     from ctypes import wintypes
 
@@ -491,7 +496,7 @@ def _windows_memory_bytes() -> int:
     status = Status(dwLength=ctypes.sizeof(Status))
     if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
         raise OSError("cannot read physical memory")
-    return status.total
+    return status.total, status.free
 
 
 def check_xdist_workers(slots: int) -> int:
@@ -699,6 +704,34 @@ def user_settings() -> dict:
     for key in opted_out_keys():
         data[key] = False
     return data
+
+
+PAUSED_SESSION_RETENTION = ("7", "30", "forever")
+
+
+def paused_session_retention() -> str:
+    """Read the saved choice. Only a missing file or key gets the default."""
+    path = user_config_path()
+    try:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "forever" if path.is_symlink() else "7"
+        value = _read_json(path, text).get("paused_session_retention", "7")
+    except (OSError, ValueError, RecursionError):
+        return "forever"
+    return value if value in PAUSED_SESSION_RETENTION else "forever"
+
+
+def check_utilization() -> float:
+    """Fraction of the host's logical CPU capacity available to checks."""
+    try:
+        value = float(user_settings().get("check_utilization", 0.8))
+    except (TypeError, ValueError, OverflowError):
+        return 0.8
+    if math.isnan(value):
+        return 0.8
+    return min(1.0, max(math.nextafter(0.0, 1.0), value))
 
 
 # Telemetry switches whose opt-out is kept in files of their own beside the

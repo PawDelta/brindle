@@ -1,0 +1,24 @@
+/* The post editor's paper card and the strip the networks sit in. Edges,
+   shadows and focus come from Media's shared tokens in palette.css. */
+[data-composer] {
+  --paper: color-mix(in srgb, #fff 4.5%, var(--canvas));
+  --tabs: color-mix(in srgb, var(--ink) 6%, transparent);
+  --card: var(--paper);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) [data-composer] {
+    --paper: #ffffff;
+    --tabs: rgba(20,40,36,.055);
+  }
+}
+:root[data-theme="light"] [data-composer] {
+  --paper: #ffffff;
+  --tabs: rgba(20,40,36,.055);
+}
+/* Focus while writing. An editable text's real field is an invisible overlay,
+   so its ring goes on what you see: the post's own text rings the whole card,
+   any other editable text (a thread's next post) rings its own block. Every
+   other field (titles, picture descriptions) keeps Media's shared outline. */
+[data-composer] [data-editable] > textarea:focus-visible { outline: none !important; }
+[data-composer] [data-card]:has(.m-editor-main > textarea:focus-visible) { outline: 2px solid var(--m-focus); outline-offset: 2px; }
+[data-composer] [data-editable]:not(.m-editor-main):has(> textarea:focus-visible) { outline: 2px solid var(--m-focus); outline-offset: 4px; border-radius: var(--m-r-xs); }

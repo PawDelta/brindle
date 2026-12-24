@@ -10,9 +10,10 @@ import time
 from pathlib import Path
 
 import pytest
+import typer
 
 from conftest import sh
-from brindle import agents, cli, gates, launch_health, mcp_server, pipeline, tmux, workspaces
+from brindle import agents, cli, gates, launch_health, mcp_server, pipeline, tmux, visual_offers, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent, Workspace
 from brindle.profiles import Profile
@@ -91,6 +92,53 @@ def run_helper(ws, argv):
                                 **slot)
 
 
+def test_no_review_after_approved_merge(db, ws, boss, monkeypatch):
+    cfg = RepoConfig(review=True, review_profile="reviewer", auto_merge_default_branch=True)
+    queued = piped_worker(db, ws, boss, monkeypatch, cfg)
+    started = fake_spawn(monkeypatch)
+    monkeypatch.setattr(agents, "unusable", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "_notify_supervisor", lambda *a: None)
+    monkeypatch.setattr(agents, "_detach_orphan", queued.append)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", boss.id)
+    sha = gates.head(ws)
+    db.add_review(ws.id, sha, "previous-reviewer", True, "approved")
+    db.update_agent("worker", pipeline="ready")
+    agents.report_result(db, "worker", "Updated report while the approved commit awaits merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer-codex"))
+    cfg.checks = ["suite"]
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer"))
+    assert started == queued == []
+    assert db.get_agent("worker").pipeline == "ready"
+
+    cfg.checks = []
+    db.update_agent("worker", pipeline=None, merge_failed="Merge failed")
+    agents.report_result(db, "worker", "The reported merge problem has cleared")
+    assert started == [] and len(queued) == 1
+    assert db.get_agent("worker").pipeline == "ready"
+    assert db.get_agent("worker").merge_failed is None
+    queued.clear()
+
+    # A squash merge keeps the worker's commit out of the base's ancestry.
+    pipeline.merge(db, boss, ws, squash=True)
+    assert db.merged_sha(ws.id) == sha
+    db.update_agent("worker", pipeline=None)
+
+    agents.report_result(db, "worker", "Updated report after the merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer-codex"))
+    cfg.checks = ["suite"]
+    agents.report_result(db, "worker", "Additional details after the merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer"))
+
+    assert started == queued == []
+    assert db.get_agent("worker").pipeline is None
+
+    (Path(ws.path) / "more.py").write_text("y = 2\n")
+    sh("git add more.py && git commit -qm follow-up", Path(ws.path))
+    cfg.checks = []
+    agents.report_result(db, "worker", "Follow-up commit")
+    assert [reviewer.review_sha for reviewer in started] == [gates.head(ws)]
+
+
 @pytest.mark.parametrize("checks", [
     pytest.param([], marks=pytest.mark.variant("#262: real MCP requests with a live holder of a different profile")),
     pytest.param(["suite"], marks=pytest.mark.variant("#262: real MCP requests with a live holder of a different profile")),
@@ -113,27 +161,33 @@ def test_second_request_for_the_same_commit_reuses_the_running_reviewer(db, ws, 
     now = [time.time()]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
 
+    visual_offers.person_spoke(db, boss, "Use reviewer-codex", typed=True)
+
+    def ask(profile):
+        asyncio.run(mcp_server.request_review(ws.id, profile=profile, asked=profile and f"Use {profile}"))
+
     def request(profile=None, abandon=False):
         before = len(queued)
-        asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+        ask(profile)
         if checks and abandon:
             stale = queued[-1]
             now[0] += agents.LAUNCH_GRACE + 1
-            asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+            ask(profile)
             before += 1
             assert len(queued) == before + 1
-            run_helper(ws, stale)
+            with pytest.raises(typer.Exit):   # its claim is gone, so the agent's model needs asking for again
+                run_helper(ws, stale)
             assert agents._review_requested(ws.id, profile, queued[-1][-1])
         for argv in queued[before:]:
             cancellations = []
-            asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+            ask(profile)
             assert len(queued) == before + 1
 
             def check(*args, cancel, **kwargs):
                 was_cancelled = cancel()
                 if profile is None or abandon:   # a running helper outlives its startup grace
                     now[0] += agents.LAUNCH_GRACE + 1
-                asyncio.run(mcp_server.request_review(ws.id, profile=profile))
+                ask(profile)
                 cancellations.append((was_cancelled, cancel(),
                                       agents._review_requested(ws.id, profile or "reviewer", argv[-1])))
                 return "PASS"
@@ -262,8 +316,9 @@ def test_mcp_failure_replaces_reviewer_once_per_commit(db, mcp_review, monkeypat
         agents.submit_review(db, new.id, True, "review complete")
         launch_health.recover_reviewer(db, old.id)
         assert len(started) == 2 and reports == []
-        requested = agents.request_review(db, boss, ws, profile)
-        assert requested.id not in (old.id, new.id) and len(started) == 3
+        with pytest.raises(agents.ReviewAlreadyComplete):
+            agents.request_review(db, boss, ws, profile)
+        assert len(started) == 2
         return
 
     launch_health.check_mcp(db, arm(new))

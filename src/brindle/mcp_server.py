@@ -19,8 +19,11 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
+from typing_extensions import Required, TypedDict
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
+from brindle import supervisor_recovery
+from brindle import model_choice
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -87,7 +90,19 @@ class _Server(MCPServer):
 
     async def _handle_list_tools(self, ctx, params):
         self.client_session = ctx.session   # what tools/list_changed goes out on (notify_tools_changed)
-        return await super()._handle_list_tools(ctx, params)
+        result = await super()._handle_list_tools(ctx, params)
+        # The dedicated helper's list contains only its reply tool.
+        if (len(result.tools) == 1 and result.tools[0].name == "reply_doc_question"
+                and (agent := _calling_agent()) is not None and agent.mode == "doc_question"
+                and not _migrated_under_us()):
+            from brindle.pro import doc_questions
+
+            def settle(written: bool) -> None:
+                if written:
+                    mcp_stdio.spawn_settlement(doc_questions.reply_tool_listed, agent, name="brindle-doc-question")
+
+            mcp_stdio.after_reply(ctx.request_id, settle)
+        return result
 
     async def notify_tools_changed(self) -> bool:
         """Tell the client its tool list changed (the visuals setting flipped):
@@ -121,7 +136,7 @@ class _Server(MCPServer):
 
 CHECK_TOOLS = ("set_goal", "add_checks", "assign", "handoff")   # each takes a check or a done_when
 VISUAL_TOOLS = ("publish_visual", "list_visuals", "offer_visual", "propose_plan",
-                "reply_plan_thread", "read_plan")   # hidden while the capability is off
+                "reply_plan_thread", "read_plan", "find_plan")   # hidden while the capability is off
 
 
 mcp = _Server(
@@ -144,6 +159,7 @@ mcp = _Server(
     # leaves it serving the version it started with (see upgrade.py).
     lifespan=upgrade.preloaded,
 )
+supervisor_recovery.register(mcp)
 
 
 def _caller(db: DB) -> tuple[Agent | None, Workspace]:
@@ -159,6 +175,33 @@ def _caller(db: DB) -> tuple[Agent | None, Workspace]:
 
 def _root_id(db: DB, caller: Agent | None) -> str | None:
     return autopilot.root_of(db, caller.id) if caller else None
+
+
+def _choice_caller(caller: Agent | None) -> str | None:
+    return caller.id if caller else os.environ.get("BRINDLE_AGENT_ID")
+
+
+@mcp.tool()
+async def launch_with_media(
+    name: str, day: str, notes: str, page_url: str | None = None, idempotency_key: str | None = None,
+) -> str:
+    """Launch with Media when the person asks to hand off a launch.
+
+    Pass the launch name, day (YYYY-MM-DD), a few lines of notes, and an
+    optional page URL. The same brief uses the same idempotency key by
+    default. Show the returned launch link to the person in this session.
+    """
+    from brindle.media import launch_handoff
+    from brindle.service.errors import ServiceError
+
+    caller = _calling_agent()
+    if caller is None or caller.parent_id or caller.mode != "interactive":
+        raise ToolError("Only a session supervisor can hand off a launch to Media.")
+    try:
+        link = await asyncio.to_thread(launch_handoff.launch, name, day, notes, page_url, idempotency_key)
+    except ServiceError as e:
+        raise ToolError(str(e)) from None
+    return link if link is not None else "Connect Media in Settings"
 
 
 @mcp.tool()
@@ -420,8 +463,26 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
     return (f"Proposed plan {p['id']} r{p['rev']} (brindle://visual/{p['id']}). Assign calls queue behind it "
             "until the person approves; their decision arrives as a message. "
             f"For each split card, pass plan_worker=\"{p['id']}:<split-id>\" to assign or handoff; "
-            "use the exact proving check command as its test." + kept_text
+            "use the exact proving check command as its test. If you build a card yourself, "
+            "record it with complete_plan_card." + kept_text
             + doc_templates.brief(db, p["id"], p["markdown"]))
+
+
+@mcp.tool()
+def find_plan(query: str) -> str:
+    """Supervisors: find a plan by title, plan id or Library document id.
+    Searches this session, other sessions on this machine, and the person's
+    Library. Recovers a plan into this session if its prior supervisor is
+    gone. Use the returned id with read_plan or propose_plan."""
+    from brindle import plan_find
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        return json.dumps(plan_find.find(db, caller, query))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
 
 
 @mcp.tool()
@@ -470,13 +531,17 @@ def reply_doc_question(doc_id: str, thread_id: int, text: str) -> str:
     """Answer your person's assigned Library design question in its thread.
     Use the document and thread IDs delivered with the question."""
     from brindle.pro import doc_questions
+    from brindle.pro.analysis_docs import Refused
 
     db = DB()
     try:
         caller, _ = _caller(db)
-        doc_questions.reply(db, caller, doc_id, thread_id, text)
-        return "Your answer is on the design's question thread."
-    except Exception:  # provider and transport errors must not expose credentials
+        if doc_questions.reply(db, caller, doc_id, thread_id, text):
+            return "Your answer is on the design's question thread."
+        return "Your reply was recorded. Check the design's question thread for delivery."
+    except Exception as e:  # provider and transport errors must not expose credentials
+        if isinstance(e, Refused) and e.status in (400, 413, 422):
+            return "The Library refused the answer. Try a shorter plain-text reply in the same thread."
         return "The answer could not be posted. Check the question and your account sign-in."
     finally:
         db.conn.close()
@@ -539,22 +604,23 @@ def _plan_state(db: DB, p: dict) -> dict:
                    "access_refused": share["access_refused"],
                    "unconfirmed": share["unconfirmed"],
                    "refused_sends": sum(i["state"] == "refused" for i in shared_docs.author_delivery(db, p["id"]))}
-    return {"plan_id": p["id"], "rev": p["rev"], "state": p["state"], "phase": plans.phase(db, p["id"]),
+    return {"plan_id": p["id"], "rev": p["rev"], "state": p["state"], "phase": plans.phase_of(p, versions),
             "label": "Draft" if plans.is_quiet(db, p["id"]) else f"Version {latest['version']}",
             "versions": [{"version": v["version"], "rev": v["rev"], "state": v["state"]} for v in versions],
             "gate": None if gate is None else {k: gate.get(k) for k in ("state", "reason", "required", "signed",
                                                                          "waiting_on")},
             "paused": notice if notice and notice["plan_id"] == p["id"] else None,
-            "library": library}
+            "direct_completions": plans.direct_completions(db, p["id"]), "library": library}
 
 
 @mcp.tool()
 def read_plan_state(plan_id: str) -> str:
     """Supervisors: where your plan stands, as JSON: `label` (Draft, or Version N once
-    the person was asked), its `phase` (draft, asking, approved, building or paused),
+    the person was asked), its `phase` (draft, asking, approved, building, paused or shipped),
     every version and its state, the build `gate` (waiting, refused, ready ...), `paused`
     (Building paused: a new draft holds version N's queued work) and `library` (its
     Library copy, if shared: `behind` the plan's text, `text_refused`, `access_refused`).
+    `direct_completions` maps cards completed by this supervisor to their summaries.
     read_plan gives the text itself."""
     from brindle.service.errors import ServiceError
 
@@ -582,6 +648,24 @@ def ask_plan_approval(plan_id: str) -> str:
         raise ToolError(e.message) from e
     return (f"Asked for approval: plan {plan_id} r{got['rev']} is now Version {got['version']}. "
             "The person approves and builds it in the app; their decision arrives as a message.")
+
+@mcp.tool()
+def withdraw_plan_ask(plan_id: str) -> str:
+    """Supervisors: withdraw the latest pending approval request on your plan and return its text to draft."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_asking", "This plan has no pending approval request.", 409)
+        got = plans.withdraw_ask(db, p["id"], latest["version"], by=plan_docs.SUPERVISOR)
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
+
 
 @mcp.tool()
 def resend_plan_sync(plan_id: str) -> str:
@@ -972,25 +1056,32 @@ class _Request:
             self.plan_worker = plans.assignment(db, caller, ref)
         except ServiceError as e:
             return f"Not started: {e}"
-        row = db.conn.execute("SELECT task_id FROM plan_tasks p JOIN tasks t ON t.id=p.task_id "
-                              "WHERE plan_id=? AND worker_id=? AND t.state!='cancelled'",
-                              self.plan_worker).fetchone()
-        return f"Already linked to task {row['task_id']}; left it in place." if row else None
+        if plans.assignment_already_completed(db, *self.plan_worker):
+            return "Already completed directly by the supervisor."
+        existing = plans.assigned_task_id(db, *self.plan_worker)
+        return f"Already linked to task {existing}; left it in place." if existing else None
 
     def enqueue(self, db: DB, *args, start: bool = False, **kwargs) -> Task:
         """``tasks.enqueue``, unanswered; ``start``: started (detached) as
         soon as the request replies, having nothing to wait on."""
+        if self.plan_worker:
+            kwargs["explicit_plan_worker"] = True
         t = tasks.enqueue(db, *args, unanswered=True, alongside=self.alongside, **kwargs)
         if self.plan_worker:
+            from brindle import plans
+
             with db.tx() as c:
-                linked = c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
-                                   "ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id "
-                                   "WHERE EXISTS (SELECT 1 FROM tasks WHERE id=plan_tasks.task_id AND state='cancelled')",
-                                   (*self.plan_worker, t.id)).rowcount
-                existing = c.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
-                                     self.plan_worker).fetchone()["task_id"]
-            if not linked:
+                # A completion could have won since link_plan checked the card.
+                completed = plans.assignment_already_completed(db, *self.plan_worker)
+                existing = plans.assigned_task_id(db, *self.plan_worker)
+                if not completed and existing is None:
+                    c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
+                              "ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id",
+                              (*self.plan_worker, t.id))
+            if completed or existing is not None:
                 tasks.drop_unanswered(db, [t.id])
+                if completed:
+                    raise ToolError("Already completed directly by the supervisor.")
                 return db.get_task(existing)
         with self._lock:
             self._queued.append(t.id)
@@ -1066,6 +1157,12 @@ def _not_started(db: DB, t: Task) -> str:
     return f"Not started: {tasks.cancel_reason(db, t.id) or f'task {t.id} was cancelled'}"
 
 
+def _interrupted(t: Task) -> str:
+    return (f"Launch of task {t.id} was interrupted. A worker may already exist. "
+            f"Check list_agents before using cancel_task(\"{t.id}\") to abandon the task and its dependents. "
+            "Cancellation is blocked while a possible worker remains.")
+
+
 def _reply(caller: Agent, t: Task, mode: str, profile: str, branch: str | None, repo: str | None,
            notes: str, warnings: list[str], tail: str = "") -> str:
     """assign/handoff's reply for task ``t`` it queued to start, from what it
@@ -1074,6 +1171,8 @@ def _reply(caller: Agent, t: Task, mode: str, profile: str, branch: str | None, 
     wait_for_worker's job) or cancelled (its start failed at once)."""
     db = DB()
     now = db.get_task(t.id) or t
+    if now.state == "interrupted":
+        return _interrupted(now)
     fast = tasks.fast_path_task(db, t.id)
     worker = db.get_agent(now.agent_id) if now.agent_id else None
     wws = db.get_workspace(worker.workspace_id) if worker else None
@@ -1112,6 +1211,8 @@ def _await_task(db: DB, task_id: str, wait_seconds: int) -> str:
         t = db.get_task(task_id)
         if t is None:
             return f"No worker or task {task_id}."
+        if t.state == "interrupted":
+            return _interrupted(t)
         if t.agent_id:
             return _await_worker(db, t.agent_id, max(0, int(end - time.monotonic())))
         if t.state == "cancelled":
@@ -1184,9 +1285,13 @@ def _room_duplicate(db: DB, caller: Agent, ws: Workspace, task: str, branch: str
     if t.state == "pending" and t.waiting and not deps and tasks.room_wait(t.repo_root, t.profile) is None:
         tasks.start_in_background(t.id)
         t = db.get_task(t.id) or t
+        if t.state == "interrupted":
+            return _interrupted(t)
         started = f"it started: worker {t.agent_id}" if t.agent_id else "it is starting now"
         return _remind_goal(db, caller, f"This task was already queued as task {t.id}; there's room "
                             f"now, so {started}. Nothing else was started.")
+    if t.state == "interrupted":
+        return _interrupted(t)
     if t.state == tasks.UNANSWERED:
         state = "queued by a request still being answered"
     elif t.state != "pending":
@@ -1209,7 +1314,7 @@ async def handoff(
     files: list[str] | None = None, depends_on: list[str] | None = None,
     plan_first: bool | None = None, weight: str | None = None, repo: str | None = None,
     dry_run: bool = False, milestone: int | str | None = None, plan_worker: str | None = None,
-    goal: str | dict | None = None, outside_plan: str | None = None,
+    goal: str | dict | None = None, outside_plan: str | None = None, asked: str | None = None,
 ) -> str:
     """Give a task to a new worker agent and wait for its result.
 
@@ -1235,9 +1340,10 @@ async def handoff(
 
     agent_profile is optional: an agent (who does the task, e.g. developer or
     qa; see list_agent_profiles), which with `weight` runs on the model
-    routing picks for that size, or a model id (dev.* or review.*; old ids
-    remain aliases) or custom profile with its own model, which runs as
-    itself. When empty, the current unverified milestone's worker is used,
+    routing picks for that size, or a custom pinned profile. Leave it out
+    and pass weight to let brindle pick. Only name a built-in model if the
+    person requested it in this session's Brindle app chat, with their exact words in asked.
+    When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
     weight is brindle's job size: "light", "medium", "heavy" or "advanced".
@@ -1299,6 +1405,11 @@ async def handoff(
             return f"Not started: {e}"
         why: list[str] = []
         decision: dict = {}
+        try:
+            if model_choice.check(db, _choice_caller(caller), ws.repo_root, agent_profile, asked):
+                why.append(model_choice.REQUESTED)
+        except model_choice.ModelChoiceError as e:
+            return f"Not started: {e}"
         launch_ws = agents.delegation_workspace(db, ws, isolate, branch)
         try:
             profile, _ = autopilot.choose_profile(
@@ -1385,7 +1496,7 @@ async def assign(
     weight: str | None = None, repo: str | None = None, dry_run: bool = False,
     milestone: int | str | None = None, plan_worker: str | None = None,
     design_heavy: bool = False, fast_path: bool = False, goal: str | dict | None = None,
-    outside_plan: str | None = None,
+    outside_plan: str | None = None, asked: str | None = None,
 ) -> str:
     """Start a worker agent on a task and return immediately.
 
@@ -1397,6 +1508,9 @@ async def assign(
     Ignored when the setting is off.
 
     plan_worker: plan-id:split-id from propose_plan, linking this task to its live board card.
+
+    When you build a plan card, pass plan_worker for delegated work or use
+    complete_plan_card to record work you completed yourself.
 
     outside_plan: while your planning doc (propose_plan) is open, every
     assign says how it relates to it. The plan's own work names it with
@@ -1422,9 +1536,10 @@ async def assign(
 
     agent_profile is optional: an agent (who does the task, e.g. developer or
     qa; see list_agent_profiles), which with `weight` runs on the model
-    routing picks for that size, or a model id (dev.* or review.*; old ids
-    remain aliases) or custom profile with its own model, which runs as
-    itself. When empty, the current unverified milestone's worker is used,
+    routing picks for that size, or a custom pinned profile. Leave it out
+    and pass weight to let brindle pick. Only name a built-in model if the
+    person requested it in this session's Brindle app chat, with their exact words in asked.
+    When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
     weight is brindle's job size: "light", "medium", "heavy" or "advanced".
@@ -1479,6 +1594,10 @@ async def assign(
             ws = _target(db, caller, ws, repo)
         except repos.RepoError as e:
             return f"Not started: {e}"
+        try:
+            requested = model_choice.check(db, _choice_caller(caller), ws.repo_root, agent_profile, asked)
+        except model_choice.ModelChoiceError as e:
+            return f"Not started: {e}"
         fast, route_weight = False, weight
         if fast_path and load_repo_config(ws.repo_root).fast_path:
             if weight and normalize_weight(weight) not in FAST_PATH_WEIGHTS:
@@ -1498,7 +1617,7 @@ async def assign(
                         f"{agent_profile.strip()} is {tier}. Pass weight light or medium, or assign "
                         "it without fast_path.")
             fast, route_weight = True, weight or (None if pinned else "medium")
-        why: list[str] = []
+        why: list[str] = [model_choice.REQUESTED] if requested else []
         decision: dict = {}
         launch_ws = agents.delegation_workspace(db, ws, isolate, branch)
         try:
@@ -1613,14 +1732,31 @@ def send_message(to_agent_id: str, message: str) -> str:
 
 
 @mcp.tool()
-def read_messages(message_id: int = 0) -> str:
+def read_messages(message_id: int = 0, history_through: int = 0, history_after: int = 0, history_offset: int = 0,
+                  handoff_offset: int | None = None) -> str:
     """Read your unread messages from agents and brindle (marks them read), one
     line each. Call it when a "brindle (HH:MM:SS): N new messages" notice arrives, or
-    when you're about to stop. message_id: return that message's full text instead."""
+    when you're about to stop. message_id: return that message's full text instead.
+    history_through and history_after: list earlier delivered instructions using the
+    values your provider-switch prompt and history pages give. For a long instruction,
+    use its message_id and history_through, then follow each history_offset to read it in full.
+    handoff_offset: read your full provider handoffs, newest first. Start at 0 and follow
+    the handoff_offset in each continuation."""
     db = DB()
     caller, _ = _caller(db)
     if not caller:
         return "Not running as a brindle agent; no messages."
+    if handoff_offset is not None:
+        from brindle import provider_switch
+
+        if caller.parent_id is not None or caller.mode != "interactive":
+            return "Handoff notes are available to the supervisor taking over the session."
+        return provider_switch.read_handoff(db, caller.id, handoff_offset)
+    if history_through:
+        from brindle import session_switch
+
+        return session_switch.worker_instruction_history(db, caller, history_through, history_after,
+                                                         message_id=message_id, offset=history_offset)
     if message_id:
         return agents.full_message(db, caller.id, message_id)
     found = db.read_held(caller.id)
@@ -1963,7 +2099,7 @@ def list_repos() -> str:
 
 @mcp.tool()
 def cancel_task(task_id: str, reason: str = "") -> str:
-    """Cancel a queued (pending) task you gave to assign/handoff, e.g. to
+    """Cancel a queued task or an interrupted launch with no possible worker. Use this to
     re-plan. Tasks waiting on it are cancelled too. Only the task's caller or
     its session root can cancel it, and a task that has started can't be."""
     db = DB()
@@ -2046,16 +2182,14 @@ def propose_decision(topic: str, decision: str, rationale: str,
 
 @mcp.tool()
 def list_agent_profiles() -> str:
-    """Workers available to handoff/assign: agents (who does a task, routed
-    to a model by its weight) apart from models (dev.* or review.* ids and
-    custom profiles with their own model, which run as themselves). Old
-    built-in profile ids remain aliases."""
+    """Agents routed by weight and custom pinned profiles. Built-in model
+    IDs are listed for when the person explicitly requests one."""
     db = DB()
     _, here = _caller(db)
     from brindle.providers import unusable
 
     usable = {}
-    agent_lines, model_lines = [], []
+    agent_lines, pinned_lines, model_lines = [], [], []
     for p in list_profiles(here.repo_root):
         if autopilot.routed_agent(p.name, here.repo_root):
             agent_lines.append(f"{p.name}: {p.description}")
@@ -2065,11 +2199,12 @@ def list_agent_profiles() -> str:
         if key not in usable:
             usable[key] = unusable(p.provider, p.env) is None
         if usable[key]:
-            model_lines.append(f"{p.name} ({p.provider}): {p.description}")
+            lines = model_lines if model_choice.named_model(p.name, here.repo_root) else pinned_lines
+            lines.append(f"{p.name} ({p.provider}): {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",
-        *agent_lines, "",
-        "Models (pass as agent_profile to run that exact one):", *model_lines])
+        *agent_lines, "", "Other profiles:", *pinned_lines, "",
+        "Built-in models (only with the person's request in asked):", *model_lines])
 
 
 @mcp.tool()
@@ -2134,7 +2269,7 @@ async def merge_workspace(workspace: str, squash: bool = False, repo: str | None
 
 @mcp.tool()
 async def request_review(workspace: str, focus: str | None = None, profile: str | None = None,
-                         repo: str | None = None) -> str:
+                         repo: str | None = None, asked: str | None = None) -> str:
     """Start a reviewer agent on a worker's branch. It doesn't edit code; its
     verdict arrives as a message and is recorded for merge_workspace, which
     only accepts an approval of the branch's current commit. The repo's
@@ -2143,10 +2278,9 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
     instead of blocking on the full suite, and the review survives even if
     this MCP server exits first). focus: anything the reviewer should look
     at especially.
-    profile: the reviewer worker id to use; defaults to the repo's
-    `review_profile` config, else the built-in `review.gpt` worker (a
-    different model from a Claude worker) when Codex is installed, else
-    `reviewer`. repo: look the workspace up in that attached repo (alias or
+    Omit profile to use the repo's reviewer routing. A built-in model in
+    profile requires the person's exact request in asked.
+    repo: look the workspace up in that attached repo (alias or
     path); the reviewer and checks are that repo's own.
     """
     def start() -> str:
@@ -2160,18 +2294,21 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
             return "Only a worker's workspace (its own branch and worktree) can be reviewed this way."
         cfg = workspaces.config_for(db, ws)
         try:
+            requested = model_choice.check(db, _choice_caller(caller), ws.repo_root, profile, asked,
+                                           guidance="omit profile to use the repo's reviewer routing")
             # With checks, a detached process runs them and then starts the reviewer.
             reviewer = agents.start_review(db, caller, ws, profile, focus, cfg)
-        except agents.AgentError as e:
+        except (agents.AgentError, model_choice.ModelChoiceError) as e:
             return str(e)
+        choice = f"\n{model_choice.REQUESTED}." if requested else ""
         if reviewer is None:
             took = agents.expected_check_wait(db, ws, cfg)
             wait = f" (usually about {max(1, round(took / 60))} min)" if took else ""
             return (f"The repo's checks are running on {ws.branch}{wait}; the reviewer starts "
                     "when they finish, with their results in its prompt. Its verdict will "
-                    "arrive as a message.")
+                    "arrive as a message." + choice)
         return (f"Reviewer {reviewer.id} ({reviewer.profile}/{reviewer.provider}) is reviewing "
-                f"{ws.branch}. Its verdict will arrive as a message.")
+                f"{ws.branch}. Its verdict will arrive as a message." + choice)
 
     return await asyncio.to_thread(start)
 
@@ -2231,8 +2368,21 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
             unmerged = ahead > 0
         except git.GitError:
             pass
-    worker = agents.workspace_worker(db, ws)
-    abandoned = bool(worker and worker.result is None and not db.merged_sha(ws.id))
+    try:
+        tasks.recover_removal_starts(db, ws)
+    except ValueError as e:
+        return f"Not removed: {e}"
+    workspaces.settle_landed(db, ws)   # merged by hand: not abandoned
+    launches = tasks.interrupted_workers(db, ws)
+    # The earliest worker may belong to a previous, already merged attempt.
+    interrupted = next((a for a, merged in launches if not merged), None)
+    launch = interrupted and db.conn.execute(
+        "SELECT task_id FROM task_launches WHERE agent_id=?", (interrupted.id,)).fetchone()
+    worker = interrupted or agents.workspace_worker(db, ws)
+    if unmerged and worker and any(merged and a.id == worker.id for a, merged in launches):
+        # Later commits do not belong to this already merged launch.
+        worker = None
+    abandoned = bool(interrupted or (worker and worker.result is None and not db.merged_sha(ws.id)))
     # reported, yet its branch never moved from where it started (not merely
     # level with its base, which a plain-git merge also leaves) and no merge
     # recorded: it produced nothing, which the learner counts as a failure
@@ -2245,12 +2395,19 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
         learning.capture(db, ws, worker)
     try:
         removed = workspaces.remove(db, ws, force=force, delete_branch=delete_branch)
+        # Archive failure can leave the workspace records even after teardown.
+        if db.get_workspace(ws.id) is not None:
+            raise workspaces.WorkspaceError(removed.branch_note or f"{ws.id} records retained")
     except workspaces.WorkspaceError as e:
         learning.forget_capture(worker)
         return f"Not removed: {e}"
     # Removal can refuse dirty, busy or unwritable checkouts. Only settle
     # dependencies and publish its outcome after it succeeds. The worker's
     # row may already be gone, so use the identity captured above.
+    tasks.settle_ended_launches(db)
+    if launch:   # settled by now: it may have merged during teardown, or git can't tell
+        ended = db.get_task(launch["task_id"])
+        unmerged = ended is not None and ended.state == "cancelled"
     if unmerged or abandoned or empty:
         if unmerged:
             tasks.on_removed_unmerged(db, ws, worker=worker)
@@ -2285,14 +2442,16 @@ def agent_turns(agent_id: str) -> str:
 
 
 @mcp.tool()
-async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: str = "") -> str:
+async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: str = "",
+                       asked: str | None = None) -> str:
     """Rewind a worker to an earlier turn: its worktree (branch, commits,
     uncommitted edits, untracked files) goes back to exactly how it was after
     turn `to` (see agent_turns), the worker is stopped, and a FRESH worker
     starts in its workspace with a brief: the original task, a summary of
     turns 1..`to`, and your `note` (what to do differently). Works for every
     provider, Codex included. agent_profile: run the fresh worker with a
-    different profile (default: the same one). The new worker reports to you
+    different profile (default: the same one). A built-in model requires
+    the person's exact request in asked. The new worker reports to you
     like an assign: its result arrives as a message. Use it when a worker
     went down a wrong path: cheaper than starting over, and the good turns
     are kept."""
@@ -2313,6 +2472,9 @@ async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: st
                 return (f"Not rewound: {agent_id} isn't yours to rewind: only the supervisor that "
                         "started it (or its session root) can.")
         try:
+            target_ws = db.get_workspace(target.workspace_id)
+            requested = model_choice.check(db, _choice_caller(caller), target_ws.repo_root if target_ws else None,
+                                           agent_profile, asked, guidance="omit agent_profile to keep the same profile")
             fresh = rewind.rewind(db, agent_id, to, profile=agent_profile or None, note=note or None)
         except (rewind.RewindError, agents.AgentError, git.GitError, FileNotFoundError, ValueError) as e:
             return f"Not rewound: {e}"
@@ -2324,7 +2486,7 @@ async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: st
             missing = agents.add_dirs_warning(fresh, ws)
             if missing:
                 text += f"\n\nWarning: {missing}"
-        return text
+        return text + (f"\n{model_choice.REQUESTED}." if requested else "")
 
     return await asyncio.to_thread(run)
 
@@ -2342,23 +2504,43 @@ def _session(db: DB) -> tuple[str, Workspace] | str:
     return root_id, ws
 
 
+class _GoalMilestone(TypedDict, total=False):
+    title: Required[str]
+    check: str
+    detail: str
+    profile: str
+    repo: str
+    phase: str
+    after_push: str
+    follows: list[str]
+
+
 @mcp.tool()
-def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = None,
+def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = None,
              summary: str | None = None, new_goal: bool = False,
-             drop: list[str] | None = None) -> str:
+             drop: list[str] | None = None, asked: str | None = None) -> str:
     """Autopilot: record what we're building. Rewording the goal or adding
     milestones never asks the person about planning again once they have
     answered; pass new_goal=true only when replacing it with an unrelated goal. milestones is an ordered list of
     {"title": ..., "check": ..., "detail": ..., "profile": ..., "repo": ...}. Include
     summary: a few words (at most 30 characters) naming the goal for the sidebar's single-line session label. The optional
     profile names the default worker profile for `assign` while that milestone
-    is the current one (e.g. a cheaper profile for a small milestone). Each check is a shell command
+    is the current one. A built-in model requires the person's exact request
+    in asked. Use weight when assigning to route by job size. Each check is a shell command
     brindle runs from the root of your checkout; it must exit 0 only when that
     milestone is done (e.g. "uv run pytest tests/test_settings.py -q"). A check
     for a repo attached to the session runs in that repo's checkout: give its
     alias as "repo", or write the check as "@<alias>: <command>". The optional
     "phase" names the phase a milestone belongs to; the app folds consecutive
     milestones of one phase together.
+    A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
+    a push: give "after_push" (a PR number or remote/branch) and add a separate
+    local regression milestone for the merge gate. Link workers to the local
+    milestone. By default, merges for every local milestone arm the CI check.
+    Set "follows" to a list of milestone titles to narrow that scope. A task
+    linked directly to the CI milestone also arms it. CI must pass on a pushed
+    head that has, on the lines each armed merge changed, what the session
+    branch has now. The pushed head is exported as BRINDLE_PUSHED_SHA.
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to
@@ -2372,7 +2554,7 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
         root_id, _ = found
         items = autopilot.milestone_items(db, root_id, milestones)
         dropped = autopilot.set_goal(db, root_id, goal, items, detail, summary=summary,
-                                     replace=new_goal, drop=drop)
+                                     replace=new_goal, drop=drop, from_agent=True, asked=asked)
         text = autopilot.progress(db, root_id)
         if dropped:
             text += "\n\nDropped: " + ", ".join(dropped)
@@ -2383,11 +2565,11 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
                      "Workers you assign queue until they answer; you'll get a message either way.")
         repo_root = found[1].repo_root
         default = load_repo_config(repo_root).default_agent
-        # milestone_items includes an optional sixth field for the phase.
+        stored = {m.title: m.profile for m in db.milestones(root_id)}
         note = cost_estimate.reply_note(
-            db, repo_root, [cost_estimate.TaskSpec(item[3] or default) for item in items])
+            db, repo_root, [cost_estimate.TaskSpec(stored.get(item[0]) or default) for item in items])
         return f"{text}\n\n{note}" if note else text
-    except autopilot.AutopilotError as e:
+    except (autopilot.AutopilotError, model_choice.ModelChoiceError) as e:
         return str(e)
     except Exception as e:
         # The SDK hides unexpected exceptions; keep set_goal failures actionable.
@@ -2439,6 +2621,38 @@ async def add_checks(checks: list[str], ctx: Context) -> str:
 
 
 @mcp.tool()
+async def switch_provider(provider: str) -> str:
+    """Supervisor only. Move this session to a named provider on the person's
+    explicit request. Choosing a per-token provider authorizes its charges."""
+    from brindle import mcp_stdio, session_switch, spawn
+    provider = provider.strip()
+    if not provider:
+        return "Give a provider to switch to."
+    caller_id = os.environ.get("BRINDLE_AGENT_ID")
+
+    def preview():
+        db = DB()
+        try:
+            return session_switch.self_switch_command(db, caller_id, provider, time.time())
+        finally:
+            db.conn.close()
+
+    try:
+        command = await asyncio.to_thread(preview)
+    except (agents.AgentError, git.GitError, workspaces.WorkspaceError, ValueError) as exc:
+        return f"Provider switch failed: {exc}"
+
+    def settle(written: bool):
+        if written:
+            mcp_stdio.spawn_settlement(spawn.orphan, command, name="brindle-provider-switch")
+
+    request_id = _reply_to.get()
+    if request_id is None or not mcp_stdio.after_reply(request_id, settle):
+        return "The switch requires an MCP connection that can confirm delivery of this reply."
+    return f"Requested a switch to {provider}. The session will pause after this reply."
+
+
+@mcp.tool()
 def handover(to: str, note: str | None = None) -> str:
     """Hand this session over to a new supervisor on another branch or
     worktree (`to`: a branch name, or a worktree path). The goal and milestones,
@@ -2467,17 +2681,26 @@ def handover(to: str, note: str | None = None) -> str:
 
 @mcp.tool()
 def get_progress() -> str:
-    """Autopilot: the goal, each milestone with its check and last result."""
+    """The session's plans and Autopilot progress, including milestone checks and results."""
+    from brindle import learned_rules, plan_find
+
     db = DB()
     found = _session(db)
+    notes = []
     if isinstance(found, str):
-        return found
-    from brindle import learned_rules
-
-    text = autopilot.progress(db, found[0])
-    repo_root = found[1].repo_root
-    notes = [*quota.notes(repo_root), *learned_rules.notes(db, repo_root), *_learning_notes(db, repo_root)]
-    return "\n".join([text, *(f"Note: {n}." for n in notes)])
+        caller, _ = _caller(db)
+        root_id = _root_id(db, caller)
+        if root_id is None:
+            return found
+        text = found
+    else:
+        root_id, ws = found
+        text = autopilot.progress(db, root_id)
+        repo_root = ws.repo_root
+        notes = [*quota.notes(repo_root), *learned_rules.notes(db, repo_root), *_learning_notes(db, repo_root)]
+    owned = plan_find.listed(db, root_id=root_id)
+    plan_lines = ["Plans:", *(f"  {plan_find.line(p)}" for p in owned)] if owned else []
+    return "\n".join([text, *plan_lines, *(f"Note: {n}." for n in notes)])
 
 
 def _learning_notes(db: DB, repo_root: str) -> list[str]:
@@ -2530,7 +2753,8 @@ async def check_milestone(milestone: int | None = None) -> str:
 async def pr_check(path: str) -> str:
     """Supervisors: run the pre-PR verification in the checkout at path (cut from
     origin/main): the full suite with per-test coverage, the serial pass, then
-    scripts/check_new_tests.py. The sidebar shows "checks" while it runs; the
+    scripts/check_new_tests.py (a docs-only branch skips the two pytest
+    steps). The sidebar shows "checks" while it runs; the
     reply gives each step's result and the gate verdict."""
     from brindle import pr_check as pr_check_mod
 

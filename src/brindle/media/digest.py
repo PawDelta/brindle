@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Mapping
 
-from brindle.media import metrics, settings
+from brindle.media import metrics, networks, settings
 from brindle.media.clock import Clock
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
@@ -159,7 +159,7 @@ def inbox_text(report: WeeklyDigest) -> str:
                 values.append(f"{count:,} {label}")
         return " · ".join(values)
 
-    platforms = {Platform.X: "X", Platform.BLUESKY: "Bluesky", Platform.LINKEDIN: "LinkedIn"}
+    platforms = {platform: rules_.name for platform, rules_ in networks.RULES.items()}
     return "\n".join([
         f"Total · {summary(report.totals)}",
         *(f"{platforms[platform]} · {summary(totals)}" for platform, totals in report.by_platform.items()),

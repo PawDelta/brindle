@@ -29,6 +29,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -39,10 +40,12 @@ import time
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Iterator
 
-from brindle import filelock, pidctl, spawn
+from brindle import filelock, paths, pidctl, spawn
 
 if TYPE_CHECKING:
     from brindle.db import Workspace
+
+_logger = logging.getLogger(__name__)
 
 GRAPH =Path("graphify-out") / "graph.json"
 # Read-only graphify commands, pre-approved for Claude agents.
@@ -51,16 +54,22 @@ ALLOWED_TOOLS = ["Bash(graphify query:*)", "Bash(graphify explain:*)", "Bash(gra
 MAP_TOP = 10
 STORE_RETENTION_DAYS = 30
 _QUERY_RE = re.compile(r"^\s*graphify\s+(?:query|explain|path|affected)\b")
-_map_cache: dict[str, tuple[float, str]] = {}   # graph path -> (mtime, rendered map)
+_map_cache: dict[Path, tuple[tuple[int, ...], str | None]] = {}   # None records a warning, so the next read can still succeed
 _refresh_lock = threading.RLock()
 
 
 def store_path(repo_root: str | Path) -> Path:
-    """The store path for the repo's graph: brindle_home()/graphs/<repo name>/graph.json."""
+    """The store path for the repo's graph: brindle_home()/graphs/<repo name>-<hash>/graph.json,
+    keyed by the main checkout's path, so a repo's sessions and worktrees share one
+    map and two repos with the same folder name don't."""
+    from brindle import build_caches, git
     from brindle.config import brindle_home
 
-    repo_name = Path(repo_root).name
-    return brindle_home() / "graphs" / repo_name / "graph.json"
+    try:
+        root = git.main_repo_root(repo_root)
+    except (git.GitError, OSError):
+        root = repo_root
+    return brindle_home() / "graphs" / build_caches.repo_cache_dir(root).name / "graph.json"
 
 
 def prune_stores(now: float | None = None) -> int:
@@ -127,7 +136,10 @@ def graph_path(target: Workspace | str | Path) -> Path | None:
 
 def guidance(target: Workspace | str | Path) -> str | None:
     """What to tell an agent about the code map, or None if there isn't one."""
-    path = graph_path(target)
+    return guidance_at(graph_path(target))
+
+
+def guidance_at(path: Path | None) -> str | None:
     if path is None:
         return None
     checkout = path.parent.parent
@@ -160,31 +172,50 @@ def _render_map(graph: dict) -> str:
     hubs = [by_id[i] for i, _ in degree.most_common() if i in by_id and by_id[i].get("source_file")]
     lines = ["Communities (by size): " + ", ".join(f"{names[c]} ({k})" for c, k in sizes.most_common(MAP_TOP))]
     lines.append("Most-connected: " + ", ".join(
-        f"{n.get('label', n['id'])} {n['source_file']}:{str(n.get('source_location', '')).lstrip('L')}"
+        f"{n.get('label', n.get('id'))} {n['source_file']}:{str(n.get('source_location', '')).lstrip('L')}"
         for n in hubs[:MAP_TOP]))
     return "\n".join(lines)
 
 
 def supervisor_map(target: Workspace | str | Path) -> str | None:
     """A compact repo map for a supervisor's prompt, built from the graph (cached
-    per graph mtime), with how to use the graph to plan tasks. None without a graph."""
-    path = graph_path(target)
+    per file revision), with how to use the graph to plan tasks. None without a graph."""
+    return supervisor_map_at(graph_path(target))
+
+
+def graph_revision(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+def supervisor_map_at(path: Path | None) -> str | None:
     if path is None:
         return None
-    key, mtime = str(path), path.stat().st_mtime
-    cached = _map_cache.get(key)
-    if cached is None or cached[0] != mtime:
-        try:
-            body = _render_map(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError, AttributeError):
-            return None
-        _map_cache[key] = cached = (mtime, body)
-    return (
-        f"Repo map:\n{cached[1]}\n"
-        "Before assigning, fill each task's `files` with `graphify affected \"<symbol>\" "
-        f"--graph {path}` (what a change to a symbol reaches) and `graphify query` "
-        "(where something lives), and use them to spot tasks that overlap."
-    )
+    revision = graph_revision(path)
+    if revision is None:
+        return None
+    cached = _map_cache.get(path)
+    if cached is not None and cached[0] == revision and cached[1] is not None:
+        return cached[1]
+    try:
+        body = _render_map(json.loads(path.read_text(encoding="utf-8")))
+        summary = (
+            f"Repo map:\n{body}\n"
+            "Before assigning, fill each task's `files` with `graphify affected \"<symbol>\" "
+            f"--graph {path}` (what a change to a symbol reaches) and `graphify query` "
+            "(where something lives), and use them to spot tasks that overlap."
+        )
+        summary.encode("utf-8")
+    except Exception as error:  # noqa: BLE001 - an optional map must never stop a launch
+        summary = None
+        if cached != (revision, None):
+            _logger.warning("Could not render repo map at %s (%s)", path, type(error).__name__)
+    if graph_revision(path) == revision:    # replaced while it was read: use this map, but don't keep it
+        _map_cache[path] = revision, summary
+    return summary
 
 
 def _automatic_rebuild_allowed(checkout: str | Path) -> bool:
@@ -216,7 +247,6 @@ def _automatic_rebuild_allowed(checkout: str | Path) -> bool:
 def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
     """Seed a missing graph and the source checkout's cache, then refresh.
 
-    Without a stored graph the repo has not opted in, so leave it alone.
     Returns True if a background update was requested.
     """
     from brindle.config import load_repo_config
@@ -232,6 +262,10 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
         return False
     path = Path(checkout_str) / GRAPH
     if path.is_file():
+        if repo_root is not None and paths.same(os.path.realpath(checkout_str), os.path.realpath(repo_root)):
+            # The root's own folder, built by hand (doctor's advice) too. A session
+            # checkout's is a link that seeding already excluded.
+            keep_out_of_git(checkout_str)
         return False
 
     if repo_root is None:
@@ -244,7 +278,15 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
 
     stored = store_path(repo_root)
     if not stored.is_file():
-        return False
+        root_graph = Path(repo_root) / GRAPH
+        if not root_graph.is_file() or not _automatic_rebuild_allowed(repo_root):
+            return _first_build(repo_root)
+        if _building(repo_root):
+            return False   # its graph may be half-written; the build stores it
+        # The root has a graph brindle didn't store: built by hand (doctor's advice),
+        # or its store was pruned. Store it, and seed from it as usual.
+        keep_out_of_git(repo_root)
+        copy_to_store(root_graph, repo_root)
     with _refresh_lock:
         if path.is_file():
             return False
@@ -257,23 +299,83 @@ def seed_session(checkout: str | Path, repo_root: str | None = None) -> bool:
         if not os.path.lexists(out) and os.path.realpath(checkout_str) != os.path.realpath(repo_root):
             out = shared_out(repo_root)
         out.mkdir(parents=True, exist_ok=True)
+        if out == path.parent:
+            keep_out_of_git(checkout_str)   # a folder in the checkout itself
         cache = Path(repo_root) / GRAPH.parent / "cache"
         if cache.is_dir() and cache.resolve() != (out / "cache").resolve() and not (out / "cache").exists():
             shutil.copytree(cache, out / "cache", dirs_exist_ok=True)
         if not (out / GRAPH.name).is_file():
             shutil.copy2(stored, out / GRAPH.name)
         if out != path.parent:
-            from brindle import git
-
             os.symlink(out, path.parent, target_is_directory=True)
             # graphify-out/ in a .gitignore matches folders only, not a link.
             if (Path(checkout_str) / ".git").exists():
-                try:
-                    git.exclude_name(checkout_str, GRAPH.parent.as_posix())
-                except git.GitError:
-                    pass
+                keep_out_of_git(checkout_str)
         refresh_later(checkout_str, repo_root)
     return True
+
+
+def _failed_marker(repo_root: str | Path) -> Path:
+    """Records the commit a first build at ``repo_root`` produced no graph for."""
+    return _refresh_files(str(Path(repo_root).resolve()))[0].with_suffix(".failed")
+
+
+def keep_out_of_git(checkout: str) -> bool:
+    """Exclude ``checkout``'s graphify-out/: untracked, it would go into the next
+    `git add -A` (a scratch session's transfer does one), and once committed it
+    stops every automatic refresh."""
+    from brindle import git
+
+    try:
+        git.exclude_name(checkout, GRAPH.parent.as_posix())
+    except (git.GitError, OSError):
+        return False
+    return True
+
+
+def _building(repo_root: str) -> bool:
+    """Whether a build at ``repo_root`` holds its lock (seen where the runner inherits
+    the lock; on Windows it takes it once started)."""
+    lock_path = _refresh_files(str(Path(repo_root).resolve()))[0]
+    with lock_path.open("a") as lock:
+        try:
+            filelock.acquire(lock, blocking=False)
+        except BlockingIOError:
+            return True
+        filelock.release(lock)
+    return False
+
+
+def _first_build(repo_root: str) -> bool:
+    """Request the repo's first graph, built at its root, unless one is building
+    (a follow-up would only redo it). ``_first_build_ready`` decides the rest."""
+    if not _automatic_rebuild_allowed(repo_root) or (Path(repo_root) / GRAPH).is_file():
+        return False
+    if _building(repo_root):
+        return False
+    # Seen only where the runner inherits the lock (not Windows, where it takes it
+    # after starting): there a seed in between may queue one extra code-only update.
+    if not _first_build_ready(repo_root):
+        return False
+    refresh_later(repo_root, repo_root)
+    return True
+
+
+def _first_build_ready(repo_root: str) -> bool:
+    """Whether a first build may start at ``repo_root``: not for a commit that already
+    produced no graph (a repo with no code graphify reads, a graphify without ``extract``),
+    and only once its output is kept out of git. Every path that admits a first build
+    (a session seeding, a merge's refresh, a queued follow-up) goes through here."""
+    from brindle import git
+
+    try:
+        head = git.head(repo_root)
+    except git.GitError:
+        return False
+    marker = _failed_marker(repo_root)
+    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == head:
+        return False
+    return keep_out_of_git(repo_root)
 
 
 def shared_out(repo_root: str | Path) -> Path:
@@ -417,10 +519,18 @@ def refreshes_held() -> Iterator[list[tuple[str, str | None]]]:
 _HANDS_LOCK_OVER = sys.platform != "win32"
 
 
+def _refreshable(checkout: str, repo_root: str | None) -> bool:
+    if graph_path(checkout) is not None:
+        return True
+    return bool(repo_root and paths.same(os.path.realpath(checkout), os.path.realpath(repo_root))
+                and not (Path(checkout) / GRAPH).is_file() and not store_path(repo_root).is_file()
+                and shutil.which("graphify") and _first_build_ready(checkout))
+
+
 def _request_refresh(checkout: str, repo_root: str | None, *, background: bool) -> None:
     """Reserve a checkout and transfer ownership to a detached runner."""
     checkout = str(Path(checkout).resolve())
-    if not _automatic_rebuild_allowed(checkout) or graph_path(checkout) is None:
+    if not _automatic_rebuild_allowed(checkout) or not _refreshable(checkout, repo_root):
         return
     with _refresh_files(checkout)[2].open("a") as guard:
         filelock.acquire(guard)
@@ -518,7 +628,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
     """Start one low-priority update and return its completion work."""
     if not _automatic_rebuild_allowed(checkout):
         return
-    if graph_path(checkout) is None:
+    if not _refreshable(checkout, repo_root):
         return
     from brindle.config import brindle_home
 
@@ -531,6 +641,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
             repo_root = checkout
 
     target_graph = Path(checkout) / GRAPH
+    first = not target_graph.is_file()
     old_graph = None
     if target_graph.is_file():
         try:
@@ -542,7 +653,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
     log.parent.mkdir(parents=True, exist_ok=True)
     proc = spawn.start(
         [*(() if pidctl.WINDOWS else ("nice", "-n", "10")),     # Windows has no nice
-         "graphify", "update", checkout, "--force"],
+         "graphify", *(["extract", ".", "--code-only"] if first else ["update", checkout, "--force"])],
         cwd=checkout,
         start_new_session=True,
         pass_fds=(lock_fd,) if _HANDS_LOCK_OVER else (),
@@ -558,6 +669,14 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
         if target_graph.is_file():
             carry_community_names(old_graph, target_graph)
             copy_to_store(target_graph, repo_root)
+            _failed_marker(checkout).unlink(missing_ok=True)
+        elif first:
+            from brindle import git
+
+            try:
+                _failed_marker(checkout).write_text(git.head(checkout), encoding="utf-8")
+            except (git.GitError, OSError):
+                pass
 
     return _post
 

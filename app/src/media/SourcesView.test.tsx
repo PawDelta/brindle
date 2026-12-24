@@ -11,7 +11,8 @@ it("lists public and private sources with their rule, and a suggestion chip rewr
   expect(within(screen.getByRole("region", { name: "Private" })).getAllByRole("button")).toHaveLength(SOURCES.sources.filter((s) => s.visibility === "private").length);
   // the first private source opens, with what waits on its rule
   const input = screen.getByRole("textbox") as HTMLInputElement;
-  expect(input.value).toBe("Once 2.15 ships");
+  const [blog, , , private1] = SOURCES.sources;
+  expect(input.value).toBe(private1.rule);
   expect(within(screen.getByRole("region", { name: "Waiting" })).getAllByRole("listitem")).toHaveLength(2);
   const before = container.querySelector("[data-reading]")!.textContent;
 
@@ -21,9 +22,9 @@ it("lists public and private sources with their rule, and a suggestion chip rewr
   // the edit shows in the list row, and stays when another source is looked at and back
   const row = screen.getAllByRole("button").find((b) => b.getAttribute("aria-current"))!;
   expect(row.querySelector("[data-rule]")!.textContent).toBe("Background only");
-  fireEvent.click(screen.getAllByRole("button").find((b) => b.textContent?.includes("coldframe.dev"))!);
+  fireEvent.click(screen.getAllByRole("button").find((b) => b.textContent?.includes(blog.detail))!);
   expect(input.value).toBe("Quote freely");
-  fireEvent.click(screen.getAllByRole("button").find((b) => b.textContent?.includes("coldframe/next"))!);
+  fireEvent.click(screen.getAllByRole("button").find((b) => b.textContent?.includes(private1.name))!);
   expect(input.value).toBe("Background only");
 
   // a rule named like a property of every object is an unknown rule, read as one

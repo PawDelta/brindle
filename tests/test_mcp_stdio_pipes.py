@@ -77,18 +77,46 @@ def test_a_client_is_answered(db, monkeypatch, pipes):
 
 
 @pytest.mark.variant("a blocked write stalls the loop, so the cancel is read only after the response settled as sent")
-def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes):
+@pytest.mark.parametrize("tool", ["recover", "switch"])
+def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, monkeypatch, tool):
+    from brindle import plans, supervisor_recovery
+    from brindle.db import Agent, Workspace
+
+    db.add_workspace(Workspace("ws", "/repo", "main", "main", "main", None, "/repo", None, "", 0))
+    db.add_agent(Agent("boss", "ws", "supervisor", "codex", None, "interactive", "idle", "%1", None, 0))
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    with db.tx() as c:
+        mid = plans._queue_message(c, "boss", plans.OFFER_NO, plan_id=None)
     to_server, to_client, from_client, from_server = pipes
     conn = mcp_stdio.Connection(to_server, to_client, wants_reload=lambda reloaded: False, replace=lambda: False)
     settled, done, got = [], threading.Event(), []
+    detached = []
+    if tool == "switch":
+        monkeypatch.setattr("brindle.session_switch.targets", lambda *_: [
+            {"provider": "claude", "available": True, "per_token": False, "billing_revision": "free"}])
+        monkeypatch.setattr("brindle.spawn.orphan", detached.append)
 
     async def run(recv, send):
         async with recv, send:
             async for message in recv:
                 if isinstance(message.message, mcp_types.JSONRPCRequest):
-                    mcp_stdio.after_reply(1, lambda written: (settled.append(written), done.set()))
+                    token = mcp_server._reply_to.set(1)
+                    try:
+                        reply = (await mcp_server.switch_provider("claude") if tool == "switch"
+                                 else supervisor_recovery.recover_plan_delivery())
+                    finally:
+                        mcp_server._reply_to.reset(token)
+                    def settle(written):
+                        if callback:
+                            callback(written)
+                        settled.append(written)
+                        done.set()
+
+                    callback = mcp_stdio._after.get("1")
+                    assert callback is not None
+                    mcp_stdio.after_reply(1, settle)
                     await send.send(SessionMessage(mcp_types.JSONRPCResponse(
-                        jsonrpc="2.0", id=1, result={"text": "x" * 2**20})))     # more than any pipe holds
+                        jsonrpc="2.0", id=1, result={"reply": reply, "text": "x" * 2**20})))  # more than any pipe holds
 
     def client():
         with open(from_server, "rb", buffering=0) as replies, open(from_client, "wb", buffering=0) as requests:
@@ -101,6 +129,9 @@ def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes):
 
     _talk(conn, run, client)
     assert settled == [False]
+    assert not detached
+    assert not db.message_delivered(mid)
+    assert json.loads(supervisor_recovery.recover_plan_delivery())["messages"] == [plans.OFFER_NO]
     assert len(json.loads(b"".join(got))["result"]["text"]) == 2**20     # and the frame isn't cut
 
 

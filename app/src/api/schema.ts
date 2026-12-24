@@ -42,8 +42,21 @@ export interface ApiSchema {
   InboxItemDTO: InboxItemDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  MediaBestTimeDTO: MediaBestTimeDTO;
+  MediaCustomerInsightsDTO: MediaCustomerInsightsDTO;
   MediaDraftDTO: MediaDraftDTO;
+  MediaFindingDTO: MediaFindingDTO;
+  MediaInsightIdeaDTO: MediaInsightIdeaDTO;
+  MediaInsightPostDTO: MediaInsightPostDTO;
+  MediaInsightWeekDTO: MediaInsightWeekDTO;
+  MediaNetworkInsightDTO: MediaNetworkInsightDTO;
+  MediaOfferDTO: MediaOfferDTO;
+  MediaOfferExampleDTO: MediaOfferExampleDTO;
+  MediaPostingChoicesDTO: MediaPostingChoicesDTO;
   MediaStoryDTO: MediaStoryDTO;
+  MediaTopicDecisionDTO: MediaTopicDecisionDTO;
+  MediaTopicSuggestionDTO: MediaTopicSuggestionDTO;
+  MediaTopicsDTO: MediaTopicsDTO;
   MilestoneDTO: MilestoneDTO;
   NativeSubagentDTO: NativeSubagentDTO;
   OrgApprovalPolicyDTO: OrgApprovalPolicyDTO;
@@ -197,8 +210,8 @@ export interface ActionTerminalDTO {
  * ("login_profile_unread") or is turned off ("login_profile_off"), so
  * the person runs `brindle privacy forget` in a terminal; else None.
  * ``notice_due``: the app
- * shows the notice (unseen, and only the region's opt-in, if anything,
- * holds the sends). ``consent_required``:
+ * shows the notice (unseen, or seen without the opt-in this region needs,
+ * and only that opt-in, if anything, holds the sends). ``consent_required``:
  * this machine's region sends nothing without an explicit opt-in (then
  * ``active_ping`` is on only once given); ``consent``: "granted" once the
  * person turned it on (``consent_at``, the local day), else None.
@@ -227,6 +240,7 @@ export interface ActivePingStatusDTO {
   off_reason?: string | null;
   policy_url: string;
   policy_version: string;
+  supports_legacy_decline?: boolean;
   usage_stats: boolean;
   usage_stats_setting: boolean;
 }
@@ -771,6 +785,7 @@ export interface InboxItemDTO {
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
+  media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
   notice_id?: string | null;
   permission?: PermissionDTO | null;
@@ -803,6 +818,37 @@ export interface InboxItemDTO {
 export interface PersonDTO {
   name?: string | null;
   sub: string;
+}
+/**
+ * An offer to stop asking about one kind of Media message: what was approved as written so far, what would go
+ * out by itself and what would still ask. Accepting it adds ``rule_name`` to the account's automation rules.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaOfferDTO".
+ */
+export interface MediaOfferDTO {
+  asks: string[];
+  examples: MediaOfferExampleDTO[];
+  handle: string;
+  id: string;
+  more: number;
+  platform: string;
+  rule_applies: string;
+  rule_group: string;
+  rule_name: string;
+  sends: string[];
+  title: string;
+  when: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaOfferExampleDTO".
+ */
+export interface MediaOfferExampleDTO {
+  handle: string;
+  text: string;
+  tone?: number | null;
+  when: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -962,6 +1008,141 @@ export interface LibraryFolderDTO {
   name: string;
   repo?: string | null;
   visibility?: "private" | "shared";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaBestTimeDTO".
+ */
+export interface MediaBestTimeDTO {
+  days: (number | null)[];
+  hour: number;
+  nextWeekday: number | null;
+  posts: number;
+  ratio: number;
+  sure: "very sure" | "fairly sure" | "early sign" | "too early to say";
+  weekday: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaCustomerInsightsDTO".
+ */
+export interface MediaCustomerInsightsDTO {
+  bestTime: MediaBestTimeDTO | null;
+  ideas: MediaInsightIdeaDTO[];
+  ideasDidWell: number;
+  ideasJudged: number;
+  networks: MediaNetworkInsightDTO[];
+  notes: MediaFindingDTO[];
+  through: string;
+  weeks: MediaInsightWeekDTO[];
+  weeksAbove: number;
+}
+/**
+ * An accepted suggestion that went out. ``score`` is the result over usual, null until it can be judged.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaInsightIdeaDTO".
+ */
+export interface MediaInsightIdeaDTO {
+  post: MediaInsightPostDTO;
+  score: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaInsightPostDTO".
+ */
+export interface MediaInsightPostDTO {
+  format: "text" | "image" | "video" | "thread" | "link";
+  id: string;
+  likes: number | null;
+  picture: string | null;
+  platform: string;
+  ratio: number | null;
+  replies: number | null;
+  sentAt: string;
+  title: string;
+  topicKind: string | null;
+  url?: string | null;
+  usualLikes: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaNetworkInsightDTO".
+ */
+export interface MediaNetworkInsightDTO {
+  best: MediaInsightPostDTO | null;
+  finding: MediaFindingDTO | null;
+  line: (number | null)[];
+  measure: "reach" | "likes";
+  platform: string;
+  posts: number;
+}
+/**
+ * A claim about the posts sharing one choice: how far from usual they land, and how sure that is.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaFindingDTO".
+ */
+export interface MediaFindingDTO {
+  bucket: string;
+  feature: string;
+  otherBucket: string | null;
+  otherRatio: number | null;
+  posts: number;
+  ratio: number | null;
+  sure: "very sure" | "fairly sure" | "early sign" | "too early to say";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaInsightWeekDTO".
+ */
+export interface MediaInsightWeekDTO {
+  posts: number;
+  ratio: number | null;
+  start: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaPostingChoicesDTO".
+ */
+export interface MediaPostingChoicesDTO {
+  format: "text" | "image" | "video" | "thread" | "link";
+  hashtagCount: number;
+  hour: number;
+  length: number;
+  mentionCount: number;
+  platform: string;
+  tone: string | null;
+  weekday: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaTopicDecisionDTO".
+ */
+export interface MediaTopicDecisionDTO {
+  decision: "accepted" | "dismissed";
+  id: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaTopicSuggestionDTO".
+ */
+export interface MediaTopicSuggestionDTO {
+  choices: MediaPostingChoicesDTO;
+  decision?: "accepted" | null;
+  id: string;
+  kind: "trending" | "evergreen";
+  reason: string;
+  score: number;
+  title: string;
+  topicId: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaTopicsDTO".
+ */
+export interface MediaTopicsDTO {
+  suggestions: MediaTopicSuggestionDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1319,9 +1500,10 @@ export interface PlanDTO {
   live?: boolean;
   live_restore?: boolean;
   markdown: string;
+  needs_approvers?: boolean;
   outbox?: PlanDeliveryItemDTO[];
   paused?: PlanPausedDTO | null;
-  phase?: "draft" | "asking" | "approved" | "building" | "paused";
+  phase?: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
   queued: number;
   reference?: string | null;
   rev: number;
@@ -1685,7 +1867,7 @@ export interface PlanVersionSummaryDTO {
   draft?: boolean;
   latest?: boolean;
   rev: number;
-  state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
+  state: "draft" | "asking" | "approved" | "building" | "paused" | "shipped" | "archived";
   version?: number | null;
 }
 /**
@@ -1821,7 +2003,7 @@ export interface PlanVersionActionDTO {
   draft_rev?: number | null;
   library_draft_kept?: boolean;
   paused?: boolean;
-  phase: "draft" | "asking" | "approved" | "building" | "paused";
+  phase: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
   plan: PlanDTO;
   plan_id: string;
   resumed?: boolean;
@@ -1851,7 +2033,7 @@ export interface PlanVersionDTO {
   rev: number;
   sections: PlanSectionDTO[];
   split: PlanWorkerDTO[];
-  state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
+  state: "draft" | "asking" | "approved" | "building" | "paused" | "shipped" | "archived";
   title?: string | null;
   version?: number | null;
 }
@@ -1927,12 +2109,15 @@ export interface StoppedAgentDTO {
 /**
  * A repo brindle has worked in. ``demo``: brindle's practice repo (under the
  * demo folder), which the app does not offer as a project to start in.
+ * ``last_used``: when brindle last worked there (epoch seconds), for the
+ * pickers' recent-first order; the list itself keeps first-opened order.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RepoDTO".
  */
 export interface RepoDTO {
   demo?: boolean;
+  last_used?: number | null;
   name: string;
   repo_root: string;
 }
@@ -2222,9 +2407,10 @@ export interface SharedDesignDTO {
   live_restore?: boolean;
   markdown: string;
   me: string;
+  needs_approvers?: boolean;
   outbox?: PlanDeliveryItemDTO[];
   paused?: PlanPausedDTO | null;
-  phase?: "draft" | "asking" | "approved" | "building" | "paused";
+  phase?: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
   queued: number;
   reference?: string | null;
   rev: number;

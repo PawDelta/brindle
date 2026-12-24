@@ -95,31 +95,64 @@ def test_route_model_is_used_by_launch_and_policy(repo, monkeypatch, model, ids,
     assert routing.refusal(p) is None
 
 
-def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch):
+@pytest.mark.parametrize("model, pin, grant, without_route", [
+    ("opus", IDS[0], IDS[0], False),
+    pytest.param("sonnet[1m]", "us.anthropic.claude-sonnet-5-5-v1:0", "claude-sonnet-5-5", True,
+                 marks=pytest.mark.variant("a Sonnet context alias must use its own Bedrock pin and version grant")),
+    pytest.param("opus", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", True, marks=pytest.mark.variant(
+        "a canonical Opus grant covers the company's corresponding Bedrock pin")),
+    pytest.param("opus", "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5-v1:0",
+                 "claude-opus-5-5", True, marks=pytest.mark.variant(
+                     "a system-defined Bedrock inference profile can identify the allowed version by ARN")),
+    pytest.param("opus", "us.anthropic.claude-opus-5-5-v1", "claude-opus-5-5", True, marks=pytest.mark.variant(
+        "a Bedrock pin may name a serving revision without the minor suffix")),
+    pytest.param("opus[1m]", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5[1m]", True,
+                 marks=pytest.mark.variant("a context-qualified alias must still reach the company's Opus pin")),
+    pytest.param("opus", "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456",
+                 "opus", True, marks=pytest.mark.variant("an alias grant covers its org's opaque pin")),
+])
+def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pin, grant, without_route):
     from brindle import policy, providers
     from brindle.config import RepoConfig
     from brindle.pro import managed_models
     from brindle.pro.team_policy import OrgPolicy, ProPolicy
     from brindle.profiles import Profile
 
-    setup = AgentSetup(claude=ClaudeSetup(route="bedrock", aws=OWN_AWS, models=ModelsSetup(opus=IDS[0]),
-                                          model_ids=(IDS[0], IDS[-1]), default_model=IDS[-1]), enforce=True)
-    monkeypatch.setattr(company_login, "org_setup", lambda *a, **k: (ORG, setup))
+    family = model.removesuffix("[1m]")
+    setup = AgentSetup(claude=ClaudeSetup(route="bedrock", aws=OWN_AWS, models=ModelsSetup(**{family: pin}),
+                                          model_ids=(pin, IDS[-1]), default_model=IDS[-1]), enforce=True)
     monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
-    p = Profile("developer-opus", "", "claude", "", model="opus")
+    p = Profile(f"developer-{family}", "", "claude", "", model=model)
     monkeypatch.setattr("brindle.profiles.load_profile", lambda *a: p)
     plugin = ProPolicy(str(repo))
-    org = {"setup": setup}
-    monkeypatch.setattr(plugin, "policy", lambda: OrgPolicy(org_id=ORG, version=1, allowed_models=(IDS[0],),
-                                                             agent_setup=org["setup"]))
+    org = {"setup": setup, "grant": grant}
+    monkeypatch.setattr(company_login, "org_setup", lambda *a, **k: (ORG, org["setup"]))
+    monkeypatch.setattr(ProPolicy, "policy", lambda self: OrgPolicy(org_id=ORG, version=1,
+                                                                  allowed_models=(org["grant"],),
+                                                                  agent_setup=org["setup"]))
     monkeypatch.setattr(policy, "plugin", lambda *a: plugin)
     m = managed_models.Managed(ORG, None, False, setup=setup)
     decision = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
+    argv = providers.ClaudeCode().command(providers.LaunchContext("a1", p, None, cwd=str(repo)))
+    assert argv[argv.index("--model") + 1] == model
+    assert company_login.claude_model("sonnet" if family == "opus" else "opus") == IDS[-1]
+    assert managed_models.apply_profile(m, p).model == model
+    assert decision.allowed
     org["setup"] = dataclasses.replace(setup, enforce=False)     # the pane doesn't get this route
     unused = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
-    assert (company_login.claude_model("opus"), company_login.claude_model("sonnet"),
-            managed_models.apply_profile(m, p).model, decision.allowed, unused.allowed) == \
-        ("opus", IDS[-1], "opus", True, False)
+    assert unused.allowed == without_route
+    org.update(setup=setup, grant=f"claude-{family}-5-6")
+    denied = policy.check_assign(RepoConfig(), str(repo), p.name, "task", "assign")
+    assert not denied.allowed and pin in denied.reason
+
+
+@pytest.mark.variant("an application profile can point at a different version than its identifier suggests")
+def test_application_profile_pin_needs_an_exact_grant():
+    from brindle.pro.team_policy import model_allowed
+
+    pin = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456"
+    assert not model_allowed(("claude-opus-5-5",), "opus", pin)
+    assert model_allowed((pin,), "opus", pin)
 
 
 class _Ent:

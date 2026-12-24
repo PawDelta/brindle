@@ -48,6 +48,7 @@ export type DeepLink = PlanLink | OrgLink | DocLink;
 const PREFIX = "brindle://plan/";
 const ORG_PREFIX = "brindle://org/";
 const DOC_PREFIX = "brindle://doc/";
+const MEDIA_CONNECT_LINK = "brindle://media/connect";
 /* An org id, as the engine takes one (brindle.pro.auth ORG_ID_RE). */
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;
 /* A Library design id (brindle.pro.shared_reader.DOC_ID). */
@@ -133,6 +134,11 @@ export interface DeepLinkSource {
   subscribe(nudge: () => void): Promise<unknown>;
 }
 
+function handleMediaConnectLink(raw: string): boolean {
+  // OAuth completion is wired when hosted account connection ships.
+  return raw === MEDIA_CONNECT_LINK || raw.startsWith(`${MEDIA_CONNECT_LINK}?`);
+}
+
 /* The app's one owner of the shell's links, for as long as the page lives: it listens once, and
    only then takes what is queued (a link that came while it was starting to listen is in that
    take). What it takes waits here until a screen can open it, so a screen that goes and comes
@@ -180,6 +186,7 @@ export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Ro
   const latest = useRef({ navigate, current });
   latest.current = { navigate, current };
   useEffect(() => inbox?.attach((raw) => {
+    if (handleMediaConnectLink(raw)) return;
     // `brindle app` on Linux uses a bare URL to bring the app forward. Session visual links
     // belong to the session's chat. Only destinations handled here get a page of their own.
     if (!/^brindle:\/\/(?:plan|doc|org|inbox)(?:[/?#]|$)/.test(raw)) return;

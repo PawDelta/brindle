@@ -250,7 +250,7 @@ export const needsDecision = (item: InboxItemDTO): boolean => ["review", "merge_
 
 /* The id POST /inbox/{id}/{action} takes: an org notice's notice_id, else the agent's. */
 export const actionId = (item: InboxItemDTO) =>
-  (["doc", "provider_update", "media_batch", "media_digest"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
+  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
 
 /* Stable across snapshots, so a new item can be told from one already seen.
    A setup item belongs to no agent: it is told by what it fixes; an org Block by what it says. */

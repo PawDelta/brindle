@@ -6,8 +6,26 @@ import os
 import shutil
 import subprocess
 
+import pytest
+
 from brindle import config, doctor, local_setup, pidctl
 from brindle.daemon import winproc
+
+
+@pytest.mark.variant("gh prints a release URL after its version line; doctor must show the version")
+def test_gh_version_ignores_release_url(monkeypatch):
+    from brindle import providers
+
+    version = "gh version 2.83.1 (2025-11-14)"
+    output = f"{version}\nhttps://github.com/cli/cli/releases/tag/v2.83.1\n"
+    monkeypatch.setattr(providers, "which_cli", lambda name: "/fake/bin/gh")
+    monkeypatch.setattr(doctor, "_version", doctor._read_version)
+    monkeypatch.setattr(doctor.spawn, "read", lambda argv, **kwargs:
+                        subprocess.CompletedProcess(argv, 0, output, ""))
+
+    check = doctor._tool("gh", False, "only needed for pull requests")
+
+    assert version in check.detail
 
 
 def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
@@ -57,3 +75,25 @@ def test_windows_clipboard_is_clip_exe(monkeypatch):
     [c] = doctor._clipboard_check()
     assert c.level == doctor.OK
     assert c.detail.startswith("clip.exe")
+
+
+@pytest.mark.variant("doctor's code-map level follows whether graphify is installed, and looking changes nothing in git")
+def test_code_map_missing_graph_depends_on_graphify(repo, monkeypatch):
+    exclude = repo / ".git" / "info" / "exclude"
+    before = exclude.read_bytes() if exclude.exists() else None
+    for installed, expected in ((True, doctor.OK), (False, doctor.WARN)):
+        monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
+        check = next(c for c in doctor._repo_checks(str(repo)) if c.name == "code map")
+        assert check.level == expected
+    assert (exclude.read_bytes() if exclude.exists() else None) == before
+
+
+@pytest.mark.variant("a repo that turned the code map off is neither told it builds nor warned to install graphify")
+def test_code_map_turned_off_is_not_reported_as_building(repo, monkeypatch):
+    (repo / ".brindle").mkdir(exist_ok=True)
+    (repo / ".brindle" / "config.json").write_text('{"graphify": false}')
+    for installed in (True, False):
+        monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/graphify" if installed and name == "graphify" else None)
+        check = next(c for c in doctor._repo_checks(str(repo)) if c.name == "code map")
+        assert check.level == doctor.OK and "automatically" not in check.detail
+

@@ -4,8 +4,15 @@ Add a priced model here once. Pricing, display and worker metadata are views
 of these rows. Discovery is advisory: an unlisted ID is still described, but
 never inherits another version's price or an assumed capability tier.
 
-Rates are USD/MTok, standard short-context text rates. Sources checked
-2026-11-23: platform.claude.com/docs/en/about-claude/pricing,
+``BUILTIN`` is what this brindle shipped with. ``CATALOG`` and ``ALIASES`` also
+show the newer versions of its lines that getbrindle.io lists (model_feed).
+
+Rates are USD/MTok, standard short-context text rates. Sources checked:
+2026-12-22 (GPT-6.3 Astra and Gemini Helium): developers.openai.com/api/docs/pricing,
+ai.google.dev/gemini-api/docs/pricing.
+2026-12-22 (Sonnet 5.6): platform.claude.com/docs/en/models/sonnet-5-6/overview.
+2026-12-21 (Opus 5.6 and 5.5): platform.claude.com/docs/en/about-claude/pricing.
+2026-11-23: platform.claude.com/docs/en/about-claude/pricing (other Claude models),
 developers.openai.com/api/docs/pricing, ai.google.dev/gemini-api/docs/pricing.
 OpenCode's free routes come from the installed CLI's ``models --verbose``.
 Legacy rates are retained for historical usage. Storage/tool fees are excluded.
@@ -15,7 +22,11 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, MutableMapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import TypeVar
 
 MTOK = 1_000_000
 
@@ -83,6 +94,13 @@ def normalize(model: str) -> str:
     return ALIASES.get(key, key)
 
 
+def builtin_normalize(model: str) -> str:
+    """:func:`normalize` by this brindle's own aliases, whatever the published
+    list says: for what the list must not decide (an org's allowed models)."""
+    key, _ = split_effort(model)
+    return BUILTIN_ALIASES.get(key, key)
+
+
 def inferred_name(model: str, fallback: ModelName | None = None) -> ModelName:
     """Readable identity for a newly discovered model; no price inference."""
     key, _ = split_effort(model)
@@ -140,14 +158,15 @@ def _model(model: str, price: Price, tiers: tuple[str, ...], *, aliases: tuple[s
 
 # Task-size suitability is separate from cost: a free model is not necessarily
 # suitable for a heavy task. These are metadata, not automatic routing choices.
-CATALOG: dict[str, Model] = dict([
+BUILTIN: dict[str, Model] = dict([
     _model("claude-fable-5-2", _anthropic(8, 40, 0.20), ADVANCED, aliases=("fable",)),
     _model("claude-mythos-5-2", _anthropic(8, 40, 0.20), ADVANCED),
     _model("claude-fable-5-1", _anthropic(10, 50, 0.25), ADVANCED),
     _model("claude-mythos-5-1", _anthropic(10, 50, 0.25), ADVANCED),
     _model("claude-fable-5", _anthropic(10, 50), ADVANCED),
     _model("claude-mythos-5", _anthropic(10, 50), ADVANCED),
-    _model("claude-opus-5-5", _anthropic(4, 20, 0.20), HEAVY, aliases=("opus",), efforts=AGY_EFFORTS),
+    _model("claude-opus-5-6", _anthropic(4, 20, 0.20), HEAVY, aliases=("opus",), efforts=AGY_EFFORTS),
+    _model("claude-opus-5-5", _anthropic(4, 20, 0.20), HEAVY, efforts=AGY_EFFORTS),
     _model("claude-opus-5", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-8", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-7", _anthropic(5, 25), HEAVY),
@@ -155,7 +174,8 @@ CATALOG: dict[str, Model] = dict([
     _model("claude-opus-4-5", _anthropic(5, 25), HEAVY),
     _model("claude-opus-4-1", _anthropic(15, 75), HEAVY),
     _model("claude-opus-4", _anthropic(15, 75), HEAVY, aliases=("claude-opus-4-0",)),
-    _model("claude-sonnet-5-5", _anthropic(2, 10, 0.10), MEDIUM, aliases=("sonnet",), efforts=AGY_EFFORTS),
+    _model("claude-sonnet-5-6", _anthropic(2, 10, 0.10), MEDIUM, aliases=("sonnet",), efforts=AGY_EFFORTS),
+    _model("claude-sonnet-5-5", _anthropic(2, 10, 0.10), MEDIUM, efforts=AGY_EFFORTS),
     _model("claude-sonnet-5", _anthropic(2, 10), MEDIUM),
     _model("claude-sonnet-4-6", _anthropic(3, 15), MEDIUM),
     _model("claude-sonnet-4-5", _anthropic(3, 15), MEDIUM),
@@ -163,6 +183,9 @@ CATALOG: dict[str, Model] = dict([
     _model("claude-haiku-5-5", _anthropic(0.10, 0.50), LIGHT, aliases=("haiku",)),  # <=100K input
     _model("claude-haiku-4-5", _anthropic(1, 5), LIGHT),
     _model("claude-3-5-haiku", _anthropic(0.80, 4), LIGHT),
+    # ID: Codex app-server model/list. Standard short-context rates include the 30m write.
+    # https://developers.openai.com/api/docs/pricing
+    _model("gpt-6.3-astra", _openai(8, 0.40, 40, 10), ("heavy",)),
     # IDs: https://developers.openai.com/api/docs/models/gpt-6.2-astra and /gpt-6.2-sol
     # Standard short-context rates: https://developers.openai.com/api/docs/pricing
     _model("gpt-6.2-astra", _openai(8, 0.40, 40, 10), ("heavy",)),
@@ -192,7 +215,12 @@ CATALOG: dict[str, Model] = dict([
     _model("gemini-4-carbon", Price(4, 20, 4, 0.2), ADVANCED, efforts=AGY_EFFORTS,
            promo=(dt.date(2026, 12, 1), Price(2, 10, 2, 0.1))),
     _model("gemini-4-neon", Price(3, 15, 3, 0.15), HEAVY, efforts=(*AGY_EFFORTS, "xhigh")),
-    _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.5, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh")),
+    # agy lists gemini-helium-low/medium/high/xhigh. Rates (Standard, global endpoint):
+    # https://cloud.google.com/model-garden/pricing; the $1.875 cache write starts 2027-01-12.
+    _model("gemini-helium", Price(1.5, 7.5, 1.875, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh"),
+           promo=(dt.date(2027, 1, 12), Price(1.5, 7.5, 1.5, 0.075))),
+    _model("gemini-4-hydrogen", Price(1.5, 7.5, 1.875, 0.075), MEDIUM, efforts=(*AGY_EFFORTS, "xhigh"),
+           promo=(dt.date(2027, 1, 12), Price(1.5, 7.5, 1.5, 0.075))),
     _model("gemini-3.8-flash", Price(1.5, 7.5, 1.5, 0.15), MEDIUM, efforts=AGY_EFFORTS,
            promo=(dt.date(2027, 1, 1), Price(0.75, 3.75, 0.75, 0.075))),
     _model("qwen3-coder:30b", FREE, MEDIUM, name=ModelName("Qwen", "Qwen3 Coder 30B", "Local")),
@@ -214,59 +242,165 @@ CATALOG: dict[str, Model] = dict([
       )],
 ])
 
-ALIASES = {alias: key for key, model in CATALOG.items() for alias in model.aliases}
+BUILTIN_ALIASES = {alias: key for key, model in BUILTIN.items() for alias in model.aliases}
+
+V = TypeVar("V")
+
+
+@dataclass(frozen=True)
+class Listed:
+    """What the published list adds to ``BUILTIN``, already checked (model_feed)."""
+    models: dict[str, Model] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)       # built-in aliases moved forward
+    ahead: dict[str, list[str]] = field(default_factory=dict)   # a line's newest built-in id -> its new ids, newest first
+
+
+NOTHING_LISTED = Listed()
+_HELD: ContextVar[Listed | None] = ContextVar("held_model_list", default=None)
+
+
+def _listed() -> Listed:
+    held = _HELD.get()
+    if held is not None:
+        return held
+    from brindle import model_feed
+
+    return model_feed.listed()
+
+
+@contextmanager
+def one_list(listed: Listed | None = None) -> Iterator[None]:
+    """Every read inside sees the published list as it was on the way in, though
+    a new one arrives meanwhile. For whatever combines two reads; also a decorator.
+    ``listed``: see this instead (NOTHING_LISTED: the built-in catalog alone)."""
+    token = _HELD.set(_listed() if listed is None else listed)
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+
+
+class View(MutableMapping[str, V]):
+    """A table of built-in facts and what the published list adds to it, as the
+    list is at each read (``one_list`` holds it still over several): a
+    long-running process follows it with no restart. Writes go to the built-in side."""
+
+    def __init__(self, builtin: dict[str, V], added: Callable[[Listed], dict[str, V]]) -> None:
+        self._builtin = builtin
+        self._added = added
+        self._seen: tuple[Listed, dict[str, V]] | None = None
+
+    def now(self) -> dict[str, V]:
+        """The whole table at this moment (don't change it)."""
+        listed, seen = _listed(), self._seen
+        if seen is None or seen[0] is not listed:
+            added, table = self._added(listed), {}
+            for key, value in self._builtin.items():
+                # A line's new versions come before its older ones, as in BUILTIN.
+                table.update((new, added[new]) for new in listed.ahead.get(key, ()) if new in added)
+                table[key] = added.get(key, value)
+            seen = self._seen = (listed, table)
+        return seen[1]
+
+    def __getitem__(self, key: str) -> V:
+        return self.now()[key]
+
+    def __setitem__(self, key: str, value: V) -> None:
+        self._builtin[key] = value
+        self._seen = None
+
+    def __delitem__(self, key: str) -> None:
+        del self._builtin[key]
+        self._seen = None
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.now())
+
+    def __len__(self) -> int:
+        return len(self.now())
+
+
+def view(fact: Callable[[Model], V]) -> View[V]:
+    """One fact of every model, by id and by alias."""
+    def table(models: dict[str, Model], aliases: dict[str, str]) -> dict[str, V]:
+        return {key: fact(model) for key, model in models.items()} | {
+            alias: fact(models[key]) for alias, key in aliases.items()}
+
+    return View(table(BUILTIN, BUILTIN_ALIASES), lambda listed: table(listed.models, listed.aliases))
+
+
+CATALOG: View[Model] = View(BUILTIN, lambda listed: listed.models)
+ALIASES: View[str] = View(BUILTIN_ALIASES, lambda listed: listed.aliases)
+CLAUDE_FLOATING_ALIASES = ("opus", "opus[1m]", "sonnet", "sonnet[1m]")
 _PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle"}
 # For unpinned Claude and Codex profiles. Explicit config and managed Claude routes take priority.
 PREFER_CLI_DEFAULTS = False
 
 
 def default_model(provider: str) -> str | None:
-    """Catalog default to pass explicitly when a profile leaves its model unset."""
+    """Catalog default to pass explicitly when a profile leaves its model unset: the
+    version brindle shipped with, which a launch can move on (agents._with_newest_model)."""
     key = _PROVIDER_DEFAULTS.get(provider)
-    model = ALIASES.get(key, key) if key else None
-    return model if model in CATALOG else None
+    return BUILTIN_ALIASES.get(key, key) if key else None
 
 
+@one_list()
 def lookup(model: str | None) -> Model | None:
     return CATALOG.get(normalize(model)) if model else None
 
 
 _VERSION = re.compile(r"(?<=-)v?(\d{1,4}(?:[.-]\d{1,4})*)(?=-|$)")
 # A successor whose change of model name cannot be inferred from the version number.
-_SUCCESSORS = {"gemini-4-argon": "gemini-4-neon"}
+_SUCCESSORS = {
+    "gemini-4-argon": "gemini-4-neon",
+    # Helium continues Hydrogen's medium line with the same efforts but drops the version.
+    "gemini-4-hydrogen": "gemini-helium",
+}
 
 
-def _versioned_line(model: str) -> tuple[tuple[str, str, str], tuple[int, ...]] | None:
+def split_version(model: str) -> tuple[str, tuple[int, ...]] | None:
+    """A model id's line (the id without its version) and its version, or None without one."""
     match = _VERSION.search(model)
     if match is None:
         return None
-    entry = CATALOG.get(model)
-    identity = entry.name if entry else inferred_name(model)
     line = model[:match.start()].rstrip("-") + model[match.end():]
     parts = [int(part) for part in re.split(r"[.-]", match[1])]
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
-    return (identity.maker, identity.family, line), tuple(parts)
+    return line, tuple(parts)
 
 
+def _versioned_line(model: str, models: dict[str, Model]) -> tuple[tuple[str, str, str], tuple[int, ...]] | None:
+    split = split_version(model)
+    if split is None:
+        return None
+    entry = models.get(model)
+    identity = entry.name if entry else inferred_name(model)
+    return (identity.maker, identity.family, split[0]), split[1]
+
+
+@one_list()
 def newer_versions(model: str) -> list[str]:
     """Known upgrades of an explicit pin, newest first."""
     key, effort = split_effort(model)
     canonical = ALIASES.get(key, key)
     successor = _SUCCESSORS.get(canonical)
-    current = _versioned_line(successor or canonical)
-    if current is None or not _VERSION.search(key):
+    models = CATALOG.now()
+    current = _versioned_line(successor or canonical, models)
+    if not _VERSION.search(key):
         return []
-    line, version = current
     newer = []
-    for name in CATALOG:
-        candidate = _versioned_line(name)
-        if candidate is not None and candidate[0] == line and candidate[1] > version:
-            newer.append((candidate[1], name))
+    if current is not None:
+        line, version = current
+        for name in models:
+            candidate = _versioned_line(name, models)
+            if candidate is not None and candidate[0] == line and candidate[1] > version:
+                newer.append((candidate[1], name))
+    names = [name for _, name in sorted(newer, reverse=True)]
     if successor:
-        newer.append((version, successor))
+        names.append(successor)
     prefix = _PREFIXES.match(model.strip().lower())
     return [
         (prefix[0] if prefix else "") + name + (f"-{effort}" if effort else "")
-        for _, name in sorted(newer, reverse=True)
+        for name in names
     ]

@@ -19,7 +19,10 @@ from test_plans import TOKEN, session  # noqa: F401 - fixture
 
 
 @pytest.fixture
-def live_doc(db, session):
+def live_doc(db, session, monkeypatch):
+    from brindle.pro import shared_docs
+
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")   # signed in as who shared it
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Design\n\nHello", sections=[

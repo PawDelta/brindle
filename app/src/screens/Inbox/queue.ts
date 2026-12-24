@@ -87,7 +87,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
-  { key: "media", label: "Media", kinds: ["media_batch", "media_digest"] },
+  { key: "media", label: "Media", kinds: ["media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"] },
 ];
 export const TABS_FROM = 8;
 

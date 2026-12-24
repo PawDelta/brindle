@@ -107,20 +107,23 @@ def collect(store: MediaStore, connectors: list[Connector], clock: Clock) -> lis
             continue
         if not store.switched_on():
             return []
-        if items:
-            fetched.append((connector, items, utc(clock.now()).isoformat()))
+        # a website connector whose address answered with a feed now says it is one
+        if items or connector.kind != source["kind"]:
+            fetched.append((connector, source["kind"], items, utc(clock.now()).isoformat()))
     if not fetched:
         return []
 
     collected = []
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for connector, items, fetched_at in fetched:
+        for connector, stored, items, fetched_at in fetched:
             source = conn.execute(
                 "SELECT visibility FROM media_sources WHERE id = ? AND kind = ? AND paused = 0",
-                (connector.source_id, connector.kind),
+                (connector.source_id, stored),
             ).fetchone()
             if source is not None:
+                if connector.kind != stored:
+                    conn.execute("UPDATE media_sources SET kind = ? WHERE id = ?", (connector.kind, connector.source_id))
                 for item in items:
                     if item.source_id != connector.source_id:
                         raise SourceError("A connector returned an item for another source.")

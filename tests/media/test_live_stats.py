@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
+import pytest
+
 from brindle.media.adapters import HttpResponse
 from brindle.media.adapters.bluesky import BlueskyAdapter
 from brindle.media.adapters.linkedin import LinkedInAdapter
@@ -22,6 +24,7 @@ class RecordedHttp:
         return HttpResponse(404)
 
 
+@pytest.mark.variant("An X batch lookup can return a missing-id error beside a valid tweet with zero replies.")
 def test_x_reads_public_metrics_from_v2_lookup():
     posted_at = datetime(2026, 12, 12, 10, 30, tzinfo=timezone.utc)
     post_id = "1867872065457332230"

@@ -91,6 +91,12 @@ def test_session_repo_branch_column_moves_out_and_no_released_table_gains_a_colu
     db.conn.execute("PRAGMA foreign_keys=OFF")
     db.conn.execute("ALTER TABLE autopilot ADD COLUMN summary TEXT")
     db.conn.execute("INSERT INTO autopilot (root_id, created_at, summary) VALUES ('root', 1, 'CLI polish')")
+    db.conn.execute("ALTER TABLE agents ADD COLUMN pinned_provider TEXT")
+    db.conn.execute("ALTER TABLE agents ADD COLUMN pending_switch TEXT")
+    db.conn.executemany(
+        "INSERT INTO agents (id, workspace_id, profile, provider, mode, status, tmux_window, "
+        "created_at, pinned_provider, pending_switch) VALUES (?, 'ws', 'p', 'claude', ?, 'idle', '', 1, ?, ?)",
+        [("root", "interactive", "codex", None), ("worker", "assign", None, "codex")])
     db.conn.execute("DROP TABLE session_repo_branches")
     db.conn.execute("ALTER TABLE session_repos ADD COLUMN branch TEXT")
     db.conn.execute("INSERT INTO session_repos VALUES ('root','a','/a',1,'feat')")
@@ -114,10 +120,14 @@ def test_session_repo_branch_column_moves_out_and_no_released_table_gains_a_colu
     db = DB(path)
     assert bool(moved) == interleaved
     assert db.get_autopilot("root").summary == "CLI polish"
+    assert [tuple(r) for r in db.conn.execute("SELECT agent_id, provider FROM session_provider_pins")] == [
+        ("root", "codex")]
     assert [(r.alias, r.branch) for r in db.session_repos("root")] == [("a", "feat"), ("b", None)]
     now = _columns(db.conn)
     assert {t: sorted(now[t] - set(cols.split())) for t, cols in V0_5_12.items()
             if t in now and now[t] - set(cols.split())} == {}
+    # PR #764 ships this table before dispatch backoff.
+    assert now["session_sync_checks"] == set("workspace_id branch old_sha new_sha milestone_base released claim".split())
 
 
 @pytest.mark.parametrize("interleaved", [True])

@@ -12,6 +12,7 @@ import { DaemonError, toBase64, type Plan, type PlanAnchor, type PlanChange, typ
 import { createAppStore } from "../src/store/store";
 import { startSync } from "../src/store/sync";
 import { FakeDaemon } from "../src/test/fakeDaemon";
+import { atPhase, versionSteps } from "../src/test/planSteps";
 import { REPO, data } from "./fixtures";
 import "../src/styles.css";
 
@@ -317,6 +318,7 @@ if (params.get("share") === "1") {
 // reviewer, so their sign-off is optional, on a version frozen with one required reviewer yet to sign.
 const shared = params.get("shared") === "1";
 // &role=required|optional|viewonly: which reader this is (release visual pass); optional is the default.
+// &picked=1: they changed a pick after approving, the longest status a row carries.
 const role = params.get("role") ?? "optional";
 if (shared) {
   const me = "u_priya";
@@ -345,7 +347,7 @@ if (shared) {
     writeSharedDesign: async () => {
       const optional = role !== "required";
       design = { ...design, can_sign_off: false, signed_off: true, sign_off: null, sign_offs: [{ sub: me, rev: design.rev, at: now, optional }],
-        gate: optional ? design.gate : { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: me, required: true, status: "signed_off" }] } };
+        gate: optional ? design.gate : { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: me, required: true, status: "signed_off", ...(params.get("picked") ? { picked_after: design.rev } : {}) }] } };
       daemon.setLiveState(design.id, { version: { ...version, signOffs: [me], optionalSignOffs: optional ? [me] : [] } });
       return design;
     },
@@ -402,6 +404,12 @@ if (queued) {
 
 // &live=1: the Library holds a live draft that takes no whole-revision restore, so History's Restore is off, with its reason.
 if (params.get("live") === "1") plan = { ...plan, gate: { state: "waiting", required: 0, signed: 0, live: true, live_restore: false, reviewers: [] } };
+// &phase=approved: a plan whose latest version is approved, so the author's one step is Build (blocked while the gate is shut).
+// Without a phase a plan is a draft, whose one step is Ask for approval.
+if (params.get("phase") === "approved") {
+  plan = atPhase(plan, "approved");
+  Object.assign(client, versionSteps(() => plan));
+}
 // &wrongorg=1: the shared plan opens under another org than the one this person is working in (Switch org).
 const wrongOrg = params.get("wrongorg") === "1";
 if (wrongOrg) {

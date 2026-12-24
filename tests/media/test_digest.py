@@ -67,6 +67,9 @@ def test_weekly_digest_uses_latest_live_post_stats(store):
     assert json.loads(row["body_json"])["totals"]["clicks"] == report.totals.clicks
 
 
+@pytest.mark.variant(
+    "Adapter click observations gathered by the runner must reach the weekly digest without manual snapshot insertion."
+)
 def test_runner_feeds_adapter_stats_into_the_weekly_digest(store):
     posted_at = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
     account_id, post = _delivery(store, Platform.X, "release", posted_at.isoformat())

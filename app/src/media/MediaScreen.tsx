@@ -1,73 +1,394 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
-import { PageHeader } from "../components/PageHeader";
 import type { MediaView } from "../routes";
+import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
+import { MediaReplies } from "./outreach/RepliesView";
+import { ReviewView } from "./review/ReviewView";
+import { EngineReview } from "./review/EngineReview";
+import { useReview, withReview, type ReviewDispatch, type ReviewState } from "./review/state";
+import { CalendarArea } from "./calendar/CalendarArea";
+import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
-import type { MediaAccount, SourcesData, TodayData } from "./types";
+import { ScreenBoundary, ScreenState } from "./ScreenState";
+import { SuggestedTopics } from "./topics/SuggestedTopics";
+import { MissedReportCard } from "./missed/MissedReportCard";
+import { PauseView } from "./setup/PauseView";
+import { SetupView, type SetupResult } from "./setup/SetupView";
+import { TeamView } from "./setup/TeamView";
+import type { PauseInfo, SavedSetup, SetupData } from "./setup/types";
+import { RESULTS } from "./launch/fixtures";
+import { useFixtureResults } from "./launch/fixtureState";
+import { useFixtureMadeLaunches } from "./launch/madeFixtures";
+import { ResultsView } from "./launch/ResultsView";
+import { ConnectedLaunches, ConnectedResults } from "./launch/ConnectedViews";
+import { LaunchForm } from "./launch/LaunchForms";
+import { blankLaunch, LaunchesView } from "./launch/LaunchesPage";
+import type { LaunchFields, LaunchOffer } from "./launch/made";
+import { InsightsArea } from "./insights/InsightsArea";
+import { PLATFORM_NAMES, type MediaAccount, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
+import "./palette.css";
 
 /* brindle Media's screens. Nothing here shows unless the person has turned Media on: `enabled` is that
    switch (media/enabled.ts; the engine's own setting, read through the DaemonClient; the views read the engine's data too, and the
    fixtures only when there is no client). The view is the route's, and Media's own sidebar (MediaSidebar.tsx, which the app shows
-   in the Dev sidebar's place) is what changes it. */
+   in the Dev sidebar's place) is what changes it. Set up, Pause and Team keep what they change in the engine's store, and show
+   it done only once the engine has saved it. */
 
-const TITLES: Partial<Record<MediaView, string>> = { calendar: "Calendar", drafts: "Drafts", replies: "Replies" };
-
-/* Calendar, Drafts and Replies are drawn later: until then they open on their title and a line. */
-function Placeholder({ title }: { title: string }) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-line px-s4 py-s2">
-        <PageHeader title={title} />
-      </div>
-      <p className="px-s4 py-s3 text-sm text-ink-3">Coming soon.</p>
-    </div>
-  );
-}
-
-/* What the engine holds for a view, read when the view opens. Null until it answers, and when it can't. */
-function useLoaded<T>(load: (() => Promise<T>) | null): T | null {
+/* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
+   until it answers; `failed` says it could not. */
+function useLoaded<T>(load: (() => Promise<T>) | null, key = 0): { data: T | null; failed: boolean; again(): void } {
   const [data, setData] = useState<T | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     if (!load) return;
     let live = true;
-    load().then((d) => { if (live) setData(d); }, () => {});
+    setFailed(false);
+    load().then((d) => { if (live) setData(d); }, () => { if (live) setFailed(true); });
     return () => { live = false; };
-    // The loader is rebuilt on every render; the client is what it depends on.
+    // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  return load ? data : null;
+  }, [key, tries]);
+  return { data: load ? data : null, failed: failed && data === null, again: () => setTries((n) => n + 1) };
+}
+
+/* A view's title over what stands in for it until what it shows has been read. */
+function Waiting({ title, load }: { title: string; load: { failed: boolean; again(): void } }) {
+  return <ScreenState title={title} failed={load.failed} loading={!load.failed} onAgain={load.again} />;
 }
 
 /* Each view's own loader, so it reads its data once, when it opens. Without a client (the demo) the
    fixtures stand in. */
-function Today({ client, focus, visit }: { client?: DaemonClient; focus?: string; visit: number }) {
-  const data = useLoaded<TodayData>(client ? () => client.mediaToday() : null) ?? (client ? null : TODAY);
-  return data && <TodayView data={data} focus={focus} visit={visit} />;
+function Topics({ client, onDraft }: { client: DaemonClient; onDraft(draftId: string): void }) {
+  const { data: loaded } = useLoaded(() => client.mediaTopics());
+  const [decided, setDecided] = useState<Record<string, "accepted" | "dismissed">>({});
+  // A dismissed suggestion leaves the card once the daemon has saved it; an accepted one stays, to be drafted.
+  const decide = async (id: string, decision: "accepted" | "dismissed") => {
+    await client.decideMediaTopic(id, decision);
+    setDecided((all) => ({ ...all, [id]: decision }));
+  };
+  // The composer opens only once the daemon has written the draft, and only if this card is still the one on screen:
+  // a card that was left (another visit to Today, another draft opened) no longer replaces what the person is doing.
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  const draft = async (id: string) => {
+    const made = await client.draftMediaTopic(id);
+    if ("status" in made) return made.status;
+    if (live.current) onDraft(made.id);
+  };
+  const suggestions = loaded?.suggestions
+    .filter((s) => decided[s.id] !== "dismissed")
+    .map((s) => (decided[s.id] === "accepted" ? { ...s, decision: "accepted" as const } : s));
+  return suggestions && <SuggestedTopics suggestions={suggestions} onDecide={decide} onDraft={draft} />;
+}
+
+/* Today and the morning review it opens, from the Review button or a post's row. */
+function Today({ client, focus, visit, review, dispatch, onAccounts, onResults, onReconnect, onLaunch }: {
+  client?: DaemonClient; focus?: string; visit: number; review: ReviewState; dispatch: ReviewDispatch;
+  onAccounts: () => void; onResults: (id?: string) => void; onReconnect: (issue: Extract<TodayIssue, { kind: "account" }>) => void; onLaunch?: (id: string) => void;
+}) {
+  const [revision, setRevision] = useState(0);
+  const store = useContext(StoreContext);
+  useEffect(() => {
+    if (!store) return;
+    const version = () => {
+      const state = store.getState();
+      const change = state.recent.reduce((id, event) => event.kind === "media.drafts_changed" ? event.id : id, 0);
+      return `${state.connectionOpens}:${change}`;
+    };
+    let previous = version();
+    return store.subscribe(() => {
+      const next = version();
+      if (next !== previous) {
+        previous = next;
+        setRevision((r) => r + 1);
+      }
+    });
+  }, [store]);
+  const load = useLoaded<TodayData>(client ? () => client.mediaToday() : null, revision);
+  const loaded = load.data ?? (client ? null : TODAY);
+  const [reviewing, setReviewing] = useState<{ open?: string } | null>(null);
+  const [draftPass, setDraftPass] = useState<"pending" | "failed">();
+  const running = useRef(false);
+  const [settingUp, setSettingUp] = useState<LaunchOffer | null>(null);
+  const [offerBusy, setOfferBusy] = useState(false);
+  // Going to another view (or back to Today from the sidebar) leaves the review.
+  useEffect(() => setReviewing(null), [visit]);
+  if (!loaded) return <Waiting title="Today" load={load} />;
+  const data = client ? loaded : withReview(loaded, review);
+  const refresh = () => setRevision((r) => r + 1);
+  const actOnIssue = async (issue: TodayIssue) => {
+    if (issue.kind === "account") return onReconnect(issue);
+    if (issue.kind === "delivery") return onResults(issue.deliveryId);
+    if (!client || running.current) return;
+    running.current = true;
+    setDraftPass("pending");
+    try {
+      await client.rerunMediaDrafts();
+      setDraftPass(undefined);
+    } catch {
+      setDraftPass("failed");
+    } finally {
+      running.current = false;
+      refresh();
+    }
+  };
+  if (reviewing) {
+    if (client) return <EngineReview client={client} open={reviewing.open} today={data} onClose={() => { setReviewing(null); refresh(); }} onChanged={refresh} onAccounts={onAccounts} />;
+    return <ReviewView open={reviewing.open} state={review} dispatch={dispatch} today={data} onClose={() => setReviewing(null)} onAccounts={onAccounts} />;
+  }
+  /* "Not a launch" puts the offer away for good; "Set up" opens the launch form on the story, and nothing is made
+     until it is saved. */
+  const answerOffer = async (offer: LaunchOffer, answer: "setup" | "dismiss") => {
+    if (answer === "setup") return setSettingUp(offer);
+    if (!client || offerBusy) return;
+    setOfferBusy(true);
+    try {
+      await client.dismissMediaLaunchOffer(offer.id);
+    } finally {
+      setOfferBusy(false);
+      refresh();
+    }
+  };
+  return <>
+    <TodayView data={data} focus={focus} visit={visit} onReview={() => setReviewing({})} onOpen={(id) => setReviewing({ open: id })} onResults={() => onResults()}
+      onIssue={(issue) => void actOnIssue(issue)} draftPending={draftPass === "pending"} draftFailed={draftPass === "failed"}
+      onLaunchOffer={client && ((offer, answer) => void answerOffer(offer, answer))} offerBusy={offerBusy}
+      report={client && <MissedReportCard client={client} onDrafted={refresh} />}
+      suggestedTopics={client && <Topics key={visit} client={client} onDraft={(id) => setReviewing({ open: id })} />} />
+    {client && settingUp && (
+      <LaunchForm initial={offerFields(settingUp)} onCancel={() => setSettingUp(null)} onSubmit={async (fields) => {
+        const made = await client.createMediaLaunch({ ...fields, offerId: settingUp.id });
+        setSettingUp(null);
+        refresh();
+        onLaunch?.(made.id);
+      }} />
+    )}
+  </>;
+}
+
+function offerFields(offer: LaunchOffer): LaunchFields {
+  return { ...blankLaunch(), name: offer.name, launchAt: offer.launchAt, about: offer.about, pageUrl: offer.pageUrl,
+    hold: offer.pageUrl ? "page" : "none" };
 }
 
 function Sources({ client, focus, visit }: { client?: DaemonClient; focus?: string; visit: number }) {
-  const data = useLoaded<SourcesData>(client ? () => client.mediaSources() : null) ?? (client ? null : SOURCES);
-  return data && <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => (await client.setMediaSourceRule(id, rule, was)).rule)} />;
+  const load = useLoaded<SourcesData>(client ? () => client.mediaSources() : null);
+  const data = load.data ?? (client ? null : SOURCES);
+  if (!data) return <Waiting title="Sources" load={load} />;
+  return <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => (await client.setMediaSourceRule(id, rule, was)).rule)} />;
 }
 
-function Accounts({ client, focus, visit }: { client?: DaemonClient; focus?: string; visit: number }) {
-  const data = useLoaded<{ accounts: MediaAccount[] }>(client ? () => client.mediaAccounts() : null)?.accounts ?? (client ? null : ACCOUNTS);
-  return data && <AccountsView accounts={data} focus={focus} visit={visit} />;
+function Team({ client, onSettings }: { client: DaemonClient; onSettings?: () => void }) {
+  const load = useLoaded(() => client.mediaTeam());
+  const { data } = load;
+  const edits = {
+    role: (id: string, role: string) => client.setMediaRole(id, role),
+    invite: (email: string) => client.inviteMediaPerson(email),
+    coverage: (launchId: string, choice: string, personId: string | null) => client.saveMediaCoverage(launchId, choice, personId),
+  };
+  return data ? <TeamView data={data} edits={edits} onSettings={onSettings} /> : <Waiting title="Team" load={load} />;
+}
+
+/* One account's pause, as the engine holds it. Pausing, resuming and Pause all are written before the page moves on. */
+function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
+  client: DaemonClient;
+  account: MediaAccount;
+  accounts: MediaAccount[];
+  onChanged(): Promise<void>;
+  onOpen(id: string): void;
+  onResumed(): void;
+}) {
+  const [rev, setRev] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const load = useLoaded(() => client.mediaPause(account.id), rev);
+  const state = load.data;
+  if (!state || state.accountId !== account.id) return <Waiting title="Pause" load={load} />;
+  const changed = async () => {
+    setRev((r) => r + 1);
+    await onChanged();
+  };
+  /* The alert lives here, not in the page: when part of a bulk change was saved the page is rebuilt from what was. */
+  const attempt = async (act: () => Promise<void>) => {
+    setFailed(false);
+    try {
+      await act();
+    } catch {
+      setFailed(true);
+    }
+  };
+  const pause = state.paused ? (state as PauseInfo) : undefined;
+  return (
+    <PauseView
+      key={`${account.id}:${state.paused}`}
+      account={account}
+      accounts={accounts}
+      pause={pause}
+      prefs={{ mode: state.mode, askAgain: state.askAgain }}
+      failed={failed}
+      onResume={(mode, askAgain) => void attempt(async () => {
+        await client.setMediaPause(account.id, { paused: false, mode, askAgain });
+        await changed();
+        onResumed();
+      })}
+      onPause={() => void attempt(async () => {
+        await client.setMediaPause(account.id, { paused: true });
+        await changed();
+      })}
+      onPauseAll={() => void attempt(async () => {
+        // Some accounts may be paused before one fails: whatever was written is read back, then the failure is shown.
+        try {
+          for (const a of accounts) if (a.state === "connected" && !a.person) await client.setMediaPause(a.id, { paused: true });
+        } finally {
+          await changed();
+        }
+      })}
+      onOpen={onOpen}
+    />
+  );
+}
+
+const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook", "youtube", "tiktok"];
+
+/* What Set up shows against a real engine: network by network, the accounts it already holds, or a blank to type in
+   where it has none. None of the demo's accounts, sources, posts or preview. */
+function ownSetup(saved: SavedSetup, reconnect?: Extract<TodayIssue, { kind: "account" }>): SetupData {
+  const row = (id: string, platform: Platform, handle: string, connected = !!handle) =>
+    ({ id, platform, handle, name: PLATFORM_NAMES[platform], group: PLATFORM_NAMES[platform], connected });
+  return {
+    typed: true,
+    accounts: NETWORKS.flatMap((platform) => {
+      const held = saved.accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle));
+      if (reconnect?.platform === platform) held.unshift(row(reconnect.accountId, platform, reconnect.handle, false));
+      return held.length ? held : [row(`new-${platform}`, platform, "")];
+    }),
+    sources: saved.sources.map((s) => ({ ...s, detail: "" })),
+    samples: [],
+    neverSay: saved.neverSay,
+  };
+}
+
+/* What Set up collected, as the engine saves it. */
+function setupBody(result: SetupResult) {
+  return {
+    accounts: result.accounts.map((a) => ({ platform: a.platform, handle: a.handle })),
+    sources: result.sources.map((s) => ({ kind: s.kind, name: s.name })),
+    voice: result.voice,
+    samples: result.samples.map((s) => s.text),
+    neverSay: result.neverSay,
+    approve: result.approve,
+  };
 }
 
 /* `item` is what a search opened and `visit` the shell's count of navigations: the view stays mounted (so a
    source's rule edits survive) and selects the item again on each navigation, even a repeated hit. */
-export function MediaScreen({ client, enabled, view = "today", item, visit = 0 }: { client?: DaemonClient; enabled: boolean; view?: MediaView; item?: string; visit?: number }) {
-  if (!enabled) return null;
+type MediaProps = { client?: DaemonClient; calendar?: CalendarState; view?: MediaView; item?: string; visit?: number; onView?: (view: MediaView, item?: string) => void; onSettings?: () => void };
+
+export function MediaScreen(props: MediaProps & { enabled: boolean }) {
+  // kept here so what was done in the review outlasts a visit to another view
+  const [review, dispatch] = useReview();
+  if (!props.enabled) return null;
+  return <MediaBody {...props} review={review} dispatch={dispatch} />;
+}
+
+function DemoLaunchResults({ view, focus, visit, onBack }: { view: MediaView; focus?: string; visit: number; onBack(): void }) {
+  const launches = useFixtureMadeLaunches();
+  const results = useFixtureResults();
+  if (view === "launches") return <LaunchesView key={visit} launches={launches.launches} actions={launches.actions} onSaved={launches.saved} />;
+  if (view === "sent") return <ResultsView data={RESULTS} focus={focus} {...results} onBack={onBack} />;
+  return null;
+}
+
+type BodyProps = MediaProps & { review: ReviewState; dispatch: ReviewDispatch };
+
+function MediaBody(props: BodyProps) {
+  const { view, visit = 0, onView } = props;
   return (
-    <div data-media className="flex min-h-0 flex-1">
-      {view === "today" && <Today client={client} focus={item} visit={visit} />}
-      {view === "sources" && <Sources client={client} focus={item} visit={visit} />}
-      {view === "accounts" && <Accounts client={client} focus={item} visit={visit} />}
-      {TITLES[view] && <Placeholder title={TITLES[view]!} />}
+    <div data-media data-media-root className="flex min-h-0 flex-1">
+      {/* Back never opens the screen that failed: the calendar stands in for Today. */}
+      <ScreenBoundary resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
+        <Screens {...props} />
+      </ScreenBoundary>
     </div>
+  );
+}
+
+function Screens({ client, view, item, visit = 0, onView, onSettings, review, dispatch, calendar }: BodyProps) {
+  const [rev, setRev] = useState(0);
+  const [fresh, setFresh] = useState<MediaAccount[] | null>(null);
+  const [reconnect, setReconnect] = useState<Extract<TodayIssue, { kind: "account" }>>();
+  const accountsLoad = useLoaded<{ accounts: MediaAccount[] }>(client ? () => client.mediaAccounts() : null);
+  const first = accountsLoad.data?.accounts ?? (client ? null : ACCOUNTS);
+  const accounts = fresh ?? first;
+  const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
+  const saved = savedLoad.data;
+  /* After a change the engine has saved: the accounts as it now lists them, read before the page moves on. */
+  const refresh = async () => {
+    setRev((r) => r + 1);
+    // The change is already saved: a list that can't be read now is read again the next time it opens, and is not
+    // reported as a change that failed.
+    if (client) await client.mediaAccounts().then((a) => setFresh(a.accounts), () => {});
+  };
+
+  // Media switched on with no account to post from opens on Set up, until the engine holds a finished one.
+  const needsSetup = !!client && accounts !== null && accounts.length === 0 && saved !== null && !saved.done;
+  const shown = view ?? (needsSetup ? "setup" : "today");
+  useEffect(() => {
+    if (view === undefined && needsSetup) onView?.("setup");
+  }, [view, needsSetup, onView]);
+
+  const go = (v: MediaView, id?: string) => onView?.(v, id);
+  const target = accounts?.find((a) => a.id === item) ?? accounts?.find((a) => a.state === "paused") ?? accounts?.[0];
+
+  /* These are drawn from the engine alone: the demo draws its own. */
+  const engineOnly = { replies: "Replies", setup: "Set up", team: "Team", pause: "Pause" } as Partial<Record<MediaView, string>>;
+
+  return (
+    <>
+      {!client && engineOnly[shown] && <ScreenState title={engineOnly[shown]!}>Nothing to show here yet.</ScreenState>}
+      {(shown === "calendar" || shown === "drafts") && !calendar && <ScreenState title={shown === "calendar" ? "Calendar" : "Drafts"}>Nothing to show here yet.</ScreenState>}
+      {shown === "today" && <Today client={client} focus={item} visit={visit} review={review} dispatch={dispatch} onAccounts={() => go("accounts")}
+        onResults={(id) => go("sent", id)} onLaunch={(id) => go("launches", id)} onReconnect={(issue) => {
+          if (!issue.disconnected) return go("accounts", issue.accountId);
+          setReconnect(issue);
+          go("setup", issue.accountId);
+        }} />}
+      {!client && <DemoLaunchResults view={shown} focus={item} visit={visit} onBack={() => go("insights")} />}
+      {client && shown === "launches" && <ConnectedLaunches client={client} focus={item} visit={visit} />}
+      {shown === "insights" && <InsightsArea client={client} calendar={calendar} visit={visit} onWentOut={() => go("sent")} onAccounts={() => go("accounts")} />}
+      {client && shown === "sent" && <ConnectedResults key={item} client={client} focus={item} onBack={() => go("insights")} />}
+      {shown === "sources" && <Sources client={client} focus={item} visit={visit} />}
+      {shown === "accounts" && accounts && <AccountsView accounts={accounts} client={client} focus={item} visit={visit} onAdd={() => go("setup")} onPause={(id) => go("pause", id)} />}
+      {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} />}
+      {shown === "setup" && client && !saved && <Waiting title="Set up" load={savedLoad} />}
+      {shown === "pause" && client && !accounts && <Waiting title="Pause" load={accountsLoad} />}
+      {shown === "pause" && client && accounts && !target && <ScreenState title="Pause">No accounts yet. Add one to start posting.</ScreenState>}
+      {shown === "setup" && client && saved && (
+        <SetupView
+          data={ownSetup(saved, reconnect?.accountId === item ? reconnect : undefined)}
+          saved={saved}
+          focusAccount={item}
+          onLater={() => go("today")}
+          onFinish={async (result) => {
+            // The engine saves all of it first; only then is Set up done and Today shown.
+            await client.saveMediaSetup(setupBody(result));
+            await refresh();
+            go("today");
+          }}
+        />
+      )}
+      {shown === "team" && client && <Team client={client} onSettings={onSettings} />}
+      {shown === "pause" && client && accounts && target && (
+        <Pause key={target.id} client={client} account={target} accounts={accounts} onChanged={refresh} onOpen={(id) => go("pause", id)} onResumed={() => go("accounts", target.id)} />
+      )}
+      {shown === "replies" && client && <MediaReplies client={client} />}
+      {(shown === "calendar" || shown === "drafts") && calendar && <CalendarArea view={shown} calendar={calendar} visit={visit} onAccounts={() => go("accounts")} />}
+    </>
   );
 }

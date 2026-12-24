@@ -1,11 +1,12 @@
 """LinkedIn organic posts via its versioned REST API."""
 
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import quote
 
-from brindle.media.adapters import HttpClient, PublishError, PublishingAdapter
+from brindle.media.adapters import HttpClient, PendingPublish, PublishError, PublishingAdapter
 from brindle.media.metrics import PostStats
-from brindle.media.types import Account, Draft, Platform
+from brindle.media.types import Account, Draft, Media, MediaKind, Platform
 
 _REST = "https://api.linkedin.com/rest"
 _SHARE_METRICS = {
@@ -80,22 +81,92 @@ class LinkedInAdapter(PublishingAdapter):
     def _publish(self, account: Account, draft: Draft, now: datetime) -> tuple[str, str | None]:
         if not self.author.startswith(("urn:li:person:", "urn:li:organization:")) or not self.api_version:
             raise PublishError("blocked")
-        response = self._request(
-            account, "POST", f"{_REST}/posts",
-            headers=self._headers(),
-            body={
-                "author": self.author,
-                "commentary": draft.text,
-                "visibility": "PUBLIC",
-                "distribution": {
-                    "feedDistribution": "MAIN_FEED",
-                    "targetEntities": [],
-                    "thirdPartyDistributionChannels": [],
-                },
-                "lifecycleState": "PUBLISHED",
-                "isReshareDisabledByAuthor": False,
+        asset = None
+        if draft.media:
+            item = draft.media[0]
+            if item.kind is MediaKind.VIDEO:
+                with self._preparing_media():
+                    video = self._upload_video(account, item)
+                return self._video_post(account, draft, video, 0)
+            with self._preparing_media():
+                asset = self._upload_image(account, item)
+        return self._post(account, draft, asset)
+
+    def _post(self, account: Account, draft: Draft, asset: str | None) -> tuple[str, str]:
+        body: dict[str, Any] = {
+            "author": self.author,
+            "commentary": draft.text,
+            "visibility": "PUBLIC",
+            "distribution": {
+                "feedDistribution": "MAIN_FEED",
+                "targetEntities": [],
+                "thirdPartyDistributionChannels": [],
             },
+            "lifecycleState": "PUBLISHED",
+            "isReshareDisabledByAuthor": False,
+        }
+        if asset:
+            media = {"id": asset}
+            if draft.media[0].kind is MediaKind.IMAGE and draft.media[0].alt:
+                media["altText"] = draft.media[0].alt
+            body["content"] = {"media": media}
+        response = self._request(
+            account, "POST", f"{_REST}/posts", headers=self._headers(), body=body,
         )
         remote_id = next((value for key, value in response.headers.items()
                           if key.lower() == "x-restli-id"), "")
         return remote_id, f"https://www.linkedin.com/feed/update/{remote_id}/"
+
+    def _upload_image(self, account: Account, item: Media) -> str:
+        with self._media_file(item) as (stream, size, content_type):
+            initialized = self._request(
+                account, "POST", f"{_REST}/images?action=initializeUpload", headers=self._headers(),
+                body={"initializeUploadRequest": {"owner": self.author}},
+            ).body["value"]
+            self._send_media(account, "PUT", initialized["uploadUrl"], stream, size, content_type)
+        image = initialized["image"]
+        if not isinstance(image, str) or not image.startswith("urn:li:image:"):
+            raise PublishError("blocked")
+        return image
+
+    def _upload_video(self, account: Account, item: Media) -> str:
+        with self._media_file(item) as (stream, size, _):
+            initialized = self._request(
+                account, "POST", f"{_REST}/videos?action=initializeUpload", headers=self._headers(),
+                body={"initializeUploadRequest": {"owner": self.author, "fileSizeBytes": size,
+                                                  "uploadCaptions": False, "uploadThumbnail": False}},
+            ).body["value"]
+            part_ids = []
+            for part in initialized["uploadInstructions"]:
+                first, last = part["firstByte"], part["lastByte"]
+                if not (stream.tell() == first <= last < size):
+                    raise PublishError("blocked")
+                uploaded = self._send_media(account, "PUT", part["uploadUrl"], stream, last - first + 1,
+                                            "application/octet-stream")
+                etag = next((v for k, v in uploaded.headers.items() if k.lower() == "etag"), "").strip('"')
+                if not etag:
+                    raise PublishError("blocked")
+                part_ids.append(etag)
+            if stream.tell() != size:
+                raise PublishError("blocked")
+        video = initialized["video"]
+        self._request(
+            account, "POST", f"{_REST}/videos?action=finalizeUpload", headers=self._headers(),
+            body={"finalizeUploadRequest": {"video": video, "uploadToken": initialized["uploadToken"],
+                                            "uploadedPartIds": part_ids}},
+        )
+        return video
+
+    def _video_post(self, account: Account, draft: Draft, video: str, checks: int) -> tuple[str, str]:
+        with self._preparing_media():
+            status = self._request(
+                account, "GET", f"{_REST}/videos/{quote(video, safe='')}", headers=self._headers(),
+            ).body["status"]
+        if status == "AVAILABLE":
+            return self._post(account, draft, video)
+        if status in ("PROCESSING", "WAITING_UPLOAD") and checks < 24:
+            raise PendingPublish({"video": video, "checks": checks + 1})
+        raise PublishError("blocked")
+
+    def _resume(self, account: Account, draft: Draft, state: dict[str, Any], now: datetime) -> tuple[str, str]:
+        return self._video_post(account, draft, state["video"], state["checks"])

@@ -10,6 +10,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openExternal } from "../../api/open";
+import { oauthLoopback, pkce, randomOAuthValue } from "../../api/loopback";
 
 export type ExportProvider = "google" | "microsoft";
 
@@ -25,13 +26,12 @@ export interface ExportDeps {
 }
 
 export const shellDeps: ExportDeps = {
+  ...oauthLoopback,
   openUrl: openExternal,
   listen: () => {
     if (!isTauri()) throw new Error("Signing in to Google or Microsoft needs the brindle desktop app.");
-    return invoke<number>("oauth_listen");
+    return oauthLoopback.listen();
   },
-  wait: (port) => invoke<string>("oauth_wait", { port }),
-  cancel: (port) => void invoke("oauth_cancel", { port }).catch(() => undefined),
   fetch: providerFetch,
 };
 
@@ -70,16 +70,6 @@ export const GIVE_UP_MS = 5 * 60 * 1000;
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
-
-/* PKCE (RFC 7636): a secret verifier, and its SHA-256 challenge sent up front. */
-export async function pkce(): Promise<{ verifier: string; challenge: string }> {
-  const verifier = random();
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  return { verifier, challenge: b64url(new Uint8Array(digest)) };
-}
-
 export interface SharePointSite {
   id: string;
   name: string;
@@ -115,7 +105,7 @@ export class ExportSession {
     const cfg = PROVIDERS[p];
     const port = await this.deps.listen();
     const redirect = `http://${cfg.host}:${port}/callback`;
-    const state = random(16);
+    const state = randomOAuthValue(16);
     const { verifier, challenge } = await pkce();
     const url = new URL(cfg.authorize);
     url.search = new URLSearchParams({
@@ -180,7 +170,7 @@ export class ExportSession {
 
   /* Drive accepts HTML and markdown too; conversion creates a Google Doc. */
   async upload(name: string, mime: string, bytes: Uint8Array<ArrayBuffer>, convert: boolean): Promise<Uploaded> {
-    const edge = `brindle${random(12)}`;
+    const edge = `brindle${randomOAuthValue(12)}`;
     const head = `--${edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, mimeType: convert ? "application/vnd.google-apps.document" : mime })}\r\n--${edge}\r\nContent-Type: ${mime}\r\n\r\n`;
     const body = new Blob([head, bytes, `\r\n--${edge}--`]);
     const res = await this.call("google", "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink", {

@@ -5,6 +5,7 @@ these run on every platform."""
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -49,25 +50,28 @@ def test_hooks_run_brindle_itself_with_no_shell(db, ws, monkeypatch, capsys):
         assert hook["command"] == sys.executable
         assert hook["args"][:3] == ["-P", "-m", "brindle"]
 
-    # The PreToolUse hook as Claude Code starts it: it finds brindle's state and answers.
-    [group] = hooks["PreToolUse"]
-    args = group["hooks"][0]["args"][3:]
     monkeypatch.setenv("BRINDLE_HOME", os.path.join(ws.path, "another launch's"))
 
-    def run(payload):
+    def run(tool, payload):
+        group = next(group for group in hooks["PreToolUse"] if re.fullmatch(group["matcher"], tool))
+        args = group["hooks"][0]["args"][3:]
         monkeypatch.setattr(sys, "argv", ["brindle", *args])
         monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
         with pytest.raises(SystemExit) as done:
             entry.main()
         return done.value.code, capsys.readouterr().out
 
-    code, out = run(json.dumps({"tool_name": "PowerShell", "permission_mode": "bypassPermissions",
-                                "tool_input": {"command": "iex $x"}, "cwd": ws.path}))
+    code, out = run("PowerShell", json.dumps({
+        "tool_name": "PowerShell", "permission_mode": "bypassPermissions",
+        "tool_input": {"command": "iex $x"}, "cwd": ws.path,
+    }))
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert os.environ["BRINDLE_HOME"] == home
+    code, out = run("Workflow", json.dumps({"tool_name": "Workflow", "permission_mode": "bypassPermissions"}))
+    assert code == 0 and out == ""
     # A check that breaks refuses the call: nobody is asked in this mode.
     monkeypatch.setattr(agents, "hook_main", lambda *a: 1 / 0)
-    code, out = run("{}")
+    code, out = run("PowerShell", "{}")
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
@@ -87,6 +91,59 @@ def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
         assert f.read().startswith(profile.prompt)
     agents.forget_files(db.get_agent("w1"))     # the agent removed: its prompt goes with it
     assert not os.path.exists(kept)
+
+
+@pytest.mark.parametrize("legacy_handoff", [False, pytest.param(True, marks=pytest.mark.variant(
+    "A verified legacy supervisor handoff needs the fallback even when its saved task is below the preview budget"))])
+def test_codex_switch_context_is_paged_when_its_windows_command_does_not_fit(db, ws, monkeypatch, legacy_handoff):
+    from brindle import mcp_server, provider_switch, session_switch, sessions
+
+    instruction = 'Check the quoted example: "' + '\\"' * 1800 + '"'
+    if legacy_handoff:
+        saved = sessions.handover_prompt(db, db.get_agent("w1"), instruction)
+        agent = Agent("moved", ws.id, "supervisor", "codex", None, "interactive", "paused", "", None,
+                      time.time(), task=saved)
+        db.add_agent(agent)
+        db.set_mark("w1", sessions.TRANSFERRED_TO, agent.id)
+        assert len(saved.encode()) < provider_switch._prompt_budget()
+    else:
+        agent = Agent("moved", ws.id, "developer", "codex", "w1", "assign", "paused", "", None,
+                      time.time(), task="Update the guide")
+        db.add_agent(agent)
+        db.set_mark(agent.id, session_switch.MOVED_WORKER, "w1")
+        message_id = db.enqueue(agent.id, instruction, "w1")
+        db.mark_delivered(message_id)
+    profile = load_profile(agent.profile)
+    profile.prompt = "Follow the repo's rules. " * 710
+    monkeypatch.setattr(agents, "_profile_for", lambda *args: profile)
+    monkeypatch.setattr(agents, "launch_blockers", lambda *args, **kwargs: [])
+    monkeypatch.setattr(providers, "trust_codex_project", lambda *args: None)
+    monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *args: None)
+    monkeypatch.setattr(agents, "_detach", lambda *args: None)
+    opened = []
+
+    def open_window(db, agent, ws, name, argv, watch, **kwargs):
+        opened.append(argv)
+        return "%8"
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    provider = providers.Codex()
+    fresh = agents._fresh_start_prompt(db, agent, ws, provider, agents.RESUME_NOTE)
+    oversized = provider.command(LaunchContext(agent.id, profile, fresh, cwd=ws.path, mode=agent.mode))
+    assert instruction in oversized[-1] and not providers._fits_windows(agent.id, oversized)
+
+    agents._launch_resolved(db, agent, ws, prompt=fresh, resume=None, watch_pane=False, model_checked=True)
+
+    [argv] = opened
+    assert providers._fits_windows(agent.id, argv) and instruction not in argv[-1]
+    monkeypatch.setenv("BRINDLE_AGENT_ID", agent.id)
+    if legacy_handoff:
+        assert "read_messages(handoff_offset=0)" in argv[-1]
+        assert agent.task in mcp_server.read_messages(handoff_offset=0)
+        return
+    assert agent.task in argv[-1]
+    through = int(re.search(r"read_messages\(history_through=(\d+)\)", argv[-1])[1])
+    assert mcp_server.read_messages(history_through=through, message_id=message_id) == instruction
 
 
 LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語 ☃\n' for i in range(1800))[:100_000]
@@ -351,8 +408,8 @@ def test_a_limits_reset_time_is_told_without_glibcs_strftime(monkeypatch):
 
     nine = time.mktime((2030, 1, 2, 9, 5, 0, 0, 0, -1))
     monkeypatch.setattr(time, "strftime", strftime)
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
-    monkeypatch.setattr(quota, "_non_subscription_route", lambda provider, repo_root=None: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
+    monkeypatch.setattr(quota, "_non_subscription_route", lambda provider, **kw: False)
     monkeypatch.setattr(quota, "get", lambda provider, **kw: quota.Quota(provider, [quota.Window(95.0, nine, 300)]))
     # Every assign ends with these notes.
     assert "9:05am" in quota.note("claude")

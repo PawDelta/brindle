@@ -20,8 +20,9 @@ What Windows can't do, so a caller that runs there must not rely on it:
 - unlink or rename a lock file while anyone has it open;
 - interrupt a blocking wait with Ctrl-C.
 
-Windows locks are mandatory, so the byte locked is far past the end of any
-file: the contents stay readable and writable by those who don't hold it.
+Windows locks are mandatory, so brindle normally locks a byte far past the
+end of any file: the contents stay readable and writable by those who don't
+hold it. ``acquire_cargo`` uses Cargo's whole-file range instead.
 ``msvcrt.locking`` isn't used: it has no shared locks and gives up a wait
 after ten tries.
 """
@@ -57,6 +58,14 @@ def acquire(file: int | IO[Any], *, shared: bool = False, blocking: bool = True)
         _windows_lock(_fd(file), shared, blocking)
         return
     fcntl.flock(_fd(file), (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if blocking else fcntl.LOCK_NB))
+
+
+def acquire_cargo(file: IO[Any]) -> None:
+    """Take Cargo's exclusive lock without waiting. Close the file to release it."""
+    if fcntl is None:
+        _windows_lock(_fd(file), shared=False, blocking=False, whole_file=True)
+    else:
+        acquire(file, blocking=False)
 
 
 def release(file: int | IO[Any]) -> None:
@@ -150,9 +159,8 @@ def _windows_poll(fd: int, seconds: float) -> bool:
     return False
 
 
-def _windows_call(name: str, fd: int, *args: int) -> int:
-    """Call kernel32's ``name`` (LockFileEx or UnlockFileEx) on the byte at
-    2**62 of ``fd``; returns 0, or the Windows error code."""
+def _windows_call(name: str, fd: int, *args: int, whole_file: bool = False) -> int:
+    """Call LockFileEx or UnlockFileEx. Return 0 or the Windows error code."""
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -164,16 +172,17 @@ def _windows_call(name: str, fd: int, *args: int) -> int:
     call = getattr(ctypes.WinDLL("kernel32", use_last_error=True), name)  # type: ignore[attr-defined]
     call.argtypes = [wintypes.HANDLE, *[wintypes.DWORD] * (len(args) + 2), ctypes.POINTER(Overlapped)]
     call.restype = wintypes.BOOL
-    where = Overlapped(OffsetHigh=_OFFSET_HIGH)
+    where = Overlapped(OffsetHigh=0 if whole_file else _OFFSET_HIGH)
+    low, high = (0xFFFFFFFF, 0xFFFFFFFF) if whole_file else (1, 0)
     handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
-    if call(handle, *args, 1, 0, ctypes.byref(where)):    # ..., bytes low, bytes high, where
+    if call(handle, *args, low, high, ctypes.byref(where)):
         return 0
     return ctypes.get_last_error()  # type: ignore[attr-defined]
 
 
-def _windows_lock(fd: int, shared: bool, blocking: bool) -> None:
+def _windows_lock(fd: int, shared: bool, blocking: bool, *, whole_file: bool = False) -> None:
     flags = (0 if shared else _EXCLUSIVE) | (0 if blocking else _FAIL_IMMEDIATELY)
-    error = _windows_call("LockFileEx", fd, flags, 0)     # flags, reserved
+    error = _windows_call("LockFileEx", fd, flags, 0, whole_file=whole_file)
     if error == _LOCK_VIOLATION:
         raise BlockingIOError(errno.EAGAIN, "the file is locked")
     if error:

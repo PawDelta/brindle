@@ -403,6 +403,20 @@ def test_crate_licence_lock_with_a_source_other_than_crates_io_is_refused():
         bew.lock_crates(git)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="exercise the Git Bash step on a POSIX runner")
+@pytest.mark.variant("run the installer smoke check's shell version extraction against a coordinated RC bump")
+def test_windows_smoke_rc_version(tmp_path):
+    from packaging.version import Version
+
+    job = yaml.safe_load((ROOT / ".github/workflows/app-release.yml").read_text())["jobs"]["windows"]
+    smoke = next(step["run"] for step in job["steps"] if step.get("name") == "Smoke test the installer")
+    assignment = next(line for line in smoke.splitlines() if line.strip().startswith("want="))
+    rc = "1.2.3-rc.12"
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nversion = "{rc}"\n')
+    expected = bew.run(["bash", "-ec", assignment + '\necho "$want"'], cwd=tmp_path, capture=True)
+    assert expected.strip() == f"brindle {Version(rc)}"
+
+
 @pytest.mark.variant("the release workflow and the Windows config overlay are outside Python coverage")
 def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_publishing():
     overlay = json.loads((ROOT / "app/src-tauri/tauri.windows.conf.json").read_text())
@@ -437,13 +451,15 @@ def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_
                   "native_engine::tests::native_engine_installed_app_finds_its_bundled_engine"):
         assert check in smoke, check
     assert "engine" in steps["Verify signatures"]["run"]
-    # The update check, on both architectures, before signatures are verified or anything is published.
+    # The update check, on both architectures, before signatures are verified or anything is handed
+    # over to be published (desktop-publish publishes; this job has no bucket role).
     update = steps["Smoke test an update"]
     assert "scripts/windows/release_update_check.py" in update["run"] and "if" not in update
     assert (names.index("Build (NSIS installer)") < names.index("Smoke test the installer")
             < names.index("Smoke test an update")
             < names.index("Verify signatures") < names.index("Smoke test the uninstaller")
-            < names.index("Publish?"))
+            < names.index("Updater entry (for latest.json)"))
+    assert "steps.verify.outputs.verified == 'true'" in steps["Updater entry (for latest.json)"]["if"]
 
 
 class _FakeWindows:

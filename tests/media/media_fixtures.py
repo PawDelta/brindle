@@ -9,6 +9,16 @@ from brindle.media.store import MediaStore
 from brindle.media.types import Account, SourceItem, Stakes
 
 
+class MediaStubUnavailable(AssertionError):
+    """The daemon reached an intentionally unfinished Media endpoint."""
+
+
+def assert_media_ok(response):
+    if response.status_code == 501 and response.json().get("error", {}).get("code") == "not_implemented":
+        raise MediaStubUnavailable(response.json())
+    assert response.status_code == 200, response.text
+
+
 class Clock:
     def now(self):
         return datetime(2026, 12, 15, 9, tzinfo=timezone.utc)
@@ -69,8 +79,9 @@ def add_account(store, platform):
     return account
 
 
-def add_delivery(store, platform, ref, stamp, *, state="sent", kind="post", dry_run=False, paused=False):
-    account_id = f"{platform.value}-{paused}"
+def add_delivery(store, platform, ref, stamp, *, state="sent", kind="post", dry_run=False, paused=False,
+                 account_id=None):
+    account_id = account_id or f"{platform.value}-{paused}"
     store.conn.execute(
         """INSERT INTO media_accounts (id, platform, handle, dry_run, paused, created_at)
            VALUES (?, ?, ?, 0, ?, ?) ON CONFLICT(id) DO NOTHING""",

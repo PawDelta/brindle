@@ -1,14 +1,53 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { TODAY } from "./fixtures";
 import { TodayView } from "./TodayView";
 
 afterEach(cleanup);
 
-const top = (el: Element) => parseFloat((el as HTMLElement).style.top);
+it("on an empty day says so in place of blank cards, and leaves listing what was sent to Results", () => {
+  const onResults = vi.fn();
+  // the count is by when a post was sent; the events here are by the day each was due, so they can't list it
+  render(<TodayView data={{ ...TODAY, posts: [], replies: [], sentToday: 2 }} onResults={onResults} />);
+  for (const name of ["Posts", "Replies"]) {
+    const region = screen.getByRole("region", { name });
+    expect(region.querySelector("[data-empty]")).toBeTruthy();
+    expect(within(region).queryByRole("list")).toBeNull();
+  }
+  fireEvent.click(screen.getByRole("button", { name: /Sent today/ }));
+  expect(onResults).toHaveBeenCalledTimes(1);
+});
 
-it("leads the agenda with every post by time, the held one marked, and lays the day out against the hour scale", () => {
-  const { container } = render(<TodayView data={TODAY} />);
+it("lists three posts in the same hour in time order, with now between those passed and those to come", () => {
+  const events = [["a", "10:00"], ["b", "10:20"], ["c", "10:10"]].map(([id, time]) => ({ ...TODAY.events[1], id, time }));
+  const { container } = render(<TodayView data={{ ...TODAY, now: "10:05", events }} />);
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-event], [data-now]")];
+  expect(rows.map((r) => r.dataset.event ?? "now")).toEqual(["a", "now", "c", "b"]);
+});
+
+it("marks an Instagram or Facebook post's row with its network", () => {
+  for (const [platform, name] of [["instagram", "Instagram"], ["facebook", "Facebook"]] as const) {
+    render(<TodayView data={{ ...TODAY, events: [], replies: [], posts: [{ ...TODAY.posts[0], slots: [{ platform, time: "" }] }] }} />);
+    expect(within(screen.getByRole("region", { name: "Posts" })).getByRole("img", { name })).toBeTruthy();
+    cleanup();
+  }
+});
+
+it("shows a post that has gone out as sent, with its network and time in Coming up", () => {
+  const post = { ...TODAY.posts[0], id: "gone", held: false, scheduled: false, sent: true, slots: [{ platform: "instagram" as const, time: "08:06" }] };
+  const event = { id: "gone-e", time: "08:06", title: "Latte art evening", done: true, slots: [{ platform: "instagram" as const, time: "" }] };
+  const { container } = render(<TodayView data={{ ...TODAY, posts: [post], events: [event] }} />);
+  expect(container.querySelector("[data-sent]")).toBeTruthy();
+  expect(container.querySelector("[data-scheduled]")).toBeNull();
+  const shown = within(container.querySelector<HTMLElement>("[data-event='gone-e']")!);
+  expect(shown.getByRole("img", { name: "Instagram" })).toBeTruthy();
+  expect(shown.getByText("08:06")).toBeTruthy();
+});
+
+it("leads the agenda with every post by time, the held one marked, and lists everything coming up", () => {
+  const [first, ...rest] = TODAY.posts;
+  const flaggedSlot = { ...first.slots[0], flagged: true };
+  const { container } = render(<TodayView data={{ ...TODAY, posts: [{ ...first, slots: [flaggedSlot, ...first.slots.slice(1)] }, ...rest] }} />);
   const posts = within(screen.getByRole("region", { name: "Posts" })).getAllByRole("button");
   expect(posts).toHaveLength(TODAY.posts.length);
   expect(posts[0].textContent).toContain(TODAY.posts[0].slots[0].time);
@@ -17,17 +56,5 @@ it("leads the agenda with every post by time, the held one marked, and lays the 
   expect(container.querySelectorAll("[data-event]")).toHaveLength(TODAY.events.length);
   // a platform with something to look at carries its flag, once per place it is shown
   expect(container.querySelectorAll("[data-flag]").length).toBeGreaterThan(0);
-
-  // events sit on the hour scale in time order, and the current-time marker lies between the ones it has passed and not yet
-  const marker = container.querySelector(`[data-now="${TODAY.now}"]`)!;
-  expect(marker.textContent).toContain(TODAY.now);
-  const tops = TODAY.events.map((e) => top(container.querySelector(`[data-event="${e.id}"]`)!));
-  expect(tops).toEqual([...tops].sort((a, b) => a - b));
-  const passed = TODAY.events.filter((e) => e.time <= TODAY.now).length;
-  expect(top(marker)).toBeGreaterThan(tops[passed - 1]);
-  expect(top(marker)).toBeLessThan(tops[passed]);
-  // the hour lines run 08 to 18 and the marker is below the first
-  const hours = [...container.querySelectorAll("[data-hour]")].map((h) => top(h));
-  expect(hours.length).toBeGreaterThan(2);
-  expect(top(marker)).toBeGreaterThan(hours[0]);
+  expect(container.querySelector(`[data-now="${TODAY.now}"]`)!.textContent).toContain(TODAY.now);
 });

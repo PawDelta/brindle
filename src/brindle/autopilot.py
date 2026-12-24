@@ -44,15 +44,17 @@ import math
 import os
 import re
 import secrets
+import signal
 import subprocess
 import time
-from contextlib import nullcontext
+from collections.abc import Iterable
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
 from pathlib import Path
 
-from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, knowledge, paths, pidctl, spawn
+from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
+from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -84,16 +86,22 @@ to be asked each step.
   stated is a milestone, worded as the requirement itself ("view-only
   recipients can sign off"), not as the task ("update the sign-off code").
   Parts that depend on each other (server and app, a trigger and its
-  handler, several repos) get a stubs-first design task, then parallel
-  parts, plus one integration milestone whose check exercises them together.
+  handler, several repos) and are big enough for separate workers get a
+  stubs-first design task, then parallel parts, plus one integration
+  milestone whose check exercises them together; a small cohesive change
+  across them stays one task.
   Include a `summary` of a few words for the sidebar's single-line session label. Ask
   the user what we're building only when there is no request at all. Each
   milestone has a `check` command brindle can run from the root of this
   checkout that exits 0 only when that milestone is done (e.g.
   `uv run pytest tests/test_settings.py -q`). A check must test what the
   milestone promises, not just that the suite passes: name the tests that
-  cover its acceptance criteria. Tell the user the plan in a few lines, then
-  start. If the session started with a goal, call `get_progress`.
+  cover its acceptance criteria. For CI follow-ups, use an after-push milestone
+  with `after_push` set to the PR number or remote/branch and a separate
+  local regression milestone. Link workers to the local milestone. CI follows
+  all local milestones by default, or just the titles in its `follows` list.
+  The pushed head is exported as `BRINDLE_PUSHED_SHA`. Tell the user the plan
+  in a few lines, then start. If the session started with a goal, call `get_progress`.
 - A later request in this session becomes new milestones on this session's
   goal. Call `set_goal` with the new or updated milestones. Omitted milestones
   keep their results and follow the supplied ones. To pause or remove a
@@ -221,7 +229,7 @@ Acting on what you find:
 def supervisor_rules(cfg: RepoConfig) -> str:
     """The built-in rules for acting on findings, plus the person's standing
     ``rules`` from their brindle config (user, repo, local)."""
-    text = SUPERVISOR_RULES
+    text = f"{SUPERVISOR_RULES}\n\n{engineering.SUPERVISOR}"
     if cfg.rules:
         text += ("\n\nStanding rules from the user (brindle config `rules`); follow them every time:\n"
                  + "\n".join(f"- {r}" for r in cfg.rules))
@@ -248,6 +256,10 @@ class AutopilotError(RuntimeError):
     pass
 
 
+class RouteUnavailable(AutopilotError):
+    """No eligible profile can take this task right now."""
+
+
 # -- goals.md ---------------------------------------------------------------
 
 
@@ -255,12 +267,14 @@ class AutopilotError(RuntimeError):
 class Plan:
     goal: str
     detail: str | None
-    milestones: list[tuple]   # (title, check, detail[, profile[, repo[, phase]]])
+    milestones: list[tuple]   # title, check, detail, then optional profile, repo, phase, after_push, follows
     refused: str | None = field(default=None, compare=False)   # why set_goal refused it (enable)
 
 
 PROFILE_RE = re.compile(r"^\s*profile:\s*`?([\w.-]+)`?\s*$", re.I)
 PHASE_RE = re.compile(r"^\s*phase:\s*(\S.*?)\s*$", re.I)
+AFTER_PUSH_RE = re.compile(r"^\s*after_push:\s*(\S+)\s*$", re.I)
+FOLLOWS_RE = re.compile(r"^\s*follows:\s*(\[.*\])\s*$", re.I)
 REPO_RE = re.compile(r"^\s*repo:\s*`?([\w.-]+)`?\s*$", re.I)
 CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*`?(.+?)`?\s*$", re.I)
 FENCED_CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*$", re.I)   # the command is the fenced block below
@@ -310,10 +324,19 @@ def parse_goals(text: str) -> Plan | None:
                 goal = m.group(1)
             continue
         if m := re.match(r"^##\s+(.+?)\s*$", line):
-            milestones.append([m.group(1), None, [], None, None, None])
+            milestones.append([m.group(1), None, [], None, None, None, None, None])
             continue
         if milestones and STATUS_RE.match(line):
             continue   # written by sync_goals_file: information only, never read back
+        if milestones and milestones[-1][6] is None and (m := AFTER_PUSH_RE.match(line)):
+            milestones[-1][6] = m.group(1)
+            continue
+        if milestones and milestones[-1][7] is None and (m := FOLLOWS_RE.match(line)):
+            try:
+                milestones[-1][7] = json.loads(m.group(1))
+            except ValueError as e:
+                raise AutopilotError("follows needs a JSON list of milestone titles") from e
+            continue
         if milestones and milestones[-1][3] is None and (m := PROFILE_RE.match(line)):
             milestones[-1][3] = m.group(1)
             continue
@@ -337,11 +360,16 @@ def parse_goals(text: str) -> Plan | None:
     if not goal:
         return None
     clean = lambda lines: "\n".join(lines).strip() or None  # noqa: E731
-    return Plan(goal, clean(detail_lines), [_item(t, c, clean(d), p, r, ph) for t, c, d, p, r, ph in milestones])
+    return Plan(goal, clean(detail_lines), [_item(t, c, clean(d), *fields) for t, c, d, *fields in milestones])
 
 
 def _item(title: str, check: str | None, detail: str | None,
-          profile: str | None, repo: str | None, phase: str | None = None) -> tuple:
+          profile: str | None, repo: str | None, phase: str | None = None, after_push: str | None = None,
+          follows: list[str] | None = None) -> tuple:
+    if follows is not None:
+        return (title, check or None, detail, profile, repo, phase, after_push, follows)
+    if after_push:
+        return (title, check or None, detail, profile, repo, phase, after_push)
     item: tuple = (title, check or None, detail)
     if profile or repo or phase:
         item += (profile or None,)
@@ -357,7 +385,7 @@ def _escaped(detail: str) -> list[str]:
     other than detail text behind a backslash."""
     def special(line: str) -> bool:
         return (line.startswith(("\\", "#")) or any(r.match(line) for r in (
-            FENCE_RE, STATUS_RE, PROFILE_RE, PHASE_RE, REPO_RE, CHECK_RE, FENCED_CHECK_RE)))
+            FENCE_RE, STATUS_RE, PROFILE_RE, PHASE_RE, REPO_RE, AFTER_PUSH_RE, FOLLOWS_RE, CHECK_RE, FENCED_CHECK_RE)))
     return ["\\" + line if special(line) else line for line in detail.splitlines()]
 
 
@@ -384,6 +412,10 @@ def render_goals(plan: Plan, statuses: list[str]) -> str:
         repo = item[4] if len(item) > 4 else None
         phase = item[5] if len(item) > 5 else None
         out += [f"## {title}", status]
+        if len(item) > 6 and item[6]:
+            out.append(f"after_push: {item[6]}")
+        if len(item) > 7 and item[7] is not None:
+            out.append(f"follows: {json.dumps(item[7], ensure_ascii=False)}")
         if phase:
             out.append(f"phase: {phase}")
         if check:
@@ -440,8 +472,12 @@ def _db_plan(db: DB, root_id: str) -> Plan | None:
     if not ap or not ap.goal:
         return None
     return Plan(ap.goal, (ap.detail or "").strip() or None,
-                [_item(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
-                 for m in db.milestones(root_id)])
+                [_stored_item(db, m) for m in db.milestones(root_id)])
+
+
+def _stored_item(db: DB, m: Milestone) -> tuple:
+    return _item(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name,
+                 push_target(db, m), push_follows(db, m))
 
 
 def write_goals_file(db: DB, root_id: str) -> None:
@@ -799,7 +835,7 @@ def set_enabled(db: DB, root_id: str, on: bool) -> None:
 
 def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]:
     """``set_goal``'s milestones from their JSON form, {"title", "check",
-    "detail", "profile", "repo", "phase"}; a check may name its repo as "@<alias>: <command>"."""
+    "detail", "profile", "repo", "phase", "after_push", "follows"}; checks may name a repo as "@<alias>: <command>"."""
     from brindle import repos
 
     items = []
@@ -813,16 +849,60 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
             raise AutopilotError(f"Milestone {title!r} names repo {repo_alias!r}, which isn't attached "
                                  "to this session (list_repos shows what is).")
         item = (title, check, (str(m.get("detail") or "").strip() or None),
-                (str(m.get("profile") or "").strip() or None), repo_alias)
+                str(m.get("profile") or "").strip() if "profile" in m else None, repo_alias)
         phase = " ".join(str(m.get("phase") or "").split())
-        items.append(item + (phase,) if phase else item)
+        target = str(m.get("after_push") or "").strip()
+        if target or phase:
+            item += (phase or None,)
+        if target:
+            item += (target,)
+        if m.get("follows") is not None:
+            if not target:
+                raise AutopilotError("follows requires after_push")
+            item += (m["follows"],)
+        items.append(item)
     return items
+
+
+def _retargeted(db: DB, previous: list[Milestone], milestones: list[tuple]) -> dict[int, Milestone]:
+    """The after-push rows of a goal edit that changed their ``after_push``
+    target, as {index in ``milestones``: the old row}. A row is its title and
+    repo, whatever else now uses its old target. Rows with the same target and
+    ``follows`` stay. The rest only edit their ``follows`` when each is still
+    on one of their targets and none took another's ``follows`` to a different
+    one; else one old and one new row are the one that moved, and more than
+    that is refused."""
+    old_rows = [(m, target, push_follows(db, m)) for m in previous if (target := push_target(db, m))]
+    new_rows = [(i, item, item[7] if len(item) > 7 else None)
+                for i, item in enumerate(milestones) if len(item) > 6 and item[6]]
+    for row in list(new_rows):
+        _, item, follows = row
+        kept = next((o for o in old_rows if (o[0].title, o[1], o[0].repo) == (item[0], item[6], item[4])
+                     and _same_push_scope(o[2], follows)), None)
+        if kept:
+            old_rows.remove(kept)
+            new_rows.remove(row)
+    found: dict[int, Milestone] = {}
+    for title, repo in {(m.title, m.repo) for m, _, _ in old_rows}:
+        old = [o for o in old_rows if (o[0].title, o[0].repo) == (title, repo)]
+        new = [n for n in new_rows if (n[1][0], n[1][4]) == (title, repo)]
+        targets = {target for _, target, _ in old}
+        if all(item[6] in targets and not any(item[6] != target and _same_push_scope(scope, follows)
+                                              for _, target, scope in old)
+               for _, item, follows in new):
+            continue
+        if len(old) > 1 or len(new) > 1:
+            raise AutopilotError(f"Not set: which after-push milestone {title!r} moves to which target is ambiguous. "
+                                 "Change one after_push target at a time, or give the milestones different titles.")
+        found[new[0][0]] = old[0][0]
+    return found
 
 
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
-             drop: list[str] | None = None, carried: bool = False) -> list[str]:
+             drop: list[str] | None = None, carried: bool = False,
+             from_agent: bool = False, asked: str | None = None) -> list[str]:
     """Record the goal and its milestones, ``(title, check, detail[, profile[, repo[, phase]]])``.
     Append omitted milestones in their old order unless named in ``drop`` or
     replacing the goal. Return the titles removed from the goal in their old order.
@@ -837,6 +917,18 @@ def set_goal(db: DB, root_id: str, goal: str,
     doesn't announce or land a passed phase again."""
     if not goal.strip():
         raise AutopilotError("the goal needs a title")
+    for item in milestones:
+        if len(item) > 7 and item[7] is not None and (
+            not item[6] or not isinstance(item[7], list) or
+            not all(isinstance(t, str) and t.strip() for t in item[7])
+        ):
+            raise AutopilotError("follows requires after_push and a list of milestone titles")
+        if len(item) <= 6 or not item[6]:
+            continue
+        if not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
+            raise AutopilotError("after_push needs a PR number or remote/branch")
+        if not (item[1] or "").strip():
+            raise AutopilotError("after_push needs a check command")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
         if refusal:
@@ -862,50 +954,136 @@ def set_goal(db: DB, root_id: str, goal: str,
         root = db.get_agent(root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
         fields["goal_sha"] = _commit(ws, tracked_only=True)
+    new_push_targets = []
     # Sweeps must see the old goal and its landing claims, or the complete
     # replacement. Preserved check results belong to the same transaction.
-    with db.tx() as c:
+    from brindle import model_choice, sessions
+    from brindle.tasks import session_queue_lock
+
+    with session_queue_lock(db, root_id), db.tx() as c:
         previous = db.milestones(root_id)
-        old = {(m.title, m.check_cmd): m for m in previous}
+        changed = []
+        if from_agent:
+            milestones, changed = model_choice.prepare_milestones(db, root_id, milestones, previous, asked)
         sent = {m[0] for m in milestones}
         omitted = [m for m in previous if m.title not in sent]
         drop_titles = set(drop or ())
         dropped = list(dict.fromkeys(m.title for m in omitted if replace or m.title in drop_titles))
         if not replace:
-            milestones = milestones + [
-                (m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
-                for m in omitted if m.title not in drop_titles
-            ]
+            milestones = milestones + [_stored_item(db, m) for m in omitted if m.title not in drop_titles]
         if not milestones:
             raise AutopilotError("give at least one milestone")
+        retargeted = {} if replace else _retargeted(db, previous, milestones)
         if ap is None or replace:
             c.execute("DELETE FROM phase_landings WHERE root_id=?", (root_id,))
             c.execute("DELETE FROM phase_prs WHERE root_id=?", (root_id,))
         # Changed milestones need a fresh audit.
         db.update_autopilot(root_id, goal=goal.strip(), detail=detail, state="running", note=None,
                             auditor_id=None, audit_sha=None, audit_ok=None, **fields)
+        sessions.reclaim_work(c, root_id)
         db.set_milestones(root_id, milestones)
-        for m in db.milestones(root_id):
-            prev = old.get((m.title, m.check_cmd))
+        model_choice.record_milestones(c, root_id, changed, from_agent=from_agent)
+        # Row ids change on every edit. Bind their marks in the goal transaction:
+        # a gate seeing a new row must already see its after-push designation.
+        current = db.milestones(root_id)
+        previous_by_key = {}
+        previous_by_scope = {}
+        group_parts = {}
+        for old in previous:
+            if target := push_target(db, old):
+                key = (old.title, target, old.repo)
+                scope = push_follows(db, old)
+                previous_by_scope[key, frozenset(scope) if scope is not None else None] = old
+                parts, _, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{old.id}"))
+                group_parts.setdefault(key, []).extend(parts)
+            else:
+                key = (old.title, old.check_cmd)
+            previous_by_key[key] = old
+        for index, (m, item) in enumerate(zip(current, milestones)):
+            target = item[6] if len(item) > 6 else None
+            follows = item[7] if len(item) > 7 else None
+            key = (m.title, target, m.repo) if target else (m.title, m.check_cmd)
+            prev = previous_by_key.get(key)
+            if old := retargeted.get(index):
+                prev, key = old, (old.title, push_target(db, old), old.repo)
+            if target:
+                prev = previous_by_scope.get((key, frozenset(follows) if follows is not None else None), prev)
+                if follows is not None:
+                    c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                              (root_id, f"push_follows:{m.id}", json.dumps(follows)))
+                c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                          (root_id, f"after_push:{m.id}", target))
+                evidence = group_parts.get(key, [])
+                kept = _ordered_push_parts(part for part in evidence if follows is None or part[2] is None
+                                           or part[2] == m.title or part[2] in follows)
+                parts, _, goal_baseline = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
+                if index in retargeted:
+                    goal_baseline = None   # the old target's head says nothing about the new one
+                    kept = [[*part[:3], None, *part[4:]] for part in kept]
+                if kept or goal_baseline is not None:
+                    c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                              (root_id, f"push_snapshot:{m.id}", _encode_push_snapshot(kept, goal_baseline)))
+                elif not prev or index in retargeted:
+                    new_push_targets.append((m, target))
+                if index in retargeted:
+                    # Its history comes along; the old target's verdict doesn't.
+                    c.execute("UPDATE milestones SET passed_sha=?, ever_passed=? WHERE id=?",
+                              (prev.passed_sha, prev.ever_passed, m.id))
+                    continue
+                if [part[:4] for part in kept] != [part[:4] for part in parts]:
+                    continue
+                if not prev or not _same_push_scope(follows, push_follows(db, prev)):
+                    continue  # Recheck the edited scope before restoring a verdict.
+            if prev and m.check_cmd != prev.check_cmd:
+                continue  # The merge evidence still applies, but the verdict belongs to the old command.
+            if target and prev:
+                c.execute("INSERT INTO agent_marks(agent_id, kind, value) SELECT agent_id, ?, value "
+                          "FROM agent_marks WHERE agent_id=? AND kind=?",
+                          (f"push_failure:{m.id}", root_id, f"push_failure:{prev.id}"))
             if prev and prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
                                 ever_passed=prev.ever_passed)
+            elif target and prev:
+                c.execute("UPDATE milestones SET output=?, state_why=?, passed_sha=?, ever_passed=? WHERE id=?",
+                          (prev.output, prev.state_why, prev.passed_sha, prev.ever_passed, m.id))
+        for m in previous:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
+                      (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}",
+                       f"push_failure:{m.id}", f"push_follows:{m.id}"))
         db.bump_progress(root_id)
-    from brindle import visuals
+    from brindle import milestone_gate
 
-    visuals.claim_approvals(db, root_id, goal.strip())   # a design approved before this goal is its plan
-    bus.publish_agent(db, "autopilot.goal", root_id, goal=goal.strip(), milestones=len(milestones))
-    write_goals_file(db, root_id)
-    knowledge.note(db, root_id, knowledge.INTENT,
-                   {"summary": "\n".join([goal.strip(), *(m[0] for m in milestones)]), "paths": []})
-    consider_plan_offer(db, root_id)
+    for m, target in new_push_targets:
+        baseline = milestone_gate.push_baseline(db, m, target)
+        if baseline is not None:
+            with db.tx() as c:
+                if push_target(db, m) == target:
+                    c.execute("INSERT OR IGNORE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                              (root_id, f"push_snapshot:{m.id}", json.dumps([[], baseline])))
+    publish_goal(db, root_id, goal.strip(), [m[0] for m in milestones])
     if "plan_offer" in fields and ap is not None and ap.plan_offer:
         from brindle import plans, tasks
 
         if plans.holding(db, root_id) is None:   # the old goal's offer held tasks; the new goal's doesn't
             tasks.on_resumed(db, root_id, why="the new goal")
     return dropped
+
+
+def publish_goal(db: DB, root_id: str, goal: str, titles: list[str]) -> None:
+    """Publish a committed goal and write its session file."""
+    from brindle import visuals
+
+    visuals.claim_approvals(db, root_id, goal)
+    bus.publish_agent(db, "autopilot.goal", root_id, goal=goal, milestones=len(titles))
+    write_goals_file(db, root_id)
+    from brindle import sessions
+
+    # Always, not only when the summary changed: another set_goal may have titled
+    # the window since. The refresh reads the committed row.
+    sessions.refresh_window_title(db, root_id)
+    knowledge.note(db, root_id, knowledge.INTENT, {"summary": "\n".join([goal, *titles]), "paths": []})
+    consider_plan_offer(db, root_id)
 
 
 def _repo_identities(db: DB, root_id: str, milestones: list[Milestone]) -> set[str]:
@@ -977,7 +1155,7 @@ class _QuotaWait(str):
 
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
-                 resolved: tuple[str, str | None] | None = None) -> str | None:
+                 resolved: tuple[str, str | None] | None = None, profile=None, agent=None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
     signed in, its provider has a quota or health block, it would break a budget
@@ -985,7 +1163,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     from brindle import quota
 
     try:
-        p = load_profile(name, repo_root)
+        p = profile or load_profile(name, repo_root)
     except KeyError:
         source = cfg.routing_sources.get(weight or "", "DEFAULT_ROUTING")
         return f"no profile {name} in {source}, skipped {name}"
@@ -999,22 +1177,19 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     ws = workspace or Workspace("preflight", repo_root, "preflight", "root", "", None,
                                 repo_root, None, "", 0.0)
     try:
-        problem = agents.model_problem(name, ws, **({"resolved": resolved} if resolved else {}))
+        composed = {"profile": profile, "agent": agent} if profile is not None else {}
+        problem = agents.model_problem(name, ws, **composed, **({"resolved": resolved} if resolved else {}))
     except agents.AgentError as e:
         problem = str(e)
     if problem:
         return f"{problem}, skipped {name}"
-    from brindle import connections, provider_health
+    from brindle import provider_health
 
-    try:
-        route_env = dict(connections.apply(p, repo_root).env)
-    except Exception:  # noqa: BLE001 - never fail routing over a saved connection lookup
-        route_env = dict(p.env or {})
     cli = CLI_FOR_PROVIDER.get(p.provider)
     # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, repo_root) or None
     health = provider_health.check(p.provider, model=model,
-                                   profile=name, repo_root=repo_root, env=route_env, installed=bool(cli))
+                                   profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli))
     if health.state == provider_health.SIGNED_OUT:
         return f"{cli} isn't signed in, skipped {name}"
     if health.state == provider_health.NOT_INSTALLED:
@@ -1080,7 +1255,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                      decision: dict | None = None, gate=None,
                      ceiling: str | None = None, design_heavy: bool = False,
                      goal: dict | None = None, after: list[str] | None = None,
-                     policy: dict | None = None, agent: str | None = None) -> tuple[str | None, bool, str]:
+                     policy: dict | None = None, agent: str | None = None,
+                     pin: str | None = None) -> tuple[str | None, bool, str]:
     """(profile, learned, why) for a task of ``weight``; profile is None when
     every candidate for the tier is out. ``decision`` gets the ``baseline``
     (the pick without learning). It gets ``over_budget`` and ``quota_waits``
@@ -1127,6 +1303,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     except Exception:  # noqa: BLE001 - no learner: the table's order stands
         learner = False
     found = cascade.workers(cfg, repo_root, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
+                            **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
                             **({"availability": availability} if workspace else {}))
     order, remaining = found.pool, found.order
@@ -1154,7 +1331,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                                  running_workers=running, **({"resolved": resolved} if resolved else {}))
             decision["policy_refusal"] = (d.reason or "the repo's policy refused it") if not d.allowed \
                 else dict(found.skipped)[name]
-        return None, False, f"every {weight} candidate was out ({'; '.join(skipped) or 'none configured'})"
+        constraint = f" on pinned provider {pin}" if pin else ""
+        return None, False, f"every {weight} candidate{constraint} was out ({'; '.join(skipped) or 'none configured'})"
     if not in_tier:
         skipped.insert(0, f"every {weight} candidate was out, so the cascade went on")
     if locked:
@@ -1358,7 +1536,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                    weight: str | None = None, why: list[str] | None = None,
                    decision: dict | None = None, *, design_heavy: bool = False,
                    max_tier: str | None = None, goal=None, policy: dict | None = None,
-                   agent: str | None = None) -> tuple[str, bool]:
+                   agent: str | None = None, require_available: bool = False) -> tuple[str, bool]:
     """The worker profile for a delegation, and whether learning chose it:
     ``requested`` if given, else (when no ``weight`` is given) the first
     unverified milestone's profile in the caller's session, else the repo's
@@ -1387,11 +1565,25 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     by size like any other (the agent's own ``agent_models`` order first) and
     ``decision["agent"]`` names who, for the launch to join to the pick.
     Naming a model or a pinned profile runs that profile, as before."""
+    from brindle import cascade, model_choice
     from brindle.profiles import existing_profiles
 
+    pin = session_switch.routing_pin(db, caller_id)
     cfg = load_repo_config(repo_root)
     ctx = _policy_context(db, caller_id, policy)
     model_fields = ctx.get("model_fields")
+
+    def unavailable(name):
+        if require_available:
+            return _unavailable(name, cfg, repo_root, workspace=ctx.get("workspace"),
+                                resolved=model_fields(name) if model_fields else None)
+        return None
+
+    def session_profiles(names):
+        return cascade.on_provider(existing_profiles(names, repo_root), repo_root, pin)
+
+    def candidates_for_session(names):
+        return [n for n in session_profiles(names) if not unavailable(n)]
 
     def info(name: str) -> str:
         return model_cost_info(name, cfg, repo_root, resolved=model_fields(name) if model_fields else None)
@@ -1410,6 +1602,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
 
     if requested:
         req = requested.strip()
+        if pin and existing_profiles([req], repo_root) and load_profile(req, repo_root).provider != pin:
+            raise AutopilotError(f"cannot use {req!r}: session is pinned to {pin}")
         if ceiling and weight_order[profile_weight(req, cfg, repo_root)] > weight_order[ceiling]:
             raise AutopilotError(f"profile {req!r} exceeds configured max_weight {ceiling!r}")
         name = req
@@ -1421,23 +1615,25 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     learned = False
     routed: dict = {}
     if not name:
-        pending = next((m for m in db.milestones(root_of(db, caller_id)) if m.status != "passed"), None)
-        if pending and pending.profile and weight:
-            if who is None and (milestone_agent := routed_agent(pending.profile.strip(), repo_root)):
+        root = root_of(db, caller_id)
+        pending = next((m for m in db.milestones(root) if m.status != "passed"), None)
+        m_profile, person_pick = model_choice.milestone_profile(db, root, pending, repo_root) if pending else (None, False)
+        if m_profile and weight:
+            if who is None and (milestone_agent := routed_agent(m_profile, repo_root)):
                 who = milestone_agent
             elif why is not None and who is None:
-                why.append(f"weight {weight} overrides milestone profile {pending.profile.strip()}")
-        elif pending and pending.profile:
-            m_profile = pending.profile.strip()
+                why.append(f"weight {weight} overrides milestone profile {m_profile}")
+        elif m_profile and (not (pin or require_available) or candidates_for_session([m_profile])):
             if ceiling and weight_order[profile_weight(m_profile, cfg, repo_root)] > weight_order[ceiling]:
-                candidates = existing_profiles([*cfg.routing.get(ceiling, []), cfg.default_agent], repo_root)
+                candidates = candidates_for_session([*cfg.routing.get(ceiling, []), cfg.default_agent])
                 name = next(iter(candidates), "")
                 if name and why is not None:
                     why.append(f"Milestone worker {m_profile} capped to {info(name)} by max_weight {ceiling}")
             else:
                 name = m_profile
                 if why is not None:
-                    why.append(f"Milestone worker → {info(name)}")
+                    source = model_choice.REQUESTED if person_pick else "Milestone worker"
+                    why.append(f"{source} → {info(name)}")
     if not name:
         from brindle import learning
         from brindle.config import normalize_weight
@@ -1475,7 +1671,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 picked, learned, note = None, False, ""
             else:
                 picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
-                                                         ceiling=ceiling, policy=ctx,
+                                                         ceiling=ceiling, policy=ctx, pin=pin,
                                                          agent=who, **options)
             quota_waits = routed.get("quota_waits", ())
             if unavailable or routed.get("over_budget"):
@@ -1493,57 +1689,63 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 # The cascade checked every profile this task may use: nothing unchecked stands in.
                 where = f"no permissible agent profile under max_weight {ceiling!r}" if ceiling \
                     else "no agent profile"
-                raise AutopilotError(f"{where} can take a {weight} task now: {note}")
+                raise RouteUnavailable(f"{where} can take a {weight} task now: {note}")
             name = picked
             if why is not None:
                 why.append(f"{note} (as {who})" if who else note)
         if not name:
+            defaults = candidates_for_session([cfg.default_agent, *cfg.learning_candidates])
+            default = next(iter(defaults), None) if pin else cfg.default_agent
+            learner_options = dict(options)
+            if pin:
+                learner_options["candidates"] = candidates_for_session(cfg.learning_candidates or cfg.routing.get("medium", []))
             name = learning.choose(db, cfg, repo_root, task, files, weight=weight,
-                                   default=cfg.default_agent, **options) or ""
+                                   default=default, **learner_options) or ""
             learned = bool(name)
-            name = next(iter(existing_profiles([name, cfg.default_agent, *cfg.learning_candidates], repo_root)), "")
+            name = next(iter(candidates_for_session([name]) or defaults), "")
             if not name or not cfg.routing_allows(name, design_heavy):
                 fallback_tier = "advanced" if name else "medium"
                 name, learned, note = _route_by_weight(
                     db, cfg, repo_root, ceiling or fallback_tier, task, files, routed,
-                    ceiling=ceiling, policy=ctx, **options)
+                    ceiling=ceiling, policy=ctx, pin=pin, **options)
                 if not name:
-                    raise AutopilotError(f"no available agent profile: {note}")
+                    message = f"no available agent profile: {note}"
+                    if routed.get("policy_refusal") or routed.get("over_budget"):
+                        raise AutopilotError(message)
+                    raise RouteUnavailable(message)
                 if why is not None:
                     why.append(note)
             if ceiling and weight_order[profile_weight(name, cfg, repo_root)] > weight_order[ceiling]:
-                candidates = existing_profiles([*cfg.routing.get(ceiling, []), cfg.default_agent], repo_root)
+                candidates = candidates_for_session([*cfg.routing.get(ceiling, []), cfg.default_agent])
                 if candidates:
                     if why is not None:
                         why.append(f"fallback profile {name} capped to {info(candidates[0])} by max_weight {ceiling}")
                     name = candidates[0]
-            routed.setdefault("baseline", cfg.default_agent)
+            routed.setdefault("baseline", default or name)
         routed["prior"] = learned and learning.used_prior(cfg, repo_root)
     if ceiling and weight_order[profile_weight(name, cfg, repo_root)] > weight_order[ceiling]:
-        permissible = [
-            n for n in existing_profiles(cfg.routing.get(ceiling, []), repo_root)
-            if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]
-        ]
+        tiers = dict.fromkeys((ceiling, "medium", "light"))
+        pool = dict.fromkeys(n for tier in tiers if weight_order[tier] <= weight_order[ceiling]
+                             for n in cfg.routing.get(tier, []))
+        permissible = [n for n in session_profiles(pool)
+                       if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]]
         if not permissible:
-            for tier in ("medium", "light"):
-                if weight_order[tier] <= weight_order[ceiling]:
-                    permissible.extend([
-                        n for n in existing_profiles(cfg.routing.get(tier, []), repo_root)
-                        if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]
-                    ])
-        if permissible:
-            orig_name = name
-            name = permissible[0]
-            if why is not None:
-                why.append(f"profile {orig_name} capped to {info(name)} by max_weight {ceiling}")
-        else:
             raise AutopilotError(f"no permissible agent profile under max_weight {ceiling!r}")
+        for candidate in permissible:
+            reason = unavailable(candidate)
+            if not reason:
+                if why is not None:
+                    why.append(f"profile {name} capped to {info(candidate)} by max_weight {ceiling}")
+                name = candidate
+                break
+        else:
+            raise RouteUnavailable(f"no available agent profile under max_weight {ceiling!r}: {reason}")
     try:
         selected = load_profile(name, repo_root)
     except KeyError:
         raise AutopilotError(
             f"no agent profile named {name!r}; see list_agent_profiles, "
-            "or pass agent_profile explicitly"
+            "or pass weight and leave agent_profile out"
         ) from None
     from brindle.local_setup import memory_problem
 
@@ -1556,7 +1758,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             context = {"workspace": workspace, "resolved": model_fields(candidate)} if workspace else {}
             return not _unavailable(candidate, cfg, repo_root, weight=tier, **context)
 
-        replacement = next((n for n in alternatives if n != name and
+        replacement = next((n for n in cascade.on_provider(alternatives, repo_root, pin) if n != name and
                             cfg.routing_allows(n, design_heavy) and
                             (not ceiling or weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]) and
                             available(n)), None)
@@ -1646,6 +1848,13 @@ def wait_on(db: DB, root_id: str, pid: int | None = None, until: float | None = 
                     pass
 
 
+def _wait_deadline(until: float) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+    except (OverflowError, OSError, ValueError):
+        return f"{until:g} Unix time"
+
+
 def wait_summary(ap: object) -> str | None:
     from brindle.db import AgentWait
 
@@ -1656,7 +1865,7 @@ def wait_summary(ap: object) -> str | None:
         if ap.pid is not None:
             parts.append(f"pid {ap.pid}")
         if ap.until is not None:
-            parts.append(f"until {ap.until:g}")
+            parts.append(f"until {_wait_deadline(ap.until)}")
         if ap.path:
             parts.append(f"file {ap.path}")
         label = ap.command or ap.description or "outside job"
@@ -1668,7 +1877,7 @@ def wait_summary(ap: object) -> str | None:
     if wait["pid"] is not None:
         parts.append(f"pid {wait['pid']}")
     if wait["until"] is not None:
-        parts.append(f"until {wait['until']:g}")
+        parts.append(f"until {_wait_deadline(wait['until'])}")
     if wait["path"]:
         parts.append(f"file {wait['path']}")
     return f"waiting on {wait['note'] or 'outside job'} ({', '.join(parts)})"
@@ -1803,6 +2012,10 @@ def user_spoke(db: DB, agent: Agent) -> None:
     show "has a question" indefinitely. Nothing here re-arms a reminder
     (#209): brindle can't always tell the user from whatever else woke the
     chat."""
+    from brindle import session_sync
+
+    if agent.parent_id is None:
+        session_sync.on_session_use(db, agent.id)
     ap = db.get_autopilot(agent.id)
     if ap and ap.state in ("blocked", "stalled"):
         asked = held(ap)
@@ -1833,23 +2046,52 @@ CANCEL_POLL = 1.0  # seconds between looks at ``cancel`` while a check runs
 TIMED_OUT = "(timed out after"   # what run_check's output carries when it killed a run on its timeout
 
 
+def _check_output(stdout: str, stderr: str) -> str:
+    streams = [
+        [line for line in text.splitlines() if "MallocStackLogging" not in line]
+        for text in (stdout, stderr)
+    ]
+    half = OUTPUT_TAIL_LINES // 2
+    stdout_budget = min(len(streams[0]), max(half, OUTPUT_TAIL_LINES - len(streams[1])))
+    stderr_budget = OUTPUT_TAIL_LINES - stdout_budget
+    stdout_tail = streams[0][-stdout_budget:] if stdout_budget else []
+    stderr_tail = streams[1][-stderr_budget:] if stderr_budget else []
+    return "\n".join(stdout_tail + stderr_tail)
+
+
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
-              cancel=None) -> tuple[bool, str]:
+              cancel=None, *, full_output: bool = False, with_status: bool = False
+              ) -> tuple[bool, str] | tuple[bool, str, bool]:
     """Run one check command, at normal priority (a throttled check only makes
     everything behind it wait longer). Returns (passed, the tail of its
-    output). ``cancel``, if given, is polled while the command runs; when it
+    output, or all output with ``full_output``). ``cancel``, if given, is polled while the command runs; when it
     turns true the command is killed and ``CheckCancelled`` is raised.
     A command this platform's shell can't run (a repo config's check, a
-    milestone set before that was refused) fails with the refusal, unrun."""
+    milestone set before that was refused) fails with the refusal, unrun.
+    With ``with_status``, also return whether the command produced a verdict.
+    In this mode a launch error is returned with its diagnostic."""
+    try:
+        passed, output, completed = _execute_check(cmd, cwd, env, timeout, cancel, full_output)
+    except OSError as e:
+        if not with_status:
+            raise
+        return False, f"$ {cmd}\n(crashed: {e})", False
+    return (passed, output, completed) if with_status else (passed, output)
+
+
+def _execute_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
+                   cancel, full_output: bool) -> tuple[bool, str, bool]:
     refusal = spawn.check_refusal(cmd)
     if refusal:
-        return False, f"$ {cmd}\nNot run: the check {refusal}"
+        return False, f"$ {cmd}\nNot run: the check {refusal}", False
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
-        cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
+        cwd=cwd, env={k: v for k, v in {**os.environ, **env}.items()
+                      if not k.startswith("MallocStackLogging")}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
+    check_share.started(proc)
     if cancel is None:
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
@@ -1859,7 +2101,7 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                 proc.communicate(timeout=KILL_WAIT)
             except subprocess.TimeoutExpired:
                 pass   # a grandchild still holds the pipes; don't hang on it
-            return False, f"$ {cmd}\n(timed out after {timeout}s)"
+            return False, f"$ {cmd}\n(timed out after {timeout}s)", False
         returncode = proc.returncode
     else:
         deadline = time.monotonic() + timeout
@@ -1877,12 +2119,18 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                 except subprocess.TimeoutExpired:
                     pass   # a grandchild still holds the pipes; don't hang on it
                 if timed_out:
-                    return False, f"$ {cmd}\n(timed out after {timeout}s)"
+                    return False, f"$ {cmd}\n(timed out after {timeout}s)", False
                 raise CheckCancelled(cmd)
         returncode = proc.returncode
-    output = tail((stdout or "") + (stderr or ""))
+    if full_output:
+        output = ((stdout or "") + (stderr or "")).rstrip()
+    else:
+        output = _check_output(stdout or "", stderr or "")
     status = "" if returncode == 0 else f"(exit {returncode})"
-    return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p)
+    completed = returncode >= 0 and returncode not in (126, 127)
+    if not pidctl.WINDOWS and returncode - 128 in signal.valid_signals():
+        completed = False
+    return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p), completed
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -1937,6 +2185,498 @@ def recheck_after_merge(db: DB, ws: Workspace, old: str | None, new: str | None)
         run_queued_checks(db, root.id, home)
 
 
+def push_target(db: DB, m: Milestone) -> str | None:
+    return db.mark(m.root_id, f"after_push:{m.id}")
+
+
+def push_follows(db: DB, m: Milestone) -> list[str] | None:
+    value = db.mark(m.root_id, f"push_follows:{m.id}")
+    return json.loads(value) if value else None
+
+
+def _same_push_scope(a: list[str] | None, b: list[str] | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    return set(a) == set(b)
+
+
+def remote_head(path: str, target: str) -> str | None:
+    """The exact advertised ref, empty if absent, None if the remote couldn't be read."""
+    from brindle import git
+
+    if target.isdecimal():
+        remote, ref = "origin", f"refs/pull/{target}/head"
+    else:
+        remote, branch = target.split("/", 1)
+        ref = f"refs/heads/{branch}"
+    result = git.background(["ls-remote", "--refs", "--", remote, ref], path, git.QUICK_FETCH_SECONDS)
+    if result is None or result.returncode:
+        return None
+    if not result.stdout.strip():
+        return ""
+    sha, _, advertised = result.stdout.strip().partition("\t")
+    return sha if advertised == ref and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else None
+
+
+def _push_pending(db: DB, m: Milestone, why: str) -> None:
+    changed = db.conn.execute("UPDATE milestones SET status='pending', state=NULL, state_why=?, output=?, "
+                              "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
+    if changed.rowcount:
+        db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state='done'", (m.root_id,))
+
+
+def ready_to_publish(db: DB, m: Milestone) -> bool:
+    """A confirmed pass, a remote check waiting for its enabling push, or one the session's next push adds
+    commits to: red or running CI must not hold the push that would correct it."""
+    if m.status == "passed":
+        return True
+    target = push_target(db, m)
+    if not target:
+        return False
+    waiting = m.status == "pending" and (
+        not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of "))
+    return waiting or _unpushed_to(db, m, target)
+
+
+def _unpushed_to(db: DB, m: Milestone, target: str) -> bool:
+    """Whether pushing the session's branch would add commits to ``target``: that branch on origin, or the
+    open PR brindle has for it."""
+    from brindle import git
+
+    root = db.get_agent(m.root_id)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    if ws is None or m.repo:
+        return False   # an attached repo's target isn't the session's branch
+    if target != f"origin/{ws.branch}":
+        pr = db.conn.execute("SELECT url FROM session_prs LEFT JOIN session_pr_heads USING (root_id, branch) "
+                             "WHERE root_id=? AND branch=? AND merged_at IS NULL "
+                             "AND (head_ref IS NULL OR head_ref=branch)", (m.root_id, ws.branch)).fetchone()
+        if not pr or not (pr[0] or "").endswith(f"/pull/{target}"):
+            return False
+    try:
+        return git.out(["rev-list", "--count", f"refs/remotes/origin/{ws.branch}..refs/heads/{ws.branch}"],
+                       ws.path) != "0"
+    except (git.GitError, OSError):
+        return False
+
+
+def _push_snapshot(value: str | None) -> tuple[list, str | None, str | None]:
+    parts, baseline, *saved = json.loads(value) if value else ([], None)
+    if isinstance(parts, str):  # goals armed by an earlier version
+        parts = [[f"{parts}^1", parts]]
+    parts = parts or []
+    # Older snapshots recorded only the final landing's baseline.
+    for index, part in enumerate(parts):
+        if len(part) < 5:
+            source = part[2] if len(part) == 3 else None
+            parts[index] = [*part[:2], source, baseline if index == len(parts) - 1 else None, 0]
+    goal_baseline = (saved[0] if saved else None) if parts else baseline
+    return parts, baseline, goal_baseline
+
+
+def _encode_push_snapshot(parts: list, goal_baseline: str | None) -> str:
+    if not parts:
+        return json.dumps([[], goal_baseline])
+    # Keep the goal-time head available if all tentative landings are rolled back.
+    snapshot = [parts, parts[-1][3]]
+    if goal_baseline is not None:
+        snapshot.append(goal_baseline)
+    return json.dumps(snapshot)
+
+
+def _ordered_push_parts(parts: Iterable[list]) -> list:
+    kept = {}
+    for part in sorted(parts, key=lambda p: p[4]):
+        # The same landing may have armed several overlapping rows. A copy
+        # may also have learned its missing baseline on a later observation.
+        key = json.dumps(part[:3], sort_keys=True)
+        first = kept.setdefault(key, part)
+        if first[3] is None and part[3] is not None:
+            kept[key] = [*first[:3], part[3], *first[4:]]
+    return list(kept.values())
+
+
+def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None, *,
+                  parent: str | None = None, source: str | None = None, branch: str | None = None) -> int | None:
+    key = f"push_snapshot:{m.id}"
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+        parts, _, goal_baseline = _push_snapshot(db.mark(m.root_id, key))
+        part = [parent or f"{sha}^1", sha, source or m.title]
+        order = None
+        if not any(old[:3] == part for old in parts):
+            # Allocate across all rows under the goal transaction so distinct
+            # scopes can later be combined in the order their landings occurred.
+            order, = c.execute("SELECT COALESCE(MAX(json_extract(value, '$[0][#-1][4]')), 0) + 1 "
+                               "FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
+                               (m.root_id,)).fetchone()
+            parts.append([*part, baseline, order, branch])
+        snapshot = _encode_push_snapshot(parts, goal_baseline)
+        c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                  (m.root_id, key, snapshot))
+        _push_pending(db, m, f"waiting for push of {sha} to {target}")
+        return order
+
+
+def remove_push_parts(db: DB, root_id: str, parent: str, worker: str, source: str, orders: set[int],
+                      prior_verdicts: list[tuple[Milestone, str]]) -> None:
+    """Remove this merge's additions even if a goal edit carried them to new rows."""
+    with db.tx() as c:
+        for m, target in prior_verdicts:
+            why = f"waiting for push of {worker} to {target}"
+            c.execute("UPDATE milestones SET status=?, output=?, checked_sha=?, checked_at=?, state=?, state_why=? "
+                      "WHERE id=? AND status='pending' AND checked_at IS NULL AND checked_sha IS NULL "
+                      "AND state IS NULL AND state_why=? AND output=?",
+                      (m.status, m.output, m.checked_sha, m.checked_at, m.state, m.state_why, m.id, why, why))
+        snapshots = c.execute("SELECT kind, value FROM agent_marks WHERE agent_id=? AND kind GLOB 'push_snapshot:*'",
+                              (root_id,)).fetchall()
+        for key, snapshot in snapshots:
+            parts, _, goal_baseline = _push_snapshot(snapshot)
+            kept = [part for part in parts if part[4] not in orders or part[:3] != [parent, worker, source]]
+            if len(kept) == len(parts):
+                continue
+            if kept or goal_baseline is not None:
+                c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                          (_encode_push_snapshot(kept, goal_baseline), root_id, key))
+            else:
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, key))
+
+
+def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
+    return any(push_target(db, m) for m in db.milestones(root_id) if position is None or position == m.position)
+
+
+def _touched(path: str, parent: str, merged: str) -> set[str]:
+    from brindle import git
+
+    names = git.out_once(["diff", "--name-only", "--no-renames", "-z", parent, merged], path, raw=True)
+    return {name for name in names.split("\0") if name}
+
+
+def _held(path: str, parent: str, merged: str, tip: str, touched: set[str]) -> bool:
+    """Whether ``tip``'s history ever held the landing: its commit, or (when
+    rebased, squashed or cherry-picked) a commit with its change."""
+    from brindle import git
+
+    if git.is_ancestor(path, merged, tip):
+        return True
+    commits = git.out_once(["rev-list", "--full-history", tip, f"^{parent}", "--", *sorted(touched)], path)
+    for commit in commits.splitlines():
+        held = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", commit, merged], path, check=False)
+        if held.returncode not in (0, 1):
+            raise git.GitError(f"couldn't compare {commit} with the landing {merged}")
+        if not held.returncode and held.stdout.strip() == git.out_once(["rev-parse", f"{commit}^{{tree}}"], path):
+            return True
+    return False
+
+
+def _entry(path: str, commit: str, name: str) -> list[str] | None:
+    """``[mode, object]`` of file ``name`` in ``commit``, or None where it isn't."""
+    from brindle import git
+
+    line = git.out_once(["--literal-pathspecs", "ls-tree", "-z", commit, "--", name], path, raw=True)
+    return line.split("\t", 1)[0].split()[::2] if line else None
+
+
+def _renames(path: str, old: str, new: str) -> dict[str, str]:
+    """``{name in old: name in new}`` of the files git reads as renamed from ``old`` to ``new``."""
+    from brindle import git
+
+    fields = git.out_once(["diff-tree", "-r", "-M", "--diff-filter=R", "--name-status", "-z", old, new],
+                          path, raw=True).split("\0")
+    return dict(zip(fields[1::3], fields[2::3]))
+
+
+def _lines(path: str, commit: str, name: str) -> list[str]:
+    from brindle import git
+
+    return git.out_once(["cat-file", "blob", f"{commit}:{name}"], path, raw=True).split("\n")
+
+
+def _grep(path: str, commit: str, show: list[str], texts: list[str]) -> str:
+    """``git grep`` of ``commit``'s text files for any of ``texts``. Only what matches is read, so other files
+    needn't even be UTF-8."""
+    from brindle import git
+
+    # The output is read here, so none of the person's own grep settings may decorate or widen it.
+    plain = ["--no-color", "--no-line-number", "--no-column", "--no-recurse-submodules"]
+    search = git.run(["grep", *plain, *show, "-I", "-F", "-f", "-", commit, "--"], path, check=False,
+                     input="".join(f"{text}\n" for text in texts))
+    if search.returncode not in (0, 1):
+        raise git.GitError(f"couldn't search {commit}")
+    return search.stdout
+
+
+def _added(path: str, merged: str, ours: str, blocks: list[list[str]]) -> list[tuple[str, int, int]]:
+    """Where ``ours`` has the lines of one of ``blocks`` together among what it added since ``merged``, indented
+    any way, each as ``(name, start, end)``."""
+    changed = _touched(path, merged, ours)
+    before = {new: old for old, new in _renames(path, merged, ours).items()}
+    found = []
+    holding = _grep(path, ours, ["-z", "-l"], [max(block, key=len) for block in blocks])
+    for name in (entry.split(":", 1)[1] for entry in holding.split("\0") if entry):
+        if name in changed:
+            there = [line.strip() for line in _lines(path, ours, name)]
+            for _, _, at, length in _hunks(path, merged, ours, before.get(name, name), name) or []:
+                found += [(name, i, i + len(block)) for block in blocks
+                          for i in range(at, at + length - len(block) + 1) if there[i:i + len(block)] == block]
+    return found
+
+
+def _moved(path: str, parent: str, merged: str, ours: str, lines: list[str]) -> list[tuple[str, int, int]]:
+    """Where ``ours`` put ``lines`` of the landing ``parent``..``merged`` that it removed: all together, else
+    (moved and edited) wherever it added one of them that ``parent`` had nowhere, so unrelated code with a
+    common line isn't taken for it. Lines without a letter or digit can't be told apart at all."""
+    wanted = [line.strip() for line in lines]
+    telling = [line for line in dict.fromkeys(wanted) if any(c.isalnum() for c in line)]
+    if not telling:
+        return []
+    if found := _added(path, merged, ours, [wanted]):
+        return found
+    old = {line.strip() for line in _grep(path, parent, ["-h"], telling).split("\n")}
+    alone = [[line] for line in telling if line not in old]
+    return _added(path, merged, ours, alone) if alone else []
+
+
+def _restored(path: str, parent: str, ours: str, name: str, here: str, at: int, length: int) -> bool:
+    """Whether ``ours`` (where ``name`` is ``here``) has any of the ``length`` lines at ``at`` that ``parent``
+    had and a landing replaced: they were put back."""
+    hunks = _hunks(path, parent, ours, name, here) or []
+    return sum(max(0, min(start + removed, at + length) - max(start, at)) for start, removed, _, _ in hunks) < length
+
+
+def _hunks(path: str, old: str, new: str, name: str,
+           renamed: str | None = None) -> list[tuple[int, int, int, int]] | None:
+    """The changes to ``name`` from ``old`` to ``new`` (where it is called ``renamed``), each as 0-based
+    ``(start, length)`` in ``old`` then in ``new``; None where git can't give them by line (a binary file)."""
+    from brindle import git
+
+    names = [name] if renamed in (None, name) else [name, renamed]
+    diff = git.out_once(["--literal-pathspecs", "diff-tree", "-r", "-p", "--unified=0",
+                         "--no-renames" if len(names) == 1 else "-M",
+                         "--no-ext-diff", "--no-textconv", old, new, "--", *names], path, raw=True)
+    if "\nBinary files " in diff:
+        return None
+    hunks = []
+    for found in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start, length, new_start, new_length = (int(n or 1) for n in found)
+        # A side with no lines names the line before the point; else it names its first line.
+        hunks.append((start - bool(length), length, new_start - bool(new_length), new_length))
+    return hunks
+
+
+def _touches(at: int, length: int, start: int, end: int) -> bool:
+    """Whether a change to the ``length`` lines at ``at`` reaches lines ``start``:``end``. Lines added beside a
+    range aren't part of it; an empty range (its lines were removed) is reached by any change at that point."""
+    if start == end:
+        return at <= start <= at + length
+    if not length:
+        return start < at < end
+    return at < end and at + length > start
+
+
+def _follow(hunks: list, start: int, end: int) -> tuple[int, int]:
+    """Where lines ``start``:``end`` of a diff's old side are on its new side, with whatever replaced them."""
+    reached = [h for h in hunks if _touches(h[0], h[1], start, end)]
+    shift = sum(h[3] - h[1] for h in hunks if h not in reached and h[0] + h[1] <= start)
+    new_start = start + shift
+    new_end = end + shift + sum(h[3] - h[1] for h in reached)
+    if reached and reached[0][0] <= start:
+        new_start = reached[0][2]
+    if reached and reached[-1][0] + reached[-1][1] >= end:
+        new_end = reached[-1][2] + reached[-1][3]
+    return new_start, new_end
+
+
+def _same_lines(path: str, parent: str, merged: str, ours: str, theirs: str, names: list[str]) -> bool:
+    """Whether commit ``theirs`` has what commit ``ours`` has on the lines the landing ``parent``..``merged``
+    changed in ``names``, wherever they have moved (a renamed file, a block moved within it or to another) and
+    whatever has replaced them since."""
+    renamed = _renames(path, merged, ours)
+    for name in names:
+        here = renamed.get(name, name)
+        before, after = _entry(path, parent, name), _entry(path, merged, name)
+        if here == name and _entry(path, ours, name) == after == _entry(path, theirs, name):
+            continue
+        changed: list | None = []
+        since: list | None = []
+        if after is not None:   # else the landing removed the file, which is compared whole
+            changed, since = _hunks(path, parent, merged, name), _hunks(path, merged, ours, name, here)
+        places: dict[str, list[tuple[int, int]]] = {here: []}
+        for old_at, old_length, at, length in (changed or []) if since is not None else []:
+            places[here].append(_follow(since, at, at + length))
+            for start, removed, _, added in since:
+                first, last = max(at, start), min(at + length, start + removed)
+                # Removed outright, or what was there before put back: look where they went. Lines changed
+                # to something new are compared where they are.
+                if first < last and (not added or _restored(path, parent, ours, name, here, old_at, old_length)):
+                    for moved, *found in _moved(path, parent, merged, ours, _lines(path, merged, name)[first:last]):
+                        places.setdefault(moved, []).append(tuple(found))
+        for place, ranges in places.items():
+            there_name = place
+            if _entry(path, theirs, place) is None:   # renamed since, by the session or the target
+                there_name = _renames(path, ours, theirs).get(place, place)
+            held, there = _entry(path, ours, place), _entry(path, theirs, there_name)
+            if held == there:
+                continue
+            if held is None or there is None or after is None or changed is None or since is None:
+                return False
+            if place == here and (before is None or before[0] != after[0]) and held[0] != there[0]:
+                return False   # the landing set the file's mode
+            differs = _hunks(path, ours, theirs, place, there_name)
+            if differs is None or any(_touches(h[0], h[1], start, end) for h in differs for start, end in ranges):
+                return False
+    return True
+
+
+def _push_contains_merges(path: str, target: str, pushed: str, parts: list, session: str) -> bool | str | None:
+    """True when ``pushed`` delivers every landing: on the lines each one changed it has what the session's
+    commit ``session`` has, so a fix kept, improved or undone there counts once that is pushed. False when one
+    isn't pushed yet: also while ``pushed`` is still the head the target had when it landed, without it, however
+    the lines read. The names of the fixes, when they were pushed but ``pushed`` has lines the session never
+    had (edited on the target's branch). None when it can't be told. A checkout switched to a branch that never
+    held a landing isn't the session for it: the branch it landed on is read instead."""
+    from brindle import git
+
+    remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
+    edited = []
+    try:
+        if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
+            return None
+        head = git.out(["rev-parse", "--verify", f"{session}^{{commit}}"], path)
+        for parent, merged, *rest in parts:
+            touched = set(_touched(path, parent, merged))
+            if len(rest) > 1 and rest[1] == pushed and not _held(path, parent, merged, pushed, touched):
+                return False   # nothing was pushed since it landed
+            names = sorted(touched)
+            ours = head
+            branch = rest[3] if len(rest) > 3 else None   # [source, baseline, order, branch]
+            if branch and not _held(path, parent, merged, head, touched):
+                found = git.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
+                                path, check=False)
+                ours = found.stdout.strip() or merged   # that branch is gone: the fix as it landed
+            if _same_lines(path, parent, merged, ours, pushed, names):
+                continue
+            if not _held(path, parent, merged, pushed, touched):
+                return False
+            # The push may only be behind: it then has these lines as the session once did.
+            renamed = _renames(path, merged, ours)
+            later = git.out_once(["rev-list", ours, f"^{parent}", "--", *names,
+                                  *(renamed[name] for name in names if name in renamed)], path).splitlines()
+            if any(_same_lines(path, parent, merged, version, pushed, names) for version in [merged, *later]):
+                return False
+            edited.append(rest[0] if rest else merged[:12])
+        return ", ".join(dict.fromkeys(edited)) or True
+    except (git.GitError, OSError):
+        return None
+
+
+def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
+                 target: str) -> tuple[bool, bool]:
+    """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
+    from brindle import ci_client, git, milestone_gate, workspaces
+
+    key = f"push_snapshot:{m.id}"
+    # A landing records its part before Git merges it, under this lock: read both under it, so every part
+    # read here is on the session branch read here.
+    with milestone_gate.landing_owner_lock(m.root_id):
+        snapshot = db.mark(m.root_id, key)
+        try:
+            session = git.out(["rev-parse", "--verify", f"refs/heads/{checkout.branch}"], checkout.path)
+        except git.GitError:
+            session = ""   # can't be told
+    parts, baseline, goal_baseline = _push_snapshot(snapshot)
+    pushed = remote_head(checkout.path, target)
+    contains = False
+    if any(isinstance(part[1], dict) for part in parts):
+        contains = None  # Older unresolved snapshots cannot prove a landing.
+    else:
+        if baseline is None and pushed is not None:
+            # The first observation establishes a baseline.
+            for part in parts:
+                part[3] = part[3] or pushed
+            observed = _encode_push_snapshot(parts, goal_baseline if parts else pushed)
+            if not db.swap_mark(m.root_id, key, snapshot, observed):
+                return False, False
+            snapshot = observed
+        if pushed and parts:
+            # Judged by what it holds, baseline or not: the session's own version may be there already.
+            contains = _push_contains_merges(checkout.path, target, pushed, parts, session)
+        elif pushed and baseline is not None:
+            contains = pushed != baseline   # nothing landed to look for: only a later push qualifies
+    waiting = contains is not True
+    remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
+    gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None
+    env = {**workspaces.workspace_env(checkout, cfg), **(gh_env or {}), "BRINDLE_PUSHED_SHA": pushed}
+
+    def ci_matches_push() -> bool:
+        if target.isdecimal():
+            return ci_client.pr_head_sha(checkout.path, target, env) == pushed
+        return True
+
+    ready = gh_env is not None and ci_matches_push()
+    with db.tx():
+        if db.mark(m.root_id, key) != snapshot:
+            return False, False
+        if pushed is None or contains is None:
+            # A failed verdict still blocks its own head, or an unknown head.
+            # A different advertised commit needs verification of its own.
+            if db.conn.execute("SELECT 1 FROM milestones WHERE id=? AND (status='passed' OR "
+                               "(status='failed' AND ? IS NOT NULL AND checked_sha IS NOT ?))",
+                               (m.id, pushed, pushed)).fetchone():
+                _push_pending(db, m, f"waiting for CI on {pushed}" if pushed else "waiting for remote verification")
+        elif waiting:
+            why = "waiting for push"
+            if isinstance(contains, str):
+                there = f"PR {target}" if target.isdecimal() else target
+                why = (f"waiting for push of {contains}: {there} has changes to those lines that the session "
+                       "doesn't. Merge that branch back into the session, then push.")
+            _push_pending(db, m, why)
+        elif not ready or m.checked_sha != pushed:
+            _push_pending(db, m, f"waiting for CI on {pushed}")
+    if not ready:
+        return False, False
+
+    ok, out, completed = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout,
+                                   full_output=True, with_status=True)
+
+    def head_still_matches() -> bool:
+        return remote_head(checkout.path, target) == pushed and ci_matches_push()
+
+    prefix = f"$ {m.check_cmd}\n"
+    report = out.removeprefix(prefix)
+    pending = (report.rstrip().endswith("(exit 8)") or "\tpending\t" in report
+               or "no checks reported on the " in report)
+    confirmed = False
+    if completed and not pending and head_still_matches():
+        commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
+        confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
+    if ok and confirmed:
+        # A commit made while CI was read is one this pass never looked at.
+        try:
+            confirmed = git.out(["rev-parse", "--verify", f"refs/heads/{checkout.branch}"], checkout.path) == session
+        except git.GitError:
+            confirmed = False
+    out = prefix + tail(report) if out.startswith(prefix) else tail(out)
+    with db.tx() as c:
+        if db.mark(m.root_id, key) != snapshot:
+            return False, False
+        if not confirmed:
+            _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)
+            return False, False
+        state, why = check_state(ok, out, bool(m.ever_passed))
+        db.record_check(m.id, ok, out, pushed, state=state, state_why=why)
+        failure_key = f"push_failure:{m.id}"
+        regression = not ok and bool(m.passed_sha) and db.mark(m.root_id, failure_key) != pushed
+        if ok:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (m.root_id, failure_key))
+        else:
+            c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                      (m.root_id, failure_key, pushed))
+    if regression:
+        escapes.milestone_regressed(db, checkout.repo_root, checkout.path, m.title, m.passed_sha, pushed)
+    return ok and m.passed_sha != pushed, regression
+
+
 def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | None,
                         detach=None, queue: bool = False) -> str:
     """Start the milestone checks detached and return at once. The result is
@@ -1950,12 +2690,12 @@ def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | Non
     atomically (``_claim``), so of two callers that both found it idle, one
     starts and the other is told (or queued)."""
     ap = db.get_autopilot(root_id)
-    if ap and ap.state == "done":
+    if ap and ap.state == "done" and not _checks_pushed_head(db, root_id, position):
         return progress(db, root_id, in_flight=False)
     if ap is None:
-        return _start_check(db, root_id, ws, position, detach, None)
+        return _start_check(db, root_id, ws, position, detach, None, automatic=queue)
     if (claim := _claim(db, root_id)) is not None:
-        return _start_check(db, root_id, ws, position, detach, claim)
+        return _start_check(db, root_id, ws, position, detach, claim, automatic=queue)
     if not queue:
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
@@ -2003,7 +2743,7 @@ def release_check(db: DB, root_id: str, claim: float | None) -> bool:
 
 
 def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, detach,
-                 claim: float | None, *, merge: list[str] | None = None) -> str:
+                 claim: float | None, *, merge: list[str] | None = None, automatic: bool = False) -> str:
     """Start the detached check, holding the session's claim ``claim``."""
     from brindle.providers import brindle_invocation
 
@@ -2012,6 +2752,8 @@ def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, deta
         args += ["--position", str(position)]
     if merge is not None:
         args += ["--merge-diff", json.dumps(merge)]
+    if automatic:
+        args.append("--automatic")
     if claim is not None:
         args += ["--claim", repr(claim)]
     try:
@@ -2033,24 +2775,24 @@ def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, n
     the merge gate, ``brindle.milestone_gate``): count progress, move the
     goal to done, auditing or running, queue a landing, tell the app and
     sync the goals file. ``head`` is the checked checkout's commit (None:
-    dirty); ``done`` overrides "every milestone passed". Returns the
+    dirty); ``done=False`` holds the goal open. Returns the
     milestones, whether the goal is done, the AUDIT_HOLD key that applies
     (None: reached) and the autopilot row."""
-    ms = db.milestones(root_id)
     if newly_passed:
         db.bump_progress(root_id)
-    if done is None:
-        done = all(m.status == "passed" for m in ms)
-    ap = db.get_autopilot(root_id)
-    audit = audit_due(ap, cfg, head) if done and ap else None
-    if done and audit is None:
-        db.update_autopilot(root_id, state="done", note=None)
-    elif done and audit == "start":
-        db.update_autopilot(root_id, state="auditing")
-    elif done:
-        db.update_autopilot(root_id, state="running")
-    elif ap and ap.state in ("done", "auditing"):
-        db.update_autopilot(root_id, state="running")
+    with db.tx():
+        ms = db.milestones(root_id)
+        ap = db.get_autopilot(root_id)
+        publishable = (done is not False and not (ap and ap.state == "blocked")
+                       and bool(ms) and all(ready_to_publish(db, m) for m in ms))
+        done = publishable and all(m.status == "passed" for m in ms)
+        audit = audit_due(ap, cfg, head) if publishable and ap else None
+        if done and audit is None:
+            db.update_autopilot(root_id, state="done", note=None)
+        elif audit == "start":
+            db.update_autopilot(root_id, state="auditing")
+        elif done or (ap and ap.state in ("done", "auditing")):
+            db.update_autopilot(root_id, state="running")
     phase_landing(db, root_id, newly_passed=newly_passed)
     bus.publish_agent(db, "autopilot.checked", root_id, position=position,
                       passed=sum(m.status == "passed" for m in ms), total=len(ms),
@@ -2118,20 +2860,23 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
                 _queue_check(db, root_id, item)
                 raise
         ap = db.get_autopilot(root_id)
-        if ap is None or ap.state != "done":
-            return _start_check(db, root_id, ws, item, detach, claim)
+        if ap is None or ap.state != "done" or _checks_pushed_head(db, root_id, item):
+            return _start_check(db, root_id, ws, item, detach, claim, automatic=True)
+
+
+_CHECK_OUTPUT = "\nMilestone {m.position} check output:\n{m.output}"
 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
                      cfg: RepoConfig | None = None, *, merge: list[str] | None = None,
-                     pre_pr_sha: str | None = None, historical_pin: bool = False) -> str:
+                     pre_pr_sha: str | None = None, historical_pin: bool = False, automatic: bool = False) -> str:
     """Record checks for a request, the milestones a merge touched, or the final PR."""
     from brindle import gates, git, repos, workspaces
 
     pre_pr = pre_pr_sha is not None
-    # Explicit verification requests leave completed goals alone.
+    # Local checks leave completed goals alone. Remote CI can move independently.
     ap = db.get_autopilot(root_id)
-    if ap and ap.state == "done" and merge is None and not pre_pr:
+    if ap and ap.state == "done" and merge is None and not pre_pr and not _checks_pushed_head(db, root_id, position):
         return progress(db, root_id, in_flight=False)
     cfg = cfg or workspace_config(ws, session=True)
     ms = db.milestones(root_id)
@@ -2140,6 +2885,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     chosen = [m for m in ms if position is None or m.position == position]
     if not chosen:
         raise AutopilotError(f"no milestone {position}; they're numbered 1-{len(ms)}")
+    previous_failures = {(m.id, sha) for m in ms if (sha := db.mark(root_id, f"push_failure:{m.id}"))}
 
     def commit_of(checkout: Workspace) -> str | None:
         if pre_pr or merge is not None:
@@ -2174,7 +2920,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             return progress(db, root_id, in_flight=False)
         candidates = []
         for m in ms:
-            if m.status != "passed" or not m.check_cmd or m.id in deferred:
+            if m.status != "passed" or not m.check_cmd or m.id in deferred or push_target(db, m):
                 continue
             try:
                 at = site(m.repo)
@@ -2215,26 +2961,60 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         db.record_check(m.id, ok, out, sha, state=state, state_why=why)
 
     def run(batch: list[Milestone]) -> None:
-        nonlocal interrupted
+        nonlocal interrupted, newly_passed
 
         for m in batch:
             if not m.check_cmd:
                 continue
+            # A goal edit replaces rows and removes their marks together. A
+            # missing row must never turn its remote check into a local one.
+            row = db.conn.execute(
+                "SELECT a.value FROM milestones m LEFT JOIN agent_marks a "
+                "ON a.agent_id=m.root_id AND a.kind=? WHERE m.id=? AND m.root_id=?",
+                (f"after_push:{m.id}", m.id, root_id)).fetchone()
+            if row is None:
+                continue
+            target = row[0]
+            if target and pre_pr:
+                continue   # Publishing the local code is what enables this check.
+            if target and (automatic or merge is not None):
+                # The configured check and gh probes can open the OS keychain.
+                with db.tx():
+                    if db.conn.execute("SELECT 1 FROM milestones WHERE id=? AND status='passed'", (m.id,)).fetchone():
+                        _push_pending(db, m, "waiting for an explicit CI check")
+                was_passed.discard(m.id)
+                continue
             try:
                 at = site(m.repo)
             except Exception as e:   # e.g. the attached repo's checkout is gone
+                if target:
+                    with db.tx():
+                        _push_pending(db, m, "waiting for push (checkout unavailable)")
+                    continue
                 if pre_pr:
                     raise workspaces.WorkspaceError(f"milestone {m.position}'s checkout is unavailable: {e}") from e
                 db.record_check(m.id, False, f"$ @{m.repo}: {m.check_cmd}\n(checkout unavailable: {e})", None,
                                 state="failed", state_why="checkout missing")
                 continue
             if isinstance(at, str):
+                if target:
+                    with db.tx():
+                        _push_pending(db, m, "waiting for push (repo unavailable)")
+                    continue
                 if pre_pr:
                     raise workspaces.WorkspaceError(at)
                 db.record_check(m.id, False, f"$ @{m.repo}: {m.check_cmd}\n{at}", None,
                                 state="failed", state_why="repo isn't attached")
                 continue
             checkout, repo_cfg, sha = at
+            if target:
+                passed, regression = _verify_push(db, m, checkout, repo_cfg, target)
+                newly_passed |= passed
+                ran_ids.add(m.id)
+                was_passed.discard(m.id)
+                if regression:
+                    was_passed.add(m.id)
+                continue
             if pre_pr and (sha is None or commit_of(checkout) != sha):
                 raise workspaces.WorkspaceError(f"{checkout.branch} must be at a clean commit for the final milestone checks")
             if merge is not None and (sha != merged_head or commit_of(checkout) != sha):
@@ -2244,7 +3024,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             completed = True
             try:
                 ok, out = gates.run_checked(db, checkout, m.check_cmd, workspaces.workspace_env(checkout, repo_cfg),
-                                            repo_cfg.check_timeout, **opts)
+                                            repo_cfg.check_timeout, kind="milestone", session_id=root_id, **opts)
                 state, why = check_state(ok, out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
             except Exception as e:
                 completed = False
@@ -2275,6 +3055,12 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         if recheck:
             was_passed.update(m.id for m in recheck)
             run(recheck)
+    if not pre_pr and not interrupted and (position is not None or merge is not None):
+        # A local check can finish the goal. Before settling it, verify any
+        # earlier remote pass whose target might have advanced independently.
+        current = db.milestones(root_id)
+        if all(m.status == "passed" for m in current):
+            run([m for m in current if m.id not in ran_ids and push_target(db, m)])
     if pre_pr:
         if any(sha is None or commit_of(checkout) != sha for checkout, _cfg, sha in sites.values()):
             raise workspaces.WorkspaceError("a milestone checkout changed during the PR checks")
@@ -2292,10 +3078,10 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     if deferred or db.mark(root_id, RECHECK_DEFERRED):
         db.set_mark(root_id, RECHECK_DEFERRED, json.dumps(sorted(deferred)) if deferred else None)
     ms = db.milestones(root_id)
-    regressed = [m for m in ms if m.id in was_passed and m.status != "passed"]
+    regressed = [m for m in ms if m.id in was_passed and m.status == "failed"]
     if interrupted and not regressed:
         return progress(db, root_id, in_flight=False)
-    failed = next((m for m in ms if m.check_cmd and m.status != "passed"), None) if pre_pr else None
+    failed = next((m for m in ms if m.check_cmd and not ready_to_publish(db, m)), None) if pre_pr else None
     if pre_pr and failed is None:
         return progress(db, root_id, in_flight=False)
     ms, done, audit, ap = settle_checked(db, root_id, cfg, head, newly_passed=newly_passed, position=position,
@@ -2312,7 +3098,10 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     lines.append(progress(db, root_id, in_flight=False))
     for m in shown:
         if m.output and m.status == "failed":
-            lines.append(f"\nMilestone {m.position} check output:\n{m.output}")
+            if (m.id, m.checked_sha) not in previous_failures:
+                lines.append(_CHECK_OUTPUT.format(m=m))
+        elif m.status == "pending" and m.state_why and push_target(db, m):
+            lines.append(f"Milestone {m.position}: {m.state_why}.")
     if done and audit is None:
         lines.append("\n" + GOAL_REACHED)
     elif done:
@@ -2365,11 +3154,11 @@ AUDIT_HOLD = {
 MAX_AUDIT_PASSES = 2
 
 AUDIT = """You are conducting a fast, final audit to verify: did the updates do what the milestones say they did?
-Every milestone's check command has already passed. Your job is a quick delivery verification: check that the deliverables described in the milestones are genuinely implemented in the code.
+{check_status} Your job is a quick delivery verification: check that the deliverables described in the milestones are genuinely implemented in the code.
 
 The goal: {goal}{detail}
 
-Milestones, each with the check that passed:
+Milestones under audit:
 {milestones}
 
 {work} No check summary will arrive for this audit; don't wait for one.
@@ -2389,13 +3178,13 @@ Call submit_review once and immediately.
 - approved=false only if a concrete milestone deliverable is missing or incomplete, listing each missing item: the milestone it concerns, file:line where it applies, what is missing, and what would close it."""
 
 RE_AUDIT = """You are conducting a fast, bounded re-audit of a finished autopilot goal.
-Prior audits identified specific gaps and recorded decisions.
+{check_status} Prior audits identified specific gaps and recorded decisions.
 DO NOT move the goalposts or introduce new requirements that were not flagged in earlier audits.
 Your job is a quick delivery verification: did the latest updates resolve the previously identified gaps?
 
 The goal: {goal}{detail}
 
-Milestones, each with the check that passed:
+Milestones under audit:
 {milestones}
 
 {work} No check summary will arrive for this audit; don't wait for one.
@@ -2458,7 +3247,7 @@ def audit_due(ap: Autopilot, cfg: RepoConfig, head: str | None) -> str | None:
     return "start"
 
 
-def audit_prompt(db: DB, ap: Autopilot, head: str) -> str:
+def audit_prompt(db: DB, ap: Autopilot, head: str, *, publication: bool = False) -> str:
     ms = [m for m in db.milestones(ap.root_id) if m.kind != SMALL_FIX]   # small fixes have nothing to audit
     lines = [f"{m.position}. {m.title} (check: `{m.check_cmd or 'none'}`)"
              + (f"\n   {m.detail}" if m.detail else "") for m in ms]
@@ -2466,6 +3255,8 @@ def audit_prompt(db: DB, ap: Autopilot, head: str) -> str:
     template = RE_AUDIT if history_text else AUDIT
     prior = f"\nPrior audit notes / accepted decisions:\n{history_text}\n" if history_text else ""
     return template.format(
+        check_status=("Audit the local deliverables for publication. After-push checks still need the pushed commit."
+                      if publication else "Every milestone's check command has already passed."),
         goal=ap.goal, detail=f"\n\n{ap.detail.strip()}" if ap.detail and ap.detail.strip() else "",
         milestones="\n".join(lines), work=(
             f"The work since the goal was set: run `git log --oneline {ap.goal_sha}..{head}` and "
@@ -2476,29 +3267,77 @@ def audit_prompt(db: DB, ap: Autopilot, head: str) -> str:
     )
 
 
-def start_audit(db: DB, root_id: str, ws: Workspace, cfg: RepoConfig | None = None) -> Agent | None:
+def _end_audit(db: DB, root_id: str, auditor_id: str | None, ms: list[Milestone] | None = None) -> None:
+    """Return a goal whose audit can't run to running, only if it is still
+    auditing with the same auditor (and milestones): a block or a new audit
+    recorded meanwhile stands."""
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        current = db.get_autopilot(root_id)
+        if (current and current.state == "auditing" and current.auditor_id == auditor_id
+                and (ms is None or db.milestones(root_id) == ms)):
+            db.update_autopilot(root_id, state="running", auditor_id=None)
+
+
+def start_audit(db: DB, root_id: str, ws: Workspace | None, cfg: RepoConfig | None = None,
+                *, from_stop: bool = False) -> Agent | None:
     """Start the completion audit of ``ws``'s HEAD: a read-only reviewer whose
     verdict ``record_audit`` takes. None if one is already running or the
-    session isn't waiting on one."""
+    session isn't waiting on one. A stop also starts an audit whose launch
+    was missed, or returns the goal to running if its auditor died."""
     from brindle import agents
 
-    ap = db.get_autopilot(root_id)
-    head = _commit(ws, tracked_only=True)
-    if ap is None or ap.state != "auditing" or head is None:
-        return None
-    running = db.get_agent(ap.auditor_id) if ap.auditor_id else None
-    if running and running.result is None and running.status not in ("paused", "done") \
-            and agents.is_alive(running):
-        if ap.audit_sha == head:
+    # The check helper, merge and stop can run in separate processes. The
+    # claim covers spawn through publication of the auditor's ID.
+    key = hashlib.sha1(root_id.encode()).hexdigest()[:16]
+    with ExitStack() as launch:
+        try:
+            launch.enter_context(filelock.locked(brindle_home() / "locks" / f"audit-{key}.lock", blocking=False))
+        except BlockingIOError:
             return None
-        agents.close(db, running.id)
-    cfg = cfg or workspace_config(ws, session=True)
-    profile, _ = agents._review_choice(db, ws, None, cfg)
-    auditor = agents.spawn(db, ws, profile, prompt=audit_prompt(db, ap, head), parent_id=root_id,
-                           mode="review", background_setup=True, agent_name="reviewer")
-    db.update_autopilot(root_id, auditor_id=auditor.id, audit_sha=head, audit_ok=None)
-    bus.publish_agent(db, "autopilot.audit_started", root_id, auditor_id=auditor.id, sha=head)
-    return auditor
+        ap = db.get_autopilot(root_id)
+        if ap is None or ap.state != "auditing":
+            return None
+        running = db.get_agent(ap.auditor_id) if ap.auditor_id else None
+        active = (running is not None and running.result is None and running.status not in ("paused", "done")
+                  and agents.alive_or_starting(running))
+        if from_stop and ap.auditor_id:
+            if not active:
+                _end_audit(db, root_id, ap.auditor_id)
+            return None
+        head = _commit(ws, tracked_only=True)
+        if ws is None or head is None:
+            if not active:
+                _end_audit(db, root_id, ap.auditor_id)
+            return None
+        if active and running is not None:
+            if ap.audit_sha == head or running.status == "starting" or not agents.is_alive(running):
+                return None
+            agents.close(db, running.id)
+        ms = db.milestones(root_id)
+        if not all(ready_to_publish(db, m) for m in ms):
+            return None
+        publication = any(m.status != "passed" for m in ms)
+        try:
+            cfg = cfg or workspace_config(ws, session=True)
+            profile, _ = agents._review_choice(db, ws, None, cfg)
+            prompt = audit_prompt(db, ap, head, publication=publication)
+            auditor = agents.spawn(db, ws, profile, prompt=prompt, parent_id=root_id,
+                                   mode="review", background_setup=True, agent_name="reviewer")
+        except Exception:
+            _end_audit(db, root_id, ap.auditor_id, ms)
+            raise
+        with db.tx() as c:
+            current = db.get_autopilot(root_id)
+            if (current and current.state == "auditing" and current.auditor_id == ap.auditor_id
+                    and db.milestones(root_id) == ms):
+                if publication:
+                    c.execute("INSERT OR REPLACE INTO agent_marks(agent_id,kind,value) VALUES(?,?,?)",
+                              (root_id, "publication_auditor", auditor.id))
+                db.update_autopilot(root_id, auditor_id=auditor.id, audit_sha=head, audit_ok=None)
+                bus.publish_agent(db, "autopilot.audit_started", root_id, auditor_id=auditor.id, sha=head)
+                return auditor
+        agents.close(db, auditor.id)
+        return None
 
 
 def record_accepted_decision(db: DB, root_id: str, decision: str) -> None:
@@ -2510,17 +3349,36 @@ def record_accepted_decision(db: DB, root_id: str, decision: str) -> None:
     bus.publish_agent(db, "autopilot.audit_decision", root_id, decision=decision.strip()[:1000])
 
 
-def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
+def record_audit(db: DB, root_id: str, approved: bool, summary: str, *, auditor_id: str | None = None) -> str:
     """The auditor's verdict. Returns the message for the supervisor."""
-    ap = db.get_autopilot(root_id)
-    bus.publish_agent(db, "autopilot.audit", root_id, approved=approved,
-                      sha=ap.audit_sha if ap else None)
-    sha = (ap.audit_sha or "")[:8] if ap else ""
     root = db.get_agent(root_id)
-    now = _commit(db.get_workspace(root.workspace_id) if root else None, tracked_only=True)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    now = _commit(ws, tracked_only=True)
+    with db.tx():
+        ap = db.get_autopilot(root_id)
+        if ap is None or (auditor_id is not None and ap.auditor_id != auditor_id):
+            return "[brindle] This audit is no longer current."
+        ms = db.milestones(root_id)
+        complete = bool(ms) and all(m.status == "passed" for m in ms)
+        local_audit = (ap.auditor_id and ap.auditor_id == db.mark(root_id, "publication_auditor")
+                       and ms and all(ready_to_publish(db, m) for m in ms))
+        if ap.state != "auditing" or (approved and not (complete or local_audit)):
+            db.update_autopilot(root_id, auditor_id=None, audit_ok=None,
+                                state="running" if ap.state == "auditing" else ap.state)
+            return "[brindle] The goal changed during the audit. Check the milestones again."
+        text = _apply_audit(db, ap, approved, summary, now, complete)
+        bus.publish_agent(db, "autopilot.audit", root_id, approved=approved, sha=ap.audit_sha)
+    if not approved and ws is not None:
+        escapes.audit_gaps(db, ws.repo_root, summary)
+    return text
+
+
+def _apply_audit(db: DB, ap: Autopilot, approved: bool, summary: str, now: str | None, complete: bool) -> str:
+    root_id = ap.root_id
+    sha = (ap.audit_sha or "")[:8]
     entry = f"Audit of {sha} ({'approved' if approved else 'gaps found'}):\n{summary.strip()}"
-    new_history = ((ap.audit_history + "\n\n" + entry) if (ap and ap.audit_history) else entry)
-    if approved and (now is None or now != (ap.audit_sha if ap else None)):
+    new_history = ((ap.audit_history + "\n\n" + entry) if ap.audit_history else entry)
+    if approved and (now is None or now != ap.audit_sha):
         # Work landed (or is uncommitted) since the audit began: an approval of
         # the old commit says nothing about it, so the goal stays open.
         db.update_autopilot(root_id, state="running", note=None, audit_ok=1, auditor_id=None,
@@ -2528,6 +3386,10 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
         return (f"[brindle] Completion audit of {sha}: approved, but your checkout has changed since "
                 "it started, so the goal isn't reached yet. Commit any changes and call "
                 f"check_milestone to audit the current commit.\n\n{summary}")
+    if approved and not complete:
+        db.update_autopilot(root_id, state="running", note=None, audit_ok=1, auditor_id=None,
+                            audit_history=new_history)
+        return f"[brindle] Audit approved the local work at {sha}. After-push checks remain open.\n\n{summary}"
     if approved:
         db.update_autopilot(root_id, state="done", note=None, audit_ok=1, auditor_id=None,
                             audit_history=new_history)
@@ -2539,9 +3401,6 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
     if audit_fails >= MAX_AUDIT_PASSES:
         db.update_autopilot(root_id, state="blocked", note=summary.strip()[:4000], audit_ok=0,
                             auditor_id=None, audit_history=new_history, nudges=0)
-        audit_ws = db.get_workspace(root.workspace_id) if root else None
-        if audit_ws is not None:
-            escapes.audit_gaps(db, audit_ws.repo_root, summary)
         return (f"[brindle] Completion audit of {sha}: GAPS FOUND (persistent after {audit_fails} passes). "
                 "Autopilot paused to avoid an unbounded audit loop. Review the findings below with the "
                 "user: either address the remaining gaps, or record them as accepted scope decisions "
@@ -2550,11 +3409,8 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
 
     db.update_autopilot(root_id, state="running", note=summary.strip()[:4000], audit_ok=0,
                         auditor_id=None, audit_history=new_history)
-    audit_ws = db.get_workspace(root.workspace_id) if root else None
-    if audit_ws is not None:
-        escapes.audit_gaps(db, audit_ws.repo_root, summary)
-    return (f"[brindle] Completion audit of {sha}: GAPS FOUND. The goal isn't reached yet, even "
-            "though every milestone's check passes. If a finding is an accepted scope choice or "
+    return (f"[brindle] Completion audit of {sha}: GAPS FOUND. The goal isn't reached yet. "
+            "If a finding is an accepted scope choice or "
             "trade-off, record it with `record_audit_decision(finding, rationale)` so subsequent audits "
             "do not re-raise it. Otherwise close each gap below (and where a check let a gap through, "
             "tighten it with set_goal), commit, and call check_milestone to re-audit."
@@ -2564,11 +3420,11 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
 # -- progress -----------------------------------------------------------------
 
 
-def phase_commit(ms: list[Milestone], phase: str) -> str | None:
+def phase_commit(db: DB, ms: list[Milestone], phase: str) -> str | None:
     """The commit every milestone of ``phase`` checked in the session's own
     checkout last passed on, or None when they didn't pass on one (a dirty
     checkout records no commit)."""
-    own = [m for m in ms if m.phase_name == phase and not m.repo]
+    own = [m for m in ms if m.phase_name == phase and not m.repo and not push_target(db, m)]
     shas = {m.passed_sha for m in own} | {m.checked_sha for m in own}
     return shas.pop() if len(shas) == 1 and None not in shas else None
 
@@ -2625,7 +3481,7 @@ def phase_landing(db: DB, root_id: str, now: float | None = None, *,
             message = (f"[brindle autopilot] {subject} Open or push the session PR now." if landing else
                        f"[brindle autopilot] {subject} Phase landing is off (phase_prs), so brindle pushes "
                        "nothing; push or open a PR only if the person asks.")
-            pin = phase_commit(ms, phase) if phase else None
+            pin = phase_commit(db, ms, phase) if phase else None
             if landing and pin and any(m.status != "passed" for m in ms):
                 c.execute("INSERT OR IGNORE INTO phase_prs (root_id, phase, sha) VALUES (?,?,?)",
                           (root_id, phase, pin))
@@ -3097,8 +3953,10 @@ def check_summary(db: DB, root_id: str, position: int | None, text: str) -> str:
     parts = []
     for m in chosen if position is not None else [m for m in ms if m.status == "failed"]:
         if m.status == "failed":
-            parts.append(f"Milestone {m.position} {MARK.get(m.state or 'failed')} "
-                         f"{state_text(m) or 'not done yet'}: {first_line(m.output or 'no output')}")
+            result = f"Milestone {m.position} {MARK.get(m.state or 'failed')} {state_text(m) or 'not done yet'}"
+            if not push_target(db, m) or _CHECK_OUTPUT.format(m=m) in text:
+                result += f": {first_line(m.output or 'no output')}"
+            parts.append(result)
         else:
             parts.append(f"Milestone {m.position} {MARK.get(m.status, '·')} {m.status}")
     head = "; ".join(parts) or "Milestone check"
@@ -3407,17 +4265,12 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
         except Exception:
             log.exception("couldn't start pending milestone checks for %s", agent.id)
     if ap.state == "auditing":
-        if ap.auditor_id:
-            auditor = db.get_agent(ap.auditor_id)
-            if auditor is None or auditor.status in ("paused", "done") or not agents.alive_or_starting(auditor) \
-                    or auditor.result is not None:
-                # Auditor was spawned but is no longer running (dead or crashed without verdict;
-                # one still starting isn't). Reset state to running so autopilot can recover.
-                db.update_autopilot(agent.id, state="running", auditor_id=None)
-                ap = db.get_autopilot(agent.id)
-            else:
-                return None
-        else:
+        try:
+            start_audit(db, agent.id, db.get_workspace(agent.workspace_id), from_stop=True)
+        except Exception:
+            log.exception("couldn't start the completion audit for %s", agent.id)
+        ap = db.get_autopilot(agent.id)
+        if ap is None or ap.state != "running":
             return None
     elif held(ap):
         now = time.time()

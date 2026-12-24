@@ -37,6 +37,24 @@ def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
     assert panes.activity == ({} if isinstance(tmux.DIALECT, tmux.Psmux) else {"%5": 1700000000.0})
 
 
+def test_a_strict_listing_keeps_a_dead_pane_tmux_gives_no_pid_for(monkeypatch):
+    """tmux prints an empty #{pane_pid} and path for a dead pane; a live pane
+    without a pid, or a row cut short, still means the listing is incomplete."""
+    live = "brindle_a\t0\t1\t2\t%1\t11\t0\t3\tzsh\t/w\t"
+    dead = "brindle_a\t0\t1\t2\t%2\t\t1\t3\tclaude\t\tclaude"
+    out = [f"{live}\n{dead}\n"]
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **k: SimpleNamespace(returncode=0, stdout=out[0], stderr=""))
+    monkeypatch.setattr(tmux, "_SESSION_HOMES", {})
+
+    [s] = tmux.session_infos(strict=True)
+    assert [(p.id, p.pid, p.dead) for p in s.panes] == [("%1", 11, False), ("%2", 0, True)]
+
+    for broken in (dead.replace("\t\t1\t", "\t\t0\t"), dead.rsplit("\t", 2)[0]):
+        out[0] = f"{live}\n{broken}\n"
+        with pytest.raises(tmux.TmuxError):
+            tmux.session_infos(strict=True)
+
+
 def test_a_failed_commands_error_names_the_variables_it_set_but_not_their_values(monkeypatch):
     """A variable of a workspace's services can hold a password, and the
     error is logged and shown."""
@@ -306,3 +324,115 @@ def test_sidebar_hook_stays_silent_when_its_respawn_fails(tmp_path, monkeypatch)
     script = tmux.sidebar_respawn_script("%8", str(tmp_path), {}, log)
     assert sh(f"/bin/sh -c {shlex.quote(script)} brindle-sidebar 143", tmp_path) == ""
     assert "no pane" in log.read_text() and "restarting it failed" in log.read_text()
+
+
+TMUX_WINDOW_TITLES = pytest.mark.skipif(
+    sys.platform == "win32", reason="psmux windows aren't retitled by design (it can't check pane ownership in "
+    "the same command); test_window_title_is_left_alone_on_psmux covers that path")
+
+
+@TMUX_WINDOW_TITLES
+@pytest.mark.variant("launch tests run these lines but none reads the window name back; only this asserts the title")
+def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo, monkeypatch):
+    """The chat window reads `<id> · <name>` like its sidebar row; renaming or clearing retitles it."""
+    from brindle import autopilot, sessions, workspaces
+    from brindle.db import Agent
+
+    tmux.ensure_session("brindle_title", str(tmp_path), {})
+    pane = tmux.new_window("brindle_title", "supervisor-sess", str(tmp_path), ["cat"], {},
+                           tag=(tmux.AGENT_TAG, "sess1234"))
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("sess1234", ws.id, "supervisor", "claude", None, "interactive", "idle", pane, None, 1))
+    # A paused session whose stored pane id tmux has since handed to this one.
+    db.add_agent(Agent("old98765", ws.id, "supervisor", "claude", None, "interactive", "paused", pane, None, 0))
+    server = tmux.current_server()
+    assert server   # the suite's private server
+    for ident in ("sess1234", "old98765"):
+        db.update_agent(ident, tmux_server=server)
+
+    def title():
+        return tmux._tmux("display-message", "-p", "-t", pane, "#{window_name}").stdout.strip()
+
+    sessions.rename(db, "sess1234", "Mine")
+    sessions.rename(db, "old98765", "Not mine")
+    assert title() == "sess · Mine"
+    # Called from a process on another tmux server: the session's own server is still the one retitled.
+    monkeypatch.setenv("BRINDLE_TMUX_SOCKET", f"{server}-elsewhere")
+    sessions.rename(db, "sess1234", "Fix;")
+    monkeypatch.setenv("BRINDLE_TMUX_SOCKET", server)
+    assert title() == "sess · Fix;"
+    # A name is text: tmux format syntax in it isn't expanded (nor would a #(...) job run).
+    sessions.rename(db, "sess1234", "#{pane_id} x")
+    assert title() == "sess · #{pane_id} x"
+
+    sessions.rename(db, "sess1234", "Early name")
+    sessions.rename(db, "sess1234", "")   # cleared before any goal: the sidebar's fallback, not the stale name
+    assert title() == "sess · Supervisor"
+    autopilot.set_goal(db, "sess1234", "Build the settings page", [("Do it", None, None)], summary="Settings page")
+    assert title() == "sess · Settings page"
+    # Another set_goal titled the window between this one's read and its write of the same summary.
+    tmux.set_window_title(pane, "sess1234", "sess · Other goal")
+    autopilot.set_goal(db, "sess1234", "Build the settings page", [("Do it", None, None)], summary="Settings page")
+    assert title() == "sess · Settings page"
+    sessions.rename(db, "sess1234", "Account tools")
+    assert title() == "sess · Account tools"
+    autopilot.set_goal(db, "sess1234", "Build sign-in", [("Do it", None, None)], summary="Sign-in", replace=True)
+    assert title() == "sess · Account tools"
+    sessions.rename(db, "sess1234", "")
+    assert title() == "sess · Sign-in"
+
+    # Renames keep committing while a goal change writes its older title: the newest name still wins.
+    real = tmux.set_window_title
+    burst = ["Renamed meanwhile", "First rename", "Second rename", "Third rename"]   # popped from the end
+
+    def rename_lands_meanwhile(*args, **kwargs):
+        if burst:
+            db.update_agent("sess1234", name=burst.pop())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "set_window_title", rename_lands_meanwhile)
+    autopilot.set_goal(db, "sess1234", "Build sign-up", [("Do it", None, None)], summary="Sign-up", replace=True)
+    assert title() == "sess · Renamed meanwhile"
+
+    # The pane passes the ownership look-up, then another session takes it over before the write.
+    def taken_over_meanwhile(*args, **kwargs):
+        tmux.set_pane_tag(pane, tmux.AGENT_TAG, "new55555")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "set_window_title", taken_over_meanwhile)
+    sessions.rename(db, "sess1234", "Too late")
+    assert title() == "sess · Renamed meanwhile"
+
+
+def test_window_title_is_left_alone_on_psmux(monkeypatch):
+    """psmux can't check pane ownership in the same command, so a reused pane id must not be retitled."""
+    sent = []
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "_tmux", lambda *args, **kwargs: sent.append(args))
+    assert not tmux.set_window_title("%1", "sess1234", "sess · Name") and sent == []
+
+
+@TMUX_WINDOW_TITLES
+@pytest.mark.variant("the daemon start tests run this route but none reads the window title; failed before the fix")
+def test_window_title_takes_the_name_the_app_saves_after_launch(tmp_path, db, repo, monkeypatch):
+    """The app saves a new session's name after its launch thread may already have titled the window."""
+    from brindle import sessions, workspaces
+    from brindle.daemon import routes_actions
+    from brindle.db import Agent
+    from brindle.service import sessions as svc
+
+    tmux.ensure_session("brindle_app_title", str(tmp_path), {})
+    pane = tmux.new_window("brindle_app_title", "supervisor-sess", str(tmp_path), ["cat"], {},
+                           tag=(tmux.AGENT_TAG, "sess1234"))
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("sess1234", ws.id, "supervisor", "claude", None, "interactive", "idle", pane, None, 1))
+    db.update_agent("sess1234", tmux_server=tmux.current_server())
+    sessions.refresh_window_title(db, "sess1234")   # the launch thread, before the name is saved
+    monkeypatch.setattr(routes_actions.git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(svc, "supervisor_provider", lambda repo_root, provider: "claude")
+    monkeypatch.setattr(routes_actions, "session_blockers", lambda db_, repo_, provider: None)
+    monkeypatch.setattr(svc, "start", lambda db_, repo_, **k: svc.Started(db_.get_agent("sess1234"), ws, False))
+
+    routes_actions.start_session(db, {}, {"repo": str(repo), "name": "Cache work"})
+    window = tmux._tmux("display-message", "-p", "-t", pane, "#{window_name}").stdout.strip()
+    assert window == "sess · Cache work"

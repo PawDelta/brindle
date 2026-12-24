@@ -383,7 +383,8 @@ class WarmToken:
                     # Never together with a rotation: one write per refresh.
                     cur = self._renew_entitlement(auth.Client(base, self.transport), cur)
             except auth.AuthError as e:
-                e.warm_signin = signin
+                # A revoked refresh can replace the marker under this lock as it signs out.
+                e.warm_signin = self._read_marker() if e.revoked else signin
                 raise
             return base, cur, signin, rotated
 
@@ -396,8 +397,7 @@ class WarmToken:
         new = {**cur, "entitlement": got[0]}
         if license.paid(cur.get("entitlement")) and not license.paid(got[0]):
             new["subscription_ended"] = True     # told once, by license.take_ended_notice
-        self.store.save(new)
-        license.clear_cache()
+        auth._save_entitled(self.store, new, got[1], self.clock())
         return new
 
     def _take(self, base: str, record: dict, signin: str) -> None:

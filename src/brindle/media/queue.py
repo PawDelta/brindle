@@ -9,18 +9,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone
 from enum import Enum
+from hashlib import sha256
 from sqlite3 import Connection, Row
-from typing import Iterator
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from brindle.media import settings
-from brindle.media.adapters import Adapter, handoff
+from brindle.media.adapters import SIGN_IN_REQUIRED, Adapter, handoff
 from brindle.media.clock import Clock
+from brindle.media.drafts import media_from_json
 from brindle.media.store import MediaStore
 from brindle.media.types import Account, Draft, DraftKind, DraftState, Handoff, Platform, Receipt
 
@@ -28,9 +28,13 @@ from brindle.media.types import Account, Draft, DraftKind, DraftState, Handoff, 
 class DeliveryState(str, Enum):
     SCHEDULED = "scheduled"
     DEFERRED = "deferred"             # over a cap or in quiet hours: due later
+    HOSTED_PENDING = "hosted_pending" # approved for server delivery, awaiting handoff
+    HOSTED = "hosted"                 # accepted by the server; only receipts settle it
     SENDING = "sending"               # claimed; an attempt row exists before any network call
+    PENDING = "pending"               # the network accepted it and is still processing: resumed, never re-sent
     SENT = "sent"
     BLOCKED = "blocked"               # revoked auth or permission: needs the person
+    CANCELLED = "cancelled"           # a hosted post was withdrawn or confirmed missing
     RECONCILE = "reconcile_required"  # unknown whether it went out: never sent again on its own
 
 
@@ -56,6 +60,11 @@ PILOT: dict[Platform, Pacing] = {
     Platform.X: Pacing(posts=Cap(1, 3), replies=Cap(5, 15), dms=Cap(2, 5)),
     Platform.BLUESKY: Pacing(posts=Cap(1, 3), replies=Cap(10, 30), dms=Cap(3, 10)),
     Platform.LINKEDIN: Pacing(posts=Cap(1, 3), replies=Cap(0, 5), dms=Cap(0, 0)),
+    # Post-only networks: replies and DMs go to the person.
+    Platform.INSTAGRAM: Pacing(posts=Cap(1, 2), replies=Cap(0, 0), dms=Cap(0, 0)),
+    Platform.FACEBOOK: Pacing(posts=Cap(1, 3), replies=Cap(0, 0), dms=Cap(0, 0)),
+    Platform.YOUTUBE: Pacing(posts=Cap(1, 1), replies=Cap(0, 0), dms=Cap(0, 0)),
+    Platform.TIKTOK: Pacing(posts=Cap(1, 2), replies=Cap(0, 0), dms=Cap(0, 0)),
 }
 
 
@@ -81,49 +90,91 @@ class Delivery:
     draft: Draft | None = field(default=None, repr=False, compare=False)
 
 
+# Review begins its approval and enqueue in this transaction.
+_transaction = MediaStore.transaction
+
+
 def schedule(store: MediaStore, draft_id: str, clock: Clock, *,
-             pacing: dict[Platform, Pacing] | None = None) -> Delivery | None:
-    """Queue an approved revision once. Return None for a handoff, duplicate or disabled Media."""
+             pacing: dict[Platform, Pacing] | None = None,
+             connection: Connection | None = None,
+             earliest: datetime | None = None) -> Delivery | None:
+    """Queue an approved revision once, optionally inside the caller's queue transaction."""
     if not store.switched_on():
         return None
-    with _transaction(store) as conn:
-        draft = _draft(conn, draft_id)
-        existing = conn.execute(
-            "SELECT * FROM media_deliveries WHERE draft_id = ? AND revision = ?",
-            (draft.id, draft.revision),
-        ).fetchone()
-        if existing is not None:
-            return _delivery(existing)
-        if draft.state is DraftState.YOU_SEND:
-            return None
-        if draft.state is not DraftState.APPROVED:
-            raise ValueError("Only approved drafts can be scheduled")
-        account, zone = _account(conn, draft)
-        now = clock.now()
-        if handoff(draft) is Handoff.YOU_SEND:
-            _set_draft_state(conn, draft.id, draft.revision, DraftState.YOU_SEND, now)
-            return None
-        dry_run = account.dry_run or settings.load(store).dry_run
-        if _duplicate(conn, draft, dry_run):
-            _set_draft_state(conn, draft.id, draft.revision, DraftState.SKIPPED, now)
-            return None
-        policy = (pacing or {}).get(account.platform, PILOT[account.platform])
-        local_now = now.astimezone(zone) if zone is not None else now
-        due_at = _next_slot(conn, draft, policy, local_now, reserve=True)
-        state = DeliveryState.SCHEDULED if due_at == now.astimezone(timezone.utc) else DeliveryState.DEFERRED
-        delivery = Delivery(uuid4().hex, draft.id, draft.revision, account.id, draft.kind,
-                            due_at or now, state, dry_run)
-        conn.execute(
-            """INSERT INTO media_deliveries
-               (id, draft_id, revision, account_id, kind, due_at, state, dry_run, text,
-                pacing_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (delivery.id, draft.id, draft.revision, account.id, draft.kind.value,
-             _stamp(delivery.due_at), state.value, dry_run, draft.text,
-             _encode_pacing(policy), _stamp(now)),
-        )
-        _set_draft_state(conn, draft.id, draft.revision, DraftState.SCHEDULED, now)
-        return delivery
+    if connection is not None:
+        if connection is not store.conn or not connection.in_transaction:
+            raise ValueError("Scheduling requires the store's active transaction")
+        return enqueue(store, draft_id, clock.now(), pacing=pacing, earliest=earliest)
+    with store.transaction():
+        return enqueue(store, draft_id, clock.now(), pacing=pacing, earliest=earliest)
+
+
+def enqueue(store: MediaStore, draft_id: str, now: datetime, *, earliest: datetime | None = None,
+            pacing: dict[Platform, Pacing] | None = None) -> Delivery | None:
+    """Queue within the caller's write transaction, optionally reserving a future slot."""
+    if not store.switched_on():
+        return None
+    conn = store.conn
+    draft = _draft(conn, draft_id)
+    existing = conn.execute(
+        "SELECT * FROM media_deliveries WHERE draft_id = ? AND revision = ?",
+        (draft.id, draft.revision),
+    ).fetchone()
+    if existing is not None:
+        return _delivery(existing)
+    if draft.state is DraftState.YOU_SEND:
+        return None
+    if draft.state is not DraftState.APPROVED:
+        raise ValueError("Only approved drafts can be scheduled")
+    account, zone = _account(conn, draft)
+    if handoff(draft) is Handoff.YOU_SEND:
+        _set_draft_state(conn, draft.id, draft.revision, DraftState.YOU_SEND, now)
+        return None
+    prefs = settings.load(store)
+    dry_run = account.dry_run or prefs.dry_run
+    if _duplicate(conn, draft, dry_run):
+        _set_draft_state(conn, draft.id, draft.revision, DraftState.SKIPPED, now)
+        return None
+    if earliest is None:
+        from brindle.media.batch import draft_plan
+
+        if planned_at := draft_plan(store, draft.id).get("at"):
+            if prefs.hosted_posting or conn.execute(
+                """SELECT 1 FROM media_deliveries WHERE draft_id = ? AND revision < ?
+                   AND state = 'cancelled' AND hosted_scope IS NOT NULL LIMIT 1""",
+                (draft.id, draft.revision),
+            ).fetchone():
+                earliest = datetime.fromisoformat(planned_at)
+    policy = (pacing or {}).get(account.platform, PILOT[account.platform])
+    start = max(now, earliest) if earliest is not None else now
+    local_now = start.astimezone(zone or now.tzinfo)
+    due_at = _next_slot(conn, draft, policy, local_now, reserve=True)
+    state = DeliveryState.SCHEDULED if due_at == start.astimezone(timezone.utc) else DeliveryState.DEFERRED
+    approval = conn.execute(
+        "SELECT id FROM media_post_approvals WHERE draft_id = ? AND revision = ? ORDER BY rowid DESC LIMIT 1",
+        (draft.id, draft.revision),
+    ).fetchone()
+    approval_id = approval["id"] if approval else None
+    delivery_id = uuid4().hex
+    if prefs.hosted_posting and not dry_run and approval_id:
+        state = DeliveryState.HOSTED_PENDING
+        delivery_id = sha256(json.dumps([draft.id, draft.revision, approval_id]).encode()).hexdigest()
+    delivery = Delivery(delivery_id, draft.id, draft.revision, account.id, draft.kind,
+                        due_at or now, state, dry_run)
+    # The draft row still says when it was approved: scheduling (just below) overwrites that, and the runner may
+    # schedule long after the approval.
+    approved_at = conn.execute("SELECT updated_at FROM media_drafts WHERE id = ?", (draft.id,)).fetchone()[0]
+    conn.execute(
+        """INSERT INTO media_deliveries
+           (id, draft_id, revision, account_id, kind, due_at, state, dry_run, text,
+            pacing_json, created_at, approved_at, approval_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (delivery.id, draft.id, draft.revision, account.id, draft.kind.value,
+         _stamp(delivery.due_at), state.value, dry_run, draft.text,
+         _encode_pacing(policy), _stamp(now), approved_at, approval_id),
+    )
+    _set_draft_state(conn, draft.id, draft.revision, DraftState.SCHEDULED, now)
+    return delivery
 
 
 def due(store: MediaStore, clock: Clock) -> list[Delivery]:
@@ -139,7 +190,7 @@ def record(store: MediaStore, delivery_id: str, receipt: Receipt, clock: Clock) 
     """Record the result of a claim, including simulated sends and uncertain writes."""
     if not store.switched_on() or not store.exists():
         return
-    with _transaction(store) as conn:
+    with store.transaction() as conn:
         row = conn.execute(
             """SELECT q.*, a.platform FROM media_deliveries q
                JOIN media_accounts a ON a.id = q.account_id WHERE q.id = ?""",
@@ -153,27 +204,123 @@ def record(store: MediaStore, delivery_id: str, receipt: Receipt, clock: Clock) 
             raise ValueError("Receipt does not match delivery")
         if row["state"] != DeliveryState.SENDING.value:
             return
-        now = clock.now()
-        if "blocked" in receipt.problems or "you_send" in receipt.problems:
-            state = DeliveryState.BLOCKED
-        elif receipt.problems or (not receipt.dry_run and not receipt.remote_id):
-            state = DeliveryState.RECONCILE
-        else:
-            state = DeliveryState.SENT
-            _set_draft_state(conn, receipt.draft_id, receipt.revision, DraftState.SENT, now,
-                             expected=DraftState.SCHEDULED)
+        _record(conn, row, receipt, clock.now())
+
+
+def _record(conn: Connection, row: Row, receipt: Receipt, now: datetime, *,
+            confirmed_link: bool = False) -> None:
+    needs_sign_in = SIGN_IN_REQUIRED in receipt.problems and not receipt.dry_run
+    pending = receipt.pending
+    if needs_sign_in:
+        paused = conn.execute("UPDATE media_accounts SET paused = 1 WHERE id = ? AND paused = 0 AND disconnected = 0",
+                              (row["account_id"],))
+        if paused.rowcount:
+            conn.execute(
+                """INSERT OR REPLACE INTO media_pauses (account_id, kind, reason, paused_at)
+                   VALUES (?, 'sign-in', 'The network rejected this account’s sign-in.', ?)""",
+                (row["account_id"], _stamp(now)),
+            )
+        # A rejected status check cannot tell us whether an accepted post went out.
+        pending = row["pending_json"]
+        state = DeliveryState.RECONCILE if pending else DeliveryState.BLOCKED
+    elif "blocked" in receipt.problems or "you_send" in receipt.problems:
+        state = DeliveryState.BLOCKED
+    elif receipt.pending and not receipt.problems and not receipt.dry_run:
+        state = DeliveryState.PENDING
+    elif receipt.problems or (not receipt.dry_run and not (receipt.remote_id or confirmed_link)):
+        state = DeliveryState.RECONCILE
+    else:
+        state = DeliveryState.SENT
+        _set_draft_state(conn, receipt.draft_id, receipt.revision, DraftState.SENT, now,
+                         expected=DraftState.SCHEDULED)
+    conn.execute(
+        """UPDATE media_deliveries
+           SET state = ?, remote_id = ?, permalink = ?, sent_at = ?, blocked_at = ?, dry_run = ?, pending_json = ?
+           WHERE id = ?""",
+        (state.value, receipt.remote_id, receipt.permalink,
+         _stamp(receipt.sent_at or now) if state is DeliveryState.SENT else None,
+         _stamp(now) if state is DeliveryState.BLOCKED else None,
+         receipt.dry_run, pending if state in (DeliveryState.PENDING, DeliveryState.RECONCILE) else None,
+         row["id"]),
+    )
+    if state is DeliveryState.SENT and not receipt.dry_run:
+        from brindle.media.learner import snapshot_sent_choices
+
+        snapshot_sent_choices(conn, row["id"])
+
+
+def resume_pending(store: MediaStore, clock: Clock, adapters: Mapping[str, Adapter]) -> list[Receipt]:
+    """Move deliveries the network is still processing forward, once each per pass.
+
+    A delivery whose status could not be confirmed in time (reconcile_required
+    with its provider id kept) is asked again too, so a confirmed result frees
+    the account without sending anything a second time.
+
+    Each is claimed (pending -> sending) before the adapter runs, so a second
+    pass cannot resume the same one and a crash mid-publish is left for
+    reconciliation instead of publishing twice.
+    """
+    if not store.switched_on() or not store.exists():
+        return []
+    receipts = []
+    for row in store.conn.execute(
+        """SELECT q.id FROM media_deliveries q JOIN media_accounts a ON a.id = q.account_id
+           WHERE q.state IN ('pending', 'reconcile_required') AND q.pending_json IS NOT NULL AND a.paused = 0
+           ORDER BY julianday(q.created_at), q.rowid"""
+    ).fetchall():
+        with store.transaction() as conn:
+            current = conn.execute("SELECT * FROM media_deliveries WHERE id = ? AND state IN ('pending', 'reconcile_required')",
+                                   (row["id"],)).fetchone()
+            adapter = adapters.get(current["account_id"]) if current is not None else None
+            resume = getattr(adapter, "resume", None)
+            if current is None or resume is None or not current["pending_json"]:
+                continue
+            draft = _draft(conn, current["draft_id"])
+            account, _ = _account(conn, draft)
+            if draft.revision != current["revision"] or draft.state is not DraftState.SCHEDULED or account.paused:
+                continue
+            conn.execute("UPDATE media_deliveries SET state = 'sending' WHERE id = ?", (current["id"],))
+            account = replace(account, dry_run=bool(current["dry_run"]))
+            pending = current["pending_json"]
+        try:
+            receipt = resume(account, draft, pending, clock)
+        except Exception:
+            # An unexpected failure may follow a publish write: never replay it automatically.
+            receipt = Receipt(account.platform, draft.id, draft.revision, False, problems=("reconcile_required",))
+        record(store, current["id"], receipt, clock)
+        receipts.append(receipt)
+    return receipts
+
+
+def deliveries_needing_attention(store: MediaStore, now: datetime) -> dict[str, str]:
+    """Keep unconfirmed sends visible and show terminal blocks for one week after the failure."""
+    return {row["id"]: row["state"] for row in store.conn.execute(
+        """SELECT q.id, q.state FROM media_deliveries q WHERE q.state = 'reconcile_required' OR (
+               q.state = 'blocked' AND julianday(COALESCE(q.blocked_at,
+                   CASE WHEN q.hosted_problem = 'upload_refused' THEN q.created_at ELSE q.due_at END))
+                   BETWEEN julianday(?) AND julianday(?)
+               AND NOT EXISTS (SELECT 1 FROM media_deliveries newer WHERE newer.draft_id = q.draft_id
+                               AND newer.account_id = q.account_id AND newer.revision > q.revision
+                               AND newer.state = 'sent' AND newer.dry_run = q.dry_run))""",
+        (_stamp(now - timedelta(days=7)), _stamp(now)),
+    )}
+
+
+def recover_interrupted(store: MediaStore) -> None:
+    """The caller owns the Media run lock, so any local send still claimed was interrupted.
+
+    The final write may have gone out, so the provider id is dropped: resuming could publish again."""
+    with store.transaction() as conn:
         conn.execute(
             """UPDATE media_deliveries
-               SET state = ?, remote_id = ?, permalink = ?, sent_at = ?, dry_run = ? WHERE id = ?""",
-            (state.value, receipt.remote_id, receipt.permalink,
-             _stamp(receipt.sent_at or now) if state is DeliveryState.SENT else None,
-             receipt.dry_run, delivery_id),
+               SET state = CASE WHEN dry_run THEN 'scheduled' ELSE 'reconcile_required' END, pending_json = NULL
+               WHERE state = 'sending' AND hosted_scope IS NULL"""
         )
 
 
 def send_due(store: MediaStore, clock: Clock, adapters: Mapping[str, Adapter]) -> list[Receipt]:
     """Dispatch one delivery per configured account using its account-bound adapter."""
-    receipts = []
+    receipts = resume_pending(store, clock, adapters)
     remaining = set(adapters)
     while remaining:
         claims = _claim_due(store, clock, remaining)
@@ -192,19 +339,6 @@ def send_due(store: MediaStore, clock: Clock, adapters: Mapping[str, Adapter]) -
     return receipts
 
 
-@contextmanager
-def _transaction(store: MediaStore) -> Iterator[Connection]:
-    with store.queue_lock:
-        conn = store.conn
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield conn
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
-
 def _stamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
@@ -215,7 +349,8 @@ def _draft(conn: Connection, draft_id: str) -> Draft:
         raise ValueError("Unknown draft")
     return Draft(row["id"], row["account_id"], Platform(row["platform"]), DraftKind(row["kind"]),
                  row["text"], state=DraftState(row["state"]), revision=row["revision"],
-                 target=row["target"], warm=bool(row["warm"]))
+                 target=row["target"], warm=bool(row["warm"]),
+                 media=media_from_json(row["media_json"]), title=row["title"], privacy=row["privacy"])
 
 
 def _account(conn: Connection, draft: Draft) -> tuple[Account, ZoneInfo | None]:
@@ -262,7 +397,7 @@ def _duplicate(conn: Connection, draft: Draft, dry_run: bool, *, claimed: bool =
         """SELECT 1 FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id
            WHERE q.account_id = ? AND q.dry_run = ? AND COALESCE(q.text, d.text) = ?
              AND (q.draft_id != ? OR q.revision != ?)
-             AND (q.state IN ('sending', 'sent', 'reconcile_required')
+             AND (q.state IN ('sending', 'pending', 'hosted_pending', 'hosted', 'sent', 'reconcile_required')
                   OR (? AND q.state IN ('scheduled', 'deferred')
                       AND d.revision = q.revision AND d.state = 'scheduled'))
            LIMIT 1""",
@@ -296,7 +431,7 @@ def _next_slot(conn: Connection, draft: Draft, policy: Pacing, now: datetime, *,
         """SELECT q.kind, COALESCE(q.sent_at, q.due_at) AS at
            FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id
            WHERE q.account_id = ?
-             AND (q.state = 'sent' OR (? AND q.state IN ('sending', 'scheduled', 'deferred')
+             AND (q.state IN ('sent', 'pending', 'hosted_pending', 'hosted') OR (? AND q.state IN ('sending', 'scheduled', 'deferred')
                  AND d.revision = q.revision AND d.state = 'scheduled'))""",
         (draft.account_id, reserve),
     )
@@ -327,7 +462,7 @@ def _claim_due(store: MediaStore, clock: Clock, accounts: set[str] | None = None
         return []
     now = clock.now()
     claimed = []
-    with _transaction(store) as conn:
+    with store.transaction() as conn:
         global_dry_run = settings.load(store).dry_run
         rows = conn.execute(
             """SELECT q.* FROM media_deliveries q JOIN media_accounts a ON a.id = q.account_id
@@ -361,7 +496,7 @@ def _claim(conn: Connection, row: Row, now: datetime, global_dry_run: bool) -> D
     manual = handoff(draft) is Handoff.YOU_SEND
     duplicate = not stale and _duplicate(conn, draft, dry_run, claimed=True)
     if stale or manual or duplicate:
-        conn.execute("UPDATE media_deliveries SET state = 'blocked' WHERE id = ?", (row["id"],))
+        conn.execute("UPDATE media_deliveries SET state = 'blocked', blocked_at = ? WHERE id = ?", (_stamp(now), row["id"]))
         if not stale:
             state = DraftState.YOU_SEND if manual else DraftState.SKIPPED
             _set_draft_state(conn, draft.id, draft.revision, state, now, expected=DraftState.SCHEDULED)

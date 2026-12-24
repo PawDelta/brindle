@@ -1,25 +1,30 @@
 import http.client
 import json
+import os
 import socket
 from contextlib import closing
 from datetime import timedelta
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
 
-from brindle import keystore, model_access
+from brindle import keystore, model_access, provider_homes
 from brindle.daemon import lifecycle
-from brindle.media import batch, cli, digest, entry
+from brindle.media import batch, cli, composer, digest, entry, voice
 from brindle.media import clock as media_clock
+from brindle.media.drafts import WriterInput
+from brindle.media.email.drafting import NewsletterRequest
+from brindle.media.email.writer import ModelNewsletterWriter
 from brindle.media.queue import DeliveryState
 from brindle.media.sources import SourceError
 from brindle.media.sources import transport
 from brindle.media.store import MediaStore
-from brindle.media.types import Platform
+from brindle.media.types import Account, DraftKind, Platform, SourceItem
 
-from media.media_fixtures import Clock, add_account
+from media.media_fixtures import Clock, add_account, add_delivery, media_store  # noqa: F401 - pytest finds the fixture by this name
 
 
 def test_tick_leaves_disabled_store_unopened(tmp_path, monkeypatch):
@@ -31,9 +36,10 @@ def test_tick_leaves_disabled_store_unopened(tmp_path, monkeypatch):
     store_path = tmp_path / "media.db"
     monkeypatch.setattr(cli, "MediaStore", lambda: MediaStore(store_path))
     with closing(MediaStore(store_path)) as store:
+        store.set_switch(False)
         assert not entry.tick(store, Clock()).ran
         assert CliRunner().invoke(cli.app, ["run"]).exit_code == 0
-        assert not list(tmp_path.iterdir())
+        assert list(tmp_path.iterdir()) == [store.switch_path]
 
 
 def test_tick_drafts_from_saved_release_and_sends_due_approval(brindle_home, monkeypatch):
@@ -94,6 +100,32 @@ def test_tick_drafts_from_saved_release_and_sends_due_approval(brindle_home, mon
         clock.elapsed += timedelta(days=7)
         entry.tick(store, clock)
         assert deliveries == [Clock().now(), clock.now()]
+
+
+_STORY = SourceItem("news", "1", "Open at seven", "We open at seven.", None, None, kind="post")
+
+
+@pytest.mark.parametrize("call", [
+    pytest.param(
+        lambda store: entry.ModelDraftWriter(store).write(WriterInput(
+            Account("x", Platform.X, "@team"), DraftKind.POST, voice.Voice(), (_STORY,), (), 280, None)),
+        marks=pytest.mark.variant("Social drafting must use the Brindle Claude sign-in even when CLAUDE_CONFIG_DIR is set."),
+    ),
+    lambda store: composer.ModelRewriter().rewrite("We open at seven.", "shorter", "x", 280),
+    lambda store: ModelNewsletterWriter(store).write(NewsletterRequest(voice.Voice(), (_STORY,))),
+], ids=["draft", "ask-media", "newsletter"])
+def test_media_calls_claude_with_the_sign_in_made_inside_brindle(brindle_home, tmp_path, monkeypatch, call):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "their-own"))       # where they never signed in
+    home = Path(os.environ["BRINDLE_CLAUDE_CONFIG_HOME"])
+    home.mkdir(parents=True)
+    (home / provider_homes.SIGNED_IN).write_text("1")
+    homes = []
+    monkeypatch.setattr(model_access, "ask", lambda binary, model, prompt, cwd, env, **kwargs:
+                        homes.append(env.get("CLAUDE_CONFIG_DIR")))
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+        call(store)
+    assert homes == [str(home)]
 
 
 def test_media_transport_rejects_private_dns_answers(monkeypatch):
@@ -184,3 +216,16 @@ def test_live_tick_publishes_and_cli_refreshes_weekly_inbox(brindle_home, monkey
         assert [method for method, _ in requests] == ["POST", "GET", "GET"]
         [report] = [item for item in digest.inbox_items(store) if item.totals.posts]
         assert (report.totals.posts, report.totals.impressions) == (1, impressions)
+
+
+@pytest.mark.variant("offline, a live post was recorded as sent without going out")
+def test_a_live_post_due_while_offline_stays_scheduled(media_store, monkeypatch):  # noqa: F811
+    clock = Clock()
+    add_delivery(media_store, Platform.X, "due", clock.now().isoformat(), state="scheduled")
+    monkeypatch.setattr(entry.airgap, "enabled", lambda: True)
+
+    assert entry.tick(media_store, clock).ran
+
+    assert tuple(media_store.conn.execute(
+        "SELECT q.state, d.state FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id"
+    ).fetchone()) == ("scheduled", "scheduled")

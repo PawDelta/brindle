@@ -12,6 +12,28 @@ class Platform(str, Enum):
     X = "x"
     BLUESKY = "bluesky"
     LINKEDIN = "linkedin"
+    INSTAGRAM = "instagram"
+    FACEBOOK = "facebook"
+    YOUTUBE = "youtube"
+    TIKTOK = "tiktok"
+
+
+class MediaKind(str, Enum):
+    IMAGE = "image"
+    VIDEO = "video"
+
+
+@dataclass(frozen=True)
+class Media:
+    """An image or video a draft carries. ``url`` is a public https address the
+    network (or brindle's transport) fetches; sizes are 0 when unknown."""
+
+    kind: MediaKind
+    url: str
+    width: int = 0
+    height: int = 0
+    seconds: float = 0.0
+    alt: str = ""             # the description the person wrote for people who cannot see it
 
 
 class Visibility(str, Enum):
@@ -39,6 +61,7 @@ class Stakes(str, Enum):
 class DraftState(str, Enum):
     AWAITING_APPROVAL = "awaiting_approval"   # in today's Inbox batch
     EMBARGOED = "embargoed"                   # waits for its source's unlock event
+    HELD = "held"                             # the reviewer chose to keep this draft back
     APPROVED = "approved"                     # the person approved this revision
     SCHEDULED = "scheduled"                   # has a delivery in the queue
     SENT = "sent"
@@ -94,6 +117,11 @@ class Draft:
     created_at: datetime | None = None
     batch_id: str | None = None
     warm: bool = False                     # established contact, verified by the caller
+    media: tuple[Media, ...] = ()          # images or videos to post with the text
+    title: str | None = None               # the title field of networks that have one (YouTube)
+    privacy: str | None = None             # who may see it, chosen at approval (TikTok); None means the safest level
+    item_id: str | None = None             # delivery identity, also supplied by the hosted sender
+    own: bool = False                      # the text is what the person saved, so it is theirs to state
 
 
 @dataclass(frozen=True)
@@ -108,3 +136,4 @@ class Receipt:
     permalink: str | None = None
     sent_at: datetime | None = None
     problems: tuple[str, ...] = field(default_factory=tuple)
+    pending: str | None = None   # accepted but not finished: the adapter's JSON state for resuming

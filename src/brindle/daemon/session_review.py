@@ -39,13 +39,13 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import paths, sweep_timing
+from brindle import disk, identity_lock, paths, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -114,7 +114,7 @@ def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | No
         out.append("the session has no goal to judge it by")
     elif ms:
         out += [f"milestone {m.position} ({m.title}) hasn't passed its check"
-                for m in ms if m.status != "passed"]
+                for m in ms if not autopilot.ready_to_publish(db, m)]
         if not out:
             head = None if status_cache.tracked_dirty(ws.path) else git.head(ws.path)
             if head and ap.audit_sha and _only_review_edits_since(db, ws, ap.audit_sha):
@@ -203,37 +203,71 @@ def has_pr_target(ws: Workspace) -> bool:
         ws.path, git.pr_base_ref(ws.path, ws.base_branch), git.head(ws.path))
 
 
-def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:
-    """Whether the session's branch has commits of its own beyond
-    ``pushed_sha``, its merged PR's: its next PR's. What a sync brings in
+def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
+                    forge_head_sha: str | None = None, local_head_sha: str | None = None) -> bool:
+    """Whether the session's branch has commits of its own beyond its
+    merged PR's head: its next PR's. What a sync brings in
     from the base (a squash of that PR included) doesn't count, nor does a
     merge that only joins its parents: git's own clean merge of them, the
     incoming side taken whole over a conflict, or the sync's ``-s ours``
     record of a squash (``session_squashes``, its tree the branch's own). A merge whose resolution adds
-    anything else does. An unknown or vanished ``pushed_sha`` counts as nothing new."""
-    if not pushed_sha:
+    anything else does. Even a fetched, unmerged commit excludes its shared
+    ancestors with the session. A rewritten commit is covered if its patch
+    is in the final PR or if the squash verifies its history."""
+    if not (forge_head_sha or pushed_sha):
         return False
+    landed_sha = pushed_sha
+    if forge_head_sha:
+        info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{forge_head_sha}\n")
+        landed_sha = local_head_sha if info.stdout.strip() == f"{forge_head_sha} missing" else forge_head_sha
+    base_ref = git.base_ref(ws.path, ws.base_branch) if ws.base_branch else None
+    bases = [ref for ref in (landed_sha, base_ref) if ref]
+    upstream_ref = None
+    if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
+        upstream_ref = f"origin/{default}"
+        bases.append(upstream_ref)
+    compare_patches = bool(forge_head_sha and landed_sha == forge_head_sha and pushed_sha
+                           and not git.is_ancestor(ws.path, pushed_sha, landed_sha))
+    if forge_head_sha and upstream_ref and (compare_patches or not landed_sha):
+        bases.extend(covers for _, covers in session_sync.verified_squashes(db, ws, upstream_ref))
+    # By commit where the git files say which each name is: what git lists for the same
+    # commits never changes, so a session judged on every sweep is counted once.
+    shas = git.resolve(ws.path, "HEAD", *bases)
+    tip, *bases = shas or ["HEAD", *bases]
+    ask = git.out_once if shas else git.out
+    excluded = [f"^{base}" for base in dict.fromkeys(bases)]
+    non_merges = [tip, *excluded]
+    if compare_patches:
+        non_merges = ["--cherry-pick", "--right-only", f"{landed_sha}...{tip}",
+                      *(base for base in excluded if base != f"^{landed_sha}")]
     try:
-        bases = [pushed_sha]
-        if ws.base_branch:
-            bases.append(git.base_ref(ws.path, ws.base_branch))
-        if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
-            bases.append(f"origin/{default}")
-        # By commit where the git files say which each name is: what git lists for the same
-        # commits never changes, so a session judged on every sweep is counted once.
-        shas = git.resolve(ws.path, "HEAD", *bases)
-        tip, *bases = shas or ["HEAD", *bases]
-        ask = git.out_once if shas else git.out
-        excluded = [f"^{base}" for base in dict.fromkeys(bases)]
-        if int(ask(["rev-list", "--count", "--no-merges", tip, *excluded], ws.path)) > 0:
-            return True
-        squashes = {r["squash_sha"] for r in db.conn.execute(
-            f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
-            (paths.sql_arg(ws.repo_root), ws.branch))}
-        return any(_merge_adds(ws, line.split(), squashes)
-                   for line in ask(["rev-list", "--merges", "--parents", tip, *excluded], ws.path).splitlines())
-    except (git.GitError, ValueError):
-        return False
+        count = int(ask(["rev-list", "--count", "--no-merges", *non_merges], ws.path))
+    except git.GitError as exc:
+        # Only a failed Git command can indicate a vanished commit. Spawn failures
+        # (including a busy machine) must invalidate the watch's fingerprint.
+        if not landed_sha or isinstance(exc, git.GitBusy) or exc.__cause__ is not None:
+            raise
+        verify = git.run(["rev-parse", "--verify", "--quiet", f"{landed_sha}^{{commit}}"], ws.path, check=False)
+        if verify.returncode == 1:
+            return False
+        raise
+    except ValueError as exc:
+        raise git.GitError("invalid rev-list count") from exc
+    if count > 0:
+        return True
+    # A matching intermediate commit may have been reverted. Check the final
+    # forge tree and both base views: the local base can already have the
+    # landed changes while the remote-tracking ref is stale.
+    if (compare_patches and forge_head_sha and upstream_ref
+            and (not base_ref or git.has_pr_changes(ws.path, base_ref, tip))
+            and git.has_pr_changes(ws.path, upstream_ref, tip)
+            and git.has_pr_changes(ws.path, forge_head_sha, tip)):
+        return True
+    squashes = {r["squash_sha"] for r in db.conn.execute(
+        f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
+        (paths.sql_arg(ws.repo_root), ws.branch))}
+    return any(_merge_adds(ws, line.split(), squashes)
+               for line in ask(["rev-list", "--merges", "--parents", tip, *excluded], ws.path).splitlines())
 
 
 def _merge_adds(ws: Workspace, shas: list[str], squashes: set[str]) -> bool:
@@ -288,9 +322,11 @@ def current_pr(db: DB, root_id: str, ws: Workspace):
     ``merged_at``): its open PR, or the one that merged until the branch has
     commits beyond it (``new_since_merge``); then None: its next PR is to be
     opened, and replaces the merged one's row when it is."""
-    row = db.conn.execute("SELECT url, pushed_sha, merged_at FROM session_prs WHERE root_id = ? AND branch = ?"
-                          " AND url IS NOT NULL", (root_id, ws.branch)).fetchone()
-    if row is not None and row["merged_at"] and new_since_merge(db, ws, row["pushed_sha"]):
+    row = db.conn.execute("SELECT url, pushed_sha, merged_at, forge_head_sha, local_head_sha FROM session_prs"
+                          " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                          " WHERE root_id = ? AND branch = ? AND url IS NOT NULL", (root_id, ws.branch)).fetchone()
+    if row is not None and row["merged_at"] and new_since_merge(
+            db, ws, row["pushed_sha"], row["forge_head_sha"], row["local_head_sha"]):
         return None
     return row
 
@@ -379,7 +415,7 @@ def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
     reached = ap is not None and ap.state == "done"
     if pr:
         return ("done" if pr["merged_at"] and reached else "pr_open"), pr["url"]
-    if ap is not None and (reached or ms and all(m.status == "passed" for m in ms)):
+    if ap is not None and (reached or ms and all(autopilot.ready_to_publish(db, m) for m in ms)):
         try:
             root, ws = session(db, root_id)
             if not reasons(db, root, ws):
@@ -430,7 +466,8 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     ):
         out["conflicting"] = True
     marks = []      # per check: "pass", "fail" or "wait" (a check run not completed, a status still pending)
-    for check in payload.get("statusCheckRollup") or []:
+    runs = []       # each failed check and its run: a re-run on the same head is a new run (new URL, later finish)
+    for index, check in enumerate(payload.get("statusCheckRollup") or []):
         if "status" in check and check["status"] != "COMPLETED":
             marks.append("wait")
             continue
@@ -438,6 +475,11 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
         marks.append("fail" if verdict in _PR_FAILED else "pass" if verdict in _PR_PASSED else "wait")
         if marks[-1] == "fail" and (name := check.get("name") or check.get("context")):
             out.setdefault("failed_checks", []).append(name)
+        if marks[-1] == "fail":
+            runs.append([str(check.get("name") or check.get("context") or f"#{index}"), "|".join(
+                str(check.get(k) or "") for k in ("detailsUrl", "targetUrl", "completedAt", "startedAt"))])
+    if runs:
+        out["failed_runs"] = sorted(runs)
     out["total"] = len(marks)
     out["done"] = marks.count("pass") + marks.count("fail")
     if "fail" in marks:
@@ -780,6 +822,90 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
     return None
 
 
+def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent, cwd: str) -> None:
+    """Tell the session's supervisor that the PR's CI failed, so it fixes it
+    instead of the failure only showing in the sidebar: at the first failure on
+    a head, and again on that head only when a check it was told about failed
+    again as a new run (a re-run that failed, even one that started and failed
+    between two reads). Further checks of the same CI run failing later are
+    recorded without a message. A supervisor that can't take messages now
+    (paused, not running) is told on a later sweep: nothing is claimed until
+    the message is queued. The cached read can be up to ``PR_STATE_TTL`` old,
+    so GitHub is asked once more just before telling: a failure on a commit
+    the PR no longer carries (or when GitHub can't say) is left to the next
+    sweep, which reads the new head's checks."""
+    with _pr_lock:
+        cached = _pr_cache.get(url)
+    state = cached[1] if cached else None
+    head = state.get("head_sha") if state else None
+    if state and state["state"] in ("ci", "ready"):
+        # Checks re-ran (a re-run of a flaky job, or a new push): a failure after this is news again.
+        db.conn.execute("DELETE FROM session_pr_failed_runs WHERE url = ?", (url,))
+        return
+    if not state or state["state"] != "failed" or not head:
+        return
+    told: dict[str, set[str]] = {}
+    for r in db.conn.execute("SELECT check_name, run FROM session_pr_failed_runs WHERE url = ? AND head_sha = ?",
+                             (url, head)):
+        told.setdefault(r["check_name"], set()).add(r["run"])
+    current = [(name, run) for name, run in state.get("failed_runs") or [["", ""]]]
+    unseen = [(name, run) for name, run in current if run not in told.get(name, ())]
+    if not unseen:
+        return
+
+    def record() -> int:
+        return sum(db.conn.execute("INSERT OR IGNORE INTO session_pr_failed_runs (url, head_sha, check_name, run)"
+                                   " VALUES (?, ?, ?, ?)", (url, head, name, run)).rowcount for name, run in unseen)
+
+    if told and not any(name in told for name, _ in unseen):
+        record()        # more checks of the run it was told about: no news
+        return
+    if not agents.is_alive(root) or identity_lock.locked_by(root.id):
+        return      # the send would be refused: GitHub isn't asked for it every sweep
+    now = _set_pr_state(url, workspaces.pull_request_checks(url, cwd))    # a moved head is known at once
+    if not now or now["state"] != "failed" or now.get("head_sha") != head:
+        return
+    failed = ", ".join(state.get("failed_checks") or []) or "one or more checks"
+    body = (f"CI failed on your PR {url} (commit {head[:12]}): {failed}. Find the cause"
+            f" (`gh pr checks {url}`, then `gh run view <run id> --log-failed`), fix it on this"
+            " session's branch (delegate it if it's more than a small fix), and push the fix to the PR."
+            " If the failure isn't caused by this change (a flaky or broken runner), re-run the"
+            " failed job and tell the person. If the PR has moved past this commit since, skip this.")
+
+    try:
+        agents.send_system_message_once(db, root_id, body, lambda: record() > 0)
+    except agents.AgentError:
+        log.info("brindle: couldn't tell %s its PR's CI failed yet", root_id)
+
+
+def _notify_head_pr_ci_failures(db: DB) -> None:
+    """The same for a PR a supervisor opened itself with ``gh`` that brindle
+    hasn't recorded (only an autopilot goal read adopts one): found, as the
+    Inbox finds it, by the session's HEAD. Reads only the HEAD lookups the
+    Inbox already made (the ones behind its failed-CI card), never starts one,
+    and runs no git: a lookup is only made for a HEAD with session work."""
+    for row in db.conn.execute(
+            "SELECT id FROM agents WHERE parent_id IS NULL AND dismissed_at IS NULL"
+            " AND status NOT IN ('done', 'exited', 'failed', 'paused')"
+            " AND id NOT IN (SELECT root_id FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)").fetchall():
+        root = db.get_agent(row["id"])
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if ws is None:
+            continue
+        try:
+            head = status_cache.read_head(ws.path)    # a file read
+        except (git.GitError, OSError):
+            continue
+        if not head:
+            continue
+        with _pr_lock:
+            cached = _head_cache.get((head, ws.path))
+        found = _available_head_pr(db, root.id, cached[1] if cached else None)
+        if found:
+            _ask_pr_state(found["url"], ws.repo_root)
+            _notify_pr_ci_failure(db, root.id, found["url"], root, ws.repo_root)
+
+
 @sweep_timing.timed("refresh_pr_states")
 def refresh_pr_states(db: DB) -> None:
     """Daemon thread, every sweep: keep each open session PR's checks fresh
@@ -817,6 +943,8 @@ def refresh_pr_states(db: DB) -> None:
                     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=row["url"], closed=True)
                 continue
             _auto_merge_session_pr(db, row, ws)
+            _notify_pr_ci_failure(db, row["root_id"], row["url"], root, ws.repo_root)
+    _notify_head_pr_ci_failures(db)
     with _pr_lock:
         found = {_head_roots[k] for k in _head_changed if k in _head_roots}
         _head_changed.clear()
@@ -864,8 +992,8 @@ def poll_merged(db: DB) -> None:
             for root_id in session_sync.unlanded(db):    # a merge whose landing an earlier round missed
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
-                read = sweep_timing.timed("check_pr_merged")(workspaces.pull_request_merged)
-                check = spawn.carry(read)
+                read = sweep_timing.timed("check_pr_merged")(workspaces.merged_pull_request)
+                check = spawn.carry_deadline(read)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
                                        " WHERE url IS NOT NULL AND merged_at IS NULL").fetchall()
@@ -898,13 +1026,38 @@ def poll_merged(db: DB) -> None:
             except Exception:  # noqa: BLE001 - an unavailable PR never stops the round
                 log.exception("brindle: couldn't check a session PR")
                 continue
+            if not merged:
+                continue
             _, root_id, branch, url = key
-            if merged and db.conn.execute(
-                "UPDATE session_prs SET merged_at = ? WHERE root_id = ? AND branch = ?"
-                " AND url = ? AND merged_at IS NULL", (time.time(), root_id, branch, url)
-            ).rowcount:
+            local_head = None
+            if merged.head:
+                root = db.get_agent(root_id)
+                ws = db.get_workspace(root.workspace_id) if root else None
+                if ws is not None and Path(ws.repo_root).is_dir():
+                    try:
+                        if tip := disk.tip(ws.repo_root, branch):
+                            candidates = dict.fromkeys((merged.head, *merged.local_commits))
+                            local_head = next((sha for sha in candidates if git.is_ancestor(ws.repo_root, sha, tip)), None)
+                    except git.GitError:
+                        log.exception("brindle: couldn't read the landing history of %s", branch)
+                        continue
+            with db.tx() as conn:
+                recorded = conn.execute("UPDATE session_prs SET merged_at = ?"
+                                        " WHERE root_id = ? AND branch = ? AND url = ? AND merged_at IS NULL"
+                                        " RETURNING pushed_sha",
+                                        (time.time(), root_id, branch, url)).fetchone()
+                if recorded and merged.head:
+                    landed_sha = local_head or recorded["pushed_sha"]
+                    conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"
+                                 " (root_id, branch, url, forge_head_sha, local_head_sha, landed_sha)"
+                                 " VALUES (?, ?, ?, ?, ?, ?)",
+                                 (root_id, branch, url, merged.head, local_head, landed_sha))
+            if recorded:
                 bus.publish_agent(db, "session.pr_merged", root_id, url=url)
-                _sync_after_merge(db, root_id, branch, url)
+                if merged.same_repo_branch == branch and merged.head:
+                    _sync_after_merge(db, root_id, branch, url, merged.head)
+                else:
+                    _sync_after_merge(db, root_id, branch, url)
                 try:   # tasks queued behind this session's work start now it has landed
                     tasks.sweep(db)
                 except Exception:  # noqa: BLE001 - a queue sweep never stops the round
@@ -913,27 +1066,36 @@ def poll_merged(db: DB) -> None:
         _merge_lock.release()
 
 
-def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str | None = None) -> None:
+def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str | None = None,
+                      verified_tip: str | None = None) -> None:
     """A session PR merged (``url``; none: one merged earlier whose landing
     commit wasn't known yet): note it until how it landed is known, then pull
     the default branch back into the session (brindle.session_sync)."""
     root = db.get_agent(root_id)
     ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None or (branch and ws.branch != branch):
+    if ws is None:
         return
     try:
-        if url is None:
-            session_sync.resume_landing(db, ws)
+        if branch is None or url is None:
+            session_sync.resume_landing(db, root_id, ws)
             return
-        row = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = ? AND branch = ?",
-                              (root_id, branch)).fetchone()
-        session_sync.on_pr_merged(db, root_id, ws, url, row["pushed_sha"] if row else None)
+        row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
+                              " FROM session_prs"
+                              " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                              " WHERE root_id = ? AND branch = ? AND url = ?",
+                              (root_id, branch, url)).fetchone()
         if row:
-            from brindle import disk
-
-            disk.delete_pushed_remote(ws, row["pushed_sha"])   # opt-in: delete_pushed_branches
+            # Workspace reads refresh the checked-out branch independently of the PR.
+            pr_ws = replace(ws, branch=branch)
+            landed = row["landed"]
+            session_sync.on_pr_merged(db, root_id, pr_ws, url, landed)
+            if verified_tip and verified_tip == landed and db.conn.execute(
+                    "SELECT 1 FROM session_prs LEFT JOIN session_pr_heads USING (root_id, branch) "
+                    "WHERE root_id=? AND branch=? AND url=? AND merged_at IS NOT NULL "
+                    "AND (head_ref IS NULL OR head_ref=branch)", (root_id, branch, url)).fetchone():
+                disk.delete_pushed_remote(pr_ws, landed, url)
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
-        log.exception("brindle: couldn't sync %s after its PR merged", ws.branch)
+        log.exception("brindle: couldn't sync session %s after its PR merged", root_id)
 
 
 def require_ready(db: DB, root: Agent, ws: Workspace) -> None:
@@ -1415,14 +1577,6 @@ def _git_dirs(path: str) -> tuple[Path, Path]:
     return own, common
 
 
-def _packed(common: Path) -> dict[str, str]:
-    try:
-        lines = (common / "packed-refs").read_text().splitlines()
-    except FileNotFoundError:
-        return {}
-    return {name: sha for sha, _, name in (line.partition(" ") for line in lines) if SHA_RE.fullmatch(sha)}
-
-
 def _ref(own: Path, common: Path, name: str, depth: int = 0) -> str | None:
     """``name``'s commit from the loose or packed refs; None when there is no such ref."""
     if depth > 4:
@@ -1431,7 +1585,7 @@ def _ref(own: Path, common: Path, name: str, depth: int = 0) -> str | None:
     try:
         text = (where / name).read_text().strip()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-        return _packed(common).get(name)
+        return git.packed_refs(common).get(name)
     if text.startswith("ref:"):
         return _ref(own, common, text.removeprefix("ref:").strip(), depth + 1)
     if not SHA_RE.fullmatch(text):
@@ -1587,7 +1741,7 @@ def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
         goal = git.out(["log", "-1", "--format=%s"], ws.path)
     parts = [detail.strip()] if detail and detail.strip() else []
     if titles:
-        parts.append("Milestones, each verified by its check:\n" + "\n".join(f"- {t}" for t in titles))
+        parts.append("Milestones:\n" + "\n".join(f"- {t}" for t in titles))
     return {"title": goal.strip().splitlines()[0], "body": "\n\n".join(parts),
             "base": workspaces.require_base(ws), "branch": ws.branch}
 
@@ -1633,7 +1787,10 @@ class ReadinessWatch:
                     AND (ap.state = 'done'
                         OR (EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id)
                             AND NOT EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id
-                                            AND m.status IS NOT 'passed')))
+                                            AND m.status IS NOT 'passed'
+                                            AND NOT (m.status = 'pending' AND EXISTS (
+                                                SELECT 1 FROM agent_marks a WHERE a.agent_id = m.root_id
+                                                AND a.kind = 'after_push:' || m.id)))))
                 )
         """).fetchone()[0])
 
@@ -1734,8 +1891,7 @@ class ReadinessWatch:
         queue_state = ""
         for (root_id,) in db.conn.execute("SELECT root_id FROM autopilot").fetchall():
             ap, ms = db.get_autopilot(root_id), db.milestones(root_id)
-            # Only a reached goal (or one whose every milestone passes) can be ready: skip the git work otherwise.
-            if ap is None or not (ap.state == "done" or (ms and all(m.status == "passed" for m in ms))):
+            if ap is None or not (ap.state == "done" or (ms and all(autopilot.ready_to_publish(db, m) for m in ms))):
                 now[root_id] = False
                 continue
             # Nor can a session with no branch and base to open a PR from (one on the repo's own
@@ -1787,15 +1943,16 @@ class ReadinessWatch:
     def sweep_safely(self) -> None:
         db = DB()
         try:
+            session_sync.recover_dispatched_checks(db)
             roots = tuple(tuple(row) for row in db.conn.execute(
                 "SELECT id, workspace_id, status FROM agents"
                 " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))
             sync_pending = (roots != self._swept_roots
                             or session_sync.sweep_pending(db, self.idle_fetched_at, self.sync_seen))
-            if not sync_pending and not self._pr_work_pending(db):
-                return
-            self.sweep(db, sync_pending=sync_pending)
-            self._swept_roots = roots
+            if sync_pending or self._pr_work_pending(db):
+                self.sweep(db, sync_pending=sync_pending)
+                self._swept_roots = roots
+            session_sync.dispatch_released_checks(db)
         except Exception:  # noqa: BLE001 - a missed notice never stops the daemon
             self._swept_roots = None
             log.exception("brindle: the PR readiness sweep failed")

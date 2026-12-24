@@ -1,9 +1,13 @@
 /* What the Media views show. Fixture data stands in for the daemon until the screens are wired to it
    (fixtures.ts); these are the shapes that wiring will fill. */
 
-export type Platform = "x" | "bluesky" | "linkedin";
+import type { LaunchOffer } from "./launch/made";
 
-export const PLATFORM_NAMES: Record<Platform, string> = { x: "X", bluesky: "Bluesky", linkedin: "LinkedIn" };
+export type Platform = "x" | "bluesky" | "linkedin" | "instagram" | "facebook" | "youtube" | "tiktok";
+
+export const PLATFORM_NAMES: Record<Platform, string> = {
+  x: "X", bluesky: "Bluesky", linkedin: "LinkedIn", instagram: "Instagram", facebook: "Facebook", youtube: "YouTube", tiktok: "TikTok",
+};
 
 /* How a post is shaped: the small label under its time. */
 export type PostKind = "image" | "text" | "link" | "thread";
@@ -13,6 +17,8 @@ export interface PostSlot {
   time: string; // "10:30"
   /* Something needs a look on this platform (the red dot beside its mark). */
   flagged?: boolean;
+  /* The live post on this network, once it has gone out. */
+  url?: string;
 }
 
 export interface TodayPost {
@@ -25,8 +31,16 @@ export interface TodayPost {
   /* Held posts have no time: they wait for the person. */
   held?: boolean;
   slots: PostSlot[];
-  /* A short note at the row's end ("18 over on Bluesky"). */
+  /* A short note at the row's end. */
   note?: string;
+  /* Reviewed and approved: it goes out at its time. */
+  scheduled?: boolean;
+  /* It has gone out. */
+  sent?: boolean;
+  /* The live post, where the network gave its address. */
+  url?: string;
+  /* The picture the post goes out with, if it has one. */
+  image?: string;
 }
 
 export interface TodayReply {
@@ -49,16 +63,27 @@ export interface TodayEvent {
   stat?: string;
   slots: PostSlot[];
   extra?: string;
+  /* The live post, once it has gone out. */
+  url?: string;
 }
+
+export type TodayIssue =
+  | { kind: "drafting" }
+  | { kind: "account"; accountId: string; platform: Platform; handle: string; disconnected: boolean }
+  | { kind: "delivery"; deliveryId: string; platform: Platform; title: string; uncertain: boolean };
 
 export interface TodayData {
   dateLabel: string;
+  drafting?: boolean;
   now: string;
   posts: TodayPost[];
   replies: TodayReply[];
   sentToday: number;
   quietUntil: string;
   events: TodayEvent[];
+  issues?: TodayIssue[];
+  /* Stories with a future date: each an offer to set up a launch, never made without a yes. */
+  launchOffers?: LaunchOffer[];
 }
 
 export type SourceKind = "site" | "feed" | "github" | "notion" | "mail" | "upload";
@@ -91,7 +116,8 @@ export interface SourcesData {
   neverUsed: string[];
 }
 
-export type AccountState = "connected" | "reconnect" | "not-connected" | "invited";
+/* "paused" is Media's own: an account that has stopped sending (media/setup/PauseView). */
+export type AccountState = "connected" | "reconnect" | "not-connected" | "invited" | "paused";
 
 export interface MediaAccount {
   id: string;

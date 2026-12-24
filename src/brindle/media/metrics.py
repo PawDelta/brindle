@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
-from brindle.media import settings
+from brindle.media import learner, settings
 from brindle.media.clock import Clock
 from brindle.media.queue import DeliveryState
 from brindle.media.store import MediaStore
+from brindle.media.topics.sources import LOCAL_TEAM_ID
 from brindle.media.types import DraftKind, Platform
 
 
@@ -26,6 +27,7 @@ class PostStats:
     replies: int | None = None
     clicks: int | None = None
     profile_visits: int | None = None
+    first_24h: bool = False  # True only when the provider explicitly covers this window.
 
 
 class StatsReader(Protocol):
@@ -59,28 +61,36 @@ def collect(store: MediaStore, account_id: str, *, start: datetime, end: datetim
 
     by_remote_id = {post["remote_id"]: post for post in posts}
     observations = reader.read_stats(list(by_remote_id))
-    collected_at = clock.now().astimezone(timezone.utc).isoformat()
-    placeholders = ", ".join("(?, ?, ?, ?, ?)" for _ in _METRICS)
-    for observation in observations:
-        post = by_remote_id.get(observation.post_id)
-        if post is None or post["platform"] != observation.platform.value:
-            continue
-        values = {name: getattr(observation, name) for name in _METRICS}
-        if observation.platform is Platform.BLUESKY:
-            values["impressions"] = None
-        store.conn.execute(
-            "INSERT INTO media_metrics (account_id, delivery_id, name, value, collected_at) VALUES " + placeholders,
-            tuple(
-                field for name, value in values.items()
-                for field in (account_id, post["id"], name, value, collected_at)
-            ),
-        )
+    now = clock.now().astimezone(timezone.utc)
+    with store.transaction() as conn:
+        if not settings.is_enabled(store):
+            return
+        for observation in observations:
+            post = by_remote_id.get(observation.post_id)
+            if post is None or post["platform"] != observation.platform.value:
+                continue
+            values = {name: getattr(observation, name) for name in _METRICS}
+            if observation.platform is Platform.BLUESKY:
+                values["impressions"] = None
+            conn.executemany(
+                """INSERT INTO media_metrics (account_id, delivery_id, name, value, collected_at, first_24h)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                [(account_id, post["id"], name, value, now.isoformat(), observation.first_24h)
+                 for name, value in values.items()],
+            )
+        learner.ingest_results(conn, LOCAL_TEAM_ID, now=now, account_id=account_id)
 
 
 def read(store: MediaStore, *, start: datetime, end: datetime, as_of: datetime) -> list[PostStats]:
     """Read published posts in [start, end) and their latest metrics as of a given time."""
+    return list(read_by_delivery(store, start=start, end=end, as_of=as_of).values())
+
+
+def read_by_delivery(store: MediaStore, *, start: datetime, end: datetime,
+                     as_of: datetime) -> dict[str, PostStats]:
+    """Read the same snapshots keyed by local delivery, even across accounts on one platform."""
     if not settings.is_enabled(store) or not store.exists():
-        return []
+        return {}
     rows = store.conn.execute(
         f"""WITH posts AS (
                 {_PUBLISHED_POSTS} {_IN_WINDOW}
@@ -91,7 +101,7 @@ def read(store: MediaStore, *, start: datetime, end: datetime, as_of: datetime) 
                                           ORDER BY julianday(m.collected_at) DESC, m.id DESC) AS newest
                 FROM media_metrics AS m
                 JOIN posts AS p ON p.id = m.delivery_id AND p.account_id = m.account_id
-                WHERE julianday(m.collected_at) <= julianday(?)
+                WHERE m.first_24h = 0 AND julianday(m.collected_at) <= julianday(?)
             )
             SELECT p.id, p.platform, p.remote_id, p.sent_at, s.name, s.value FROM posts AS p
             LEFT JOIN snapshots AS s ON s.delivery_id = p.id AND s.newest = 1
@@ -104,10 +114,12 @@ def read(store: MediaStore, *, start: datetime, end: datetime, as_of: datetime) 
         delivery_id = row["id"]
         posts[delivery_id] = row
         name, value = row["name"], row["value"]
-        if name in _METRICS and value is not None:
+        if name in _METRICS and value is not None and not (
+            name == "impressions" and row["platform"] == Platform.BLUESKY.value
+        ):
             values.setdefault(delivery_id, {})[name] = int(value)
-    return [
-        PostStats(row["remote_id"], Platform(row["platform"]), datetime.fromisoformat(row["sent_at"]),
-                  **values.get(delivery_id, {}))
+    return {
+        delivery_id: PostStats(row["remote_id"], Platform(row["platform"]), datetime.fromisoformat(row["sent_at"]),
+                               **values.get(delivery_id, {}))
         for delivery_id, row in posts.items()
-    ]
+    }

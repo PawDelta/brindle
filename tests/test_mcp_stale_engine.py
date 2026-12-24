@@ -74,7 +74,7 @@ def test_failed_report_is_redelivered_once(db, tmp_path, monkeypatch, finding):
         if phase == "notify" and kind == "message.queued":
             locked.append(True)  # changed after durable queueing, before notification
 
-    monkeypatch.setattr(git, "out", lambda *a, **k: "head")
+    monkeypatch.setattr(git, "out", lambda args, *a, **k: "" if args[:2] == ["diff", "--raw"] else "head")
     monkeypatch.setattr(agents, "warm_checks", lambda *a: None)
     monkeypatch.setattr(agents, "condense", condense)
     monkeypatch.setattr(agents, "delivery_lock", lock)

@@ -44,14 +44,7 @@ class GitHubConnector:
     def fetch(self, since: datetime | None) -> list[SourceItem]:
         """Releases (kind "release", external id the tag) and merged pull
         requests (kind "pull_request", external id "pr-<number>") since ``since``."""
-        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", self.repo) or self.repo.endswith(("/.", "/..")):
-            raise SourceError("Expected a GitHub repository in owner/name form.")
-        root = f"https://api.github.com/repos/{self.repo}"
-        repo = self._json(root)
-        if not isinstance(repo, dict) or not isinstance(repo.get("private"), bool):
-            raise SourceError("GitHub returned invalid repository metadata.")
-        restricted = repo["private"] or repo.get("visibility", "public") != "public"
-        visibility = Visibility.PRIVATE if restricted else self.visibility
+        root, repo, visibility = self._repository()
         branches = self.branches
         if not branches:
             default_branch = repo.get("default_branch")
@@ -59,13 +52,7 @@ class GitHubConnector:
                 raise SourceError("GitHub did not report a default branch.")
             branches = (default_branch,)
 
-        items = []
-        for release in self._pages(f"{root}/releases"):
-            tag = release.get("tag_name")
-            published = iso_time(_string(release, "published_at"))
-            if isinstance(tag, str) and tag and published and release.get("draft") is False:
-                items.append(self._item(release, tag, "release", published, visibility, tag))
-
+        items = self._releases(root, visibility)
         for branch in dict.fromkeys(branches):
             for pull in self._pages(f"{root}/pulls", state="closed", base=branch):
                 number = pull.get("number")
@@ -79,6 +66,31 @@ class GitHubConnector:
                 if merged:
                     items.append(self._item(pull, f"pr-{number}", "pull_request", merged, visibility, f"#{number}"))
         return published_since(items, since)
+
+    def fetch_public_releases(self) -> list[SourceItem]:
+        root, _, visibility = self._repository()
+        if visibility is not Visibility.PUBLIC:
+            return []
+        return self._releases(root, visibility)
+
+    def _repository(self) -> tuple[str, dict, Visibility]:
+        if not valid_repo(self.repo):
+            raise SourceError("Expected a GitHub repository in owner/name form.")
+        root = f"https://api.github.com/repos/{self.repo}"
+        repo = self._json(root)
+        if not isinstance(repo, dict) or not isinstance(repo.get("private"), bool):
+            raise SourceError("GitHub returned invalid repository metadata.")
+        restricted = repo["private"] or repo.get("visibility", "public") != "public"
+        return root, repo, Visibility.PRIVATE if restricted else self.visibility
+
+    def _releases(self, root: str, visibility: Visibility) -> list[SourceItem]:
+        items = []
+        for release in self._pages(f"{root}/releases"):
+            tag = release.get("tag_name")
+            published = iso_time(_string(release, "published_at"))
+            if isinstance(tag, str) and tag and published and release.get("draft") is False:
+                items.append(self._item(release, tag, "release", published, visibility, tag))
+        return items
 
     def _item(self, row: dict, external_id: str, kind: str, published_at: datetime,
               visibility: Visibility, fallback_title: str) -> SourceItem:
@@ -114,6 +126,10 @@ class GitHubConnector:
             if len(rows) < 100:
                 return
             page += 1
+
+
+def valid_repo(repo: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo)) and not repo.endswith(("/.", "/.."))
 
 
 def _string(row: dict, key: str) -> str | None:

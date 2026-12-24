@@ -35,6 +35,9 @@ def approve(store, draft_id, account, text, *, kind="post"):
     )
 
 
+@pytest.mark.variant(
+    "An overlapping dispatch using a separate connection must honor an active account claim even after the pacing gap."
+)
 def test_dispatch_waits_for_quiet_hours_and_gap_and_respects_active_claim(tmp_path):
     store = MediaStore(tmp_path / "media.db")
     settings.set_enabled(store, True)

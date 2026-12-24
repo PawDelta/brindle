@@ -108,12 +108,18 @@ def _locked():
                 os.close(fd)     # closing drops the lock
 
 
-def _load() -> dict:
+def _read_state() -> dict | None:
     try:
         got = json.loads(_path().read_text())
+    except FileNotFoundError:
+        return {"paused": {}}
     except (OSError, ValueError):
-        got = {}
-    got = got if isinstance(got, dict) else {}
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _load() -> dict:
+    got = _read_state() or {}
     for key in _SECTIONS:
         if not isinstance(got.get(key), dict):
             got[key] = {}
@@ -122,7 +128,7 @@ def _load() -> dict:
     return got
 
 
-def _save(state: dict) -> None:
+def _save(state: dict) -> bool:
     path = _path()
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
@@ -134,7 +140,17 @@ def _save(state: dict) -> None:
     except OSError:
         with contextlib.suppress(OSError):
             tmp.unlink()
-        # worst case: agents stay paused and `brindle continue` brings them back
+        return False
+    return True
+
+
+def _remove_hold(aid: str) -> None:
+    """Clear a hold while the caller owns the session's resume lock."""
+    with _locked():
+        state = _load()
+        state["paused"].pop(aid, None)
+        state["different"].pop(aid, None)
+        _save(state)
 
 
 def _owner(state: dict, agent_id: str) -> tuple[str | None, bool]:
@@ -176,9 +192,16 @@ def _commit(state: dict, base: dict) -> None:
         _save(now)
 
 
-def paused_for_signin() -> dict[str, dict]:
-    """agent id -> {provider, reason} of the agents this module paused."""
-    return dict(_load()["paused"])
+def paused_for_signin(*, strict: bool = False) -> dict[str, dict] | None:
+    """Return the agents this module paused. A strict read returns None
+    when the holds cannot be determined, and an empty dict for a missing file."""
+    if not strict:
+        return dict(_load()["paused"])
+    state = _read_state()
+    paused = state.get("paused") if state is not None else None
+    if not isinstance(paused, dict) or any(not isinstance(entry, dict) for entry in paused.values()):
+        return None
+    return paused
 
 
 # -- asking the CLIs ---------------------------------------------------------------------
@@ -256,9 +279,16 @@ def _record(state: dict, agent_id: str, ident: str, signed_in: bool | None = Non
         state["unowned"].append(agent_id)
 
 
-def _adopt_into(state: dict, ident: str, signed_in: bool = True) -> list[str]:
+def _adopt_into(db, state: dict, ident: str, signed_in: bool = True) -> list[str]:
     """``adopt`` on a loaded ``state``; the caller saves it."""
-    ids = list(state["unowned"])
+    if not state["unowned"]:
+        return []
+    # Kept plans still use their ended session's identity to authorize local reads.
+    retained = {r[0] for r in db.conn.execute(
+        "SELECT DISTINCT p.root_id FROM plans p LEFT JOIN agents a ON a.id=p.root_id"
+        " WHERE p.rev>0 AND (a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')"
+        " AND p.root_id IN (SELECT value FROM json_each(?))", (json.dumps(state["unowned"]),))}
+    ids = [aid for aid in state["unowned"] if aid not in retained]
     for aid in ids:
         state["identity"][aid] = ident
     if signed_in:
@@ -276,10 +306,18 @@ def adopt(ident: str, signed_in: bool = True) -> list[str]:
     try:
         if not isinstance(ident, str) or not ident:
             return []
+        from brindle.db import DB
+
         with _locked():
             state = _load()
-            ids = _adopt_into(state, ident, signed_in)
-            if ids:
+            if not state["unowned"]:
+                return []
+            db = DB()
+            try:
+                ids = _adopt_into(db, state, ident, signed_in)
+            finally:
+                db.conn.close()
+            if signed_in or ids:
                 _save(state)
         return ids
     except Exception:  # noqa: BLE001 - a sign-in never fails over this
@@ -335,19 +373,49 @@ def _running(db) -> dict[str, list]:
     return out
 
 
+def _retains_identity(db, root_id: str) -> bool:
+    # Written plans outlive their session and use the original root's identity.
+    return db.get_agent(root_id) is not None or db.conn.execute(
+        "SELECT 1 FROM plans WHERE root_id=? AND rev>0 LIMIT 1", (root_id,)).fetchone() is not None
+
+
+def forget_removed_session(db, root_id: str) -> None:
+    """Release the identity when the session and its last written plan are gone."""
+    with _locked():
+        state = _load()
+        if root_id not in state["identity"] or _retains_identity(db, root_id):
+            return
+        state["identity"].pop(root_id)
+        if root_id in state["unowned"]:
+            state["unowned"].remove(root_id)
+        _save(state)
+
+
 def run(db) -> list[str]:
     """One check of every provider that has running or sign-in-paused agents."""
+    from brindle import autopilot
+
     state = _load()
-    before = json.dumps(state, sort_keys=True)
-    base = json.loads(before)
     # Forget agents that are gone, or that someone else already resumed.
     for aid in list(state["paused"]):
         a = db.get_agent(aid)
-        if a is None or a.status != "paused":
-            state["paused"].pop(aid)
-            state["different"].pop(aid, None)
+        if a is not None and a.status == "paused":
+            continue
+        try:
+            # A hold may already be on disk while the worker is still being paused.
+            with agents.resume_lock(autopilot.root_of(db, aid), wait=False):
+                a = db.get_agent(aid)
+                if a is None or a.status != "paused":
+                    _remove_hold(aid)
+        except BlockingIOError:
+            pass
+        # Leave in-flight holds out of this sweep's snapshot.
+        state["paused"].pop(aid)
+        state["different"].pop(aid, None)
+    before = json.dumps(state, sort_keys=True)
+    base = json.loads(before)
     for aid in list(state["identity"]):
-        if db.get_agent(aid) is None:
+        if not _retains_identity(db, aid):
             state["identity"].pop(aid)
     state["unowned"] = [aid for aid in state["unowned"] if aid in state["identity"]]
     running = _running(db)
@@ -359,7 +427,7 @@ def run(db) -> list[str]:
         except Exception:  # noqa: BLE001 - an unreadable answer is an undetermined one
             got = (Check("undetermined", line=f"{NAMES[provider]}: the check failed"), False)
         if got is not None:
-            done.extend(_handle(db, state, base, provider, running.get(provider, []), *got))
+            done.extend(_handle(db, state, provider, running.get(provider, []), *got))
     if json.dumps(state, sort_keys=True) != before:
         _commit(state, base)
     return done
@@ -384,7 +452,7 @@ def _unwarn(state, provider: str, prefix: str) -> None:
         warned[:] = [k for k in warned if not (isinstance(k, str) and k.startswith(prefix))]
 
 
-def _handle(db, state, base, provider, running, res: Check, enforce: bool) -> list[str]:
+def _handle(db, state, provider, running, res: Check, enforce: bool) -> list[str]:
     name = NAMES[provider]
     if res.kind == "undetermined":
         state["settled"][provider] = 0
@@ -396,7 +464,7 @@ def _handle(db, state, base, provider, running, res: Check, enforce: bool) -> li
     if settled >= SETTLED_SWEEPS:
         _unwarn(state, provider, "undetermined")
     if res.kind == "signed_out":
-        return _pause(db, state, base, provider, running, f"{name} signed out",
+        return _pause(db, state, provider, running, f"{name} signed out",
                       f"{name} is signed out. Run `brindle login` or `brindle doctor --fix` "
                       "(or the CLI's own login) and they resume on their own.", signed_out=True)
     if res.ident and not res.problem:
@@ -412,9 +480,9 @@ def _handle(db, state, base, provider, running, res: Check, enforce: bool) -> li
             if signed_in is None:
                 signed_in = _brindle_signed_in()
             if signed_in:
-                _adopt_into(state, res.ident)
+                _adopt_into(db, state, res.ident)
     if res.problem and enforce:
-        return _pause(db, state, base, provider, running, f"{name} signed in as the wrong identity",
+        return _pause(db, state, provider, running, f"{name} signed in as the wrong identity",
                       f"{name}'s sign-in doesn't match the org policy ({res.problem}) and the policy "
                       "enforces it. Fix it and they resume on their own.")
     out: list[str] = []
@@ -435,29 +503,41 @@ def _expected() -> str | None:
     return company_identity.expected_ident(claude)
 
 
-def _pause(db, state, base, provider, running, reason: str, advice: str, *,
+def _pause(db, state, provider, running, reason: str, advice: str, *,
            signed_out: bool = False) -> list[str]:
     if not running:
         return []
-    from brindle import limit_report, provider_health
+    from brindle import autopilot, limit_report, provider_health
 
     expect = _expected() if provider == "claude" else None
     done, paused = [], []
-    for a in running:
-        if signed_out:   # a provider stop, not the model's: the learner leaves it out
-            limit_report.park(db, a, provider_health.SIGNED_OUT)
+    for candidate in running:
         try:
-            agents.pause_worker(db, a)
+            # Retention must see the hold as soon as it can see this pause.
+            # A busy session is left to the next sign-in sweep.
+            with agents.resume_lock(autopilot.root_of(db, candidate.id), wait=False):
+                a = db.get_agent(candidate.id)
+                if a is None or a.status in ("paused", "done") or a.dismissed_at is not None:
+                    continue
+                # The identity it must come back under: the one it launched under, else the
+                # one the org expects. None: it's never resumed automatically.
+                must = state["identity"].get(a.id) or expect
+                entry_reason = reason if must else NO_IDENTITY
+                with _locked():
+                    current = _load()
+                    current["paused"][a.id] = {"provider": provider, "reason": entry_reason, "identity": must or ""}
+                    if not _save(current):
+                        continue
+                try:
+                    if signed_out:   # a provider stop, not the model's: the learner leaves it out
+                        limit_report.park(db, a, provider_health.SIGNED_OUT)
+                    agents.pause_worker(db, a)
+                except Exception:
+                    _remove_hold(a.id)
+                    raise
         except Exception:  # noqa: BLE001 - one agent failing to pause doesn't stop the rest
-            log.debug("sign-in pause: couldn't pause agent %s", a.id, exc_info=True)
-            continue       # still running: the next tick tries it again
-        # The identity it must come back under: the one it launched under, else the
-        # one the org expects. None: it's never resumed automatically.
-        must = state["identity"].get(a.id) or expect
-        entry_reason = reason if must else NO_IDENTITY
-        # Record and save each one as it pauses, so a later failure can't leave it untracked.
-        state["paused"][a.id] = {"provider": provider, "reason": entry_reason, "identity": must or ""}
-        _commit(state, base)
+            log.debug("sign-in pause: couldn't pause agent %s", candidate.id, exc_info=True)
+            continue
         paused.append(a)
         done.append(f"paused agent {a.id}: {entry_reason}")
     if paused:

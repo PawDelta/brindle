@@ -273,23 +273,153 @@ const commentOn = async (passage: string) => {
 };
 const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
 
-it("doesn't offer brindle in a reviewer's reply, which has no route to a supervisor, nor send it as a question", async () => {
-  const plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
-    kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
+it("keeps a written comment on its original passage when another passage is selected", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage);
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, status: "open", at: 1 },
+    ] }),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  const other = await commentOn("run on your machine.");
+  expect(other.box.value).toBe("Which workers?");
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  expect(plan.threads?.[0]).toMatchObject({
+    text: "Which workers?", anchor: { kind: "text", section: "summary", start: 0, quote: "Workers" },
+  });
+});
+
+it("drops the selection toolbar when the passage changes before Comment is pressed", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage);
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  const reader = (v: VisualDTO) => <PlanReader client={client} visual={v} onBack={() => {}} onChanged={() => {}} />;
+  const view = render(reader(visual));
+  const range = document.createRange();
+  range.selectNodeContents(await screen.findByText(passage));
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(screen.getByTestId("plan-doc"));
+  expect(screen.getByRole("toolbar")).toBeTruthy();
+  plan = doc(2, "Use hosted machines.");
+  await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
+  expect(await screen.findByText("Use hosted machines.")).toBeTruthy();
+  expect(screen.queryByRole("toolbar")).toBeNull();
+});
+
+it("sends the open comment before sending the plan back", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage);
+  const delivered: string[] = [];
+  let rejectPost = true;
+  let rejectVerdict = false;
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text) => {
+      if (rejectPost) throw new Error("offline");
+      plan = { ...plan, threads: [...(plan.threads ?? []),
+        { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, status: "open", at: 1 },
+      ] };
+      return plan;
+    },
+    decidePlan: async () => {
+      if (rejectVerdict) throw new Error("offline");
+      delivered.push(...(plan.threads ?? []).map(t => t.text));
+      return { ...plan, state: "redirected" };
+    },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  const sendBack = () => act(async () => { fireEvent.click(screen.getByTestId("plan-send-back")); });
+  await sendBack();
+  expect(within(screen.getByTestId("thread-draft")).getByRole<HTMLTextAreaElement>("textbox").value).toBe("Which workers?");
+  expect(screen.getByTestId("plan-send-back")).toBeTruthy();
+  rejectPost = false;
+  rejectVerdict = true;
+  await sendBack();
+  expect(screen.queryByTestId("thread-draft")).toBeNull();
+  expect(screen.getByTestId("thread-1")).toBeTruthy();
+  rejectVerdict = false;
+  await sendBack();
+  expect(delivered).toEqual(["Which workers?"]);
+});
+
+it("stops Send back when the comment response brings in another revision", async () => {
+  const passage = "Workers run on your machine.";
+  const plan = doc(1, passage);
+  let redirected = false;
+  const client = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    commentPlan: async () => doc(2, "The plan changed."),
+    decidePlan: async () => { redirected = true; return plan; },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  expect(screen.getByText("The plan changed.")).toBeTruthy();
+  expect(redirected).toBe(false);
+});
+
+it("asks brindle from a teammate's reply on a shared plan", async () => {
+  let plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
+    kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
+    replies: [{ id: 2, author: "u-alex", text: "See the diagram.", at: 2, from_supervisor: true }] }] }),
   me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim" } };
   const written: Record<string, unknown>[] = [];
   const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
-    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => {
+      written.push(body);
+      const [thread] = plan.threads!;
+      plan = { ...plan, threads: [{ ...thread, replies: [...thread.replies!,
+        { id: 3, author: "person", text: String(body.text), at: 3, question: body.question === true }] }] };
+      return plan;
+    } };
   render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
   const thread = await screen.findByTestId("thread-1");
   fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
   const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
   fireEvent.change(reply, { target: { value: "@" } });
-  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-alex"]);
+  expect.soft(mentionRows().some((row) => row.dataset.mention === "brindle")).toBe(true);
   fireEvent.change(reply, { target: { value: "@brindle is this settled?" } });
   await act(async () => fireEvent.submit(reply.closest("form")!));
-  expect(written).toEqual([expect.objectContaining({ parent: 1, text: "@brindle is this settled?" })]);
-  expect(written[0]).not.toHaveProperty("question");
+  expect.soft(written).toEqual([{ rev: 1, parent: 1, text: "@brindle is this settled?", question: true, client_id: expect.any(String) }]);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+});
+
+it("sends the Library plan owner's explicit follow-up without inferring a pending answer from an earlier reply", async () => {
+  let plan = { ...doc(1, "Read this", { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-bri"],
+    reviewers: [{ sub: "u-bri", required: true, status: "waiting" }] },
+    threads: [{ id: 1, rev: 1, author: "person", at: 1, text: "A note.",
+    kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
+    replies: [{ id: 2, author: "person", text: "See the diagram.", at: 2, from_supervisor: true },
+      { id: 3, author: "person", text: "I checked the plan.", at: 3 }] }] }),
+  me: "u-maya", author: "person", can_comment: true, teammate_names: { "u-bri": "Brindle" } };
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => {
+      const [thread] = plan.threads!;
+      const id = thread.replies!.at(-1)!.id + 1;
+      plan = { ...plan, threads: [{ ...thread, replies: [...thread.replies!,
+        { id, author: "person", text: String(body.text), at: id, question: body.question === true }] }] };
+      return plan;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const thread = await screen.findByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "@" } });
+  fireEvent.click(mentionRows().find((row) => row.dataset.key === "u-bri")!);
+  await act(async () => fireEvent.submit(reply.closest("form")!));
+  expect(plan.threads![0].replies!.at(-1)).toMatchObject({ text: "@Brindle", question: false });
+  expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
+  await replyWith(thread, "@brindle I can't see this");
+  expect(plan.threads![0].replies!.at(-1)?.question).toBe(true);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
 });
 
 it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, without turning the question into a change request", async (section) => {
@@ -388,6 +518,81 @@ it("counts a plain reply to send, and not one that asked brindle, which went to 
   const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
+});
+
+/* A plan with one open thread, its client recording what is sent, and the thread's reply box. */
+const replying = async (more: Partial<Plan> = {}) => {
+  const plan = doc(1, "Read this", { ...more, threads: [{ id: 1, rev: 1, author: "teammate:u-maya", at: 1, text: "A note.", kind: "comment",
+    status: "open", anchor: { kind: "section", section: "summary", state: "current" }, sent: true }] });
+  const sent: string[] = [];
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    replyPlan: async (_id: string, _thread: number, text: string) => { sent.push(`reply ${text}`); return plan; },
+    decidePlan: async () => { sent.push("verdict"); return plan; } };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-send-back");
+  fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
+  return { sent, box: within(screen.getByTestId("thread-1")).getByRole("textbox", { name: "Reply" }) };
+};
+const sendBackNow = () => act(async () => { fireEvent.click(screen.getByTestId("plan-send-back")); });
+
+it("holds the build while a reply is still in its box, unless it asks brindle, and Send back sends it first", async () => {
+  const { sent, box } = await replying();
+
+  fireEvent.change(box, { target: { value: "One more thing." } });
+  expect(screen.queryByTestId("plan-approve")).toBeNull();
+  fireEvent.change(box, { target: { value: "@brindle why?" } });
+  expect(screen.getByTestId("plan-approve")).toBeTruthy();
+  fireEvent.change(box, { target: { value: "One more thing." } });
+  await sendBackNow();
+  expect(sent).toEqual(["reply One more thing.", "verdict"]);
+  expect(box).toHaveProperty("value", "");
+});
+
+it("sends a typed reply on a plan already sent back, where it is all there is to send", async () => {
+  const { sent, box } = await replying({ state: "redirected", verdict: { approved: false, at: 13, rev: 1 } });
+  fireEvent.change(box, { target: { value: "And this." } });
+  await sendBackNow();
+  expect(sent).toEqual(["reply And this.", "verdict"]);
+});
+
+it("doesn't send a reply cleared while Send back was still sending the one before it", async () => {
+  const note = (id: number) => ({ id, rev: 1, author: "teammate:u-maya", at: id, text: `Note ${id}.`, kind: "comment" as const,
+    status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const }, sent: true });
+  const plan = doc(1, "Read this", { threads: [note(1), note(2)] });
+  const sent: string[] = [];
+  let back!: () => void;
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    replyPlan: (_id: string, _thread: number, text: string) => {
+      sent.push(`reply ${text}`);
+      return new Promise<Plan>((resolve) => { back = () => resolve(plan); });
+    },
+    decidePlan: async () => { sent.push("verdict"); return plan; } };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-send-back");
+  const [, second] = [1, 2].map((id) => {
+    const thread = within(screen.getByTestId(`thread-${id}`));
+    fireEvent.click(thread.getByRole("button", { name: "Reply" }));
+    const box = thread.getByRole("textbox", { name: "Reply" });
+    fireEvent.change(box, { target: { value: `Reply ${id}.` } });
+    return box;
+  });
+
+  await sendBackNow();
+  fireEvent.change(second, { target: { value: "" } });
+  await act(async () => back());
+
+  expect(sent).toEqual(["reply Reply 1.", "verdict"]);
+});
+
+it("starts Send back's new draft on an approved version from what is on screen", async () => {
+  const plan = atPhase(doc(1, "Read this"), "approved", 2);
+  const started: unknown[] = [];
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    startPlanDraft: async (id: string, onScreen?: object) => { started.push([id, onScreen]); return versionReply(plan); } };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-send-back");
+  await sendBackNow();
+  expect(started).toEqual([[plan.id, { rev: 1, on_screen_version: 2 }]]);
 });
 
 it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
@@ -538,9 +743,9 @@ it("design doc reader", async () => {
   let plan: Plan = atPhase({ id: visual.id, session: "boss", title: "Cloud workers", rev: 1, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [], reference: "DES-0042",
     teammate_names: { [voter]: "David Chen" },
     sections: [{ id: "summary", title: "Summary", markdown: summary }, { id: "api", title: "API sketch", markdown: 'POST 🚀 with a "token" in the body.' }],
-    decisions: [{ id: "where", title: "Where cloud workers run", mine: "own", votes: { own: [`teammate:${voter}`, "teammate:unknown"] }, options: [{ id: "own", label: "A · Your own server" }, { id: "hosted", label: "B · PawDelta-hosted" }] }],
+    decisions: [{ id: "where", title: "Where cloud workers run", votes: { own: [`teammate:${voter}`, "teammate:unknown"] }, options: [{ id: "own", label: "A · Your own server" }, { id: "hosted", label: "B · PawDelta-hosted" }] }],
     threads: [{ id: 1, kind: "suggestion", rev: 1, author: "supervisor", text: "Tokens end up in logs.", status: "open", at: 1, before: '"token"', after: '"lease"',
-      anchor: { kind: "text", section: "api", start: 14, end: 21, quote: '"token"', state: "current" } }] }, "draft");
+      anchor: { kind: "text", section: "api", start: 14, end: 21, quote: '"token"', state: "current" } }], needs_approvers: true }, "draft");
   const calls: unknown[][] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => plan),
@@ -615,8 +820,8 @@ it("design doc reader", async () => {
   // The column collapses to a strip that keeps both counts; the choice outlives the reader.
   fireEvent.click(screen.getByTestId("plan-review-collapse"));
   expect(screen.queryByTestId("plan-review")).toBeNull();
-  // Asked for approval (elsewhere): reopened, the version is out, its text frozen.
-  plan = atPhase(plan, "asking");
+  // Asked for approval (elsewhere), the comment sent: reopened, the version is out, its text frozen.
+  plan = atPhase({ ...plan, threads: plan.threads!.map((t) => ({ ...t, sent: true })) }, "asking");
   view.unmount();
   open();
   const strip = await screen.findByTestId("plan-review-strip");
@@ -626,30 +831,31 @@ it("design doc reader", async () => {
   expect(screen.queryByTestId("plan-review-strip")).toBeNull();
   expect(localStorage.getItem(REVIEW_COLLAPSED_KEY)).toBe("0");
 
-  // A supervisor's recommendation does not count as the person's selection.
+  // Nothing is picked until the person picks one.
   const section = () => within(screen.getByTestId("plan-doc")).getByRole("region", { name: /Where cloud workers run/ });
   expect(within(section()).getByTitle("David Chen").textContent).toBe("DC");
   expect(within(section()).getByTitle("A teammate").textContent).toBe("AT");
   expect(section().innerHTML).not.toContain(voter);
   expect(decision.getAttribute("data-next")).toBe("true");
   const approve = () => within(screen.getByTestId("plan-verdict")).getByTestId("plan-approve") as HTMLButtonElement;
-  expect(approve().disabled).toBe(true);
+  expect(approve().dataset.state).toBe("pick");
   expect(section().getAttribute("data-state")).toBe("undecided");
   fireEvent.click(screen.getByRole("tab", { name: /Decisions/ }));
   expect(within(screen.getByTestId("plan-todo")).getByRole("button").getAttribute("data-state")).toBe("current");
   await act(async () => fireEvent.click(within(section()).getByRole("radio", { name: "B · PawDelta-hosted" })));
   expect(calls.pop()).toEqual(["confirm", 3, "where", "hosted"]);
-  expect(approve().disabled).toBe(false);
+  expect(approve().dataset.state).toBe("ready");
   expect(section().getAttribute("data-state")).toBeNull();
   // The picks went with each press; Approve approves the version out for approval, and only that.
   await act(async () => fireEvent.click(approve()));
   expect(calls.pop()).toEqual(["approve", 1]);
 });
 
-/* A plan whose latest version is out for approval (phase asking), unless `more` says otherwise. */
+/* A plan whose latest version is out for approval (phase asking), unless `more` says otherwise.
+   Others must approve it, so Approve and Build stay their own presses (PlanSolo.test.tsx). */
 const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => {
   const plan: Plan = { id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
-    sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more };
+    sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], needs_approvers: true, ...more };
   return more.phase ? plan : atPhase(plan, "asking");
 };
 
@@ -758,7 +964,9 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   };
   const reader = (v: VisualDTO) => <PlanReader client={client} visual={v} onBack={() => {}} onChanged={() => {}} />;
   const view = render(reader(visual));
-  await act(async () => reads[0](base));
+  await act(async () => reads[0]({ ...base, threads: [...base.threads!, {
+    ...replied.threads![0], id: 4, status: "resolved",
+  }] }));
   const bar = () => within(screen.getByTestId("plan-verdict"));
   expect(bar().queryByTestId("footer-feedback")).toBeNull();
   // A read goes out (the session's row changed), then the person's reply.
@@ -848,6 +1056,19 @@ it("a design doc Send back the engine refuses shows the refusal, stops counting 
   expect(screen.getByTestId("footer-feedback").dataset.count).toBe("1");
 });
 
+it("review_line_no_wrap keeps the completed gate summary on one line", async () => {
+  const plan = doc(1, "Read this", {
+    sections: [{ id: "context", title: "Context", markdown: "Read this" }],
+    gate: { state: "ready", required: 1, signed: 1, waiting_on: [] },
+  });
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+
+  const summary = await screen.findByTestId("approvals-summary");
+  const line = summary.querySelector("[data-waiting='0'] > b")!;
+  expect(line.classList.contains("truncate")).toBe(true);
+});
+
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
   const row = (sub: string, status: "signed_off" | "waiting", required = true) => ({ sub, required, status });
   let plan = doc(1, "Workers run on your machine.", { gate: { state: "waiting", reason: "Waiting on u_a (1 of 2 required sign-offs).", required: 2, signed: 1, waiting_on: ["u_a"],
@@ -869,7 +1090,7 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   const build = (await screen.findByTestId("plan-approve")) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).not.toContain("u_a");
-  // u_b approved, then changed a pick: the approval stands and the author's sheet says so on that row.
+  // u_b approved, then changed a pick: the approval stands, and the row is still marked.
   expect(screen.getAllByTestId("signoff-u_b").map((r) => [r.dataset.state, r.dataset.pickedAfter])).toContainEqual(["signed", "true"]);
   await openShare();
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("waiting");

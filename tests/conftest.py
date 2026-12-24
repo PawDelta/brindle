@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from brindle import duration_rerun
 from brindle.db import DB
 
 # Native Windows has no tmux, /bin/sh or user ids: the fixtures leave out what needs them.
@@ -226,6 +227,7 @@ AMBIENT_BRINDLE_ENV = (
     "BRINDLE_CLOUD_ROUTE", "BRINDLE_CLAUDE_BIN", "BRINDLE_CODEX_BIN", "BRINDLE_AGY_BIN",
     "BRINDLE_OPENCODE_BIN", "BRINDLE_OPENCODE_POLICY", "BRINDLE_CLAUDE_MANAGED_SETTINGS",
     "BRINDLE_AIRGAP",
+    "BRINDLE_SESSION_DAYS",
     # cloud (CI and company login)
     "BRINDLE_CI_PREVIEW_CLOUDS", "BRINDLE_AWS_ID_TOKEN", "BRINDLE_GCP_ID_TOKEN",
     "BRINDLE_AZURE_ID_TOKEN", "BRINDLE_ID_TOKEN", "BRINDLE_GITLAB_TOKEN",
@@ -349,6 +351,17 @@ def _fresh_google_token_cache():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_library_reads():
+    """The daemon's kept Library scopes and last listings are process-wide; a test never inherits them."""
+    from brindle.daemon import routes_actions, routes_read
+    routes_actions.forget_docs_scopes()
+    routes_read.forget_listings()
+    yield
+    routes_actions.forget_docs_scopes()
+    routes_read.forget_listings()
+
+
+@pytest.fixture(autouse=True)
 def install_as_the_test_found_it(monkeypatch):
     """brindle's install as it is when the test starts, not when its worker imported
     brindle. Its stamp (upgrade._stamp) takes in the source folder's ctime, which any
@@ -466,18 +479,51 @@ def pytest_collection_modifyitems(config, items):
         if (_BRINDLE_CI_FILES.search(item.nodeid.split("::", 1)[0])
                 and not item.get_closest_marker("brindle_ci_guard")):
             item.add_marker(pytest.mark.brindle_ci)
-    if os.environ.get("BRINDLE_CI_TESTS") == "1":
-        return
-    skipped = [item for item in items if item.get_closest_marker("brindle_ci")]
-    if skipped:
-        config.hook.pytest_deselected(items=skipped)
-        items[:] = [item for item in items if not item.get_closest_marker("brindle_ci")]
+    if os.environ.get("BRINDLE_CI_TESTS") != "1":
+        skipped = [item for item in items if item.get_closest_marker("brindle_ci")]
+        if skipped:
+            config.hook.pytest_deselected(items=skipped)
+            items[:] = [item for item in items if not item.get_closest_marker("brindle_ci")]
+    if _DURATION_RUN["rerun"] is not None:
+        # brindle's duration rerun: exactly the over-limit tests it named.
+        keep, rest = duration_rerun.split(items, duration_rerun.load_ids(_DURATION_RUN["rerun"]))
+        if rest:
+            config.hook.pytest_deselected(items=rest)
+        items[:] = keep
 
 
 # A test's call phase must finish within BRINDLE_TEST_DURATION_LIMIT seconds
 # (default 10; 0 turns the guard off) unless it is marked
 # @pytest.mark.slow("why"). Slow tests are what make the suite take hours.
+# brindle's own check runs (brindle.duration_rerun) name a report file and, for
+# its one rerun of a run that failed only on durations, the tests to run.
 _SLOW_TESTS: list[tuple[str, float]] = []
+_DURATION_RUN: dict[str, str | None] = {"report": None, "rerun": None}
+_RERUN_TESTS: dict[str, list] = {}
+
+
+@contextmanager
+def fresh_duration_state():
+    """Run a test's fake pytest session against its own duration state, and put
+    this real session's back before the test's own report is logged: else the
+    real session would lose its report and its over-limit tests."""
+    global _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN
+    saved = _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN
+    _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN = [], {}, {"report": None, "rerun": None}
+    try:
+        yield
+    finally:
+        _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN = saved
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """Take brindle's duration-rerun settings out of the environment, so the
+    suite's own pytest runs don't inherit them, and run a rerun without xdist."""
+    _DURATION_RUN["report"] = os.environ.pop(duration_rerun.REPORT_ENV, None)
+    _DURATION_RUN["rerun"] = os.environ.pop(duration_rerun.RERUN_ENV, None)
+    if _DURATION_RUN["rerun"] is not None and hasattr(config.option, "numprocesses"):
+        config.option.numprocesses = 0   # xdist then runs nothing in parallel
 
 
 def _duration_limit() -> float:
@@ -492,12 +538,20 @@ def _over_limit(report, limit: float) -> bool:
 def pytest_runtest_logreport(report):
     if _over_limit(report, _duration_limit()):
         _SLOW_TESTS.append((report.nodeid, report.duration))
+    if _DURATION_RUN["rerun"] is not None:
+        duration_rerun.record(_RERUN_TESTS, report)
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if hasattr(session.config, "workerinput") or not _SLOW_TESTS:
+    if hasattr(session.config, "workerinput"):
         return
     limit = _duration_limit()
+    if _DURATION_RUN["report"] is not None:
+        duration_rerun.write_session(
+            _DURATION_RUN["report"], limit=limit, status=int(session.exitstatus), over=_SLOW_TESTS,
+            tests=_RERUN_TESTS if _DURATION_RUN["rerun"] is not None else None)
+    if not _SLOW_TESTS:
+        return
     lines = [f"{nodeid}: {secs:.1f}s" for nodeid, secs in sorted(_SLOW_TESTS, key=lambda t: -t[1])]
     session.config.get_terminal_writer().line(
         f"\n{len(lines)} test(s) ran longer than {limit:g}s: make them faster "
@@ -557,6 +611,32 @@ def pytest_runtest_teardown(item, nextitem):
         item.warn(pytest.PytestWarning(
             f"{item.nodeid} left tmux server(s) or socket(s) behind, now removed: {', '.join(leaked)}"))
     _KNOWN_SOCKETS.update(_socket_names())
+
+
+@pytest.fixture(autouse=True)
+def no_first_code_graph(monkeypatch):
+    """Where graphify is installed, a test's repo with no graph would start a real
+    first build (and agents' prompts would differ by whether it finished). Tests of
+    the first build ask for the first_code_graph fixture."""
+    from brindle import codemap
+
+    monkeypatch.setattr(codemap, "_first_build_ready", lambda repo_root: False)
+
+
+@pytest.fixture
+def first_code_graph(monkeypatch):
+    from brindle import codemap
+
+    monkeypatch.setattr(codemap, "_first_build_ready", _REAL_FIRST_BUILD_READY)
+
+
+def _real_first_build_ready():
+    from brindle import codemap
+
+    return codemap._first_build_ready
+
+
+_REAL_FIRST_BUILD_READY = _real_first_build_ready()
 
 
 @pytest.fixture(autouse=True)
@@ -687,7 +767,7 @@ def machine_has_room(monkeypatch):
     spawn._load itself. No detached helper waits for room either, nor for
     disk (a test that wants it full sets disk.free_bytes): a task
     assign/handoff queued starts in-process when it replies, if there's room."""
-    from brindle import disk, spawn, tasks
+    from brindle import check_share, disk, spawn, tasks
 
     def start_once(task_id: str) -> None:
         def start() -> None:
@@ -702,8 +782,13 @@ def machine_has_room(monkeypatch):
         thread.join()
 
     monkeypatch.setattr(disk, "free_bytes", lambda path: 1 << 50)
+    # Keep the default check budget large enough to admit work on small CI hosts.
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
     monkeypatch.setattr(spawn, "_load", lambda: 0.0)
+    monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "pressure", lambda: 1)
+    monkeypatch.setattr(spawn, "available_memory", lambda: 1 << 50)
+    monkeypatch.setattr(check_share, "process_memory", dict)     # no `ps` beside every check a test runs
     monkeypatch.setattr(tasks, "_wait_in_background", lambda task_id: None)
     monkeypatch.setattr(tasks, "start_in_background", start_once)
 
@@ -787,9 +872,15 @@ def provider_http(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def brindle_home(tmp_path, monkeypatch, ambient_brindle_env):
+    from brindle import disk
+
+    # The CLI and daemon must never scan the host's pytest temp tree during tests.
+    # Never undone: a cleanup thread that outlives its test must not find the real one either.
+    disk.gettempdir = lambda: str(tmp_path)
     home = tmp_path / "brindle-home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
     monkeypatch.setenv("BRINDLE_NO_ACTIVE_PING", "1")  # CLI tests use no live active-ping transport.
+    monkeypatch.setenv("BRINDLE_NO_UPDATE_CHECK", "1")  # ... nor PyPI or the published model list.
     monkeypatch.setenv("BRINDLE_CACHE_DIR", str(tmp_path / "brindle-cache"))   # not ~/Library/Caches
     # A fresh store is a new person's: the Autonomous preset, which runs what no
     # rule covers. The tests' policy is Standard (asks), so a test that wants the
@@ -1059,7 +1150,7 @@ def codex_default_model(monkeypatch):
     from brindle import providers
 
     resolve = providers.codex_default_model
-    monkeypatch.setattr(providers, "codex_default_model", lambda cwd, *, env=None: "gpt-5.3-codex")
+    monkeypatch.setattr(providers, "codex_default_model", lambda cwd, **kw: "gpt-5.3-codex")
     return resolve
 
 

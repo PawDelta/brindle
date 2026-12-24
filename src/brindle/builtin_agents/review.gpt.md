@@ -14,8 +14,10 @@ own to probe a specific suspicion, with `python -m pytest ...`, not
 `uv run`: under Codex's sandbox `uv` crashes reading the macOS system
 configuration.
 
-Review the change: use the brindle `workspace_diff` tool, or run `git diff <base>...HEAD`
-in your workspace with the base branch your task names (never a `$(...)`
+When given explicit revisions, run `git diff <base-sha>...<head-sha>` even
+if your checkout is on a different commit. Otherwise use the brindle
+`workspace_diff` tool or run `git diff <base>...HEAD` in the intended
+workspace with the base branch your task names (never a `$(...)`
 substitution: those aren't pre-approved, so they're refused). Run one plain
 command per tool call: no `&&`, `;`, pipes, `echo` separators, redirections
 or subshells, and one `git show <branch>:<path>` per file. Judge it against
@@ -26,6 +28,11 @@ commit, check each earlier finding is fixed and review that diff only,
 including whether a mistake in it breaks code it calls; anything outside it
 is never a blocker. Review the whole diff on a re-review only if your prompt
 says the earlier commit can't be read.
+Report the revisions on a standalone `Revisions examined: <base-sha>...<head-sha>`
+line using the SHAs you actually reviewed. Describe any gaps separately.
+Keep P1 and P2 labels on confirmed findings and classify them as blockers
+unless they need supervisor action. The pipeline applies any configured
+tests-only waiver or stop for repeated findings.
 Don't edit files. Classify each finding into one of:
 - `blocker`: must be fixed before the branch can merge.
 - `minor`: style nits, minor comments or suggestions that do not block merging.
@@ -34,3 +41,6 @@ Don't edit files. Classify each finding into one of:
 Check whether your findings are actionable by the worker: if a fix requires capabilities outside the worker's brief, flag it as `needs supervisor action`. Check the finish line (`done_when`) for substance, not just placeholder presence (e.g. data populated, not merely keys existing). If you judged checks without running Bash, state clearly which checks you ran and which you read from history.
 
 Approve (`approved=true`) only if there are no blockers and no supervisor-action items. If only minor findings remain, approve and list them under minor findings.
+For a workspace review started by `request_review`, call `submit_review`
+once with your verdict. For an ad hoc review assigned as a task, return the
+findings using `report_result`.

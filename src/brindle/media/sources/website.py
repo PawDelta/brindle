@@ -106,8 +106,11 @@ class WebsiteConnector:
     def fetch(self, since: datetime | None) -> list[SourceItem]:
         """Read page snapshots. Collection compares them to the stored text.
 
-        Pages have no reliable publication time, so `since` does not apply.
+        Pages have no reliable publication time, so `since` does not apply. An
+        address that answers with a feed is read as one, and ``kind`` says so
+        for collection to remember.
         """
+        from brindle.media.sources.rss import RSSConnector, is_feed      # rss imports this module
         try:
             start = public_web_url(self.url)
             scope = _scope_path(start)
@@ -120,7 +123,13 @@ class WebsiteConnector:
         items = []
         while pending and len(items) < self.max_pages:
             url = pending.popleft()
-            body = read_body(self.http_get, url, limit=1_000_000)
+            body = read_body(self.http_get, url, limit=2_000_000 if url == start else 1_000_000)
+            if url == start:
+                if is_feed(body):        # a feed's allowance is larger than a page's
+                    self.kind = RSSConnector.kind
+                    return RSSConnector(self.source_id, start, self.http_get, self.visibility).parse(start, body, since)
+                if len(body) > 1_000_000:
+                    raise SourceError("The source response is too large.")
             page = _Page(body.decode("utf-8", errors="replace"))
             items.append(SourceItem(
                 source_id=self.source_id, external_id=url, title=" ".join(" ".join(page.title).split()),

@@ -585,7 +585,8 @@ class ProAccount(_OrgCommands):
         return self._store
 
     def _say(self, msg: str) -> None:
-        print(msg, file=self.out)
+        # At once, even into a pipe: a login goes on to wait for what it just asked the person to do.
+        print(msg, file=self.out, flush=True)
 
     def _client(self, base: str | None) -> auth.Client:
         if base is None:
@@ -824,27 +825,62 @@ class ProAccount(_OrgCommands):
         a display on Linux), else, or with ``--device``, the device code.
         ``open_url``: what opens the authorize URL instead (the desktop app
         opens it in the system browser), which also makes the browser flow
-        the first try. ``watch``: as for :func:`auth.login`."""
+        the first try. ``watch``: as for :func:`auth.login`.
+
+        Once :func:`auth.login` returns, the person is signed in: a later step
+        that fails is reported on its own (:meth:`_signed_in_step`), never as a
+        failed login, which would have them sign in a second time."""
         client = auth.Client(base, transport=self.transport)
         browser = not device and (open_url is not None or loopback.can_open_browser(self.out))
         ent = auth.login(client, self.store, show=self._say, browser=browser, open_url=open_url,
                          watch=watch)
-        back = cloud_credential.take_reauth()   # a federated org's sign-in expired: return to it
-        returned = False
-        if back and back != ent.org_id:
-            try:
-                if back in auth.member_orgs(client, self.store):    # else stay in the default org
-                    ent = auth.switch_org(client, self.store, back, explicit=True)
-                    returned = True
-            except auth.AuthError:
-                log.debug("couldn't return to %s after login", back, exc_info=True)
-        seat = team_seat.Outcome() if returned else self.settle_team_seat(client, "login")
-        if seat.switched is not None:
-            ent = seat.switched
+        returned = self._signed_in_step("returning to your organization", self._return_to_org, client, ent)
+        seat = None if returned else self._signed_in_step(
+            "checking your team seat", self.settle_team_seat, client, "login")
+        seat = seat or team_seat.Outcome()
+        ent = returned or seat.switched or ent
         try:
             who = auth.me(client, self.store)
-        except auth.AuthError:
+        except Exception:  # noqa: BLE001 - only the name to greet them by
+            log.debug("couldn't read the account after login", exc_info=True)
             who = {}
+        self._signed_in_step("showing the account", self._say_signed_in, ent, seat, who)
+        self._signed_in_step("applying your organization's agent setup", self._company_login, client)
+        # The privacy notice this person saw on another machine isn't shown here again (and back).
+        from brindle import active_ping
+
+        self._signed_in_step("reading your privacy choices", active_ping.sync_account,
+                             force=True, client=client, store=self.store)
+        return 0
+
+    def _signed_in_step(self, doing: str, step, *args, **kwargs):
+        """``step``'s result, or None after saying what failed: the sign-in is stored by now."""
+        try:
+            return step(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001 - whatever it is, the person is signed in
+            log.warning("signed in, but %s failed (%s)", doing, type(e).__name__)
+            log.debug("the failed step", exc_info=True)
+            known = isinstance(e, (auth.AuthError, license.LicenseError, credentials.CredentialError))
+            try:
+                print(f"brindle account: you're signed in, but {doing} failed: {e if known else type(e).__name__}",
+                      file=self.err, flush=True)
+            except (OSError, ValueError):      # nobody reads it any more
+                pass
+            return None
+
+    def _return_to_org(self, client, ent) -> license.Entitlement | None:
+        """The org a federated sign-in expired in, now switched back to; None: stay in the default one."""
+        back = cloud_credential.take_reauth()
+        if not back or back == ent.org_id:
+            return None
+        try:
+            if back in auth.member_orgs(client, self.store):
+                return auth.switch_org(client, self.store, back, explicit=True)
+        except auth.AuthError:
+            log.debug("couldn't return to %s after login", back, exc_info=True)
+        return None
+
+    def _say_signed_in(self, ent, seat, who: dict) -> None:
         display_name = who.get("name") or who.get("email") or ent.sub
         self._say(f"Logged in as {display_name} ({ent.org_id}), plan {ent.plan}.")
         if seat.switched is not None:
@@ -853,12 +889,6 @@ class ProAccount(_OrgCommands):
             self._say(f"You're in team {org}: `brindle account org use {org}` works as a member.")
         self._say("See what your plan includes: `brindle account`"
                   + ("" if ent.features else "; get brindle Pro: `brindle account upgrade`"))
-        self._company_login(client)
-        # The privacy notice this person saw on another machine isn't shown here again (and back).
-        from brindle import active_ping
-
-        active_ping.sync_account(force=True, client=client, store=self.store)
-        return 0
 
     def _company_login(self, client) -> None:
         """Apply the org's ``agent_setup``, if it has one (nothing otherwise)."""

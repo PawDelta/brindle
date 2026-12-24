@@ -118,10 +118,13 @@ supervisor, workers and reviewer (`npm install -g @anthropic-ai/claude-code`, th
 `claude auth login`). The core workflow is free. The desktop app needs a free brindle account, with no payment
 details; the CLI needs no account.
 
-**The app** (macOS and Linux). Download it from
+**The app** (macOS, Windows and Linux). Download it from
 [getbrindle.io/downloads](https://getbrindle.io/downloads/), open
 it, and under **New session** choose **Watch the practice run** to see a full
 run before pointing it at your own code.
+
+On Windows, choose the x64 or ARM64 installer to match **Settings → System → About → System type**.
+The app includes its own engine and runs without WSL or a separate brindle CLI install.
 
 **The terminal** (macOS, Linux, or Windows through WSL2). The install script installs uv if
 it's missing, then brindle, then runs `brindle doctor`. brindle needs tmux: on macOS the
@@ -142,9 +145,8 @@ brindle                   # a supervisor chat here, with the live sidebar
 
 ### Windows (native, preview)
 
-The CLI can also be installed without WSL, from PowerShell, with no admin rights. This is a
-preview: brindle 0.6.10 on PyPI does not start on native Windows, so until a release with
-Windows support, install from a checkout of this repository:
+The standalone native Windows CLI is in preview. To install it from a checkout of this
+repository, run the following in PowerShell without admin rights.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .
@@ -154,8 +156,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .
 installs uv if it's missing, [psmux](https://github.com/psmux/psmux) with winget if `psmux`
 isn't on PATH, and brindle with `uv tool install` on an x64 CPython 3.12 (on ARM64 Windows
 too). It adds uv's tool folder to your PATH if needed, tells you how to install git or Claude
-Code if they're missing, and ends with `brindle doctor`. Once a release supports Windows,
-this installs it from PyPI with no checkout:
+Code if they're missing, and ends with `brindle doctor`. To install the published CLI from PyPI, run
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PawDelta/brindle/main/scripts/install.ps1 | iex"
@@ -182,6 +183,15 @@ The app and the CLI run on the same engine, so you can use both on the same sess
 
 With no `WS` argument, commands act on the workspace you're in. The
 [guide](https://github.com/PawDelta/brindle/blob/main/docs/guide.md#commands) lists the rest.
+
+Paused sessions expire after 7 days by default. In Settings → General, use
+**Keep paused sessions** to choose 30 days or keep them until you remove them.
+Their branches stay. The next hourly cleanup removes closed sessions and their idle,
+exclusive worktrees. It saves uncommitted changes as patches and archives and
+deletes merged local branches when their reflog shows they advanced from their
+starting commit. For CLI installations, set
+`paused_session_retention` to `"7"`, `"30"`, or `"forever"` in
+`~/.brindle/config.json`. `BRINDLE_SESSION_DAYS` overrides the paused-session age limit.
 
 ## Agents and models
 
@@ -212,18 +222,21 @@ what brindle sends and what you can control with `brindle privacy`, including up
 ping per day from each of the app and CLI (random install ID, app or CLI, version, OS family, install
 age range, first-day flag, signed-in state and a flag for staff where applicable), app first-use steps,
 daily usage counts (`brindle usage-stats off`), and requests to forget old install IDs. In the EU, EEA
-and UK (or where brindle can't tell the region) nothing is sent until you turn it on with
-`brindle privacy on` or in the macOS or Linux app's Settings. Usage counts need their own opt-in.
-On the Windows preview, read the notice and turn counts on in your WSL terminal with
+and UK (or where brindle can't tell the region) nothing is sent until you turn it on: answer `y` when
+a command first asks in your terminal, run `brindle privacy on`, or use the desktop app's
+Settings. All three turn on the active-install count; the daily usage counts need their own opt-in,
+`brindle usage-stats on` or the app's Settings.
+If the Windows app uses an engine running in WSL, read the notice and turn counts on in your WSL terminal with
 `brindle privacy on` for the active-install count and `brindle usage-stats on` for usage counts.
 The background service accepts turn-ons from the desktop app. The CLI changes the settings locally and refuses
-agents it can detect. The CLI checks PyPI for updates
-(`BRINDLE_NO_UPDATE_CHECK` turns that off) and the desktop app checks pawdelta.com for app
+agents it can detect. The CLI checks PyPI for updates, and the CLI and the background service fetch
+the list of new model versions from getbrindle.io, each at most once a day and with nothing about you
+(`BRINDLE_NO_UPDATE_CHECK` turns both off). The desktop app checks pawdelta.com for app
 updates (`"app_updates": false` turns that off); otherwise it talks only to what you set up: model
 endpoints you configure, CI hosts, and your brindle account, which the app requires and the CLI only uses if you sign in.
 
-**Windows?** The CLI runs in WSL2, and [natively as a preview](#windows-native-preview). The app
-is macOS and Linux for now.
+**Windows?** The CLI runs in WSL2, and [natively as a preview](#windows-native-preview). The [desktop app](https://getbrindle.io/downloads/)
+runs natively on Windows x64 and ARM64.
 
 **Can I use it on an existing repo?** Yes. Open the folder in the app, or run `brindle init`
 in it once.

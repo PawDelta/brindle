@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 /* The line icons Media's screens draw, as the mockups do: 24-unit, a 1.6 stroke in currentColor. They sit here
    rather than in components/icons so the shared set stays the app's own. Decorative: a label always sits beside. */
 
-type Props = { size?: number; className?: string };
+export type Props = { size?: number; className?: string };
 
-function Icon({ size = 16, className, children, fill = "none", stroke = "currentColor" }: Props & { children: ReactNode; fill?: string; stroke?: string }) {
+export function Icon({ size = 16, className, children, fill = "none", stroke = "currentColor" }: Props & { children: ReactNode; fill?: string; stroke?: string }) {
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={fill} stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className ?? ""}`}>
       {children}
@@ -50,7 +50,12 @@ export const AtIcon = (p: Props) => (
     <path d="M15.5 8.5v5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8" />
   </Icon>
 );
-export const SettingsIcon = (p: Props) => (
+export const SparkleIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M10 4.5 11.8 9.2 16.5 11 11.8 12.8 10 17.5 8.2 12.8 3.5 11 8.2 9.2zM18 3.5v4M16 5.5h4M18 15v4M16 17h4" />
+  </Icon>
+);
+export const SettingsIcon =(p: Props) => (
   <Icon {...p}>
     <path d="M4 7h9M18 7h2M4 17h2M11 17h9" />
     <circle cx="15.5" cy="7" r="2.3" />
@@ -119,6 +124,33 @@ export const ArrowUpRightIcon = (p: Props) => (
   </Icon>
 );
 
+/* The review. */
+export const ScissorsIcon = (p: Props) => (
+  <Icon {...p}>
+    <circle cx="6" cy="6.5" r="2.5" />
+    <circle cx="6" cy="17.5" r="2.5" />
+    <path d="M8 8 20 18.5M8 16 20 5.5" />
+  </Icon>
+);
+export const UndoIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M9 14 4.5 9.5 9 5" />
+    <path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3" />
+  </Icon>
+);
+export const CopyIcon = (p: Props) => (
+  <Icon {...p}>
+    <rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2" />
+    <path d="M15.5 8.5V6A2 2 0 0 0 13.5 4H6A2 2 0 0 0 4 6v7.5a2 2 0 0 0 2 2h2.5" />
+  </Icon>
+);
+export const TagIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8a1.5 1.5 0 0 1 0 2.1l-5.9 5.9a1.5 1.5 0 0 1-2.1 0z" />
+    <circle cx="8" cy="8" r="1.3" />
+  </Icon>
+);
+
 /* Sources. */
 export const GlobeIcon = (p: Props) => (
   <Icon {...p}>
@@ -154,7 +186,7 @@ export function GithubMark({ size = 16, className }: Props) {
 }
 export function NotionMark({ size = 16, className }: Props) {
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" className={`shrink-0 ${className ?? ""}`}>
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className={`shrink-0 ${className ?? ""}`}>
       <path d="M5.5 3.5h10.8l3.2 2.8v13.2a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z" />
       <path d="M8.5 16.5v-9l7 9v-9" />
     </svg>

@@ -85,6 +85,26 @@ def rpc_process(monkeypatch, messages):
     return proc, popen
 
 
+def test_claude_catalog_lists_models_for_subscription_login(monkeypatch):
+    from brindle import providers, spawn
+
+    reply = {"type": "control_response", "response": {
+        "request_id": "brindle-models", "subtype": "success", "response": {
+            "account": {"email": "member@example.test", "organization": "Example",
+                        "subscriptionType": "Claude Ultra", "apiProvider": "firstParty"},
+            "models": [{"value": "opus", "resolvedModel": "claude-opus-5-6"},
+                       {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6"},
+                       {"value": "claude-opus-5-5", "resolvedModel": "claude-opus-5-5"}],
+        },
+    }}
+    proc = FakeProcess(json.dumps(reply).encode() + b"\n")
+    monkeypatch.setattr(providers, "claude_binary", lambda: "/mock/claude")
+    monkeypatch.setattr(spawn, "start", lambda *a, **kw: proc)
+
+    assert ma._claude_catalog(ma.Request("claude")).models == {
+        "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"}
+
+
 def test_codex_handshake_hidden_models_notifications_and_pagination(monkeypatch):
     proc, popen = rpc_process(monkeypatch, [
         {"id": 1, "result": {}}, {"method": "notice", "params": {}},

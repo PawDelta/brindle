@@ -9,13 +9,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Optional, TextIO
+from typing import Annotated, Callable, Optional, TextIO
 
 import typer
 
 from brindle import agents, git, identity_lock, tmux, workspaces
 from brindle import history as history_mod
-from brindle import keys_cmds, repo_cmds
+from brindle import db_compact, keys_cmds, repo_cmds
 from brindle.usage import format_tokens
 from brindle.config import write_template
 from brindle.db import DB, Workspace
@@ -94,6 +94,7 @@ app.add_typer(agent_app, name="agent")
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
 app.add_typer(media_cli.app, name="media")
+app.add_typer(db_compact.app, name="db")
 trash_app = typer.Typer(no_args_is_help=True, help="Recover removed worktrees.")
 app.add_typer(trash_app, name="trash")
 
@@ -254,7 +255,7 @@ def init(
         write_template(root, values)
         typer.secho(f"✓ wrote {path}", fg="green")
     typer.echo("")
-    results = [c for c in doctor_mod.checks(root) if c.level != doctor_mod.OK]
+    results = [c for group in doctor_mod.stream(root) for c in group if c.level != doctor_mod.OK]
     # .brindle/ is meant to be committed (the local file in it is gitignored)
     # and brindle reads it uncommitted meanwhile, so init's own output is a
     # step to take, not an uncommitted-changes warning.
@@ -738,10 +739,9 @@ def continue_cmd(
             raise typer.Exit(0)
         got = _run(svc.continue_, db, ws, chosen.root.id)
     if got.state == "running":
-        if not attach:
-            _fail(svc.NO_PAUSED)
-        typer.echo(f"Session {got.root.id} is already running; reopening it.")
-        _attach(ws, got.root.tmux_window)
+        typer.echo(f"Session {got.root.id} is already running.")
+        if attach:
+            _attach(ws, got.root.tmux_window)
         return
     if got.state == "recovered":
         typer.secho(f"↺ recovered live session {got.root.id} ({got.restarted} failed agent(s) restarted)", fg="green")
@@ -762,7 +762,6 @@ def continue_cmd(
 @app.command("sessions")
 def sessions_cmd() -> None:
     """List paused sessions in this repo, with the disk their worktrees use."""
-    from brindle import sessions
     from brindle.service import sessions as svc
 
     db = DB()
@@ -773,15 +772,30 @@ def sessions_cmd() -> None:
         return
     for p in found:
         typer.echo(f"{svc.describe(p.session)}  ({p.disk / 1e6:.0f} MB in worktrees)")
-    typer.echo(f"Keeps the newest {sessions.KEEP} for up to {sessions.MAX_AGE_DAYS} days. `brindle prune` cleans up now.")
+
+
+@app.command()
+def rename(
+    session: str = typer.Argument(..., help="Session ID or unambiguous agent ID prefix."),
+    name: str = typer.Argument(..., help="New session name. Pass an empty string to clear it."),
+) -> None:
+    """Set the session's name in the sidebar."""
+    from brindle import sessions
+
+    if not session:
+        _fail("pass a session ID")
+    db = DB()
+    root = _run(agents.get, db, session)
+    saved = _run(sessions.rename, db, root.id, name)
+    typer.echo(f"Session {root.id} renamed." if saved else f"Session {root.id} name cleared.")
 
 
 @app.command()
 def prune() -> None:
     """Clean up now: old paused sessions, merged worktrees and leftover tmux sessions.
 
-    Drops paused sessions beyond the newest few or older than a week, and old
-    scratch sessions with nothing left to transfer. Removes the worktrees of
+    Drops paused sessions past the retention setting and old scratch sessions
+    with nothing left to transfer. Removes the worktrees of
     finished workers whose branch is already merged, brindle tmux sessions that
     only hold idle shells and no running agent, leftover brindle tmux servers,
     stale locks and empty worktree folders. A removed worktree's branch goes
@@ -818,30 +832,47 @@ def clean(
     worktree: Optional[str] = typer.Option(None, "--worktree", help="Remove just this worktree, merged "
                                            "or abandoned, and its branch (asks first)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before removing."),
+    caches: bool = typer.Option(False, "--caches", help="Only prune the shared build caches "
+                                "(~/.brindle/cache): build copies no live checkout uses (found by a "
+                                "test build in each, which --dry-run runs too), caches of repos brindle "
+                                "no longer knows, then least recently used repos' cargo targets, down to --to."),
+    to: Optional[float] = typer.Option(None, "--to", min=0, max=1e9, help="GB to prune the shared caches "
+                                       "down to (default: retention.cache_gb)."),
 ) -> None:
     """Give disk space back: merged worktrees, old backups, aged archive, big logs.
 
     Removes the worktrees brindle made whose branch is merged (squash merges
     too), with their local branch, keeping each tip under
     refs/brindle-archive/<branch>; database backups beyond the newest few;
-    archived transcripts past `retention`; and rotates brindle's logs. Abandoned
+    archived transcripts past `retention`; and old temp folders from dead pytest
+    runs (not on Windows). It also rotates brindle's logs. Abandoned
     worktrees (unmerged, untouched for `stale_branch_days`) are only listed,
     with their size: --abandoned or --worktree removes them after asking. A
     worktree with uncommitted changes or a live session is never removed, and
     the database itself never is."""
     from brindle import disk
 
+    if to is not None and not caches:
+        raise typer.BadParameter("--to only applies with --caches", param_hint="--to")
     db = DB()
     try:
         here = git.main_repo_root(os.getcwd())
     except git.GitError:
         here = None
+    if caches:
+        for r in disk.prune_caches(db, disk.cache_cap(to), here, dry_run=dry_run):
+            verb = (f"kept ({r['why']})" if r["why"] else "would remove" if dry_run else "removed")
+            typer.echo(f"{verb} {r['path']} ({disk.human(r['size'])})")
+        typer.echo(f"shared caches: {disk.human(disk.size_of(disk.cache_top()))}")
+        return
     if dry_run:
         for line in disk.report_lines(disk.storage_report(db, here)):
             typer.echo(line)
         for it in disk.retain(dry_run=True):
             typer.echo(f"would {_RETAIN_VERB.get(it.why, 'remove')} {it.path} "
                        f"({disk.human(it.size)}, {it.why})")
+        for folder in disk.clean_pytest_leftovers(dry_run=True):
+            typer.echo(f"would remove {folder} (pytest leftovers, unless in use)")
         return
 
     def removed(r: dict) -> None:
@@ -868,6 +899,8 @@ def clean(
                 typer.echo(str(e))
     for it in disk.retain():
         typer.echo(f"{_RETAIN_DONE.get(it.why, 'removed')} {it.path} ({disk.human(it.size)})")
+    for folder in disk.clean_pytest_leftovers():
+        typer.echo(f"removed {folder} (pytest leftovers)")
     left = disk.storage_report(db, here)
     for t in left["worktrees"]:
         if t["state"] == disk.ABANDONED or t["dirty"]:
@@ -963,6 +996,35 @@ def transfer(
     _do_transfer(db, s, dest, branch)
 
 
+@app.command()
+def switch(provider: str,
+           session: Optional[str] = typer.Option(None, "--session", help="Session ID or unambiguous prefix.")) -> None:
+    """Move this session and its workers to PROVIDER."""
+    from brindle import session_switch
+    from brindle.service import sessions as svc
+
+    provider = provider.strip()
+    if not provider:
+        _fail("give a provider to switch to")
+    db = DB()
+    if caller_id := os.environ.get("BRINDLE_AGENT_ID"):
+        from brindle import spawn
+
+        if session and _run(agents.get, db, session).id != caller_id:
+            _fail("Only the session supervisor can switch providers.")
+        command = _run(session_switch.self_switch_command, db, caller_id, provider, time.time())
+        typer.echo(f"Session {caller_id} will pause and switch to {provider}.")
+        if _run(spawn.orphan, command):
+            _fail("could not start the provider switch")
+        return
+    root_id = _run(agents.get, db, session).id if session else _run(svc.session_root, db, os.getcwd())
+    now = time.time()
+    revision = _run(session_switch.recovery_billing_revision, db, root_id, provider, now)
+    consent = {"billing_revision": revision} if revision is not None else {}
+    result = _run(session_switch.switch, db, root_id, provider, now, **consent)
+    typer.echo(f"Session {result['root_id']} · {result['workers_moved']} worker(s) moved")
+
+
 @app.command(cls=_WorkCommand)
 def handover(
     to: str = typer.Option(..., "--to", help="Branch or worktree path for the new supervisor (created if needed)."),
@@ -1014,23 +1076,151 @@ def _stdout_is_terminal() -> bool:
     return _is_terminal(sys.stdout)
 
 
+def _stdin_is_terminal() -> bool:
+    return _is_terminal(sys.stdin)
+
+
 def _in_ci() -> bool:
     from brindle.active_ping import in_ci
 
     return in_ci()
 
 
-def _show_privacy_notice(notice: str) -> bool:
-    # Both output streams must be terminals to acknowledge the notice.
-    # Pagers, redirections and setup probes leave the first send waiting. Nor can
-    # a CI job, whose log may well be a terminal, or a coding agent or
-    # terminal wrapper that runs the command in a terminal of its own.
+def _in_foreground(fd: int) -> bool:
+    # Whether this command is the foreground job of ``fd``'s terminal: only
+    # that one can read from it (POSIX), and only its output is surely the
+    # person's to see.
+    if os.name != "posix":
+        return True
+    try:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def _person_can_see() -> bool:
+    # Both output streams must be terminals to acknowledge the notice, and
+    # the command their foreground job. Pagers, redirections, setup probes and
+    # background jobs leave the first send waiting. Nor can a CI job, whose
+    # log may well be a terminal, or a coding agent or terminal wrapper that
+    # runs the command in a terminal of its own.
     from brindle.active_ping import agent_terminal
 
-    if _in_ci() or not (_stdout_is_terminal() and _stderr_is_terminal()) or agent_terminal():
+    return (not _in_ci() and _stdout_is_terminal() and _stderr_is_terminal() and _in_foreground(2)
+            and not agent_terminal())
+
+
+def _show_privacy_notice(notice: str) -> bool:
+    if not _person_can_see():
         return False
     typer.echo(notice, err=True)
     return True
+
+
+def _terminal_line() -> str:
+    # The next line typed, as the terminal hands it over: with no newline when
+    # Ctrl-D ended it, which readline would go on to read past. A read alone
+    # can miss Ctrl-C until the next key: one that lands just before the read
+    # blocks doesn't wake it. Here the signal also writes a byte to a pipe this
+    # waits on, whenever it lands, and Python then raises its KeyboardInterrupt.
+    if os.name != "posix":
+        return sys.stdin.readline()
+    import select
+    import signal
+
+    keyboard = sys.stdin.fileno()
+    woken, wake = os.pipe()
+    try:
+        os.set_blocking(wake, False)
+        signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        while True:
+            # Blocks nothing: it raises for a signal from before the pipe was
+            # set (or this wait's), which Python may not have noticed yet.
+            signal.pthread_sigmask(signal.SIG_BLOCK, ())
+            ready = select.select([keyboard, woken], [], [])[0]
+            if keyboard in ready:
+                break
+            os.read(woken, 1)
+        return os.read(keyboard, 65536).decode(errors="replace")     # one line at most, longer than any can be
+    finally:
+        signal.set_wakeup_fd(-1)    # no command has one of its own here; clearing it can't fail
+        os.close(woken)
+        os.close(wake)
+
+
+def _read_answer() -> str:
+    """Read a terminal line, returning "\\n" for Enter or "" at EOF."""
+    try:
+        return _terminal_line()
+    except (EOFError, OSError, ValueError):
+        return ""
+
+
+def _person_at_keyboard() -> bool:
+    return _stdin_is_terminal() and _in_foreground(0)
+
+
+def _drop_typeahead() -> bool:
+    # What was typed before a prompt is no answer to it. False: the terminal went away.
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():  # type: ignore[attr-defined]
+            msvcrt.getwch()  # type: ignore[attr-defined]
+        return True
+    import termios
+
+    try:
+        termios.tcflush(0, termios.TCIFLUSH)
+    except termios.error:
+        return False
+    return True
+
+
+def _prompt_line(prompt: str) -> str | None:
+    # The line the person types after ``prompt``, in the terminal's normal
+    # mode; None at EOF. Ctrl-C aborts the command.
+    if not _drop_typeahead():
+        return None
+    try:
+        typer.echo(prompt, err=True, nl=False)
+        line = _read_answer()
+    except KeyboardInterrupt:
+        typer.echo("", err=True)
+        raise
+    if line.endswith("\n"):
+        return line
+    typer.echo("", err=True)    # Finish the prompt line at EOF.
+    return None
+
+
+def _ask_privacy_opt_in(notice: str, keep: Callable[[bool], bool]) -> None:
+    # Where the region requires an opt-in: any command asks for it, and only
+    # where the person can answer (never an agent that `brindle privacy on`
+    # would refuse). Unasked or unanswered, a later command asks.
+    from brindle.active_ping import OPT_IN_QUESTION
+
+    if not (_person_at_keyboard() and _person_can_see()) or _run_by_an_agent():
+        return
+    typer.echo(notice, err=True)
+    # Only a whole line that says so is an answer: ordinary typing never is.
+    while (line := _prompt_line(f"{OPT_IN_QUESTION} ")) is not None:
+        yes = {"y": True, "yes": True, "n": False, "no": False}.get(line.strip().lower())
+        if yes is None:
+            continue
+        if not keep(yes):
+            typer.echo(f"Your answer couldn't be saved. To save it, run: brindle privacy {'on' if yes else 'off'}",
+                       err=True)
+        return
+
+
+def _show_privacy_notice_and_wait(notice: str) -> bool:
+    # A command about to take the screen over (tmux attaching, a dashboard)
+    # would hide the notice the moment it's written: it is shown only where
+    # the person can answer at the keyboard, and seen only once they press
+    # Enter.
+    return (_person_at_keyboard() and _show_privacy_notice(notice)
+            and _prompt_line("Press Enter to continue.") is not None)
 
 
 def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,
@@ -1074,10 +1264,12 @@ def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = F
     from brindle.active_ping import cli_trigger
 
     # A command that takes the screen over at once (tmux attaching, a live
-    # dashboard) would hide the notice the moment it's written: it isn't
-    # shown or recorded then, and a later command's output shows it.
-    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice,
-                _launch_active_ping, count_activity=count_activity)
+    # dashboard) shows the notice before it does and waits for Enter
+    # (_show_privacy_notice_and_wait). Where the region requires an opt-in, any
+    # command asks for it and waits (_ask_privacy_opt_in). The state isn't
+    # locked while either waits.
+    cli_trigger(_show_privacy_notice_and_wait if takes_screen else _show_privacy_notice, _ask_privacy_opt_in,
+                _launch_active_ping, count_activity=count_activity, waits=takes_screen)
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not
@@ -1095,7 +1287,7 @@ _TRIGGERS_ITSELF = frozenset({"account", "login"})
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
 # a person using brindle at a prompt. `ci run` never counts, wherever it runs.
-_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "db", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
 # or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
@@ -1140,7 +1332,7 @@ def default(
             and (not name.startswith("_") or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
-        note_environment_opt_out()
+        note_environment_opt_out(queue_only=name == "db")
     if person and (show_version or (
             name not in _TRIGGERS_ITSELF and not isinstance(ctx.command.get_command(ctx, name), _WorkCommand))):
         bare_start = not name and not show_version
@@ -2674,6 +2866,181 @@ docs_app = typer.Typer(no_args_is_help=True,
 app.add_typer(docs_app, name="docs")
 
 
+plans_app = typer.Typer(no_args_is_help=True,
+                        help="Plans written by your sessions' supervisors: find, build, archive, withdraw an approval request.")
+app.add_typer(plans_app, name="plans")
+
+# -- plans: finding (list, show) ---------------------------------------------------------
+
+
+def _plans_repo() -> str:
+    try:
+        return git.main_repo_root(os.getcwd())
+    except git.GitError:
+        _fail("not in a git repo")
+        raise
+
+
+@plans_app.command("list")
+def plans_list() -> None:
+    """List this repository's plans."""
+    from brindle import plan_find
+
+    for plan in plan_find.listed(_helper_db(), repo_root=_plans_repo()):
+        typer.echo(plan_find.line(plan))
+
+
+@plans_app.command("show")
+def plans_show(plan_id: str = typer.Argument(..., metavar="ID")) -> None:
+    """Show a plan in this repository, including its Markdown."""
+    from brindle import plan_find
+
+    found = plan_find.shown(_helper_db(), _plans_repo(), plan_id)
+    if found is None:
+        _fail(f"no plan {plan_id} in this repo")
+        return
+    plan, markdown = found
+    typer.echo(f"{plan_find.line(plan)}\n\n{markdown}")
+
+
+# -- plans: approval requests (withdraw) -------------------------------------------------
+
+
+@plans_app.command("withdraw")
+def plans_withdraw(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Withdraw the latest pending approval request on a plan."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    if os.environ.get("BRINDLE_AGENT_ID"):
+        _fail("brindle plans withdraw is for the person. Supervisors can use withdraw_plan_ask on their own plan.")
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_asking", "This plan has no pending approval request.", 409)
+        got = plans.withdraw_ask(db, p["id"], latest["version"], by=plan_docs.PERSON)
+    except ServiceError as e:
+        _fail(e.message)
+        return
+    typer.echo(f"Withdrew the approval request for plan {plan_id}, Version {got['version']}.")
+
+
+# -- plans: archive (archive, unarchive) -------------------------------------------------
+
+@plans_app.command("archive")
+def plans_archive(plan_id: str) -> None:
+    """Move a plan to Archived in the local Library."""
+    from brindle import plans
+
+    _run(plans.archive, DB(), plan_id)
+    typer.echo(f"Archived {plan_id}")
+
+
+@plans_app.command("unarchive")
+def plans_unarchive(plan_id: str) -> None:
+    """Restore an archived plan to the local Library."""
+    from brindle import plans
+
+    _run(plans.unarchive, DB(), plan_id)
+    typer.echo(f"Restored {plan_id}")
+
+
+# -- plans: progress (status) ------------------------------------------------------------
+
+
+@plans_app.command("status")
+def plans_status(plan_id: str) -> None:
+    """Show the plan phase and the state of each card."""
+    from brindle import plans, visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        visuals._unlocked(p["root_id"])
+        progress = plans.library_progress(db, p)
+        typer.echo(f"{plan_id}  {progress['plan_phase']}")
+        for card in progress["tasks"]:
+            typer.echo(f"  {card['id']}  {card['state']}  {card['title']}")
+    except ServiceError as exc:
+        _fail(str(exc))
+
+
+# -- plans: build ------------------------------------------------------------------------
+
+# How long `plans build` waits for the daemon, which asks the Library about a shared plan first.
+BUILD_SECONDS = 120
+
+
+def _daemon_person_post(path: str, body: dict, unanswered: str) -> None:
+    """POST to one of the daemon's routes for the person, with its token. The daemon's guard
+    judges this process: it refuses an agent's, and one it can't read."""
+    import http.client
+
+    from brindle.daemon import holds, lifecycle
+
+    token = (lifecycle.read_info() or {}).get("token")
+    conn = holds.daemon_connection(BUILD_SECONDS)
+    try:
+        conn.request("POST", path, json.dumps(body),
+                     {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        status, raw = resp.status, resp.read()
+    except (OSError, http.client.HTTPException):
+        _fail(f"brindle: no answer from brindle's daemon (open the brindle app, or run `brindle daemon`); "
+              f"{unanswered}")
+    finally:
+        conn.close()
+    if status != 200:
+        try:
+            message = json.loads(raw)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            message = f"brindle's daemon answered {status}"
+        _fail(message)
+
+
+@plans_app.command("build")
+def plans_build(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Approve and build a plan nobody else has to approve. For the person only; needs brindle's daemon."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    if why := _run_by_an_agent() or (None if _is_terminal(sys.stdin) else "this isn't a terminal"):
+        _fail(f"brindle: {why}, so the plan was not approved; the person runs `brindle plans build` "
+              "from their own terminal")
+    _docs_arm()    # "airgap": true applies before anything is sent
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        if plans.sharing(db, p)["needs_approvers"]:
+            raise ServiceError("needs_approvers", "Others have to approve this plan: build it in the app.", 409)
+        # As in the app, each decision starts at the supervisor's recommendation.
+        picks = {d["id"]: d["mine"] for d in p["decisions"] if d.get("mine")} | plan_docs.confirmed(db, p)
+        if any(d["id"] not in picks for d in p["decisions"]):
+            raise ServiceError("unpicked", "Some decisions have no pick yet: pick them in the app.", 409)
+        # The app's one Approve press. Never decided in this process: the checks above can miss an
+        # agent, and the daemon refuses a caller it can't read.
+        _daemon_person_post(f"/v1/plans/{p['id']}/decide", {"rev": p["rev"], "approved": True, "picks": picks},
+                            f"check `brindle plans status {plan_id}` before trying again")
+        phase = plans.phase(db, p["id"])
+        # A reviewer the Library named since it was last read: the approval is held, to build once signed.
+        held = (plans.gate(db, plans.get(db, p["id"])) or {}).get("approval_held")
+    except ServiceError as e:
+        _fail(e.message)
+        return
+    for d in p["decisions"]:
+        label = next((o["label"] for o in d["options"] if o["id"] == picks[d["id"]]), picks[d["id"]])
+        typer.echo(f"{d['title']}: {label}")
+    if held:
+        _fail(f"Plan {plan_id} isn't approved yet: it waits on {', '.join(held['waiting_on'])} to sign off, "
+              "and builds once they have.")
+    if phase not in ("building", "shipped"):
+        _fail(f"Plan {plan_id} is not building yet ({phase}).")
+    typer.echo(f"Building plan {plan_id}.")
+
+
 def _docs_arm() -> None:
     """Load this repo's config first, so ``"airgap": true`` in it is in force before any request."""
     from brindle.config import load_repo_config
@@ -3227,6 +3594,33 @@ def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     typer.echo(f"✓ pushed {ws.branch}")
 
 
+review_app = typer.Typer(no_args_is_help=True, help="Review integrated changes without publishing.")
+app.add_typer(review_app, name="review")
+
+
+@review_app.command("pr")
+def review_pr(
+    number: Optional[int] = typer.Argument(None, min=1, help="Published PR number. Defaults to the current checkout."),
+    base: Optional[str] = typer.Option(None, "--base", help="Override the target branch or commit."),
+) -> None:
+    """Review the committed diff. Exit 0 for approval, 1 for findings, 2 for an incomplete review."""
+    from brindle import pr_review
+
+    try:
+        target = pr_review.resolve_target(os.getcwd(), number, base)
+        typer.echo(f"Reviewing {target.base_sha}...{target.head_sha}")
+        verdict = pr_review.run_reviewer(target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        from brindle.redact import mask
+        typer.echo(mask(str(exc)), err=True)
+        raise typer.Exit(2) from exc
+    typer.echo("Approved" if verdict.approved else "Changes requested")
+    if verdict.summary:
+        typer.echo(verdict.summary)
+    if not verdict.approved:
+        raise typer.Exit(1)
+
+
 @app.command(cls=_WorkCommand)
 def pr(
     workspace: Optional[str] = typer.Argument(None),
@@ -3410,6 +3804,7 @@ def agent_rewind(
     to: int = typer.Option(..., "--to", help="the turn to go back to (see `brindle agent turns`)"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="run the fresh session with this profile"),
     note: Optional[str] = typer.Option(None, "--note", help="what to tell the fresh session"),
+    asked: Optional[str] = typer.Option(None, "--asked", help="the person's exact words requesting a model"),
 ) -> None:
     """Rewind a worker to the state after turn N and start a fresh session there.
 
@@ -3417,10 +3812,17 @@ def agent_rewind(
     it was after that turn, the worker is stopped, and a fresh session starts in
     its workspace briefed on the original task, turns 1..N and your note.
     """
-    from brindle import rewind
+    from brindle import model_choice, rewind
 
     db = DB()
     try:
+        target = db.get_agent(agent_id)
+        target_ws = db.get_workspace(target.workspace_id) if target else None
+        repo_root = target_ws.repo_root if target_ws else None
+        agent_origin = bool(model_choice.named_model(profile, repo_root) and _run_by_an_agent())
+        requested = model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"), repo_root, profile, asked,
+                                       guidance="omit --profile to keep the same profile",
+                                       from_agent=agent_origin)
         fresh = rewind.rewind(db, agent_id, to, profile=profile, note=note)
     except (rewind.RewindError, agents.AgentError, git.GitError, FileNotFoundError, ValueError) as e:
         _fail(str(e))
@@ -3428,6 +3830,8 @@ def agent_rewind(
     ws = db.get_workspace(fresh.workspace_id)
     typer.echo(f"✓ rewound {agent_id} to turn {to}; {fresh.id} ({fresh.profile}/{fresh.provider}) "
                f"continues in {ws.id if ws else fresh.workspace_id}")
+    if requested:
+        typer.echo(f"{model_choice.REQUESTED}.")
 
 
 @app.command(cls=_WorkCommand)
@@ -3661,7 +4065,8 @@ def ci_init(
 
 @app.command("_hook", hidden=True)
 def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
-         payload: Optional[str] = typer.Argument(None)) -> None:
+         payload: Optional[str] = typer.Argument(None), *,
+         launch_token: Annotated[str | None, typer.Option(hidden=True)] = None) -> None:
     if event in ("agy-pre-tool", "agy-pre-tool-strict"):
         # agy reads no answer as deny, so this always prints one (ask on any
         # failure; deny under agy_approvals "brindle", where ask would run it).
@@ -3697,7 +4102,7 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
             agent_id = antigravity.agent_from_parent()
         except Exception:  # noqa: BLE001
             agent_id = None
-    if not agent_id:
+    if not agent_id and event != "pre-tool":
         if event in agents.PRE_TOOL_EVENTS:   # no output runs the call: brindle couldn't check it
             typer.echo(agents.pre_tool_failure(event))
         return
@@ -3710,18 +4115,20 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
 
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
-        raise typer.Exit(wake.main(_helper_db(), agent_id))
+        raise typer.Exit(wake.main(_helper_db(), agent_id, launch_token=launch_token))
     if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
         # A permission request's failure means no output: the person is asked as
         # usual. Before a call, no output (or a failed hook) runs it: a deny.
         try:
-            out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+            out = agents.hook_main(DB if event == "pre-tool" else DB(), agent_id, event, text, trusted=agent is not None,
+                                   **({"launch_token": launch_token} if launch_token else {}))
         except Exception as e:  # noqa: BLE001
             if event in agents.PRE_TOOL_EVENTS:
                 typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
-        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
+        out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None,
+                               **({"launch_token": launch_token} if launch_token else {}))
     if out:
         typer.echo(out)
 
@@ -3876,6 +4283,22 @@ def quit_cmd(root_id: str) -> None:
     root = db.get_agent(root_id)
     if root is not None and root.status not in ("paused", "done"):
         agents.pause(db, root_id)
+
+
+@app.command("_switch-session", hidden=True)
+def switch_session_cmd(root_id: str, provider: str, billing_revision: str) -> None:
+    """Complete a supervisor's switch outside the pane the pause will close."""
+    from brindle import session_switch
+    from brindle.redact import mask
+
+    _outlive_terminal()
+    db = _helper_db()
+    try:
+        session_switch.switch(db, root_id, provider, time.time(), billing_revision=billing_revision)
+    except Exception as exc:
+        db.enqueue(root_id, f"Provider switch failed: {mask(str(exc))}", None)
+    finally:
+        db.conn.close()
 
 
 @app.command("_close", hidden=True)
@@ -4066,7 +4489,8 @@ def sync_settings_cmd() -> None:
 
 @app.command("_cull", hidden=True)
 def cull_cmd(repo: Optional[str] = typer.Option(None, "--repo")) -> None:
-    from brindle import cull, sessions
+    from brindle import cull, model_feed, sessions
+    from brindle.config import brindle_home
 
     db = _helper_db()
     if repo:
@@ -4075,6 +4499,8 @@ def cull_cmd(repo: Optional[str] = typer.Option(None, "--repo")) -> None:
         except Exception:  # noqa: BLE001 -- detached: nobody to report to
             pass
     cull.sweep_quietly(db)
+    # Here rather than in the start that launched this, which can exit before the reply.
+    model_feed.refresh(brindle_home())
 
 
 @app.command("_flush", hidden=True)
@@ -4105,12 +4531,21 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
     prompt (or, when a check fails, send the worker the failing output and
     start none). Started detached from start_review, so the review still starts
     even if the MCP server that asked for it has exited."""
-    from brindle import active_ping, gates, pipeline
+    from brindle import active_ping, gates, model_choice, pipeline
 
     db = _helper_db()
     ws = db.get_workspace(workspace_id)
     if ws is None:
         return
+    if model_choice.named_model(profile, ws.repo_root):
+        try:
+            if (not agents.review_request_matches_model(ws, profile, request_id, second, slot, auto_profile)
+                    and _run_by_an_agent()):
+                model_choice.check(db, os.environ.get("BRINDLE_AGENT_ID"), ws.repo_root, profile, None,
+                                   guidance="omit --profile to use the repo's reviewer routing",
+                                   from_agent=True)
+        except model_choice.ModelChoiceError as e:
+            _fail(str(e))
     # Older or explicit helpers may omit --report. Bind before doing any
     # checks, never to whichever report happens to own the branch on failure.
     if report is None:
@@ -4131,19 +4566,20 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
 
 
 @app.command("_session-sync-checks", hidden=True)
-def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
+def session_sync_checks_cmd(workspace_id: str, new_sha: str, claim: str) -> None:
     """Run a session checkout's checks on the files a sync with origin's
     default branch brought in, and tell its supervisor. Started detached by
     brindle.session_sync."""
     from brindle import session_sync
 
-    session_sync.run_checks(_helper_db(), workspace_id, old_sha)
+    session_sync.run_checks(_helper_db(), workspace_id, new_sha, claim)
 
 
 @app.command("_check-milestones", hidden=True)
 def check_milestones_cmd(root_id: str, workspace_id: str,
                          position: Optional[int] = typer.Option(None, "--position"),
                          claim: Annotated[Optional[float], typer.Option("--claim")] = None,
+                         automatic: Annotated[bool, typer.Option("--automatic")] = False,
                          merge_diff: Annotated[Optional[str], typer.Option("--merge-diff")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
@@ -4157,7 +4593,9 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
         return
     before = {m.id: m.status for m in db.milestones(root_id)}
     try:
-        if merge_diff is None:
+        if automatic:
+            text = autopilot.check_milestones(db, root_id, ws, position, automatic=True)
+        elif merge_diff is None:
             text = autopilot.check_milestones(db, root_id, ws, position)
         else:
             text = autopilot.check_milestones(db, root_id, ws, merge=json.loads(merge_diff))
@@ -4169,7 +4607,6 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
     try:
         autopilot.start_audit(db, root_id, ws)
     except Exception as e:  # noqa: BLE001
-        db.update_autopilot(root_id, state="running")
         text += (f"\n\nThe completion audit couldn't start: {e}. Fix that and call check_milestone "
                  "again, or ask the user whether to turn it off (\"goal_audit\": false in "
                  ".brindle/config.json).")
@@ -4207,7 +4644,7 @@ def warm_checks_cmd(workspace_id: str) -> None:
         # A new commit makes this run's result useless (the review and the
         # gate want the new head), so give up and free the check slot.
         gates.check_summary(db, ws, workspaces.config_for(db, ws),
-                            cancel=lambda: gates.head(ws) != sha)
+                            cancel=lambda: gates.head(ws) != sha, kind="warm")
     except gates.Abandoned:
         pass
 

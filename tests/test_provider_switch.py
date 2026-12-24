@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from brindle import agents, autopilot, config, preflight, provider_switch, quota, tmux, workspaces
+from brindle import agents, autopilot, config, preflight, provider_switch, quota, session_switch, tmux, workspaces
 from brindle.db import Agent, Task
 
 NOW = 1_800_000_000.0
@@ -23,7 +23,7 @@ def world(monkeypatch):
     ``installed`` per test. Unknown quota reads as in quota, as quota.headroom does."""
     state = {"quotas": {}, "installed": {"claude", "codex", "antigravity"}}
     monkeypatch.setattr(quota, "get", lambda provider, **kw: state["quotas"].get(provider))
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw:
                         [] if provider in state["installed"] else [f"{provider} not installed"])
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot())
@@ -147,27 +147,33 @@ def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, re
     pytest.param("environment", marks=pytest.mark.variant("an API key in the environment means per-token billing")),
     pytest.param("org_key_env", marks=pytest.mark.variant("org key metadata overrides a subscription-auth profile")),
     pytest.param("org_key_helper", marks=pytest.mark.variant("org helper metadata must block switching without running the helper")),
+    pytest.param("codex_key", marks=pytest.mark.variant("Claude sign-in must not make a Codex key route eligible")),
+    pytest.param("codex_sign_in", marks=pytest.mark.variant("a Claude key must not disqualify a Codex sign-in route")),
 ])
 def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, monkeypatch, billing):
-    _session(db, repo, provider="codex")
-    config.set_user("quota_switch", "auto")
+    cross_provider = billing in ("codex_key", "codex_sign_in")
+    source = "claude" if cross_provider else "codex"
+    _session(db, repo, provider=source)
     world["installed"] = {"claude", "codex"}
-    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
-    if billing == "quota":
-        monkeypatch.setattr(quota, "_key_billed", lambda provider: provider == "claude")
+    world["quotas"][source] = _limited(source, NOW + HOUR)
+    auth = None
+    if cross_provider:
+        from brindle import connections
+
+        config.set_user(connections.KEY, {
+            "claude": {"method": "sign_in" if billing == "codex_key" else "api_key"},
+            "codex": {"method": "api_key" if billing == "codex_key" else "sign_in"},
+        })
+    elif billing == "quota":
+        monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
     elif billing == "profile":
-        from dataclasses import replace
+        from brindle import connections
 
-        from brindle import profiles
-
-        load = profiles.load_profile
-        monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="api_key"))
+        config.set_user(connections.KEY, {"claude": {"method": "sign_in"}})
+        auth = "api_key"
     elif billing == "environment":
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     else:
-        from dataclasses import replace
-
-        from brindle import profiles
         from brindle.pro import managed_models, team_policy
         from brindle.service.routing import RoutingPolicy
 
@@ -177,15 +183,62 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
         managed = managed_models.Managed("org", route, False)
         monkeypatch.setattr(RoutingPolicy, "load", lambda *a, **kw:
                             RoutingPolicy(team_policy.Access(org_id="org"), managed, str(repo)))
-        load = profiles.load_profile
-        monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="subscription"))
+        auth = "subscription"
 
         def unexpected_credentials(*args, **kwargs):
             pytest.fail("billing classification must not retrieve credentials")
 
         monkeypatch.setattr(managed_models, "org_key_env", unexpected_credentials)
+    if auth is not None:
+        profiles = repo / ".brindle" / "agents"
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / "supervisor.md").write_text(f"---\nauth: {auth}\n---\n")
+    config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW)
-    assert spawned == [] and provider_switch.open_offer(db, "root") is None
+    assert [call["provider_name"] for call in spawned] == (["codex"] if billing == "codex_sign_in" else [])
+    assert provider_switch.open_offer(db, "root") is None
+
+
+@pytest.mark.parametrize("claude_method,codex_method,codex_auth", [
+    pytest.param("api_key", "sign_in", "subscription", marks=pytest.mark.variant(
+        "a source key must not deny a sign-in destination its subscription")),
+    pytest.param("sign_in", "api_key", "api_key", marks=pytest.mark.variant(
+        "a source subscription must not strip the key of a manually selected key route")),
+])
+def test_switched_supervisor_launch_uses_destination_connection(db, repo, world, monkeypatch,
+                                                               claude_method, codex_method, codex_auth):
+    from brindle import connections, prompt_answer, providers
+
+    ws = _session(db, repo)
+    config.set_user(connections.KEY, {"claude": {"method": claude_method},
+                                     "codex": {"method": codex_method}})
+    key = {"OPENAI_API_KEY": "test-codex-key"}
+    monkeypatch.setenv("OPENAI_API_KEY", key["OPENAI_API_KEY"])
+    monkeypatch.setattr(agents, "_inherited_environment", lambda session: key)
+    monkeypatch.setattr(providers, "codex_chatgpt_login", lambda: False)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: None)
+    monkeypatch.setattr(tmux, "mark_launched", lambda *a: None)
+    profiles, panes = [], []
+    command = providers.Codex.command
+
+    def build_command(provider, ctx):
+        profiles.append(ctx.profile)
+        return command(provider, ctx)
+
+    def open_window(db, agent, ws, *args, **kwargs):
+        panes.append(agents._effective_window_env(agent, ws))
+        return "%codex"
+
+    monkeypatch.setattr(providers.Codex, "command", build_command)
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    agents.spawn(db, ws, agents.SUPERVISOR, provider_name="codex", claim_goals=False)
+
+    [profile], [pane] = profiles, panes
+    assert profile.provider == "codex"
+    assert profile.auth == codex_auth
+    assert "CLAUDE_CODE_USE_BEDROCK" not in profile.env
+    assert "CLAUDE_CODE_USE_BEDROCK" not in pane
+    assert pane.get("OPENAI_API_KEY") == (key["OPENAI_API_KEY"] if codex_method == "api_key" else None)
 
 
 @pytest.mark.parametrize("change", [
@@ -330,6 +383,25 @@ def test_offer_never_targets_a_policy_denied_provider(db, repo, world, spawned, 
     assert provider_switch.inbox_items(db, str(repo), now=NOW) == []
 
 
+@pytest.mark.variant("a switch target using the Opus alias remains eligible under a 5.5-only grant")
+def test_switch_offers_opus_when_the_org_allows_its_launch_version(db, repo, world, monkeypatch):
+    from brindle import policy, profiles
+    from brindle.pro import team_policy
+
+    ws = _session(db, repo, provider="codex")
+    world["installed"] = {"claude", "codex"}
+    world["quotas"] = {"codex": _limited("codex", NOW + HOUR)}
+    org = team_policy.OrgPolicy(org_id="org", version=1, allowed_models=("claude-opus-5-5",))
+    monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: org)
+    monkeypatch.setattr(policy, "plugin", lambda *a: team_policy.ProPolicy(ws.repo_root))
+    monkeypatch.setattr(agents, "supervisor_launch_profile", lambda *a, **kw: profiles.load_profile("dev.claude-opus"))
+
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    assert offer is not None and offer.to_provider == "claude"
+    # The person's own switch of the whole session judges the same launch version.
+    assert "claude" in {target["provider"] for target in session_switch.targets(db, "root", NOW)}
+
+
 @pytest.mark.variant("a rate-limited target provider is skipped by the switch, via provider_health")
 def test_switch_passes_over_a_rate_limited_target(db, repo, world, monkeypatch):
     from brindle import provider_health
@@ -355,7 +427,7 @@ def test_offer_plan_windows_and_headroom_use_the_supplied_clock(world, monkeypat
     assert provider_switch.limited_until("claude", NOW + HOUR) is None
     # Expired windows cannot reduce a target's headroom.
     assert provider_switch.pick_target("claude", None, NOW + HOUR) == "codex"
-    monkeypatch.setattr(quota, "_key_billed", lambda p: p == "claude")
+    monkeypatch.setattr(quota, "_key_billed", lambda p, *, auth=None: p == "claude")
     assert provider_switch.limited_until("claude", NOW) is None
     assert provider_switch.limited_until("native", NOW) is None
     assert provider_switch.pick_target("native", None, NOW) is None
@@ -744,16 +816,54 @@ def test_handoff_failed_start_is_consumed_and_route_scopes_the_offer(db, repo, w
     assert len(attempts) == 1
 
 
-def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, repo, world, tmp_path, monkeypatch):
+@pytest.mark.variant("Codex can record environment context ahead of the startup prompt")
+@pytest.mark.parametrize("grouped", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Codex can group repository instructions with the environment in one user entry"))])
+def test_handoff_skips_codex_startup_context_and_keeps_later_quotes(db, repo, world, tmp_path, monkeypatch, grouped):
+    from brindle import usage
+    from brindle.providers import NO_BROWSER_NOTE
+
+    _session(db, repo, provider="codex")
+    task = "Check the launch"
+    context = f"<environment_context>\n  <cwd>{repo}</cwd>\n  <shell>bash</shell>\n</environment_context>"
+    repo_instructions = f"# AGENTS.md instructions for {repo}\n\n<INSTRUCTIONS>\nProject brief\n</INSTRUCTIONS>"
+    context_blocks = (repo_instructions, context) if grouped else (context,)
+    startup = f"Supervisor brief\n\n{task}{agents.RESUME_NOTE}\n\n{NO_BROWSER_NOTE}"
+    rollout = tmp_path / "rollout.jsonl"
+    db.update_agent("root", task=task, session_ref="known-session", config_home=str(tmp_path))
+    monkeypatch.setattr(usage, "find_codex_rollout", lambda *args: rollout)
+    entries = [{"type": "session_meta", "payload": {"id": "known-session"}}]
+    entries.extend({"type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": body} for body in blocks]}}
+                   for blocks in (context_blocks, (startup,), context_blocks, (startup,)))
+    rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+    quoted_context = "\n".join(context_blocks)
+    assert provider_switch._transcript_tail(db, db.get_agent("root")) == [f"user: {quoted_context}", f"user: {startup}"]
+
+
+@pytest.mark.parametrize("legacy", [False, pytest.param(True, marks=pytest.mark.variant(
+    "An oversized legacy handoff resumes from its archive preview instead of its saved task"))])
+def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, repo, world, tmp_path, monkeypatch,
+                                                                       legacy):
     from datetime import datetime, timezone
     from pathlib import Path
 
-    from brindle import usage
+    from brindle import providers, sessions, usage
 
     _session(db, repo, provider="codex")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     source_home = tmp_path / "source-codex"
-    db.update_agent("root", session_ref="known-session", config_home=str(source_home))
+    task = "Start the review"
+    startup = task
+    if legacy:
+        task = f"{sessions.HANDOVER_PREFIX}old\n" + "🧰" * (provider_switch._prompt_budget() // 4 + 1000)
+        startup = provider_switch.handoff_preview(task)
+        entry = provider_switch.handoff_entry(startup + agents.RESUME_NOTE)
+        with db.tx() as c:
+            provider_switch.save_handoff(c, "root", entry, task, "Start the review")
+        db.set_mark("root", provider_switch.HANDOFF_STARTUP, entry)
+    db.update_agent("root", session_ref="known-session", config_home=str(source_home), task=task)
     monkeypatch.setattr(quota, "codex_home", lambda: source_home)
     monkeypatch.setattr(usage.time, "time", lambda: NOW)
     day = usage.time.strftime("%Y/%m/%d", usage.time.localtime(NOW))
@@ -761,17 +871,28 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
             "timestamp": datetime.fromtimestamp(NOW, timezone.utc).isoformat()}
     rollout = source_home / "sessions" / day / "rollout-test-known-session.jsonl"
     rollout.parent.mkdir(parents=True)
+    quoted = f"{sessions.HANDOVER_PREFIX}old, which ran on branch archive."
+    inbox_correction = f"Build from main instead.\nQuoted context: {quoted}"
+    transcript_correction = f"[brindle resumed provider handoff]\n{quoted}\nUse the new port for the preview."
+    db.enqueue("root", inbox_correction, None)
+    submitted = f"Supervisor brief\n\n{startup}{agents.RESUME_NOTE}\n\n{providers.NO_BROWSER_NOTE}"
     recorded = "\n".join(json.dumps(entry) for entry in [
         {"type": "session_meta", "payload": meta},
         {"type": "response_item", "payload": {"type": "message", "role": "user",
-         "content": [{"type": "input_text", "text": "user handoff context"}]}},
+         "content": [{"type": "input_text", "text": submitted}]}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": 'user handoff context about "Start the review"'}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "assistant",
          "content": [{"type": "output_text", "text": "assistant handoff context"}]}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": transcript_correction}]}},
         {"type": "response_item", "payload": {"type": "function_call", "arguments": "private tool traffic"}},
     ]) + "\n{broken\n[]\n{\"unfinished\""
     rollout.write_text(recorded)
     note = provider_switch.handoff_note(db, "root", NOW)
-    assert "user handoff context" in note and "assistant handoff context" in note
+    assert 'user handoff context about "Start the review"' in note and "assistant handoff context" in note
+    assert inbox_correction in note and transcript_correction in note
+    assert "Supervisor brief" not in note
     assert "private tool traffic" not in note and "unfinished" not in note
 
     # Same checkout and start time cannot establish transcript ownership.
@@ -813,10 +934,20 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     assert usage.agent_transcripts(db, db.get_agent("root")) == [log]
     without_text = provider_switch.handoff_note(db, "root", NOW)
     assert "user handoff context" not in without_text
-    log.write_text(json.dumps({"type": "PLANNER_RESPONSE", "text": "recorded response"}) + "\n")
-    assert "recorded response" in provider_switch.handoff_note(db, "root", NOW)
+    entry = provider_switch.handoff_entry(transcript_correction)
+    db.set_mark("root", entry, transcript_correction)
+    db.set_mark("root", provider_switch.HANDOFF_STARTUP, entry)
+    db.mark_delivered(db.enqueue("root", transcript_correction, None, generated_startup=True))
+    db.mark_delivered(db.enqueue("root", transcript_correction, "person"))
+    log.write_text("\n".join(json.dumps(entry) for entry in (
+        {"type": "USER_MESSAGE", "text": f"brindle delivered this message: {transcript_correction}"},
+        {"type": "PLANNER_RESPONSE", "text": "recorded response"},
+        {"type": "USER_MESSAGE", "text": transcript_correction},
+    )) + "\n")
+    tail = provider_switch.handoff_note(db, "root", NOW)
+    assert "recorded response" in tail and tail.count(transcript_correction) == 2
     log.unlink()
-    assert provider_switch.handoff_note(db, "root", NOW) == without_text
+    assert provider_switch.handoff_note(db, "root", NOW).count(transcript_correction) == 1
 
 
 def test_switch_back_once_original_limit_resets(db, repo, world, spawned):

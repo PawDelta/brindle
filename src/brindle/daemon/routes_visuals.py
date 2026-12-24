@@ -21,15 +21,16 @@ from threading import Lock
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
+from uuid import UUID
 
 from starlette.requests import Request
 from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import visuals, visual_offers
+from brindle import plans, visuals, visual_offers
 from brindle.daemon.routes_actions import _endpoint, _get
 from brindle.daemon.routes_read import _json
 from brindle.db import DB
@@ -76,6 +77,7 @@ def _live_doc(db: DB, visual_id: str) -> tuple[str, dict]:
     from brindle import plan_docs
     from brindle.pro import shared_docs
 
+    plans.require_kept_owner(db, visual_id)
     p = plan_docs._plan(db, visual_id)
     share = shared_docs.link(db, visual_id)
     if share is None or not share["doc_id"] or share["access_refused"]:
@@ -272,11 +274,14 @@ def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
     """A sync handler returning a page's file, sent as HTML with the visuals CSP."""
     @wraps(fn)
     def handler(request: Request) -> Response:
+        from brindle.pro import credentials
+
         try:
             visuals.require_enabled()
             db = DB()
             try:
-                body = fn(db, request).read_bytes()
+                with credentials.reading():
+                    body = fn(db, request).read_bytes()
             finally:
                 db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
@@ -292,10 +297,21 @@ def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
 def session_visuals(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     root = request.path_params["id"]
-    if db.get_agent(root) is None:
+    items = visuals.for_session(db, root)
+    missing_root = db.get_agent(root) is None
+    if missing_root:
+        # The Library reader locates a retained plan by its original session.
+        # Nothing else from a removed session should become visible here.
+        retained = {r[0] for r in db.conn.execute(
+            "SELECT id FROM plans WHERE root_id=? AND rev>0 AND state IN ('closed','approved','open','redirected')",
+            (root,))}
+        items = [v for v in items if v["kind"] == "plan" and v["id"] in retained]
+    hidden = visuals.hidden_kept_visuals(db, [v["id"] for v in items])
+    items = [v for v in items if v["id"] not in hidden]
+    if not items and (missing_root or hidden):
         raise ServiceError("not_found", f"no session {root}", 404)
     visuals._unlocked(root)
-    return [visuals.to_dto(db, v) for v in visuals.for_session(db, root)]
+    return [visuals.to_dto(db, v) for v in items]
 
 
 @_json
@@ -354,11 +370,13 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
 
 def answer(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, params["id"])
     rev = body.get("rev")
     return visuals.to_dto(db, visuals.answer(db, params["id"], rev, _get(body, "option"),
                                              _get(body, "note"), _get(body, "attachments", list), body.get("picks")))
@@ -366,39 +384,62 @@ def answer(db: DB, params: dict, body: dict) -> Any:
 
 def dismiss(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.dismiss(db, params["id"], body.get("rev")))
 
 
 def keep(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.keep(db, params["id"]))
 
 
 def unkeep(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.unkeep(db, params["id"]))
 
 
 def mark_read(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.mark_read(db, params["id"], _get(body, "rev", int)))
 
 
 def snapshot(db: DB, params: dict, body: dict) -> Any:
     from brindle import visual_export
 
+    visuals.require_kept_visual_owner(db, params["id"])
     return visual_export.snapshot(db, params["id"], body.get("rev"),
                                   _get(body, "html", default=""),
                                   _get(body, "destination", default="download"),
                                   markdown=_get(body, "markdown"))
 
 
+def _plan_read(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResponse]:
+    @_json
+    @wraps(fn)
+    def read(db: DB, request: Request) -> Any:
+        plans.require_kept_owner(db, request.path_params["id"])
+        return fn(db, request)
+
+    return read
+
+
+def _plan_write(fn):
+    @_endpoint
+    @wraps(fn)
+    def write(db: DB, params: dict, body: dict) -> Any:
+        plans.require_kept_owner(db, params["id"])
+        return fn(db, params, body)
+
+    return write
+
+
 @_json
 def plan(db: DB, request: Request) -> Any:
-    from brindle import plans
-
     visuals.require_enabled()
-    p = plans.get(db, request.path_params["id"])
+    p = plans.get(db, request.path_params["id"], check_kept_owner=True)
     visuals._unlocked(p["root_id"])
     return plans.to_dto(db, p)
 
@@ -410,11 +451,17 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     screen: plans.decide approves, then plans.build builds, each recorded on its own."""
     from brindle import approval_sources, plans
 
+    plans.require_kept_owner(db, params["id"])
+    if _get(body, "follow_up", bool):
+        from brindle import plan_followup
+
+        p = plan_followup.send(db, params["id"], body, approval=approval_sources.PERSON_IN_APP)
+        return plans.to_dto(db, p)
     p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
                      body.get("picks"), body.get("comments"), _get(body, "note"),
                      approval=approval_sources.PERSON_IN_APP,
                      attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply,
-                     then_build=True)
+                     on_screen_version=body.get("on_screen_version", plans.NOT_SAID), then_build=True)
     return plans.to_dto(db, p)
 
 
@@ -423,6 +470,7 @@ def _build_version(db: DB, params: dict, body: dict, reply: Any) -> Any:
     for the reply to be written."""
     from brindle import approval_sources, plans
 
+    plans.require_kept_owner(db, params["id"])
     built = plans.build(db, params["id"], params["n"], approval=approval_sources.PERSON_IN_APP, reply=reply)
     return _version_reply(db, params["id"], built, changed=built["started"], archived=built["archived"])
 
@@ -463,7 +511,7 @@ class _PersonPlanAction:
             await asyncio.shield(finish())
 
 
-async def _send_plan_reply(response: Response, scope: Scope, receive: Receive, send: Send) -> None:
+async def _send_plan_reply(response: ASGIApp, scope: Scope, receive: Receive, send: Send) -> bool:
     async def wait_for_disconnect() -> None:
         while (await receive())["type"] != "http.disconnect":
             pass
@@ -475,10 +523,21 @@ async def _send_plan_reply(response: Response, scope: Scope, receive: Receive, s
     try:
         done, _ = await asyncio.wait((write, disconnect), return_when=asyncio.FIRST_COMPLETED)
         await (write if write in done else disconnect)
+        return write in done
     finally:
         write.cancel()
         disconnect.cancel()
         await asyncio.gather(write, disconnect, return_exceptions=True)
+
+
+class _SharedFollowUpResponse(JSONResponse):
+    def __init__(self, design: dict, dispatch: BackgroundTask) -> None:
+        super().__init__(design)
+        self.dispatch = dispatch
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if await _send_plan_reply(super().__call__, scope, receive, send):
+            await self.dispatch()
 
 
 def withdraw_plan_approval(db: DB, params: dict, body: dict) -> Any:
@@ -507,20 +566,19 @@ def stop_alongside(db: DB, params: dict, body: dict) -> Any:
 
 
 def _plan_now(db: DB, plan_id: str) -> Any:
-    from brindle import plans
-
+    plans.require_kept_owner(db, plan_id)
     return plans.to_dto(db, plans.get(db, plan_id))
 
 
-# Plan drafts and versions (docs/design/plan-versions.md). Each action is the person's, guarded
-# like decide: the daemon's Guard refuses agents, and the engine takes PERSON_IN_APP and no
-# other approval source. Each reply names the plan and revision it answers (PlanVersionActionDTO).
+# Plan drafts and versions (docs/design/plan-versions.md). These routes are the person's:
+# the daemon's Guard refuses agents, and approval and build take PERSON_IN_APP.
+# Each reply names the plan and revision it answers (PlanVersionActionDTO).
 
 
 def _version_reply(db: DB, plan_id: str, got: dict, **extra: Any) -> Any:
-    from brindle import plans
     from brindle.service.dto import PlanVersionActionDTO
 
+    plans.require_kept_owner(db, plan_id)
     p = plans.get(db, plan_id)
     latest = db.latest_plan_version(p["id"])
     return PlanVersionActionDTO(plan_id=p["id"], rev=p["rev"], phase=plans.phase(db, p["id"]),
@@ -543,11 +601,20 @@ def plan_approve_version(db: DB, params: dict, body: dict) -> Any:
     return _version_reply(db, params["id"], got, changed=got["approved"])
 
 
+def plan_withdraw_ask(db: DB, params: dict, body: dict) -> Any:
+    """Withdraw the pending approval request for the version on screen."""
+    from brindle import plan_docs, plans
+
+    got = plans.withdraw_ask(db, params["id"], params["n"], by=plan_docs.PERSON)
+    return _version_reply(db, params["id"], got, changed=True)
+
+
 def plan_start_draft(db: DB, params: dict, body: dict) -> Any:
     """Open a new draft from the latest version; a building version pauses."""
     from brindle import plan_docs, plans
 
-    got = plans.start_draft(db, params["id"], author=plan_docs.PERSON)
+    got = plans.start_draft(db, params["id"], author=plan_docs.PERSON, rev=body.get("rev"),
+                            on_screen_version=body.get("on_screen_version", plans.NOT_SAID))
     return _version_reply(db, params["id"], got, changed=got["started"], draft_rev=got["draft_rev"],
                           paused=got["paused"])
 
@@ -561,28 +628,28 @@ def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
                           library_draft_kept=got["library_draft_kept"])
 
 
-@_json
+@_plan_read
 def plan_version(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
     return plan_docs.version_dto(db, request.path_params["id"], request.path_params["n"])
 
 
-@_json
+@_plan_read
 def plan_history(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
     return plan_docs.timeline(db, request.path_params["id"])
 
 
-@_json
+@_plan_read
 def plan_comparison(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
     return plan_docs.comparison(db, request.path_params["id"], request.path_params["n"])
 
 
-@_json
+@_plan_read
 def plan_revision(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
@@ -607,13 +674,28 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_docs
 
     plan_id = params["id"]
+    plans.require_kept_owner(db, plan_id)
     parent = _get(body, "parent", int)
     question = _comment_question(body)
     text = body.get("text")
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
-    tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
-                           _get(body, "attachments", list), parent=parent, question=question, show_visual=show_visual)
-    if not show_visual and (question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))):
+    # Save the same decision we use for immediate delivery so the verdict won't send it again.
+    question = question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))
+    submission = _get(body, "submission_id")
+    try:
+        submission_id = UUID(submission) if submission is not None else None
+    except ValueError:
+        raise ServiceError("invalid", "submission_id must be a UUID", 400) from None
+    try:
+        tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
+                                _get(body, "attachments", list), parent=parent, question=question,
+                                show_visual=show_visual, submission_id=submission_id)
+    except plan_docs.AlreadySubmitted as saved:
+        # Use the original question decision. If the first response was lost before delivery,
+        # after_reply can still claim the saved question once.
+        tid = saved.thread_id
+        question = saved.question
+    if question and not show_visual:
         from brindle.pro import doc_questions
 
         return JSONResponse(_plan_now(db, plan_id), background=BackgroundTask(
@@ -724,6 +806,7 @@ def _library_call(work: Callable[[Any], Any]) -> Any:
 
 
 def _library(db: DB, plan_id: str, work: Callable[[Any], Any]) -> Any:
+    plans.require_kept_owner(db, plan_id)
     _library_call(work)
     return _plan_now(db, plan_id)
 
@@ -761,7 +844,7 @@ def _kept_here() -> bool | None:
         return None
 
 
-@_json
+@_plan_read
 def plan_access(db: DB, request: Request) -> Any:
     """Who has the plan and what each may do (pro/share_access.py)."""
     from brindle.pro import share_access, share_invites
@@ -772,7 +855,7 @@ def plan_access(db: DB, request: Request) -> Any:
     return {**got, "kept_here": None if got["shared"] else _kept_here()}
 
 
-@_json
+@_plan_read
 def plan_invites(db: DB, request: Request) -> Any:
     """The share panel's changes still on their way to the Library, read
     from this Mac alone: shown even while the Library can't be reached."""
@@ -895,7 +978,7 @@ def plan_unshare(db: DB, params: dict, body: dict) -> Any:
         return _access_write(db, plan_id, stop, revoking=True)
 
 
-@_json
+@_plan_read
 def plan_people(db: DB, request: Request) -> Any:
     """Per-doc search for older clients: the Library's search of its doc, or the
     org's member list when the search is for anyone in the org and the doc
@@ -948,6 +1031,7 @@ def plan_sync(db: DB, params: dict, body: dict) -> Any:
     from brindle.pro import share_invites
 
     plan_id = params["id"]
+    plans.require_kept_owner(db, plan_id)
     include_access = _get(body, "include_access", bool, default=False)
     got = _library_call(lambda sd: sd.sync(db, plan_id, include_access=True) if include_access
                         else sd.sync(db, plan_id))
@@ -994,7 +1078,8 @@ def plan_policy_preview(db: DB, params: dict, body: dict) -> Any:
     from brindle.daemon import routes_actions as actions
     from brindle.pro import review_policies
 
-    paths =review_policies.design_paths(plan_docs.revision(db, params["id"]))
+    plans.require_kept_owner(db, params["id"])
+    paths = review_policies.design_paths(plan_docs.revision(db, params["id"]))
     got = actions.docs_org_api("POST", "review-policies/preview", {"paths": paths, "labels": []}).get("policy_reviewers")
     return {"policies": [r for r in map(review_policies.preview_row, got if isinstance(got, list) else []) if r]}
 
@@ -1163,39 +1248,47 @@ def shared_design_receipts(db: DB, params: dict, body: dict) -> Any:
 
 def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     """A comment, a reply (``parent``), or a question for the person's own
-    supervisor, which starts it only once this answer has been written."""
-    from brindle import plan_docs
+    supervisor, which starts it only once this answer has been written. The
+    outbox keeps the question with the id it was saved as: sent again, it is
+    the same question, and one this can't dispatch (the Library hasn't
+    answered, the daemon ends first) goes with the next shared-plan sync."""
+    from brindle import plan_docs, plan_outbox
 
     doc, repo, parent = params["doc_id"], _get(body, "repo"), _get(body, "parent", int)
     request_changes = _get(body, "request_changes", bool, default=False)
     question = _comment_question(body)
+    text = body.get("text")
     if request_changes and (parent is not None or question):
         raise ServiceError("invalid", "a change request needs its own comment", 400)
-    if parent is not None:
-        return _plan_change(db, body, lambda r: r.reply(doc, body.get("rev"), parent, body.get("text")))
+    if parent is not None and not question:
+        return _plan_change(db, body, lambda r: r.reply(doc, body.get("rev"), parent, text))
 
-    text = body.get("text")
-    show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
+    show_visual = parent is None and question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     if show_visual:
-        design, finish = _shared_design(repo, lambda r: r.ask_visual(
+        design, finish = _plan_change(db, body, lambda r: r.ask_visual(
             db, doc, body.get("rev"), _get(body, "anchor", dict), text))
         return JSONResponse(design, background=BackgroundTask(finish)) if finish else design
 
     def work(r):
+        if parent is not None:
+            return r.reply(doc, body.get("rev"), parent, text, question=True)
         return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text, question=question,
                          request_changes=request_changes)
 
-    design = _shared_design(repo, work) if question else _plan_change(db, body, work)
     if not question:
-        return design
+        return _plan_change(db, body, work)
     from brindle.pro import doc_questions, shared_reader
 
-    thread = shared_reader.asked_thread(design, text)
+    with plan_outbox.writing(db, body.get("client_id"), repo) as client_id:
+        design = _shared_design(repo, work)
+    thread = plan_outbox.saved_question(db, design["me"], doc, client_id)
     if thread is None:
-        log.warning("brindle: a question saved on design %s wasn't found in the Library's answer", doc)
         return design
-    return JSONResponse(design, background=BackgroundTask(
-        doc_questions.after_reply, doc_id=doc, thread_id=thread, owner=design["me"], repo_root=repo))
+    dispatch = BackgroundTask(doc_questions.after_reply, doc_id=doc, thread_id=thread, owner=design["me"], repo_root=repo)
+    if parent is not None:
+        shared_reader.mark_reply_questions(design, {thread})
+        return _SharedFollowUpResponse(design, dispatch)
+    return JSONResponse(design, background=dispatch)
 
 
 def shared_design_suggest(db: DB, params: dict, body: dict) -> Any:
@@ -1263,16 +1356,17 @@ def library_design_plan(db: DB, request: Request) -> Any:
     refused this account, and when no account can be verified: those open in
     the teammate's reader, with what the Library lets this account do."""
     from brindle.daemon import routes_actions as actions
+    from brindle.pro import shared_docs
 
     visuals.require_enabled()
-    row = db.conn.execute("SELECT plan_id, owner, access_refused FROM plan_shares WHERE doc_id=?",
-                          (request.path_params["id"],)).fetchone()
     try:
         me = actions._docs_entitlement(None).sub
     except ServiceError:
         me = None
-    if row is None or row["access_refused"] or me is None or row["owner"] != me:
+    row = shared_docs.plan_share_for_doc(db.conn, request.path_params["id"], me, allow_retained=True)
+    if row is None:
         raise ServiceError("not_found", "this plan wasn't shared from here by this account", 404)
+    plans.require_kept_owner(db, row["plan_id"], account=me)
     v = visuals.get(db, row["plan_id"])
     visuals._unlocked(v["root_id"])
     return visuals.to_dto(db, v)
@@ -1328,7 +1422,7 @@ def _plan_doc(db: DB, plan_id: str) -> str:
     return doc
 
 
-@_json
+@_plan_read
 def plan_share_link(db: DB, request: Request) -> Any:
     repo = request.query_params.get("repo") or None
     doc = _share_link(repo, lambda s: s.plan_doc(db, request.path_params["id"]))
@@ -1490,17 +1584,21 @@ def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
 @_json
 def kept_list(db: DB, request: Request) -> Any:
     visuals.require_enabled()
-    return [visuals.kept_to_dto(k) for k in visuals.kept(db, request.query_params.get("repo") or None)]
+    items = visuals.kept(db, request.query_params.get("repo") or None)
+    hidden = visuals.hidden_kept_visuals(db, [v["id"] for v in items])
+    return [visuals.kept_to_dto(v) for v in items if v["id"] not in hidden]
 
 
 @_json
 def kept_one(db: DB, request: Request) -> Any:
     visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.kept_to_dto(visuals.get_kept(db, request.path_params["id"]))
 
 
 @_page
 def kept_page(db: DB, request: Request) -> Path:
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.kept_page(db, request.path_params["id"])
 
 
@@ -1516,19 +1614,19 @@ ROUTES = [
     Route("/v1/library/designs/{id}/people/{sub}/sign-off", _endpoint(design_person_sign_off), methods=["PUT"]),
     Route("/v1/library/designs/{id}/scopes/{kind}/{scope}", _endpoint(design_scope_delete), methods=["DELETE"]),
     Route("/v1/plans/{id}/access", plan_access),
-    Route("/v1/plans/{id}/access", _endpoint(plan_unshare), methods=["DELETE"]),
+    Route("/v1/plans/{id}/access", _plan_write(plan_unshare), methods=["DELETE"]),
     Route("/v1/plans/{id}/invites", plan_invites),
-    Route("/v1/plans/{id}/invites/receipts", _endpoint(plan_invite_receipts), methods=["POST"]),
-    Route("/v1/plans/{id}/invites/{sub}", _endpoint(plan_invite_dismiss), methods=["DELETE"]),
+    Route("/v1/plans/{id}/invites/receipts", _plan_write(plan_invite_receipts), methods=["POST"]),
+    Route("/v1/plans/{id}/invites/{sub}", _plan_write(plan_invite_dismiss), methods=["DELETE"]),
     Route("/v1/plans/{id}/people", plan_people),
-    Route("/v1/plans/{id}/people", _endpoint(plan_person_invite), methods=["POST"]),
-    Route("/v1/plans/{id}/people/{sub}", _endpoint(plan_person_put), methods=["PUT"]),
-    Route("/v1/plans/{id}/people/{sub}", _endpoint(plan_person_delete), methods=["DELETE"]),
-    Route("/v1/plans/{id}/people/{sub}/sign-off", _endpoint(plan_person_sign_off), methods=["PUT"]),
-    Route("/v1/plans/{id}/scopes/{kind}/{scope}", _endpoint(plan_scope_delete), methods=["DELETE"]),
-    Route("/v1/plans/{id}/reviewers/{sub}", _endpoint(plan_reviewer_put), methods=["PUT"]),
-    Route("/v1/plans/{id}/reviewers/{sub}", _endpoint(plan_reviewer_delete), methods=["DELETE"]),
-    Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_update), methods=["PUT"]),
+    Route("/v1/plans/{id}/people", _plan_write(plan_person_invite), methods=["POST"]),
+    Route("/v1/plans/{id}/people/{sub}", _plan_write(plan_person_put), methods=["PUT"]),
+    Route("/v1/plans/{id}/people/{sub}", _plan_write(plan_person_delete), methods=["DELETE"]),
+    Route("/v1/plans/{id}/people/{sub}/sign-off", _plan_write(plan_person_sign_off), methods=["PUT"]),
+    Route("/v1/plans/{id}/scopes/{kind}/{scope}", _plan_write(plan_scope_delete), methods=["DELETE"]),
+    Route("/v1/plans/{id}/reviewers/{sub}", _plan_write(plan_reviewer_put), methods=["PUT"]),
+    Route("/v1/plans/{id}/reviewers/{sub}", _plan_write(plan_reviewer_delete), methods=["DELETE"]),
+    Route("/v1/plans/{id}/share-link", _plan_write(plan_share_link_update), methods=["PUT"]),
     WebSocketRoute("/v1/visuals/{id}/live", visual_live),
     Route("/v1/library/designs/{id}/ownership/take", _endpoint(ownership_take), methods=["POST"]),
     Route("/v1/library/designs/{id}/ownership/assign", _ownership_assign_route, methods=["POST"]),
@@ -1555,40 +1653,41 @@ ROUTES = [
     Route("/v1/visuals/{id}/snapshot", _endpoint(snapshot), methods=["POST"]),
     Route("/v1/plans/{id}", plan),
     Route("/v1/plans/{id}/decide", _PersonPlanAction(_decide_plan), methods=["POST"], name="decide_plan"),
-    Route("/v1/plans/{id}/versions/ask", _endpoint(plan_ask_for_approval), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/ask", _plan_write(plan_ask_for_approval), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}", plan_version),
-    Route("/v1/plans/{id}/versions/{n:int}/approve", _endpoint(plan_approve_version), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/approve", _plan_write(plan_approve_version), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/withdraw", _plan_write(plan_withdraw_ask), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}/build", _PersonPlanAction(_build_version), methods=["POST"],
           name="build_plan_version"),
-    Route("/v1/plans/{id}/draft", _endpoint(plan_start_draft), methods=["POST"]),
-    Route("/v1/plans/{id}/draft", _endpoint(plan_discard_draft), methods=["DELETE"]),
-    Route("/v1/plans/{id}/approval/withdraw", _endpoint(withdraw_plan_approval), methods=["POST"]),
-    Route("/v1/plans/{id}/cancel", _endpoint(cancel_plan), methods=["POST"]),
-    Route("/v1/plans/{id}/alongside/{task}/stop", _endpoint(stop_alongside), methods=["POST"]),
+    Route("/v1/plans/{id}/draft", _plan_write(plan_start_draft), methods=["POST"]),
+    Route("/v1/plans/{id}/draft", _plan_write(plan_discard_draft), methods=["DELETE"]),
+    Route("/v1/plans/{id}/approval/withdraw", _plan_write(withdraw_plan_approval), methods=["POST"]),
+    Route("/v1/plans/{id}/cancel", _plan_write(cancel_plan), methods=["POST"]),
+    Route("/v1/plans/{id}/alongside/{task}/stop", _plan_write(stop_alongside), methods=["POST"]),
     Route("/v1/plans/{id}/revisions/{n}", plan_revision),
     Route("/v1/plans/{id}/history", plan_history),
     Route("/v1/plans/{id}/revisions/{n}/changes", plan_comparison),
-    Route("/v1/plans/{id}/comments", _endpoint(plan_comment), methods=["POST"]),
-    Route("/v1/plans/{id}/suggestions", _endpoint(plan_suggest), methods=["POST"]),
-    Route("/v1/plans/{id}/edit", _endpoint(plan_edit), methods=["POST"]),
-    Route("/v1/plans/{id}/restore", _endpoint(plan_restore), methods=["POST"]),
-    Route("/v1/plans/{id}/confirm", _endpoint(plan_confirm), methods=["POST"]),
-    Route("/v1/plans/{id}/answers", _endpoint(plan_answer_add), methods=["POST"]),
-    Route("/v1/plans/{id}/answers/{answer}", _endpoint(plan_answer_change), methods=["POST"]),
-    Route("/v1/plans/{id}/threads/{tid:int}/resolve", _endpoint(plan_resolve), methods=["POST"]),
-    Route("/v1/plans/{id}/threads/{tid:int}/accept", _endpoint(plan_accept), methods=["POST"]),
-    Route("/v1/plans/{id}/threads/{tid:int}/reject", _endpoint(plan_reject), methods=["POST"]),
-    Route("/v1/plans/{id}/share", _endpoint(plan_share), methods=["POST"]),
-    Route("/v1/plans/{id}/reviewers", _endpoint(plan_reviewers), methods=["POST"]),
-    Route("/v1/plans/{id}/sync", _endpoint(plan_sync), methods=["POST"]),
+    Route("/v1/plans/{id}/comments", _plan_write(plan_comment), methods=["POST"]),
+    Route("/v1/plans/{id}/suggestions", _plan_write(plan_suggest), methods=["POST"]),
+    Route("/v1/plans/{id}/edit", _plan_write(plan_edit), methods=["POST"]),
+    Route("/v1/plans/{id}/restore", _plan_write(plan_restore), methods=["POST"]),
+    Route("/v1/plans/{id}/confirm", _plan_write(plan_confirm), methods=["POST"]),
+    Route("/v1/plans/{id}/answers", _plan_write(plan_answer_add), methods=["POST"]),
+    Route("/v1/plans/{id}/answers/{answer}", _plan_write(plan_answer_change), methods=["POST"]),
+    Route("/v1/plans/{id}/threads/{tid:int}/resolve", _plan_write(plan_resolve), methods=["POST"]),
+    Route("/v1/plans/{id}/threads/{tid:int}/accept", _plan_write(plan_accept), methods=["POST"]),
+    Route("/v1/plans/{id}/threads/{tid:int}/reject", _plan_write(plan_reject), methods=["POST"]),
+    Route("/v1/plans/{id}/share", _plan_write(plan_share), methods=["POST"]),
+    Route("/v1/plans/{id}/reviewers", _plan_write(plan_reviewers), methods=["POST"]),
+    Route("/v1/plans/{id}/sync", _plan_write(plan_sync), methods=["POST"]),
     Route("/v1/plans/{id}/share-link", plan_share_link),
-    Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_copy), methods=["POST"]),
-    Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_revoke), methods=["DELETE"]),
-    Route("/v1/plans/{id}/stop-sharing", _endpoint(plan_stop_sharing), methods=["POST"]),
-    Route("/v1/plans/{id}/sign-off", _endpoint(plan_sign_off), methods=["POST"]),
-    Route("/v1/plans/{id}/policy-override", _endpoint(plan_policy_override), methods=["POST"]),
-    Route("/v1/plans/{id}/policy-ask", _endpoint(plan_policy_ask), methods=["POST"]),
-    Route("/v1/plans/{id}/policy-preview", _endpoint(plan_policy_preview), methods=["POST"]),
+    Route("/v1/plans/{id}/share-link", _plan_write(plan_share_link_copy), methods=["POST"]),
+    Route("/v1/plans/{id}/share-link", _plan_write(plan_share_link_revoke), methods=["DELETE"]),
+    Route("/v1/plans/{id}/stop-sharing", _plan_write(plan_stop_sharing), methods=["POST"]),
+    Route("/v1/plans/{id}/sign-off", _plan_write(plan_sign_off), methods=["POST"]),
+    Route("/v1/plans/{id}/policy-override", _plan_write(plan_policy_override), methods=["POST"]),
+    Route("/v1/plans/{id}/policy-ask", _plan_write(plan_policy_ask), methods=["POST"]),
+    Route("/v1/plans/{id}/policy-preview", _plan_write(plan_policy_preview), methods=["POST"]),
     Route("/v1/review-policies", review_policies_read),
     Route("/v1/review-policies", _endpoint(review_policies_save), methods=["PUT"]),
     Route("/v1/review-policies/draft-impact", _endpoint(review_policies_impact), methods=["POST"]),

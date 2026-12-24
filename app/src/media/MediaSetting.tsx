@@ -1,25 +1,43 @@
 import type { DaemonClient } from "../api/client";
+import { ChevronRightIcon } from "../components/icons";
 import { setMediaEnabled, useMediaEnabled } from "./enabled";
+import { useMediaAutomation } from "./outreach/useMediaData";
+import { CARD } from "./parts";
+import "./palette.css";
+import { Switch } from "./setup/controls";
+import { AnonymousResultsSetting } from "./settings/AnonymousResultsSetting";
+import { MediaServerSetting } from "./settings/MediaServerSetting";
+import { ReleaseLinkSetting } from "./settings/ReleaseLinkSetting";
 
-/* Settings › General: the Media switch, the engine's own. Off by default; on, Media shows in the sidebar. */
-export function MediaSetting({ client }: { client?: DaemonClient }) {
+/* Settings › General: the Media switch, the engine's own. Off by default; on, Media shows in the sidebar, and
+   Automation, the list of what brindle may do without asking, opens from here. */
+export function MediaSetting({ client, active, onAutomation }: { client?: DaemonClient; active?: boolean; onAutomation?(): void }) {
   const on = useMediaEnabled();
+  const { data } = useMediaAutomation(on && active ? client : undefined);
   return (
-    <div className="flex items-center justify-between gap-s3 px-s2 py-s2">
-      <div>
-        <div>Media</div>
-        <p className="text-sm text-ink-3">Show brindle Media in the sidebar: Today, Sources and Accounts.</p>
+    <div data-media-root className={`${CARD} m-s2 p-1`}>
+      <div className="flex items-center justify-between gap-s3 px-s2 py-s2">
+        <div>
+          <div>Media</div>
+          <p className="text-sm text-ink-3">Show brindle Media in the sidebar: Today, Replies, Sources and Accounts.</p>
+        </div>
+        <Switch on={on} label="Media" onChange={(next) => void setMediaEnabled(next, client)} />
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-label="Media"
-        aria-checked={on}
-        className="rounded-md border border-line px-s2 py-s1"
-        onClick={() => void setMediaEnabled(!on, client)}
-      >
-        {on ? "On" : "Off"}
-      </button>
+      {on && active && <AnonymousResultsSetting client={client} />}
+      {active && client && <MediaServerSetting key={`server-${client.baseUrl}`} client={client} />}
+      {active && client && <ReleaseLinkSetting key={client.baseUrl} client={client} />}
+      {on && onAutomation && (
+        <button type="button" onClick={onAutomation} className="flex w-full items-center justify-between gap-s3 rounded-[var(--m-r-md)] px-s2 py-s2 text-left hover:bg-[var(--m-hover)]">
+          <div>
+            <div>Automation</div>
+            <p className="text-sm text-ink-3">What Media may do without asking, each with its own switch.</p>
+          </div>
+          <span className="flex items-center gap-1.5 text-sm text-ink-2">
+            {data && <span className="font-mono text-xs text-ink-3">{data.rules.length}</span>}
+            <ChevronRightIcon size={14} />
+          </span>
+        </button>
+      )}
     </div>
   );
 }

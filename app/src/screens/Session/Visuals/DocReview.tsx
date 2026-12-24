@@ -10,7 +10,7 @@
    comments, decisions still to take) and opens it again. */
 
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
-import { usePlanDraft } from "./planDrafts";
+import { useReplyDraft, type ReplyDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
 import type { PlanThreadDTO } from "../../../api/schema";
 import { NoteStatus, NoteText, PendingNote, PendingReplies, usePendingNotes } from "./PlanDelivery";
@@ -21,7 +21,7 @@ import { button, field, label, main, quiet } from "../../../components/ui";
 import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
-import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type PickedMention } from "./Mentions";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type MentionScope, type PickedMention } from "./Mentions";
 import { visualLink } from "./client";
 import { VISUAL_LINK, VisualLinkContext } from "./link";
 
@@ -43,7 +43,7 @@ export interface TodoItem {
 }
 
 export interface ThreadActions {
-  reply(thread: number, text: string): Promise<boolean>;
+  reply(thread: number, draft: ReplyDraft): Promise<boolean>;
   resolve(thread: number, resolved: boolean): Promise<boolean>;
   accept(thread: number): Promise<boolean>;
   reject(thread: number): Promise<boolean>;
@@ -87,12 +87,15 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
   );
 }
 
-/* On the author's own plan the engine routes an explicit question or a reply where brindle has spoken. */
-export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">, repliesReach = false): boolean {
+export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict" | "outbox">,
+                                     { repliesReach, replyQuestions }: Pick<MentionScope, "repliesReach" | "replyQuestions">): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
-  if (repliesReach && reply?.author === "person" && !isBrindleAuthor(reply) && (reply.question || brindleInThread(t))) return true;
-  if (t.question) return t.author === "person" && !reply;
+  if (reply?.author === "person" && !isBrindleAuthor(reply)
+      && ((replyQuestions && reply.question) || (repliesReach && brindleInThread(t)))) return true;
+  // A thread that may be the saved copy of an undelivered question isn't being answered.
+  if (t.question) return t.author === "person" && !reply && !plan.outbox?.some((item) =>
+    item.state === "unconfirmed" && item.body.maybe_threads?.includes(t.id));
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
     && latest.author === "person" && !reply?.from_supervisor && latest.sent === true;
@@ -144,9 +147,8 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   judge?: string;
   supervisorReplying: boolean;
 }) {
-  const [draft, setDraft, clearDraft] = usePlanDraft<string>(`reply:${t.id}`);
-  const [replying, setReplying] = useState(!!draft);
-  const text = draft ?? "";
+  const { draft, text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const [replying, setReplying] = useState(!!text);
   const open = t.status === "open";
   const canReply = open && (!limits || limits.reply);
   const suggestion = t.kind === "suggestion";
@@ -155,7 +157,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
+    if (!draft?.text.trim() || !(await actions.reply(t.id, draft))) return;
     clearDraft();
     setReplying(false);
   };
@@ -198,7 +200,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
       )}
       {canReply && replying && (
         <form className="flex items-center gap-2" onSubmit={(e) => void send(e)}>
-          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
+          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} picked={picked} onText={setText} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}
@@ -216,7 +218,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
 }
 
 const draftWords = {
-  comment: { name: "Comment", placeholder: "What should change here? @brindle to ask.", send: "Comment" },
+  comment: { name: "Comment", placeholder: "What should change here?", send: "Comment" },
   suggest: { name: "Why (optional)", placeholder: "Why (optional)", send: "Send suggestion" },
 };
 
@@ -234,6 +236,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
     // A draft saved before Ask left the toolbar may still say "ask": it is a comment now.
     : draftWords[draft.kind] ?? draftWords.comment;
   const mentions = draft.kind !== "suggest" && !draft.rail;
+  const { canAskBrindle = true } = useContext(Mentions);
   const hasChange = !!change && (!!change.before || !!change.after);
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();
   const ready = !stale && (draft.kind === "suggest" ? hasChange || asComment : !!text.trim());
@@ -254,7 +257,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
         ? <Change before={change.before} after={change.after} />
         : <p className="font-medium text-ink">Type your change in the plan: what you delete is struck through, what you type is green.</p>)}
       {mentions
-        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
+        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={canAskBrindle ? `${words.placeholder} @brindle to ask.` : words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
         : <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />}
       {stale && <p role="alert" className="text-xs text-sap">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
       <div className="flex items-center gap-1.5">
@@ -315,8 +318,8 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const answered = threads.filter((t) => t.status !== "open" && (t.kind === "suggestion" || !resolvedInMargin));
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
-  const { repliesReach } = useContext(Mentions);
-  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
+  const mentions = useContext(Mentions);
+  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, mentions)} />;
   let body: ReactNode;
   if (tab === "tasks") {
     body = (
@@ -397,13 +400,15 @@ export interface SignOffRow {
   state: "signed" | "waiting" | "changes" | "waived" | "earlier";
   /* "6 min ago", or the earlier version they signed. */
   note?: string;
-  /* Approved, then changed a decision pick on this revision: the approval stands, and the author is told. */
+  /* Approved, then changed a decision pick on this revision: the approval stands, so the row says so only on hover. */
   pickedAfter?: boolean;
 }
 
+export const pickedAfterHint = (r: SignOffRow) => r.pickedAfter ? "Changed a pick after approving. The approval still counts." : undefined;
+
 /* What a row says beside its name. */
 export function signOffText(r: SignOffRow) {
-  return r.state === "signed" ? `✓ approved${r.note ? ` ${r.note}` : ""}${r.pickedAfter ? " · then changed a pick" : ""}`
+  return r.state === "signed" ? `✓ approved${r.note ? ` ${r.note}` : ""}`
     : r.state === "changes" ? "changes requested" : r.state === "waived" ? "waived" : r.state === "earlier" ? r.note ?? "approved earlier" : r.required ? "waiting" : "not approved";
 }
 
@@ -423,7 +428,7 @@ export function SignOffSheet({ version, rows, count }: {
         {(["required", "optional"] as const).map(group => <div key={group} data-group={group} className="grid gap-2">
           <div className="text-[11.5px]"><b>{group === "required" ? "Required" : "Optional"}</b><span className="text-ink-3"> · {group === "required" ? "the build waits for them" : "recorded, never hold the build"}</span></div>
         {rows.filter(r => r.required === (group === "required")).map((r) => (
-          <span key={r.key} className="flex items-center gap-2 text-ink-2" data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
+          <span key={r.key} className="flex items-center gap-2 text-ink-2" title={pickedAfterHint(r)} data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
             <Avatar who={r.who} />
             <span className="min-w-0 truncate font-medium text-ink">{r.name}</span>
             <span className="flex-1" />

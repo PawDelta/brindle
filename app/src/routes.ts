@@ -32,8 +32,8 @@ export interface SessionRef {
    place (the header's Visuals, a brindle://visual/<id> link in the chat). */
 export type SheetRef = { kind: "review" } | { kind: "changes" } | { kind: "visual"; id: string };
 
-/* Media's three views. */
-export type MediaView = "today" | "calendar" | "drafts" | "replies" | "sources" | "accounts";
+/* Media's views; Automation is a Settings tab, not a Media view. */
+export type MediaView = "today" | "calendar" | "drafts" | "replies" | "launches" | "insights" | "sent" | "sources" | "accounts" | "setup" | "team" | "pause";
 
 /* The Library's views: its designs ("docs"), and its Sources. */
 export type KnowledgeView = "map" | "docs" | "imported" | "decisions" | "kept";
@@ -65,7 +65,7 @@ export type Route =
      repo picked there (its root), its folders' designs; `design`: `doc` is a design, opened in
      the design reader (PlanReader's) before the list loads; `designRepo`: the project it opens
      on (a review card's: a question to the supervisor stays there). */
-  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string }
+  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string; archived?: boolean }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
   | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string }
@@ -103,6 +103,7 @@ export const SETTINGS_TABS = [
   { id: "account", label: "Account" },
   { id: "usage", label: "Usage" },
   { id: "general", label: "General" },
+  { id: "automation", label: "Automation" },
   { id: "providers", label: "Workers & providers" },
   { id: "permissions", label: "Permissions" },
   { id: "format", label: "Plan format" },

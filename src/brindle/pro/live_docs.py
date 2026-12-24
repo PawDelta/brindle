@@ -195,7 +195,9 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
 
         remember_live_review(db, doc_id, review)
     if review is None:
-        share = db.conn.execute("SELECT review FROM plan_shares WHERE doc_id=?", (doc_id,)).fetchone()
+        from brindle.pro.shared_docs import account, plan_share_for_doc
+
+        share = plan_share_for_doc(db.conn, doc_id, account())
         review = json.loads(share["review"]) if share is not None and share["review"] else {}
     rev = frozen if isinstance(frozen, int) and not isinstance(frozen, bool) else review.get("rev")
     rev = rev if isinstance(rev, int) else 0
@@ -413,6 +415,16 @@ def _origin(db: DB, origin: str) -> int | None:
     return None if row is None else row["id"]
 
 
+def _filing_key(db: DB, plan_id: str, key: str) -> str:
+    """The origin an offline edit is filed under on ``plan_id``: its own key, unless
+    a thread under that key is another plan's (filed, whole or in part, on a copy
+    since retained, before the document was imported again). Then the edit is filed
+    afresh under a key of this plan's, the same at every pass, and that copy's
+    history stays as it is."""
+    row = db.conn.execute("SELECT plan_id FROM plan_threads WHERE origin=?", (key,)).fetchone()
+    return key if row is None or row["plan_id"] == plan_id else f"{key}@{plan_id}"
+
+
 def _recovery_text(edit) -> str:
     """The whole of an offline edit as a note says it."""
     text = f"{OFFLINE} It changed {edit['section']} in the live draft, and has no place in this revision as it is."
@@ -450,7 +462,7 @@ def _file_one(db: DB, plan_id: str, edit) -> None:
     from brindle import plan_docs, plans, visuals
     from brindle.service.errors import ServiceError
 
-    key, section, before, after = edit["key"], edit["section"], edit["before"], edit["after"]
+    key, section, before, after = _filing_key(db, plan_id, edit["key"]), edit["section"], edit["before"], edit["after"]
     head = _origin(db, key)
     p = plan_docs._plan(db, plan_id)
     if head is None:
@@ -494,9 +506,10 @@ def _file_offline(db: DB, doc_id: str) -> int:
     each is forgotten only once all of it stands there. One that can't be
     filed now (the plan is approved, a secret in it, ...) stays for the next
     pass. Returns how many are left."""
+    from brindle.pro.shared_docs import account, plan_share_for_doc
     from brindle.service.errors import ServiceError
 
-    share = db.conn.execute("SELECT plan_id FROM plan_shares WHERE doc_id=?", (doc_id,)).fetchone()
+    share = plan_share_for_doc(db.conn, doc_id, account())
     edits = db.conn.execute("SELECT * FROM live_doc_offline WHERE doc_id=? ORDER BY n", (doc_id,)).fetchall()
     if share is None:
         return len(edits)
@@ -1110,7 +1123,7 @@ class Manager:
         self._pool.shutdown(wait=False)
 
 
-def _library_freeze(doc_id: str, reopen: bool) -> Any:
+def _library_freeze(doc_id: str, reopen: bool, *, expected_frozen: int | None = None) -> Any:
     """Freeze the draft as it stands at the Library (its ``rev`` on screen
     being the draft's), or reopen the version out for sign-off. Returns the
     frozen revision, or None once it is open. Raises with the Library's refusal."""
@@ -1123,6 +1136,8 @@ def _library_freeze(doc_id: str, reopen: bool) -> Any:
         return got
 
     draft = ask("GET", "/draft")
+    if expected_frozen is not None and draft.get("frozen") != expected_frozen:
+        raise RelayError("the Library's frozen version has changed", "stale")
     if reopen and draft.get("frozen"):
         ask("POST", "/reopen", {"rev": draft["frozen"]})
     elif not reopen and not draft.get("frozen"):

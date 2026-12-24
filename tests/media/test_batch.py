@@ -49,6 +49,7 @@ def test_daily_batch_projects_stories_and_handles_inbox_actions(db, media_store)
     assert by_id[skipped.id].state is DraftState.SKIPPED
 
 
+@pytest.mark.variant("An embargoed private fact must stay outside the inbox until its own release event unlocks it.")
 def test_private_fact_waits_for_unlock_outside_inbox(media_store):
     private_fact = "Exports will launch on January 14."
     private = add_story(media_store, "unreleased", private_fact, visibility="private", rule=json.dumps({

@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
 import { AppCovered } from "../../../components/ReconnectOverlay";
 import { currentAppTheme } from "../../../components/useAppTheme";
-import { computedSnapshot, frameMessage, sameSource, type VisualFrameProps, type VisualSource } from "./frame";
+import { computedSnapshot, frameMessage, sameSource, type ColorScheme, type VisualFrameProps, type VisualSource } from "./frame";
 
 type Delivery = {
   label: string;
@@ -178,6 +178,7 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
     shown.add(expected);
     let disposed = false;
     let failed = false;
+    let requested: { attempt: number; scheme: ColorScheme } | undefined;
     let closing: Promise<unknown> | undefined;
     // The zoom the page was last given: a page opens at 1, and goes back to 1 when parked (the
     // next reader starts at 1 too).
@@ -222,12 +223,13 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
         if (!matches(payload)) return;
         const message = frameMessage(payload.message);
         if (message?.type !== "brindle.snapshot") return posted.current(payload.message, from);
+        if (requested?.attempt !== message.attempt) return;
         // Variables, @media and complex selectors resolve to literal values before export. The
         // reader may have moved on while the frame rendered: a stale snapshot is dropped.
         // If the frame can't render it at all, the snapshot goes as it came, as computedSnapshot's own fallback.
-        void computedSnapshot(message.html, element.getBoundingClientRect())
+        void computedSnapshot(message.html, element.getBoundingClientRect(), requested.scheme)
           .catch(() => message.html)
-          .then((html) => { if (matches(payload)) posted.current({ ...message, html }, from); });
+          .then((html) => { if (matches(payload) && requested?.attempt === message.attempt) posted.current({ ...message, html }, from); });
       }),
       listen<Delivery>("visual:loaded", ({ payload }) => { if (matches(payload)) theme(); }),
       listen<Delivery>("visual:failed", ({ payload }) => { if (matches(payload)) fail(payload.why); }),
@@ -259,6 +261,7 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
     // A shell that can't ask the page says so as the page would: the reader's Export shows it failed.
     // The attempt is the request's number: the page's answer carries it back.
     snapshot.current = (attempt) => {
+      requested = { attempt, scheme: currentAppTheme() };
       sends = sends.then(() => opened).then((label) => {
         if (disposed) return;
         if (failed || !label) throw new Error("the visual isn't open");

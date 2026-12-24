@@ -39,7 +39,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
 from brindle import providers
-from brindle.db import DB, Message
+from brindle.db import DB, PERSON_SENDER, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
@@ -102,12 +102,6 @@ class SupervisorTools:
 
 
 # -- delivery ----------------------------------------------------------------
-
-
-# The sender id of a message the person typed (the app's chat, `brindle send`),
-# so it is told apart from worker mail (an agent id) and brindle's own notices
-# and reminders (no sender): only this sender is the person speaking.
-PERSON_SENDER = "person"
 
 
 @dataclass
@@ -230,11 +224,13 @@ def end_turn(db: DB, agent_id: str) -> str | None:
     and gives queued mail priority. If the inbox is empty, a "block" reason
     from autopilot.on_stop is queued for the next turn and returned."""
     from brindle import autopilot, supervisor_state, tasks
+    from brindle.pro import doc_questions
 
     agent = db.get_agent(agent_id)
     if agent is None or agent.mode != "interactive":
         return None
 
+    doc_questions.turn_ended(db, agent)
     db.clear_permission_requests(agent_id, keep_terminal=True)
     try:
         tasks.sweep(db)

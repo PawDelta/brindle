@@ -11,7 +11,7 @@
 
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { usePlanDraft } from "./planDrafts";
+import { usePlanDraft, useReplyDraft } from "./planDrafts";
 import type { Plan } from "../../../api/client";
 import type { PlanAnswerDTO, PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } from "../../../api/schema";
 import { DeliveryStatus, NoteStatus, NoteText, PendingReplies, RefusalDetails, useQueuedPick } from "./PlanDelivery";
@@ -158,16 +158,16 @@ export const menuRow = "flex items-center justify-between gap-2";
 
 /* The toolbar's mode: one word ("Viewing ▾") until the person wants another. */
 /* `openInApp`: a host without the app's own actions (readerClient.ts) offers the doc in brindle here too. */
-/* `draft`: a version's draft control (PlanVersions.tsx DraftButton), in place of the mode it names
-   in `instead` (Editing, on a frozen version) or under the modes; `again` names its step for Try again. */
+/* `draft`: a version's draft control (PlanVersions.tsx DraftButton), under the modes; `again`
+   names its step for Try again. */
 export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp, draft }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void }; openInApp?(): void;
-  draft?: { node: ReactNode; again: string; instead?: Mode } }) {
+  draft?: { node: ReactNode; again: string } }) {
   const [open, setOpen] = useState(false);
   return (
     <Menu label={<>{modes.find((m) => m.id === current)?.name} ▾</>} buttonClass={`${quiet} ${open ? "bg-surface-2" : ""}`} place="down" panelClass="w-[290px] !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-mode-menu"
       again={draft?.again}>
       <div role="radiogroup" aria-label="Mode" className="grid gap-px">
-        {modes.filter((m) => m.id !== draft?.instead).map((m) => (
+        {modes.map((m) => (
           <button key={m.id} type="button" role="radio" aria-checked={current === m.id} disabled={!allowed(m.id)}
             onClick={() => { onPick(m.id); setOpen(false); }}
             className="grid cursor-pointer gap-px rounded-md border-0 bg-transparent px-2 py-1.5 text-left hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-45">
@@ -480,15 +480,14 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
   thread: PlanThreadDTO; busy: boolean; canJudge: boolean; canAccept?: boolean; canReply: boolean; canResolve: boolean; actions: ThreadActions; lit: boolean;
   request?: boolean; supervisorReplying?: boolean;
 }) {
-  const [draft, setDraft, clearDraft] = usePlanDraft<string>(`reply:${t.id}`);
-  const [replying, setReplying] = useState(!!draft);
-  const text = draft ?? "";
+  const { draft, text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const [replying, setReplying] = useState(!!text);
   const setHovered = useContext(SetHoveredThread);
   const suggestion = t.kind === "suggestion";
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
+    if (!draft?.text.trim() || !(await actions.reply(t.id, draft))) return;
     clearDraft();
     setReplying(false);
   };
@@ -519,7 +518,7 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
       <PendingReplies thread={t.id} />
       {canReply && replying && (
         <form className="flex items-center gap-2 pl-[25px]" onSubmit={(e) => void send(e)}>
-          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
+          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} picked={picked} onText={setText} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}

@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
 import { PlusIcon } from "../components/icons";
-import { button, quiet } from "../components/ui";
 import { readingOf } from "./fixtures";
 import { GithubMark, GlobeIcon, MailIcon, NotionMark, RssIcon, UploadIcon } from "./icons";
 import type { MediaSource, SourceKind, SourcesData } from "./types";
-import { PAGE_HEAD, SectionHead } from "./parts";
+import { button, CARD, EMPTY, PAGE_HEAD,SectionHead } from "./parts";
 
-/* Sources: what brindle may read, public and private, each with its rule in plain words. Picking one
-   opens a side panel to edit the rule: suggestion chips, and brindle's reading of what was typed. */
+/* Sources: what posts are written from, public and private, each with its rule in plain words. Picking one
+   opens a side panel to edit the rule: suggestion chips, and a reading of what was typed. */
 
-function KindIcon({ kind, size = 18 }: { kind: SourceKind; size?: number }) {
+export function KindIcon({ kind, size = 18 }: { kind: SourceKind; size?: number }) {
   const props = { size, className: "text-ink-2" };
   switch (kind) {
     case "site": return <GlobeIcon {...props} />;
@@ -24,14 +23,14 @@ function KindIcon({ kind, size = 18 }: { kind: SourceKind; size?: number }) {
 
 function SourceRow({ source, rule, selected, onSelect }: { source: MediaSource; rule: string; selected: boolean; onSelect: () => void }) {
   return (
-    <li className="border-t border-line first:border-t-0">
+    <li>
       <button
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[28px_minmax(0,1fr)] items-center min-[1440px]:grid-cols-[28px_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-s1 px-3 py-[13px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
+        className={`grid w-full grid-cols-[40px_minmax(0,1fr)] items-center min-[1440px]:grid-cols-[40px_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-4 rounded-2xl px-4 py-3.5 text-left ${selected ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}
       >
-        <span className="self-start pt-0.5"><KindIcon kind={source.kind} /></span>
+        <span className="grid size-10 place-items-center self-start rounded-xl bg-surface-2"><KindIcon kind={source.kind} /></span>
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium leading-5">{source.name}</span>
           <span className="block truncate text-[13px] leading-[19px] text-ink-2">{source.detail}</span>
@@ -47,7 +46,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
 }) {
   const waiting = source.waiting ?? [];
   return (
-    <aside aria-label={`${source.name} rule`} className="self-start rounded-card border border-line-strong">
+    <aside aria-label={`${source.name} rule`} className={`${CARD} self-start`}>
       <header className="flex items-baseline gap-2 border-b border-line px-s3 py-s2">
         <span className="self-center"><KindIcon kind={source.kind} size={18} /></span>
         <h2 className="text-sm font-semibold">{source.name}</h2>
@@ -61,7 +60,8 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
             value={rule}
             onChange={(e) => onRule(e.target.value)}
             onBlur={(e) => onSettle(e.target.value)}
-            className="mt-s1 block min-h-[38px] w-full rounded-[8px] border border-ink-2 bg-transparent px-3 py-2 text-sm leading-5 text-ink focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink-3/40"
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            className="mt-s1 block min-h-[42px] w-full rounded-xl border border-line-strong bg-transparent px-3.5 py-2 text-sm leading-5 text-ink focus:border-ink-3"
           />
           <ul className="mt-s1 flex flex-wrap gap-2" aria-label="Suggestions">
             {suggestions.map((s) => (
@@ -69,7 +69,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
                 <button
                   type="button"
                   onClick={() => { onRule(s); onSettle(s); }}
-                  className="whitespace-nowrap rounded-full border border-line-strong px-3 py-[5px] text-[13px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+                  className="whitespace-nowrap rounded-[var(--m-r-sm)] bg-surface-2 px-3 py-[5px] text-[13px] text-ink-2 hover:bg-[var(--m-press)] hover:text-ink"
                 >
                   {s}
                 </button>
@@ -87,16 +87,16 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
             <SectionHead count={waiting.length}>Waiting</SectionHead>
             <ul className="mt-s1 space-y-1">
               {waiting.map((w) => (
-                <li key={w.id} className="flex items-center justify-between gap-s2 rounded-md border-l-2 border-line-strong bg-surface-2 px-s2 py-2 text-[13px] text-ink-2">
+                <li key={w.id} className="flex items-center justify-between gap-s2 rounded-xl bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-2">
                   <span className="min-w-0 truncate">{w.text}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-ink-3">{w.ref}</span>
+                  <span className="shrink-0 text-xs text-ink-3">{w.ref}</span>
                 </li>
               ))}
             </ul>
           </section>
         )}
         <section aria-label="Never used">
-          <h3 className="text-[13px] font-medium text-ink-2">Never used from any source</h3>
+          <h3 className="text-[13px] font-medium text-ink-2">Never posted, wherever it comes from</h3>
           <ul className="mt-s1 flex flex-wrap gap-2">
             {neverUsed.map((n) => (
               <li key={n} className="rounded-md bg-surface-2 px-2.5 py-1 text-[13px] text-ink-2">{n}</li>
@@ -104,10 +104,6 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
           </ul>
         </section>
       </div>
-      <footer className="flex justify-end gap-s1 border-t border-line px-s3 py-s1">
-        <button type="button" className={quiet}>Pause reading</button>
-        <button type="button" className={quiet}>Disconnect</button>
-      </footer>
     </aside>
   );
 }
@@ -155,12 +151,13 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
           </button>
         </PageHeader>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-s4 min-[1280px]:grid-cols-[minmax(0,1fr)_400px] overflow-y-auto px-7 pb-s3 pt-7">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-x-6 gap-y-s4 min-[1280px]:grid-cols-[minmax(0,1fr)_420px] overflow-y-auto px-10 pb-s4 pt-2">
         <div className="space-y-s4">
           {groups.map((g) => (
             <section key={g.name} aria-label={g.name}>
-              <div className="px-3 pb-s1"><SectionHead>{g.name}</SectionHead></div>
-              <ul>
+              <div className="pb-3"><SectionHead>{g.name}</SectionHead></div>
+              {g.items.length === 0 && <p data-empty className={EMPTY}>{g.name === "Public" ? "Add your blog or newsroom so posts can be written from it." : "Nothing private is connected."}</p>}
+              <ul className={g.items.length ? `${CARD} space-y-0.5 p-2` : ""}>
                 {g.items.map((s) => (
                   <SourceRow key={s.id} source={s} rule={ruleOf(s)} selected={s.id === selectedId} onSelect={() => setSelectedId(s.id)} />
                 ))}

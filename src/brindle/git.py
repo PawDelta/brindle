@@ -486,12 +486,14 @@ def _stamp(file: Path) -> tuple[int, int, int, int] | None:
 _PACKED: dict[str, tuple[tuple[int, int, int, int], dict[str, str], bool]] = {}
 
 
-def _packed_refs(common: Path) -> dict[str, str]:
+def packed_refs(common: Path) -> dict[str, str]:
     """``packed-refs`` by ref name, parsed once per version of the file."""
     file = common / "packed-refs"
-    stamp = _stamp(file)
-    if stamp is None:
+    try:
+        st = file.stat()
+    except FileNotFoundError:
         return {}
+    stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     key = str(file)
     hit = _PACKED.get(key)
     if hit is not None and hit[0] == stamp:
@@ -500,8 +502,6 @@ def _packed_refs(common: Path) -> dict[str, str]:
         lines = file.read_text().splitlines()
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeDecodeError) as e:
-        raise _Unreadable(file) from e
     refs = {name: sha for sha, _, name in (line.partition(" ") for line in lines) if name and _SHA.fullmatch(sha)}
     if len(_PACKED) >= _BRANCHES_MAX and key not in _PACKED:
         _PACKED.clear()
@@ -534,7 +534,10 @@ def _ref(own: Path, common: Path, name: str, depth: int = 0) -> str | None:
     try:
         text = (where / name).read_text().strip()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-        return _packed_refs(common).get(name)
+        try:
+            return packed_refs(common).get(name)
+        except (OSError, UnicodeDecodeError) as e:
+            raise _Unreadable(common / "packed-refs") from e
     except (OSError, UnicodeDecodeError) as e:
         raise _Unreadable(name) from e
     if text.startswith("ref:"):
@@ -588,7 +591,7 @@ _ONCE: dict[tuple, object] = {}
 def _once_key(path: str | Path, question: list[str]) -> tuple:
     common = _git_dirs(path)[1]
     replace = common / "refs" / "replace"
-    _packed_refs(common)
+    packed_refs(common)
     packed = _PACKED.get(str(common / "packed-refs"))
     if (packed is not None and packed[2]) or (replace.is_dir() and any(replace.iterdir())):
         raise _Unreadable(replace)
@@ -601,7 +604,7 @@ def once(path: str | Path, question: list[str], ask):
     from memory. An ``ask`` that raises is not remembered."""
     try:
         key = _once_key(path, question)
-    except (_Unreadable, OSError):
+    except (_Unreadable, OSError, UnicodeDecodeError):
         return ask()
     if key not in _ONCE:
         answer = ask()
@@ -1357,7 +1360,8 @@ def unlanded_pr_commits(path: str | Path, target: str, head: str,
             (line.partition("\0") for line in log.split("\n") if line)]
 
 
-def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
+def dirty_files(path: str | Path, tracked_only: bool = False, *,
+                ignore_python_bytecode: bool = False) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"
     # arrives as "M app.py", and the three-character slice then eats the first
@@ -1365,7 +1369,13 @@ def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # which is why this survived.
     untracked = "no" if tracked_only else "all"
     proc = run(["status", "--porcelain", f"--untracked-files={untracked}"], path)
-    return [line[3:] for line in proc.stdout.splitlines() if line and not _bookkeeping(line)]
+    return [line[3:] for line in proc.stdout.splitlines() if line and not _bookkeeping(line)
+            and not (ignore_python_bytecode and _untracked_python_bytecode(line))]
+
+
+def _untracked_python_bytecode(line: str) -> bool:
+    # Porcelain quotes unusual paths, but keeps directory separators and the extension literal.
+    return line.startswith("?? ") and bool(re.fullmatch(r"(?:.*/)?__pycache__/[^/]+\.pyc", line[3:].strip('"')))
 
 
 # Autopilot moves a hand-written .brindle/goals.md to the session's own
@@ -1609,7 +1619,8 @@ def _identity_hint(proc: subprocess.CompletedProcess) -> str:
     return ""
 
 
-def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool) -> None:
+def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool, *,
+               branch_label: str | None = None) -> None:
     """Merge ``branch`` into whatever is checked out at ``target_path``.
 
     Only tracked changes block this: stray untracked files (build output,
@@ -1620,14 +1631,14 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
         install_attribution_hook(target_path)
         if dirty_files(target_path, tracked_only=True):
             raise GitError(f"{target_path} has uncommitted changes; commit or stash them first")
-        if squash:
-            proc = _retry_transient(["merge", "--squash", branch], target_path)
-            if proc.returncode == 0:
-                proc = _retry_transient(
-                    ["commit", "--no-edit", "-m", f"Squash merge {branch}"], target_path
-                )
-        else:
-            proc = _retry_transient(["merge", "--no-ff", "--no-edit", branch], target_path)
+        args = ["merge", "--squash"] if squash else ["merge", "--no-ff", "--no-edit"]
+        if branch_label and not squash:
+            args.extend(["-m", f"Merge branch '{branch_label}'"])
+        proc = _run_merge_step([*args, branch], target_path)
+        if squash and proc.returncode == 0:
+            proc = _run_merge_step(
+                ["commit", "--no-edit", "-m", f"Squash merge {branch_label or branch}"], target_path
+            )
         if proc.returncode != 0:
             run(["merge", "--abort"], target_path, check=False)
             raise GitError(
@@ -1647,7 +1658,7 @@ def _is_transient(proc: subprocess.CompletedProcess) -> bool:
     return any(m in text for m in TRANSIENT_MARKERS)
 
 
-def _retry_transient(args: list[str], cwd: str | Path) -> subprocess.CompletedProcess:
+def _run_merge_step(args: list[str], cwd: str | Path) -> subprocess.CompletedProcess:
     """Run a git command, retrying with backoff while it fails on the index
     lock. A merge that failed that way never started, so a retry can't touch
     the checkout's uncommitted changes; any other failure returns at once."""

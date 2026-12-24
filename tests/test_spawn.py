@@ -166,6 +166,64 @@ def _a_start_whose_room_sample_outlasts_its_deadline_is_refused(monkeypatch):
     assert not started and not dl.committed and spawn.running() == 1
 
 
+_EXPIRY = 1.0
+
+
+@pytest.mark.skipif(WINDOWS, reason="process groups are POSIX")
+@pytest.mark.parametrize("stopped", [
+    # Killing only the direct child left a descendant (a build script, say) running and holding its locks.
+    pytest.param(subprocess.TimeoutExpired, marks=pytest.mark.variant(
+        "the escaped-descendant test only proves the call returns, not that the group is gone")),
+    # In a session of its own the group never sees the terminal's Ctrl-C: interrupting the caller left it building.
+    pytest.param(KeyboardInterrupt, marks=pytest.mark.variant("Ctrl-C must stop the group as its time limit does")),
+], ids=["time limit", "Ctrl-C"])
+def test_action_stopped_stops_its_descendants(tmp_path, monkeypatch, stopped):
+    import fcntl
+
+    hold, lock = tmp_path / "hold.py", tmp_path / "held"
+    hold.write_text("import fcntl, os, sys, threading\n"
+                    "f = open(sys.argv[1], 'w')\n"
+                    "fcntl.flock(f, fcntl.LOCK_EX)\n"
+                    "os.fork()\n"
+                    "print('ready', flush=True)\n"
+                    "threading.Event().wait()\n")
+    if stopped is KeyboardInterrupt:
+        communicate = subprocess.Popen.communicate
+        interrupted = []
+
+        def ctrl_c_once_ready(proc, *args, **kwargs):
+            if not interrupted:
+                interrupted.append(proc.stdout.readline())   # the lock is held: now the person presses Ctrl-C
+                raise KeyboardInterrupt
+            return communicate(proc, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", ctrl_c_once_ready)
+    with pytest.raises(stopped):
+        spawn.action([sys.executable, str(hold), str(lock)], no_terminal=True, timeout=_EXPIRY)
+    monkeypatch.undo()
+
+    with open(lock) as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.skipif(WINDOWS, reason="process groups are POSIX")
+def test_action_past_its_time_limit_returns_though_an_escaped_descendant_holds_its_output(tmp_path, monkeypatch):
+    # A descendant in a session of its own outlives the group kill; draining its pipes waited forever.
+    monkeypatch.setattr(spawn, "GRACE", _EXPIRY)
+    escape, pid = tmp_path / "escape.py", tmp_path / "pid"
+    escape.write_text("import os, sys, threading\n"
+                      "if os.fork() == 0:\n"
+                      "    os.setsid()\n"
+                      "    open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+                      "threading.Event().wait()\n")
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            spawn.action([sys.executable, str(escape), str(pid)], no_terminal=True, timeout=_EXPIRY)
+    finally:
+        if pid.exists():
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
 def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     """Under the daemon's gate a check run (a forced worker's too) and a
     setup command once ran under ``taskpolicy -b``: on macOS a vitest check
@@ -183,13 +241,19 @@ def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     assert started == ([line, line] if WINDOWS else [command, ["/bin/sh", "-c", command]])
 
 
-def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo):
+def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo, monkeypatch):
     # A request's own read starts at once however busy the machine is: on a
     # machine above its core count, 0.5.8 made these wait and starved every request.
-    t0 = time.monotonic()
-    with spawn.deadline(0.3):
-        git.run(["status"], repo)
-    assert time.monotonic() - t0 < 0.3
+    # Checked by the gate never waiting, not a stopwatch: starting git.exe on a
+    # loaded Windows runner can itself take longer than a tight deadline.
+    class NeverWaits(threading.Condition):
+        def wait(self, *_args, **_kwargs):
+            raise AssertionError("a request's own read waited for room")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(spawn, "_cond", NeverWaits())
+        with spawn.deadline(30):
+            git.run(["status"], repo)
     # ...at normal priority: at background priority macOS starved the caller
     # check's `ps` on a busy machine and every request waited on it (0.5.9).
     assert spawn._background(["ps"]) == ["ps"]

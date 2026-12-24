@@ -84,6 +84,10 @@ WINDOW = 0.2         # seconds a fresh CPU-busy sample measures over
 
 # host_statistics (macOS): the HOST_CPU_LOAD_INFO flavor, CPU_STATE_MAX ticks.
 HOST_CPU_LOAD_INFO, CPU_STATES = 3, 4
+# host_statistics64 (macOS): the HOST_VM_INFO64 flavor, vm_statistics64's length in
+# 32-bit words, and where its page counts read here are.
+HOST_VM_INFO64, VM_WORDS = 4, 38
+VM_FREE, VM_PURGEABLE, VM_SPECULATIVE, VM_FILE_BACKED = 0, 22, 23, 34
 
 # kern.memorystatus_vm_pressure_level (macOS): 1 normal, 2 warn, 4 critical.
 PRESSURE_WARN, PRESSURE_CRITICAL = 2, 4
@@ -284,18 +288,22 @@ def _live() -> Deadline | None:
 
 
 def carry(fn: Callable[..., T]) -> Callable[..., T]:
-    """``fn``, to run on a thread pool's threads under the caller's deadline:
-    ``ThreadPoolExecutor`` threads don't copy the context, so a request's
-    reads fanned out to a pool would otherwise have none. Every call shares
-    the one Deadline, so stopping the request stops them all."""
-    dl = _deadline.get()
+    """Run each joined pool task in its own copy of the submitting context."""
+    context = contextvars.copy_context()
 
     def run(*args: Any, **kwargs: Any) -> T:
-        token = _deadline.set(dl)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _deadline.reset(token)
+        return context.copy().run(fn, *args, **kwargs)
+
+    return run
+
+
+def carry_deadline(fn: Callable[..., T]) -> Callable[..., T]:
+    """Carry the shared deadline to work that can outlive the request."""
+    context = contextvars.Context()
+    context.run(_deadline.set, current())
+
+    def run(*args: Any, **kwargs: Any) -> T:
+        return context.copy().run(fn, *args, **kwargs)
 
     return run
 
@@ -330,21 +338,51 @@ _sample: tuple[float, tuple[int, int], float] | None = None   # (when, ticks, bu
 _sample_lock = threading.Lock()
 
 
+def _mach_host() -> tuple[Any, Any]:
+    """macOS's C library and this host's port, for host_statistics."""
+    global _libc, _host
+    if _libc is None:
+        _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    if _host is None:
+        _libc.mach_host_self.restype = ctypes.c_uint32
+        _host = _libc.mach_host_self()   # once: each call takes another port right
+    return _libc, ctypes.c_uint32(_host)
+
+
+def available_memory() -> int | None:
+    """Bytes of RAM a new process can take without swapping or compressing
+    another's, or None where that can't be read. On macOS free pages alone
+    are near zero on a healthy machine, so the file cache and purgeable pages
+    count too; other processes' inactive pages don't (taking them compresses)."""
+    try:
+        if sys.platform == "darwin":
+            libc, host = _mach_host()
+            info = (ctypes.c_uint32 * VM_WORDS)()
+            count = ctypes.c_uint32(VM_WORDS)
+            if libc.host_statistics64(host, HOST_VM_INFO64, info, ctypes.byref(count)) != 0:
+                return None
+            # Speculative pages are in both the free and the file-backed count.
+            pages = info[VM_FREE] + info[VM_FILE_BACKED] - info[VM_SPECULATIVE] + info[VM_PURGEABLE]
+            return pages * os.sysconf("SC_PAGE_SIZE")
+        if pidctl.WINDOWS:
+            from brindle.config import windows_memory
+
+            return windows_memory()[1]
+        with open("/proc/meminfo") as f:
+            return next((int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:")), None)
+    except (OSError, AttributeError, ValueError, IndexError):
+        return None
+
+
 def _cpu_ticks() -> tuple[int, int] | None:
     """The CPUs' (busy, total) ticks since boot, summed over every core, or
     None where they can't be read."""
-    global _libc, _host
     if sys.platform == "darwin":
         try:
-            if _libc is None:
-                _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-            if _host is None:
-                _libc.mach_host_self.restype = ctypes.c_uint32
-                _host = _libc.mach_host_self()   # once: each call takes another port right
+            libc, host = _mach_host()
             info = (ctypes.c_uint32 * CPU_STATES)()      # user, system, idle, nice
             count = ctypes.c_uint32(CPU_STATES)
-            if _libc.host_statistics(ctypes.c_uint32(_host), HOST_CPU_LOAD_INFO, info,
-                                     ctypes.byref(count)) != 0:
+            if libc.host_statistics(host, HOST_CPU_LOAD_INFO, info, ctypes.byref(count)) != 0:
                 return None
             return info[0] + info[1] + info[3], sum(info)
         except (OSError, AttributeError):
@@ -389,6 +427,25 @@ def _load() -> float:
         used = cores * busy / total if total > 0 else (_sample[2] if _sample else 0.0)
         _sample = (now, ticks, used)
         return used
+
+
+def _check_load() -> float | None:
+    """Measure busy logical cores over a fresh CPU-tick window for check admission."""
+    with _sample_lock:
+        base = _cpu_ticks()
+    if base is None:
+        return None
+    threading.Event().wait(0.5)
+    with _sample_lock:
+        ticks = _cpu_ticks()
+    if ticks is None:
+        return None
+    busy, total = ((end - start) % 2 ** 32 if sys.platform == "darwin" else end - start
+                   for end, start in zip(ticks, base))
+    if total <= 0:
+        return None
+    cores = _cores()
+    return min(cores, max(0.0, cores * busy / total))
 
 
 def _loadavg() -> float:
@@ -1045,8 +1102,29 @@ def action(argv: list[str] | str, *, cwd: Any = None, env: dict[str, str] | None
         _admit(time.monotonic() + (ACTION_WAIT if wait is None else wait), None, False,
                _name(argv), start_anyway=True)
     try:
-        return subprocess.run(argv, cwd=cwd, env=env, text=text, input=input,
-                              capture_output=True, timeout=timeout, start_new_session=no_terminal, **encoding)
+        if timeout is None or not no_terminal or sys.platform == "win32":
+            return subprocess.run(argv, cwd=cwd, env=env, text=text, input=input,
+                                  capture_output=True, timeout=timeout, start_new_session=no_terminal, **encoding)
+        # In a session of its own: on expiry stop its whole process group, or a
+        # descendant holding the output pipes would keep this call waiting.
+        with subprocess.Popen(argv, cwd=cwd, env=env, text=text, stdin=subprocess.PIPE if input is not None else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                              **encoding) as proc:
+            try:
+                out, err = proc.communicate(input, timeout=timeout)
+            except BaseException:   # its time is up, or the caller was interrupted (Ctrl-C)
+                # The group has a session of its own: no terminal signal reaches it.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                try:
+                    proc.communicate(timeout=GRACE)
+                except subprocess.TimeoutExpired:   # a descendant that left the group holds the pipes
+                    for f in (proc.stdout, proc.stderr):
+                        if f is not None:
+                            f.close()
+                    proc.wait()
+                raise
+            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
     finally:
         _release()
 

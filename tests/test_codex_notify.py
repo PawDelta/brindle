@@ -3,10 +3,13 @@ import time
 
 import pytest
 
-from brindle import agents, tmux, workspaces
+from brindle import agents, quota, tmux, workspaces
 from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import Codex, LaunchContext
+
+
+REAL_PULLS = agents.pulls_messages  # conftest patches it off for other tests
 
 
 # Bottom of a real `tmux capture-pane -p -J -e -t %1234 -S -40` from
@@ -34,6 +37,8 @@ def codex_agent(db, ws, status="processing"):
 
 
 @pytest.mark.parametrize("input_text", [
+    pytest.param("\n  notes · /tmp/project\n  keep this draft", id="path-in-draft",
+                 marks=pytest.mark.variant("a path-like continuation above a blank separator is still user input")),
     "\x1b[2mplaceholder\x1b[22m real input",
     "\x1b[38;5;244mplaceholder\x1b[38;5;196m real input",
 ])
@@ -62,6 +67,42 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
     assert agents.flush(db, "c1") is False
 
 
+def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, monkeypatch):
+    from brindle import plans
+
+    agent = codex_agent(db, ws, "idle")
+    screen = CODEX_EMPTY_PANE.replace("?", "← for agents · ?").replace("GPT-6.1-Sol", "custom-model")
+    sent = []
+
+    def paste(target, body, *, lead, authorize, progress, **kwargs):
+        nonlocal screen
+        authorize()
+        screen = f"› {lead}\n\n  custom-model medium · ~/project\n"
+        if not sent:
+            screen += "      ⚠ 1 warning · f2 to view\n"
+        progress("lead")
+        authorize()
+        sent.append(body)
+        progress("body")
+        authorize()
+        progress("submitted")
+
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    monkeypatch.setattr(tmux, "pane_input", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "paste", paste)
+    db.add_autopilot(agent.id)
+    db.conn.execute("INSERT INTO goal_doc_requests (root_id, requested, offer) VALUES (?, 1, ?)",
+                    (agent.id, plans.OFFER_OPEN + "first"))
+    plans.answer_offer(db, agent.id, "first", False)
+    assert len(sent) == 1
+    assert plans.holding(db, agent.id) is None
+    db.enqueue(agent.id, "Build the approved plan", None)
+    screen = CODEX_EMPTY_PANE
+    agents.handle_hook(db, agent.id, "codex-notify", {"type": "agent-turn-complete"})
+    assert len(sent) == 2 and sent[-1] == "Build the approved plan"
+    assert db.pending_count(agent.id) == 0
+
+
 def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, monkeypatch):
     codex_agent(db, ws)
     placeholder = "\x1b[2mAsk Codex to do anything\x1b[0m"
@@ -79,6 +120,49 @@ def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, mo
     assert db.pending_count("c1") == 0
 
 
+# Real Codex 0.171 rows (capture-pane -p -J -e): the status line at 80, 49 and
+# 34 columns, where it wraps. Codex colours it, never a draft.
+MODEL = "  \x1b[38;2;246;226;183mGPT-6.3-Astra default\x1b[39m · \x1b[38;2;171;223;167m"
+WRAP = "\x1b[39m  \x1b[38;2;171;223;167m"
+TITLE = "\x1b[39m · \x1b[38;2;245;224;220mCheck long footer title"
+EMPTY = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\n\x1b[0m\n"
+FOOTER_80 = (f"{MODEL}~/Projects/brindle/.brindle/worktrees/fix/codex-\n"
+             f"{WRAP}wrapped-footer{TITLE} wrapping\n")
+FOOTER_49 = (f"{MODEL}~/Projects/\n{WRAP}brindle/.brindle/worktrees/fix/codex-wrapped-\n"
+             f"{WRAP}footer{TITLE} wrapping\n")
+FOOTER_34 = (f"{MODEL}~/\n{WRAP}Projects/brindle/.brindle/\n"
+             f"{WRAP}worktrees/fix/codex-wrapped-…\n")
+CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
+                     "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n")
+
+
+@pytest.mark.parametrize("screen,blocked,draft,ready", [
+    pytest.param(EMPTY + FOOTER_80 + "\x1b[39m  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts"
+                 "                       ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view\n",
+                 None, "Ask Codex to do anything", True, id="wrapped_footer-empty-shortcuts",
+                 marks=pytest.mark.variant("the reported bug: wrapped title rows above the shortcuts row held every message")),
+    pytest.param("› \n\n" + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents           ⚠ "
+                 "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n",
+                 None, "", True, id="wrapped_footer-empty-bare-prompt",
+                 marks=pytest.mark.variant("an empty composer with no placeholder was read as typed into")),
+    pytest.param("› \n\n  \x1b[38;2;205;214;244mnotes\x1b[39m · \x1b[38;2;205;214;244m/tmp/project\x1b[39m\n"
+                 "  \x1b[38;2;205;214;244mkeep this draft\x1b[39m\n  ← for agents\n",
+                 "typing", None, False, id="wrapped_footer-lookalike-bare-prompt",
+                 marks=pytest.mark.variant("a themed draft has one colour; only a two-colour status line is a footer")),
+    pytest.param("› draft\n  ← for agents\n\n  notes · /tmp/project\n",
+                 "typing", "draft\n  ← for agents", False, id="wrapped_footer-lookalike-split-hint",
+                 marks=pytest.mark.variant("a hint typed above a path-like paragraph is not that footer's hint row")),
+    pytest.param("\x1b[1m›\x1b[0m half a request\n\n" + FOOTER_49 + "\x1b[39m  \x1b[1mtab\x1b[0m to queue message\n",
+                 "typing", "half a request", True, id="wrapped_footer-mid-turn-draft",
+                 marks=pytest.mark.variant("delivery reads its own text back above the uncoloured mid-turn hint")),
+])
+def test_codex_wrapped_footer_paste_guard(screen, blocked, draft, ready):
+    codex = Codex()
+    assert codex.paste_blocked(screen, True) == blocked
+    assert codex.composer_text(screen) == draft
+    assert codex.launch_ready(screen) == ready
+
+
 @pytest.mark.variant("Codex has no Stop hook, so an unreported completed turn must notify its parent")
 def test_codex_turn_complete_unreported_tells_parent(db, ws, monkeypatch):
     """No Stop hook can remind a Codex worker to report: a turn it ends
@@ -92,6 +176,42 @@ def test_codex_turn_complete_unreported_tells_parent(db, ws, monkeypatch):
     agents.hook_main(db, "c1", "codex-notify", json.dumps({"type": "agent-turn-complete"}))
     assert db.get_agent("c1").status == "idle"
     assert sent == ["boss"]
+
+
+@pytest.mark.variant("a configured goal cannot bypass the Codex reminder interval")
+def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypatch):
+    db.add_agent(Agent("c1", ws.id, "supervisor", "codex", None, "interactive", "processing",
+                       "@0", None, time.time()))
+    db.add_autopilot("c1")
+    db.update_autopilot("c1", goal="Ship it")
+    held = db.enqueue_held("c1", "Peer update", "peer")
+    assert db.claim_notice("c1")  # The arrival notice has already gone out.
+    monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
+    monkeypatch.setattr(agents, "is_alive", lambda a, *_: True)
+    monkeypatch.setattr(quota, "refresh_codex", lambda: False)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: "")
+    pasted = []
+    monkeypatch.setattr(tmux, "paste", lambda target, body, **k: pasted.append(body))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    event = {"type": "agent-turn-complete"}
+
+    queued = db.enqueue("c1", "Continue with the next step", None)
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert db.message_delivered(queued)
+    assert db.pending_count("c1") == 0
+    pasted.clear()
+
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert len(pasted) == 1
+    assert "read_messages" in pasted[0]
+    assert [m.id for m in db.unread("c1")] == [held]
+
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert len(pasted) == 1
+    now += db.NOTICE_TTL + 1
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert len(pasted) == 2
 
 
 def test_autopilot_codex_supervisor_is_told_to_keep_going(db, ws, monkeypatch):

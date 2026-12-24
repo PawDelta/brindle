@@ -134,3 +134,29 @@ def test_worker_stalling_after_its_hold_releases_the_task(db, sessions):
     assert start()
     assert db.get_task("new").state == "started"
     assert set(sessions.told) == {"a", "b"}
+
+
+# root: the incident, b's automatic merge task queued on the file, then b's
+# supervisor record removed while its workspace remained. nested: only b's
+# nested supervisor bn is removed; b is live, so its task still holds.
+@pytest.mark.parametrize("removed", [
+    pytest.param("root", marks=pytest.mark.variant("real incident: a removed supervisor's queued task held others for good")),
+    "nested"])
+def test_queued_task_of_a_removed_supervisor(db, sessions, removed):
+    sessions.refs["refs/heads/session"] = "b-clean"
+    caller = "b"
+    if removed == "nested":
+        db.add_workspace(Workspace("bnw", REPO, "bnw", "worktree", "b-nested", "session", "/repo/bnw", None, "", 0,
+                                   session_root="b"))
+        db.add_agent(Agent("bn", "bnw", "supervisor", "claude", "b", "assign", "processing", "", None, 0))
+        caller = "bn"
+    db.add_task(Task("bq", REPO, None, caller, "bnw" if caller == "bn" else "b", "developer", "merge origin/main",
+                     "assign", 1, None, None, tasks._dumps(["src/shared.py"]), None, "pending", 0))
+    start = sessions.pending()
+    assert not start()
+    assert tasks._loads(db.get_task("new").depends_on) == ["task:bq"]
+    db.delete_agent("b" if removed == "root" else "bn")
+    assert start() == (removed == "root")
+    assert db.get_task("new").state == ("started" if removed == "root" else "pending")
+    if removed == "nested":     # b takes the work over, so it can still start and report
+        assert (db.get_task("bq").state, db.get_task("bq").caller_id) == ("pending", "b")

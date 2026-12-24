@@ -125,6 +125,7 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
      version out for approval, Build the latest approved one, start or discard a draft, and read the
      versions (an earlier one opens read-only). */
   askPlanApproval?: Call<"askPlanApproval">;
+  withdrawPlanAsk?: Call<"withdrawPlanAsk">;
   approvePlanVersion?: Call<"approvePlanVersion">;
   buildPlanVersion?: Call<"buildPlanVersion">;
   startPlanDraft?: Call<"startPlanDraft">;
@@ -134,6 +135,8 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;
   visualLive?: Call<"visualLive">;
+  /* Whether this reader can route questions to a supervisor. Defaults to enabled. */
+  canAskBrindle?: boolean;
   /* A host without the app opens the doc there instead: where Build would be, and in the
      Viewing menu. The app itself has no such action. */
   openInApp?(): void;

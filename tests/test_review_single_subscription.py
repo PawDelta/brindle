@@ -60,6 +60,7 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
         monkeypatch.setattr(agents, "_detach", queued.append)
         monkeypatch.setattr(gates, "check_summary", lambda *a, **kw: "PASS `checks`")
         monkeypatch.setattr(cli, "_helper_db", lambda: db)
+        monkeypatch.setattr(cli, "_run_by_an_agent", lambda: None)   # the daemon queued it
         available.add("codex")
     cfg = workspaces.config_for(db, ws)
     boss, worker = db.get_agent("boss"), db.get_agent("writer")
@@ -73,14 +74,14 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
         slot_claim = agents._review_request_file(ws.id, second_key)
         legacy_claim = agents._review_request_file(ws.id, preferred)
         slot_claim.replace(legacy_claim)
-        _, sha, queued_at, report = legacy_claim.read_text().splitlines()
+        _, sha, queued_at, report, model = legacy_claim.read_text().splitlines()
         second_command = second_helper[second_helper.index("_review-after-checks"):]
-        slot_claim.write_text(f"current-claim\n{sha}\n{queued_at}\n{report}")
+        slot_claim.write_text(f"current-claim\n{sha}\n{queued_at}\n{report}\n{model}")
         result = CliRunner().invoke(cli.app, second_command)
         assert result.exit_code == 0, result.output
         assert not started
         # A running check helper follows HEAD for its report, even after its launch grace.
-        slot_claim.write_text(f"current-claim\n{sha}\n{float(queued_at) - agents.LAUNCH_GRACE}\n{report}")
+        slot_claim.write_text(f"current-claim\n{sha}\n{float(queued_at) - agents.LAUNCH_GRACE}\n{report}\n{model}")
         with gates.marker("review-request", "current-claim"):
             git.run(["commit", "--allow-empty", "-m", "Advance HEAD"], ws.path)
             result = CliRunner().invoke(cli.app, second_command)
@@ -88,7 +89,7 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
             assert not started
             assert agents._review_requested(ws.id, second_key, "current-claim")
         # The file can survive its helper and the report that queued it.
-        slot_claim.write_text(f"orphaned-claim\n{gates.head(ws)}\n{queued_at}\n{float(report) - 1}")
+        slot_claim.write_text(f"orphaned-claim\n{gates.head(ws)}\n{queued_at}\n{float(report) - 1}\n{model}")
         result = CliRunner().invoke(cli.app, second_command)
         assert result.exit_code == 0, result.output
         assert len(started) == 1
@@ -108,6 +109,13 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     sha = gates.head(ws)
     db.add_review(ws.id, sha, first.id, True, "approved")
     assert pipeline.second_review_pending(db, cfg, worker, ws)
+    if not checks:
+        db.set_result(first.id, "approved")
+        dead.add(second.id)
+        pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+        assert len(started) == 3
+        second = started[-1]
+        assert db.review_slot(second.id) == preferred
     db.add_review(ws.id, sha, second.id, True, "approved")
     assert not pipeline.second_review_pending(db, cfg, worker, ws)
 

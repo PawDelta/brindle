@@ -17,10 +17,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from brindle.media import drafts, rules, voice
+from brindle.media import drafts, files, networks, rules, settings, voice
 from brindle.media.clock import Clock, SystemClock
 from brindle.media.store import MediaStore
-from brindle.media.types import Draft, DraftKind, DraftState, Stakes, Visibility
+from brindle.media.types import Draft, DraftKind, DraftState, Platform, Stakes, Visibility
 
 PRODUCT = "media"     # the Inbox filter Media's items appear under
 
@@ -64,18 +64,36 @@ class DraftConflict(ValueError):
     """The action could not be applied to the draft as shown."""
 
 
-def _groups(store: MediaStore, waiting: list[Draft], now: datetime) -> tuple[BatchGroup, ...]:
+def only_media_problems(draft: Draft, problems: tuple[str, ...]) -> bool:
+    """Whether everything wrong with the draft is its picture, video or title, which the person can put right."""
+    return bool(problems) and set(problems) <= set(networks.media_problems(draft.platform, draft.text, draft.media, draft.title))
+
+
+def story_key(store: MediaStore, draft_id: str, source_id: str) -> str:
+    row = store.conn.execute("SELECT topic_suggestion_id FROM media_drafts WHERE id = ?", (draft_id,)).fetchone()
+    return f"{source_id}:topic:{row[0]}" if row is not None and row[0] else source_id
+
+
+def _groups(store: MediaStore, waiting: list[Draft], now: datetime, *, repairable: bool = False) -> tuple[BatchGroup, ...]:
+    """The waiting drafts that pass review, by story. With ``repairable`` a draft whose only problems are a missing or
+    wrong picture, video or title is kept too: the person can put that right where they review it, and approval checks
+    it again."""
     current_voice = voice.load(store)
     stories: dict[str, list[Draft]] = defaultdict(list)
     titles = {}
     for draft in waiting:
         evidence = drafts.draft_evidence(store, draft, now)
-        if drafts.review(draft.text, draft.platform, current_voice, evidence):
+        problems = drafts.review(draft.text, draft.platform, current_voice, evidence, media=draft.media, title=draft.title,
+                                 own=draft.own)
+        if problems and not (repairable and only_media_problems(draft, problems)):
             continue
         story = evidence[0]
         source = story.quotable()
-        titles[story.id] = (source.title[:160] if source else "") or "Story"
-        stories[story.id].append(draft)
+        # A draft made from an accepted topic is its own story: the runner's ordinary draft for the same source
+        # and network is a different post, and the two must not share an editor.
+        key = story_key(store, draft.id, story.id)
+        titles[key] = (source.title[:160] if source else "") or "Story"
+        stories[key].append(draft)
     return tuple(BatchGroup(key, titles[key], tuple(group)) for key, group in stories.items())
 
 
@@ -161,20 +179,36 @@ def _waiting_draft(store: MediaStore, draft_id: str, revision: int | None,
     raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
 
 
+def draft_plan(store: MediaStore, draft_id: str) -> dict:
+    """What Change kept for a draft: when it goes, and whether it is switched off."""
+    row = store.conn.execute("SELECT plan_json FROM media_drafts WHERE id = ?", (draft_id,)).fetchone()
+    return json.loads(row["plan_json"]) if row and row["plan_json"] else {}
+
+
 def _transition(store: MediaStore, draft: Draft, state: DraftState, now: datetime) -> None:
+    # every way of approving goes through here, so a version switched off in Change cannot be let out by any of them
+    if state in (DraftState.APPROVED, DraftState.YOU_SEND) and draft_plan(store, draft.id).get("off"):
+        raise DraftConflict("This network is switched off for this post.")
+    if state is DraftState.APPROVED and draft.media:
+        problems = files.refusal(draft.platform, draft.media, hosted=settings.load(store).hosted_posting)
+        if problems:
+            raise DraftConflict(" ".join(problems))
     result = store.conn.execute(
         "UPDATE media_drafts SET state = ?, updated_at = ? WHERE id = ? AND revision = ? "
         "AND state = ? AND content_hash = ?",
         (state.value, now.isoformat(), draft.id, draft.revision,
-         DraftState.AWAITING_APPROVAL.value, drafts.content_hash(draft.text)),
+         draft.state.value, drafts.content_hash(draft.text)),
     )
     if not result.rowcount:
         raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
+    if state in (DraftState.APPROVED, DraftState.YOU_SEND):
+        drafts.record_approval(store, draft.id, draft.revision, draft.text)
 
 
 def approve(store: MediaStore, draft_id: str, revision: int, clock: Clock, *,
-            batch_id: str | None = None) -> None:
-    """Approve exactly this revision; a stale revision is refused."""
+            batch_id: str | None = None, privacy: str | None = None) -> None:
+    """Approve exactly this revision; a stale revision is refused. ``privacy`` is the
+    TikTok audience chosen for this revision (checked against the creator's options at send)."""
     if not store.switched_on() or not store.exists():
         raise DraftConflict("This Media draft is unavailable.")
     now = clock.now()
@@ -183,11 +217,21 @@ def approve(store: MediaStore, draft_id: str, revision: int, clock: Clock, *,
     with conn:
         draft = _waiting_draft(store, draft_id, revision, batch_id)
         evidence = drafts.draft_evidence(store, draft, now)
-        problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence)
+        problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media, title=draft.title,
+                                 own=draft.own)
         if problems:
             raise DraftConflict(" ".join(problems))
+        if privacy is not None:
+            if draft.platform is not Platform.TIKTOK or privacy not in networks.TIKTOK_PRIVACY_LEVELS:
+                raise DraftConflict("That audience is not available for this draft.")
+            store.conn.execute("UPDATE media_drafts SET privacy = ? WHERE id = ? AND revision = ?",
+                               (privacy, draft.id, draft.revision))
         state = DraftState.YOU_SEND if draft.kind in (DraftKind.REPLY, DraftKind.DM) else DraftState.APPROVED
         _transition(store, draft, state, now)
+        if state is DraftState.APPROVED and settings.load(store).hosted_posting:
+            from brindle.media import queue
+
+            queue.enqueue(store, draft.id, now)
 
 
 def approve_all_similar(store: MediaStore, batch_id: str, account_id: str, kind: DraftKind,
@@ -229,23 +273,32 @@ def edit(store: MediaStore, draft_id: str, text: str, clock: Clock, *,
     conn.execute("BEGIN IMMEDIATE")
     with conn:
         draft = _waiting_draft(store, draft_id, revision, batch_id)
-        evidence = drafts.draft_evidence(store, draft, now)
-        current_voice = voice.load(store)
-        problems = drafts.review(text, draft.platform, current_voice, evidence)
-        if problems:
-            raise DraftConflict(" ".join(problems))
-        if draft.text == text:
-            return draft.revision
-        changed = conn.execute(
-            "UPDATE media_drafts SET text = ?, revision = revision + 1, content_hash = ?, "
-            "updated_at = ? WHERE id = ? AND revision = ? AND state = ? AND content_hash = ?",
-            (text, drafts.content_hash(text), now.isoformat(), draft.id, draft.revision,
-             DraftState.AWAITING_APPROVAL.value, drafts.content_hash(draft.text)),
-        )
-        if not changed.rowcount:
-            raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
-        if all(source.item.visibility is Visibility.PUBLIC for source in evidence) and not drafts.review(
-            draft.text, draft.platform, current_voice, evidence
-        ):
-            voice.learn_from_edit(store, draft.text, text, clock)
+        return edit_revision(store, draft, text, clock, now)
+
+
+def edit_revision(store: MediaStore, draft: Draft, text: str, clock: Clock, now: datetime) -> int:
+    """Validate and edit a draft already selected by the caller's write transaction."""
+    evidence = drafts.draft_evidence(store, draft, now)
+    current_voice = voice.load(store)
+    # the words are checked here; the picture and title are repaired separately, and checked again at approval
+    mediawise = set(networks.media_problems(draft.platform, text, draft.media, draft.title))
+    problems = [p for p in drafts.review(text, draft.platform, current_voice, evidence, media=draft.media, title=draft.title,
+                                         own=draft.own or text != draft.text)
+                if p not in mediawise]
+    if problems:
+        raise DraftConflict(" ".join(problems))
+    if draft.text == text:
+        return draft.revision
+    changed = store.conn.execute(
+        "UPDATE media_drafts SET text = ?, revision = revision + 1, content_hash = ?, person_hash = ?, "
+        "updated_at = ? WHERE id = ? AND revision = ? AND state = ? AND content_hash = ?",
+        (text, drafts.content_hash(text), drafts.content_hash(text), now.isoformat(), draft.id, draft.revision,
+         draft.state.value, drafts.content_hash(draft.text)),
+    )
+    if not changed.rowcount:
+        raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
+    if all(source.item.visibility is Visibility.PUBLIC for source in evidence) and not drafts.review(
+        draft.text, draft.platform, current_voice, evidence, media=draft.media, title=draft.title, own=draft.own
+    ):
+        voice.learn_from_edit(store, draft.text, text, clock)
     return draft.revision + 1

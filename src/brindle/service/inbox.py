@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, paths, permission_routing,
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing,
                      permissions, prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -30,6 +30,7 @@ from brindle.service.dto import (
     InboxChoiceDTO,
     InboxItemDTO,
     MediaDraftDTO,
+    MediaOfferDTO,
     MediaStoryDTO,
     PermissionChoiceDTO,
     PermissionDTO,
@@ -142,17 +143,14 @@ def _org_blocks(db: DB, repo_root: str | None, now: float | None = None) -> list
     """One calm notice per org Block that stopped an agent in the last day
     (permission_asks), however many requests it stopped: "Blocked by <org>
     policy: <reason>", the first line of the agent's denial."""
+    from brindle.permission_asks import recent_denials
     from brindle.permission_grants import ORG_BLOCKED
 
     since = (time.time() if now is None else now) - ORG_BLOCK_WINDOW
-    rows = db.conn.execute(
-        "SELECT reason, COUNT(*) AS n, MAX(ts) AS last FROM permission_asks WHERE outcome = 'deny' AND ts >= ?"
-        f" AND reason LIKE ? AND (? IS NULL OR {paths.sql_same('repo_root')}) GROUP BY reason ORDER BY last DESC",
-        (since, ORG_BLOCKED + "%", repo_root, repo_root and paths.sql_arg(repo_root))).fetchall()
     counts: dict[str, int] = {}
-    for r in rows:
-        head = r["reason"].split("\n", 1)[0]
-        counts[head] = counts.get(head, 0) + r["n"]
+    for reason, count in recent_denials(db, since, repo_root, ORG_BLOCKED):
+        head = reason.split("\n", 1)[0]
+        counts[head] = counts.get(head, 0) + count
     return [InboxItemDTO(kind="org_blocked", reason=head,
                          detail=f"{n} request{'s' if n != 1 else ''} stopped today. Agents were told to work around it.")
             for head, n in counts.items()]
@@ -333,13 +331,19 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     else:
         prep = db.conn.execute(
             "SELECT sha, state, title, check_cmd, output FROM session_pr_prep WHERE root_id = ? AND branch = ?"
-            " AND state IN ('passed', 'failed')", (root_id, branch)).fetchone()
+            " AND sha = ? AND state IN ('passed', 'failed')", (root_id, branch, head or None)).fetchone()
         if not prep:
             return []
-        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at FROM session_prs"
+        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at, forge_head_sha, local_head_sha FROM session_prs"
+                                " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                                 " WHERE root_id = ? AND branch = ?", (root_id, branch)).fetchone()
-        if prior and prior["merged_at"] is not None and not session_review.new_since_merge(db, home, prior["pushed_sha"]):
-            return []
+        if prior and prior["merged_at"] is not None:
+            try:
+                if not session_review.new_since_merge(
+                        db, home, prior["pushed_sha"], prior["forge_head_sha"], prior["local_head_sha"]):
+                    return []
+            except git.GitError:
+                return []  # Leave this preparation out until its checkout can be read.
         prep_sha, checks = prep["sha"], prep["state"]
         source = json.dumps([root_id, branch, prior["opened_at"] if prior else None, "prep"])
         generation = _pr_generation(db, source, checks)
@@ -379,7 +383,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories"):
+              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -546,14 +550,14 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
-            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items()
+            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items(hidden)
 
 
-def _media_items() -> list[InboxItemDTO]:
+def _media_items(hidden: set[str]) -> list[InboxItemDTO]:
     from contextlib import closing
     from sqlite3 import Error
 
-    from brindle.media import batch, digest
+    from brindle.media import batch, digest, missed, outreach
     from brindle.media.store import MediaStore
 
     try:
@@ -567,6 +571,32 @@ def _media_items() -> list[InboxItemDTO]:
                 )
                 for report in digest.inbox_items(store)
             ]
+            offers = [
+                InboxItemDTO(kind="media_offer", product=batch.PRODUCT, request_id=offer["id"],
+                             reason=offer["title"], inbox_group="needs_you", media_offer=MediaOfferDTO.model_validate(offer))
+                for offer in outreach.pending_offers(store)
+            ]
+            notes = []
+            if store.switched_on() and store.exists():
+                for row in store.conn.execute(
+                    """SELECT q.id, q.text, q.state FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id
+                       WHERE q.revision = d.revision AND (
+                           (q.state = 'blocked' AND (q.hosted_scope IS NOT NULL OR q.hosted_problem IS NOT NULL)
+                            AND d.state = 'scheduled') OR q.hosted_problem = 'server_cancelled'
+                       )
+                       ORDER BY q.due_at, q.id"""
+                ):
+                    reason = "Media post cancelled" if row["state"] == "cancelled" else "Media post blocked"
+                    note = InboxItemDTO(kind="media_post_blocked", product=batch.PRODUCT, request_id=row["id"],
+                                        reason=reason, inbox_group="needs_you", detail=row["text"])
+                    if _dismiss_key(note) not in hidden:
+                        notes.append(note)
+            if interest := missed.hosted_interest(store):
+                note = InboxItemDTO(kind="media_hosting_interest", product=batch.PRODUCT, request_id=interest,
+                                    reason="Hosted drafting interest saved", inbox_group="from_team",
+                                    detail="Your interest is saved on this Mac. Hosted drafting is still in development.")
+                if _dismiss_key(note) not in hidden:
+                    notes.append(note)
     except (Error, OSError, ValueError, KeyError):
         # A damaged or unavailable Media store must not break the Dev Inbox.
         return []
@@ -585,7 +615,7 @@ def _media_items() -> list[InboxItemDTO]:
             ],
         )
         for item in batches
-    ] + digests
+    ] + digests + offers + notes
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

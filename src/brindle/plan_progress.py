@@ -33,7 +33,7 @@ FAILED, REFUSED = "failed", "refused"     # plan_progress.owed
 # plans.state of a plan whose build runs: approved, or open again (or redirected) while a draft
 # revises it: its running workers run on, and their progress is still the claim's.
 BUILT_STATES = ("approved", "open", "redirected")
-BUILDING = ("building", "paused")         # plan_versions.state of the version being built
+BUILDING = ("building", "paused")            # versions whose build claim can still owe progress
 
 
 def claim_of(review: Any) -> int | None:
@@ -63,7 +63,7 @@ def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
     return row["doc_id"], review if isinstance(review, dict) else {}
 
 
-def _built_split(db: DB, p: dict) -> list[dict]:
+def _built_plan(db: DB, p: dict) -> dict:
     """The split of the version being built: a draft opened on a building plan may change the
     plans row's split, while the Library takes only the built revision's worker ids."""
     building = [v for v in db.plan_versions(p["id"]) if v["state"] in BUILDING]
@@ -73,8 +73,13 @@ def _built_split(db: DB, p: dict) -> list[dict]:
         if row is not None:
             split = json.loads(row["split"])
             if isinstance(split, list):
-                return [w for w in split if isinstance(w, dict) and isinstance(w.get("id"), str)]
-    return p["split"]
+                cards = [w for w in split if isinstance(w, dict) and isinstance(w.get("id"), str)]
+                return {**p, "rev": building[-1]["rev"], "split": cards}
+    return p
+
+
+def _built_split(db: DB, p: dict) -> list[dict]:
+    return _built_plan(db, p)["split"]
 
 
 def body(db: DB, plan_id: str, claim: int) -> dict:
@@ -82,8 +87,7 @@ def body(db: DB, plan_id: str, claim: int) -> dict:
     from brindle import plans
 
     p = plans._row(db, plan_id)
-    board = plans._board(db, {**p, "split": _built_split(db, p)})
-    workers = [{"id": w["id"], "state": w["state"]} for w in board]
+    workers = [{"id": w["id"], "state": w["state"]} for w in plans._board(db, _built_plan(db, p))]
     return {"claim": claim, "workers": workers, "session": p["root_id"] or None}
 
 
@@ -227,6 +231,7 @@ def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
     revised by a draft while their build runs on. ``org_id``: only shares from that org (a share
     older than plan_shares.org_id is kept)."""
     rows = db.conn.execute("SELECT s.plan_id, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                           " JOIN agents a ON a.id=p.root_id"
                            f" WHERE s.doc_id IS NOT NULL AND p.state IN ({','.join('?' * len(BUILT_STATES))})"
                            " AND (? IS NULL OR s.org_id IS NULL OR s.org_id=?)",
                            (*BUILT_STATES, org_id, org_id)).fetchall()

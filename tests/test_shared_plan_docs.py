@@ -324,6 +324,54 @@ def test_ask_the_supervisor_routes_to_the_teammates_session(db, parts, monkeypat
     assert lib.threads[0]["replies"][0]["author"] == "user_1"
 
 
+def test_author_can_ask_a_library_question_after_session_cleanup(db, parts, monkeypatch):
+    from brindle.pro import doc_questions as dq
+
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, **net)
+    boss = db.get_agent("boss")
+    db.delete_agent(boss.id)
+    lib.author = "user_1"
+    lib.comment({"rev": 1, "anchor": {"kind": "section", "section": "summary"},
+                 "text": "Why these workers?", "question": True}, {})
+    helper = dataclasses.replace(boss, id="doc-helper", mode="doc_question", headless=1)
+    db.add_agent(helper)
+    monkeypatch.setattr(dq, "_start", lambda *_: helper)
+    dq.reply_tool_listed(helper)
+
+    assert dq.dispatch(db, DOC, 1, **net) == {"agent_id": helper.id, "state": "sent"}
+    assert db.pending_count(helper.id) == 1
+
+
+@pytest.mark.variant("a visual answer must search the live reimport, not the cleaned-up copy of the same doc")
+def test_library_visual_answer_uses_live_reimport_after_session_cleanup(db, parts):
+    from brindle import visuals
+    from brindle.pro import shared_reader
+
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, **net)
+    share = sd.link(db, pid)
+    boss = db.get_agent("boss")
+    db.delete_agent(boss.id)
+    live = dataclasses.replace(boss, id="new-boss", created_at=time.time())
+    db.add_agent(live)
+    visual_offers.person_spoke(db, live, "Make a planning doc.")
+    imported = plans.propose(db, live, "# Reimported plan")["id"]
+    db.conn.execute("INSERT INTO plan_shares (plan_id, owner, org_id, doc_id, remote_rev, local_rev)"
+                    " VALUES (?,?,?,?,?,?)", (imported, share["owner"], share["org_id"], DOC, 1, 1))
+    asked = "Show me the worker diagram"
+    visual_offers.person_spoke(db, live, asked)
+    visual = visuals.publish(db, live, "Worker diagram", "<p>Worker flow</p>", asked=asked)
+    lib.author = "user_1"
+
+    shared_reader.ask_visual(db, DOC, 1, {"kind": "section", "section": "summary"},
+                             f"Can you show me brindle://visual/{visual['id']}?", **net)
+
+    reply = lib.threads[0]["replies"][0]
+    assert reply["from_supervisor"]
+    assert f"brindle://visual/{visual['id']}" in reply["text"]
+
+
 @pytest.mark.parametrize("provider,failed", [
     ("codex", False),
     pytest.param("claude", False, marks=pytest.mark.variant(
@@ -359,12 +407,12 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
     def launch(db_, a, ws, **kw):
         launches.append((a, ws))
         profile = agents._profile_for(db_, a, ws)
-        assert profile.permission_mode == "plan" and profile.strict_mcp and not profile.add_dirs
+        assert profile.strict_mcp and not profile.add_dirs
+        ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
         if a.provider == "codex":
             import json
             import tomllib
 
-            ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
             command = providers.get_provider("codex").command(ctx)
             flags = dict(arg.split("=", 1) for arg in command if arg.startswith(("default_permissions=", "permissions.")))
             name = json.loads(flags["default_permissions"])
@@ -373,16 +421,23 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
             assert files["~/.aws"] == "deny" and "write" not in files.values()
             assert codex_hook.config_flags()[1] in command and codex_hook.config_flags()[3] in command
         elif a.provider == "claude":
-            ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
             command = providers.get_provider("claude").command(ctx)
             assert command[command.index("--tools") + 1] == ""
+            assert command[command.index("--permission-mode") + 1] == "dontAsk"
+            assert command[command.index("--allowedTools") + 1] == "mcp__brindle__reply_doc_question"
+            assert "--strict-mcp-config" in command
         elif a.provider == "antigravity":
+            command = providers.get_provider("antigravity").command(ctx)
+            assert "--mode" not in command and antigravity.SKIP_FLAG in command
             assert antigravity.pre_tool_decision(db_, a.id, {"toolCall": {"name": "write_to_file"}})["decision"] == "deny"
             assert antigravity.pre_tool_decision(db_, a.id, {"toolCall": {"name": "call_mcp_tool", "args": {
                 "ServerName": "brindle", "ToolName": "reply_doc_question"}}})["decision"] == "allow"
         elif a.provider == "opencode":
-            ctx = providers.LaunchContext(a.id, profile, None, cwd=ws.path, mode=a.mode)
-            assert opencode.config(ctx, opencode.launch_for(profile, ws.path))["permission"]["*"] == "deny"
+            command = providers.get_provider("opencode").command(ctx)
+            assert "--agent" not in command
+            assert opencode.config(ctx, opencode.launch_for(profile, ws.path))["permission"] == {
+                "*": "deny", "brindle_reply_doc_question": "allow",
+            }
         if failed is True:
             raise RuntimeError("private credential must never reach the thread")
         db_.update_agent(a.id, headless=1)
@@ -439,6 +494,7 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
         monkeypatch.setattr(mcp_server, "_calling_agent", lambda: a)
         with pytest.raises(mcp_server.ToolError):
             asyncio.run(mcp_server.mcp.call_tool("assign", {"task": "change the repo"}))
+        dq.reply_tool_listed(db.get_agent(a.id))
         dq.reply(db, db.get_agent(a.id), DOC, 1, "An answer.", **net)
         assert lib.threads[0]["replies"][0]["from_supervisor"]
         db.delete_agent(a.id)
@@ -1869,6 +1925,43 @@ def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(
     lib.threads[0]["status"] = "resolved"
     sd.sync(db, pid, **net)
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["change_request_threads"] == []
+
+
+@pytest.mark.variant("a teammate's request must never message the author's supervisor by itself")
+def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db, parts):
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    lib.open_draft()                    # co-edited in a live draft, and its frozen version is out for sign-off
+    sd.sync(db, pid, **net)
+    lib.freeze()
+    sd.sync(db, pid, **net)
+    anchor = {"kind": "section", "section": "lede"}
+    lib.threads += [
+        {"id": 91, "rev": lib.rev, "author": "u_a", "kind": "comment", "request": True, "text": "Cover rollback.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+        {"id": 92, "rev": lib.rev, "author": "u_a", "kind": "comment", "text": "Name the regions.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+    ]
+    before, plan = len(messages(db)), plans.get(db, pid)
+    event_cursor = bus.tail(db)[-1]["id"]
+    sd.sync(db, pid, **net)
+    sd.sync(db, pid, **net)
+    assert not messages(db)[before:]
+    assert any(event["payload"]["visual"] == pid
+               for event in bus.tail(db, event_cursor, kinds=("visual.plan_changed",)))
+    after = plans.get(db, pid)
+    assert (after["state"], after["rev"], after["decision"]) == (plan["state"], plan["rev"], plan["decision"])
+    read = plans.to_dto(db, after)
+    assert read["gate"]["state"] == plans.CHANGES
+    assert read["gate"]["change_request_threads"] == [read["threads"][0]["id"]]
+    assert all(not thread["sent"] for thread in read["threads"])
+
+    # The author sends the live draft back without writing an additional comment.
+    plans.decide(db, pid, after["rev"], False, approval=PERSON_IN_APP)
+    sd.sync(db, pid, **net)
+    [verdict] = messages(db)[before:]
+    assert verdict.count("Cover rollback.") == verdict.count("Name the regions.") == 1
+    assert all(thread["sent"] for thread in plans.to_dto(db, plans.get(db, pid))["threads"])
 
 
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")

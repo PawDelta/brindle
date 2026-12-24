@@ -6,7 +6,9 @@ import plistlib
 import re
 import shlex
 import shutil
+import socket
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +19,25 @@ import yaml
 from conftest import sh
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundle check uses plutil")
+@pytest.mark.variant("the macOS smoke script runs outside Python coverage")
+def test_bundle_smoke_waits_for_listening_socket(tmp_path, monkeypatch):
+    script = (Path(__file__).resolve().parents[1] / "app/scripts/smoke_bundle.sh").read_text()
+    helper = script.split("wait_for_daemon() {", 1)[1].split("\n}", 1)[0]
+    # Stop after one poll in each startup phase, without advancing wall time.
+    probe = "wait_for_daemon() {" + helper + "\n}\nkill() { return 1; }\nwait_for_daemon . $$ || :"
+    monkeypatch.chdir(tmp_path)
+    info = tmp_path / "brindle" / "daemon.json"
+    info.parent.mkdir()
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind("daemon.sock")
+        info.write_text(json.dumps({"socket": "daemon.sock"}))
+        assert sh("bash -c " + shlex.quote(probe), tmp_path) == ""
+        server.listen()
+        info.write_text(json.dumps({"socket": "daemon.sock", "listening": True}))
+        assert sh("bash -c " + shlex.quote(probe), tmp_path) == "daemon.sock"
+
+
 @pytest.mark.variant("release approval dependencies are outside Python coverage")
 @pytest.mark.parametrize("workflow,gate_condition", [
     ("app-release.yml", "github.event_name == 'push' && github.ref_type == 'tag'"),
@@ -25,11 +46,31 @@ from conftest import sh
 def test_single_release_approval_precedes_credentials(workflow, gate_condition):
     root = Path(__file__).resolve().parents[1]
     jobs = yaml.safe_load((root / ".github/workflows" / workflow).read_text())["jobs"]
-    approval_jobs = [name for name, job in jobs.items() if job.get("environment") == "release-gate"]
+    approval_jobs = [name for name, job in jobs.items() if "release-gate" in job.get("environment", "")]
     assert approval_jobs == ["release-gate"]
     gate = jobs["release-gate"]
-    assert gate["if"] == gate_condition
+    if workflow == "app-release.yml":
+        assert gate["if"].startswith(gate_condition + " && ")
+        assert "cancelled()" not in gate["if"] and "always()" not in gate["if"]
+    else:
+        assert gate["if"] == gate_condition
     assert "secrets." not in yaml.safe_dump(gate)
+    if workflow == "app-release.yml":
+        # Only rc-automation's exact auto=true on the first attempt drops the approval; any re-run
+        # asks again, and its failure skips the gate (no !cancelled()/always()):
+        # scripts/desktop_release_gate.py, tests/test_desktop_release_gate.py.
+        assert gate["needs"] == "rc-automation"
+        assert gate["environment"] == (
+            "${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}")
+        automation = jobs["rc-automation"]
+        assert automation["if"] == gate_condition and "environment" not in automation
+        assert "secrets." not in yaml.safe_dump(automation)
+        assert automation["steps"][-1]["run"] == "python3 scripts/desktop_release_gate.py"
+        # One writer of a tag's objects: no build job holds the production bucket's role,
+        # and two tags' publishes of one channel never run at once.
+        assert [name for name, job in jobs.items() if "AWS_DESKTOP_RELEASE_ROLE_ARN" in yaml.safe_dump(job)] == ["desktop-publish"]
+        serial = jobs["desktop-publish"]["concurrency"]
+        assert serial["cancel-in-progress"] is False and "github.ref_name" not in serial["group"].replace("contains(github.ref_name, '-rc')", "")
 
     def ancestors(name):
         needs = jobs[name].get("needs", [])
@@ -43,6 +84,39 @@ def test_single_release_approval_precedes_credentials(workflow, gate_condition):
             assert "needs.release-gate.result == 'success'" in job["if"], name
         if "secrets." in yaml.safe_dump(job):
             assert "desktop-release" in environment or environment == "desktop-staff-release", name
+
+
+@pytest.mark.variant("partial Actions reruns reuse successful jobs and their outputs outside Python coverage")
+def test_partial_rc_rerun():
+    jobs = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/app-release.yml").read_text())["jobs"]
+    bot = "release[bot]"
+
+    def allowed(name, trigger, auto="true", event="push", ref_type="tag"):
+        # Only direct dependencies are visible in a job's if. Model a partial
+        # rerun with every prerequisite from the original tag run successful.
+        job = jobs[name]
+        needs = job["needs"]
+        values = {"github.event_name": event, "github.ref_type": ref_type,
+                  "github.actor": bot if auto == "true" else "author",
+                  "github.triggering_actor": trigger, "inputs.nightly": False}
+        for parent in [needs] if isinstance(needs, str) else needs:
+            active = parent in ("macos", "linux", "windows") or (
+                event == "push" and parent.startswith("staff-") == (ref_type == "branch"))
+            values[f"needs.{parent}.result"] = "success" if active else "skipped"
+            if "auto" in jobs[parent].get("outputs", {}):
+                values[f"needs.{parent}.outputs.auto"] = auto if active else ""
+        expr = re.sub(r"[\w-]+(?:\.[\w-]+)+", lambda m: repr(values[m[0]]), job["if"])
+        expr = expr.replace("cancelled()", "False").replace("&&", " and ").replace("||", " or ")
+        return eval(re.sub(r"!(?!=)", " not ", expr), {"__builtins__": {}})
+
+    for name in ("release-gate", "macos", "windows", "linux", "desktop-publish"):
+        assert not allowed(name, "maintainer"), name
+        assert allowed(name, bot), name
+        assert allowed(name, "maintainer", auto="false"), name
+        if name != "release-gate":
+            assert allowed(name, "maintainer", event="workflow_dispatch"), name
+        if name in ("macos", "windows"):
+            assert allowed(name, "maintainer", ref_type="branch"), name
 
 
 @pytest.mark.variant("the staff Windows build's gates and key rules are workflow shell, outside Python coverage")
@@ -107,15 +181,20 @@ def test_windows_builds_x64_and_arm64_natively_and_a_failed_arm64_leg_drops_only
     uploads = [s["with"]["name"] for s in win["steps"] if s.get("uses", "").startswith("actions/upload-artifact")]
     assert uploads and all(name.startswith("brindle-desktop-windows-${{ matrix.arch }}-") for name in uploads)
     assert "windows-$ARCH.status.json" in steps["Updater entry (for latest.json)"]["run"]
-    # The manifest writers take each leg's hand-over, never gated on the matrix's overall result.
-    for name in ("macos-publish", "release-publish"):
+    # The manifest writers take each leg's hand-over. The staff feed is never gated on the
+    # matrix's overall result (a failed leg drops only itself); a tag publishes only when
+    # every leg, and every other build, succeeded.
+    for name in ("desktop-publish", "release-publish"):
         fetch = [s for s in jobs[name]["steps"]
                  if s.get("uses", "").startswith("actions/download-artifact")
                  and "windows" in s["with"].get("pattern", s["with"].get("name", ""))]
         assert len(fetch) == 1, name
         assert fetch[0]["with"]["pattern"].startswith("brindle-desktop-windows-*-updater-"), name
         assert fetch[0]["with"]["merge-multiple"] is True and fetch[0]["continue-on-error"] is True, name
-        assert "needs.windows" not in yaml.safe_dump(jobs[name]), name
+    assert "needs.windows" not in yaml.safe_dump(jobs["release-publish"])
+    tag = jobs["desktop-publish"]["if"].split("||")[0]
+    for build in ("macos", "linux", "windows"):
+        assert build in jobs["desktop-publish"]["needs"] and f"needs.{build}.result == 'success'" in tag, build
 
 
 @pytest.mark.variant("release workflow and shell build assets are outside Python coverage")
@@ -126,7 +205,7 @@ def test_intel_builds_on_apple_silicon():
     matrix = job["strategy"]["matrix"]["arch"]
     assert matrix == "${{ fromJSON(needs.staff-identity.result == 'success' && '[\"aarch64\"]' || '[\"aarch64\",\"x86_64\"]') }}"
     assert 'TARGET: ${{ matrix.arch }}-apple-darwin' in yaml.safe_dump(job)
-    publish = workflow["jobs"]["macos-publish"]
+    publish = workflow["jobs"]["desktop-publish"]
     combine = next(step for step in publish["steps"] if step.get("name") == "Combine (latest.json)")["run"]
     assert 'arches=(aarch64)' in combine and 'arch_args+=(--arch "$arch")' in combine
     release_publish = (root / "app/scripts/release_publish.mjs").read_text()

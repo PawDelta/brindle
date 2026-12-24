@@ -38,9 +38,9 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
   const seen = writes;
   const mine = ++reads;
   try {
-    const { enabled } = await client.mediaSwitch();
+    const { enabled, available } = await client.mediaSwitch();
     // Only the newest read counts: an older one answering late may carry a value the engine has since left.
-    if (writing === 0 && writes === seen && mine === reads) remember(enabled);
+    if (writing === 0 && writes === seen && mine === reads) remember(available === true && enabled);
   } catch {
     // Keep the last value.
   }

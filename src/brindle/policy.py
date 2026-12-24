@@ -129,28 +129,28 @@ def _profile_fields(profile: str | None, repo_root: str, *,
     if not profile:
         return None, None
     try:
-        from brindle.model_catalog import default_model
+        from brindle.model_catalog import CLAUDE_FLOATING_ALIASES, default_model
         from brindle.profiles import load_profile
 
         p = load_profile(profile, None if user_library else repo_root)
         model = p.model
-        if model and resolve_version:
+        if (model and resolve_version) or p.provider == "claude":
             from brindle.agents import routing_model
 
             model = routing_model(p, repo_root, cwd=cwd, env=env)
-        if p.provider == "claude":
-            from brindle import company_login
-
-            model = company_login.claude_model(model, repo_root)
         if not model and default_model(p.provider):
-            from brindle.providers import default_launch_model
+            from brindle.agents import routing_default_model
 
-            model = default_launch_model(p, cwd or repo_root, env=env)
+            model = routing_default_model(p, repo_root, cwd=cwd, env=env)
             if p.provider == "claude":
                 from brindle.autopilot import effective_profile_model
 
                 # Legacy managed routes can also supply the unpinned model.
                 model = effective_profile_model(p, repo_root, model) or None
+                if model in CLAUDE_FLOATING_ALIASES:
+                    from dataclasses import replace
+
+                    model = routing_model(replace(p, model=model), repo_root, cwd=cwd, env=env)
             return p.provider, model
         if not model:
             try:
@@ -208,6 +208,19 @@ def assign_decision(cfg: RepoConfig, repo_root: str, profile: str, task: str, mo
     return _decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))
 
 
+def worker_delegation(db: DB, worker_id: str, agent: Agent) -> tuple[str, list[str], Agent | None]:
+    """Read the task's current assignment context, including a transferred caller."""
+    from brindle import tasks
+
+    row = db.conn.execute(
+        "SELECT task_text, files, caller_id FROM tasks WHERE agent_id=? OR "
+        "id=(SELECT task_id FROM task_launches WHERE agent_id=?)", (worker_id, worker_id)
+    ).fetchone()
+    caller_id = row["caller_id"] if row else agent.parent_id
+    return (row["task_text"] if row else agent.task or "", tasks._loads(row["files"]) if row else [],
+            db.get_agent(caller_id) if caller_id else None)
+
+
 def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, str] | None = None, *,
                  resolved: tuple[str, str | None] | None = None) -> Decision:
     """Recheck delegation in the actual pane context before dispatch.
@@ -220,16 +233,22 @@ def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, st
     db = DB()
     try:
         running = sum(a.id != agent.id for a in worker_agents(db, ws.repo_root))
+        source = getattr(agent, "_policy_source_id", None)
+        task, mode, delegation = agent.task or "", agent.mode, {}
+        if source:
+            task, files, actor = worker_delegation(db, source, agent)
+            mode = "handoff" if mode == "handoff_detached" else mode
+            delegation = dict(files=files, actor=actor, weight=agent.weight)
     finally:
         db.conn.close()
-    return check_assign(cfg, ws.repo_root, agent.profile, agent.task or "", agent.mode,
-                        branch=ws.branch, running_workers=running, cwd=ws.path, env=env,
+    return check_assign(cfg, ws.repo_root, agent.profile, task, mode,
+                        branch=ws.branch, running_workers=running, cwd=ws.path, env=env, **delegation,
                         **({"resolved": resolved} if resolved is not None else {}))
 
 
 def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | None = None,
                      user_library: bool = False):
-    """Resolve unpinned launch defaults once for a decision about an existing checkout."""
+    """Resolve launch defaults and floating Claude aliases in an existing checkout."""
     from functools import cache
 
     from brindle import agents, model_catalog, profiles
@@ -240,7 +259,8 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
             profile = profiles.load_profile(name, None if user_library else ws.repo_root)
         except (KeyError, profiles.ProfileError):
             return None
-        if profile.model or not model_catalog.default_model(profile.provider):
+        claude_alias = profile.provider == "claude" and profile.model in model_catalog.CLAUDE_FLOATING_ALIASES
+        if not claude_alias and (profile.model or not model_catalog.default_model(profile.provider)):
             return None
         if user_library:
             _, model = _profile_fields(name, ws.repo_root, user_library=True, cwd=ws.path)
@@ -257,15 +277,16 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
 def worker_agents(db: DB, repo_root: str) -> list[Agent]:
     """``repo_root``'s workers still at work (not paused, done or dismissed,
     and not reviewers)."""
-    from brindle import agents
+    from brindle import agents, tasks
 
     every = db.list_agents()
     roots = {w.id: w.repo_root for w in (db.get_workspace(a.workspace_id) for a in every)
              if w is not None}
-    return [a for a in every
-            if roots.get(a.workspace_id) == repo_root and a.parent_id
-            and a.mode in agents.REPORTING_MODES and a.mode != "review"
-            and agents.counts_as_load(db, a, active_only=False)]
+    return tasks.workers_with_live_launches(db, [
+        a for a in every if roots.get(a.workspace_id) == repo_root and a.parent_id
+        and a.mode in agents.REPORTING_MODES and a.mode != "review"
+        and agents.counts_as_load(db, a, active_only=False)
+    ])
 
 
 def running_workers(db: DB, repo_root: str) -> int:

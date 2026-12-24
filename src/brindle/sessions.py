@@ -1,34 +1,113 @@
-"""Paused sessions: listing them, and keeping only a few.
+"""List paused sessions and clean up closed or expired sessions.
 
 A session is an interactive agent (usually a supervisor) plus every agent it
 started. Closing its chat pauses it: processes stop, and the work (branches,
 worktrees, CLI conversations) stays on disk for `brindle continue`. Paused
-sessions use no memory, but their worktrees use disk, so each repo keeps its
-KEEP most recent paused sessions for at most MAX_AGE_DAYS.
+sessions use no memory, but their worktrees use disk. The person's retention
+setting applies to chats they left paused.
 
-Cleaning up never merges or commits anything. Branches always stay. A worker's
-worktree is removed only when it has no uncommitted changes.
+The hourly worktree sweep saves uncommitted changes before removing a closed
+session's worktree. It archives and deletes local branches with merged work
+when their reflog shows they advanced from their starting commit.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import shutil
 import time
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, bus, disk, git, history, knowledge, paths, pool, scratch, tmux, workspaces
+from brindle import (agents, bus, config, debuglog, disk, git, history, identity_lock, knowledge, paths, pool,
+                     scratch, tmux, workspaces)
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 
-# Free-tier retention. Read from the environment so a paid add-on (or a person
-# who wants more) can raise them without changing this module.
-KEEP = int(os.environ.get("BRINDLE_KEEP_SESSIONS", "3"))
-MAX_AGE_DAYS = float(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
-
 log = logging.getLogger(__name__)
+
+_TERMINAL_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean_label(text: str | None) -> str:
+    """Remove terminal control characters from a stored label."""
+    return _TERMINAL_CONTROLS.sub("", text or "").strip()
+
+
+def fallback_label(profile: str, provider: str, headless: object = None) -> str:
+    """What a session with neither a name nor a goal summary is called."""
+    name = profile.replace("-", " ").capitalize()
+    if provider != "claude":
+        return f"{name} ({provider})"
+    return f"{name} (headless)" if headless else name
+
+
+def normalize_name(raw: str | None) -> str | None:
+    """Keep a name on one line. An empty name clears it."""
+    return " ".join((raw or "").split())[:80] or None
+
+
+def rename(db: DB, root_id: str, name: str | None) -> str | None:
+    root = db.get_agent(root_id)
+    if root is None or root.parent_id is not None or root.mode != "interactive":
+        raise agents.AgentError(f"no session {root_id!r}")
+    identity_lock.ensure(root, fresh=True)   # not a cached answer: an account switch moments ago still stops it
+    name = normalize_name(name)
+    db.update_agent(root.id, name=name)
+    refresh_window_title(db, root.id)
+    return name
+
+
+def window_title(db: DB, root_id: str) -> str | None:
+    """``<short id> · <name>`` for the session's tmux window, matching its sidebar row."""
+    root = db.get_agent(root_id)
+    if root is None or identity_lock.locked_by(root_id):
+        return None
+    label = display_name(db, root_id) or fallback_label(root.profile, root.provider, root.headless)
+    return f"{root_id[:4]} · {label}"
+
+
+def refresh_window_title(db: DB, root_id: str) -> None:
+    """Retitle the session's chat window from its current name or summary.
+
+    Only a live pane tagged as this session's, on the session's own tmux
+    server, is touched: tmux reuses pane ids after a restart, so a paused
+    session's stored id can name another session's window. A rename or goal
+    change landing while this writes is caught by reading the title again
+    afterwards and writing again until they agree: every writer commits before
+    it refreshes, so whichever write comes last carries the newest title, however
+    many renames overlap. A missing pane or tmux leaves the window as it is."""
+    from brindle import tmux
+
+    while True:
+        root = db.get_agent(root_id)
+        title = window_title(db, root_id) if root is not None and root.parent_id is None else None
+        if not title or not root.tmux_window:
+            return
+        try:
+            if agents.own_panes(root).tags.get(root.tmux_window, {}).get(tmux.AGENT_TAG) != root.id:
+                return
+            tmux.set_window_title(root.tmux_window, root.id, title, server=agents.server_of(root))
+        except (OSError, tmux.TmuxError):
+            return
+        if window_title(db, root_id) == title:
+            return
+
+
+def display_name(db: DB, root_id: str) -> str | None:
+    """The person's name or the automatic goal summary, if available."""
+    root = db.get_agent(root_id)
+    if root is None or identity_lock.locked_by(root_id):
+        return None
+    if name := clean_label(root.name):
+        return name
+    ap = db.get_autopilot(root_id)
+    return (clean_label(ap.summary) or None) if ap else None
 
 
 @dataclass
@@ -43,35 +122,79 @@ class Session:
         return self.root.status_since or self.root.created_at
 
 
+def _owned_pane_running(db: DB, agent: Agent, panes: tmux.PaneSnapshot, owners: dict[str, str]) -> bool:
+    if not agent.tmux_window or not agents.runs_process(agent):
+        return False
+    # On another server, its own panes say whose its pane is.
+    mine = owners if agents.same_server(agent, panes) else None
+    return agents.is_alive(agent, panes) and agents.owns_pane(db, agent, mine)
+
+
+def _paused_chat(a: Agent) -> bool:
+    return a.mode == "interactive" and a.status in ("paused", "failed")
+
+
+def _closed_chat(a: Agent) -> bool:
+    return a.parent_id is None and a.mode == "interactive" and a.dismissed_at is not None
+
+
+def _closed_owners(db: DB, members: list[Agent]) -> dict[str, Agent]:
+    from brindle import autopilot
+
+    roots = {a.id: a.id if a.parent_id is None else autopilot.root_of(db, a.id) for a in members}
+    owners = {a.id: a for a in members if a.parent_id is None}
+    owners.update(db.get_agents(set(roots.values()) - owners.keys()))
+    return {aid: owners[rid] for aid, rid in roots.items() if rid in owners and _closed_chat(owners[rid])}
+
+
+def _session_running(db: DB, members: list[Agent] | tuple[Agent, ...]) -> bool:
+    panes = tmux.list_panes()
+    owners = agents.pane_owners(db, panes)
+    return any(_owned_pane_running(db, a, panes, owners) for a in members)
+
+
+def subject_to_retention(a: Agent) -> bool:
+    """Whether the person's paused-session setting protects this chat from cleanup."""
+    return a.dismissed_at is None and _paused_chat(a)
+
+
+def worktree_retention_guard(db: DB, workspace_id: str, *, defer_closed: bool = False) -> str | None:
+    members = db.list_agents(workspace_id)
+    if defer_closed and _closed_owners(db, members):
+        return "the hourly sweep handles closed chats"
+    if any(subject_to_retention(a) for a in members):
+        return "a paused chat can still resume"
+    return None
+
+
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
-           owners: dict[str, str] | None = None) -> list[Session]:
-    """Paused sessions whose chat ran in ``repo_root``, newest first. A
+           owners: dict[str, str] | None = None, *, include_moved: bool = False) -> list[Session]:
+    """Paused sessions that still own their work in ``repo_root``, newest first. A
     "failed" chat whose pane is still running isn't one: that status also
     marks a live chat (a brief whose delivery wasn't confirmed, an auth error
     on one turn), and dropping it (see enforce) would close it mid-session.
     ``panes`` and ``owners``: a snapshot and its pane_owners to read instead
-    of asking tmux (both or neither)."""
+    of asking tmux (both or neither). Retention includes moved sessions."""
     out = []
     if panes is None or owners is None:
         panes = owners = None
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if a.mode == "interactive" and a.status == "failed":
+            if not _paused_chat(a) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
+                continue
+            if a.status == "failed":
                 if panes is None:
                     panes = tmux.list_panes()
                     owners = agents.pane_owners(db, panes)
-                # On another server, its own server's panes say whose its pane is.
-                mine = owners if agents.same_server(a, panes) else None
-                if agents.is_alive(a, panes) and agents.owns_pane(db, a, mine):
+                if _owned_pane_running(db, a, panes, owners):
                     continue
-            if a.mode == "interactive" and a.status in ("paused", "failed"):
-                members = agents.tree(db, a.id)
-                branches = []
-                for m in members[1:]:
-                    mws = db.get_workspace(m.workspace_id)
-                    if mws and mws.kind == "worktree" and mws.branch not in branches:
-                        branches.append(mws.branch)
-                out.append(Session(a, ws, members, branches))
+            members = agents.tree(db, a.id)
+            branches = []
+            for m in members[1:]:
+                mws = db.get_workspace(m.workspace_id)
+                if mws and mws.kind == "worktree" and mws.branch not in branches:
+                    branches.append(mws.branch)
+            out.append(Session(a, ws, members, branches))
     return sorted(out, key=lambda s: s.paused_at, reverse=True)
 
 
@@ -99,6 +222,12 @@ def goal_line(db: DB, root: Agent) -> str:
     return line if len(line) <= 60 else line[:59] + "…"
 
 
+def live_chat_candidate(agent: Agent) -> bool:
+    from brindle.view import past_worker
+
+    return agent.mode == "interactive" and agent.status not in ("paused", "done") and not past_worker(agent)
+
+
 def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
          owners: dict[str, str] | None = None) -> list[LiveSession]:
     """Live interactive sessions in every workspace of ``repo_root`` (the
@@ -116,8 +245,7 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     out = []
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if (not past_worker(a) and a.mode == "interactive" and a.status not in ("paused", "done")
-                    and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
+            if live_chat_candidate(a) and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners):
                 running = [m for m in agents.tree(db, a.id)[1:]
                            if not past_worker(m) and m.mode != "interactive" and m.status not in ("paused", "done", "failed")
                            and agents.is_alive(m, panes)]
@@ -125,11 +253,22 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     return sorted(out, key=lambda s: s.root.created_at, reverse=True)
 
 
-HANDOVER = (
-    "[brindle handover] You are taking over supervising this work from {old}, which ran on branch "
+HANDOVER_PREFIX = "[brindle handover] You are taking over supervising this work from "
+HANDOVER = HANDOVER_PREFIX + (
+    "{old}, which ran on branch "
     "{branch}. The goal and milestones, the workers below and any queued tasks are now yours; "
     "call get_progress and list_agents first.{note}{workers}{plans}"
 )
+
+
+def handover_source(prompt: str) -> str | None:
+    if prompt.startswith(HANDOVER_PREFIX):
+        source, separator, _ = prompt[len(HANDOVER_PREFIX):].partition(", which ran on branch ")
+        if separator:
+            return source
+    return None
+
+
 # A session's plans (brindle.plans) that still matter: being written, open to the
 # person, sent back, or approved (its versions build, and a new draft can start on
 # it). Superseded, cancelled and closed plans are history and stay where they were.
@@ -175,7 +314,8 @@ def handover_prompt(db: DB, old_root: Agent, note: str | None) -> str:
     )
 
 
-def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
+def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = None,
+                repo_root: str | None = None) -> list[tuple[str, str]]:
     """Move session ``old_root_id``'s live plans to ``new_root_id``, in the
     caller's transaction: the plan rows and their visuals (what revising and
     withdrawing check), the grant a draft or a Redirect left for its next
@@ -185,17 +325,26 @@ def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
     new session's offer to plan it first is settled too, as a proposal
     settles it. Moves nothing if both sessions have an unapproved plan: one
     session never holds two. Returns each moved plan's (id, repo_root),
-    whose pages the caller moves with :func:`_move_pages`."""
+    whose pages the caller moves with :func:`_move_pages`. Finding a specific
+    ``plan_id`` moves just that plan and reopens it if it closed with its session."""
     from brindle import plans
 
     unapproved = (_states(UNAPPROVED_PLAN_STATES), UNAPPROVED_PLAN_STATES)
-    if c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}", (old_root_id, *unapproved[1])) \
-            .fetchone() and c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}",
-                                      (new_root_id, *unapproved[1])).fetchone():
+    moving_draft = f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}"
+    moving_args = (old_root_id, *unapproved[1])
+    if plan_id is not None:
+        moving_draft = f"SELECT 1 FROM plans WHERE root_id=? AND id=? AND ({unapproved[0]} OR state='closed')"
+        moving_args = (old_root_id, plan_id, *unapproved[1])
+    moves_draft = c.execute(moving_draft, moving_args).fetchone() is not None
+    if moves_draft and c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}",
+                                 (new_root_id, *unapproved[1])).fetchone():
         return []
-    moved = [(r["id"], r["repo_root"]) for r in c.execute(
-        f"SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=? "
-        f"AND p.{_states(LIVE_PLAN_STATES)}", (old_root_id, *LIVE_PLAN_STATES))]
+    select = "SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=?"
+    if plan_id is None:
+        rows = c.execute(select + f" AND p.{_states(LIVE_PLAN_STATES)}", (old_root_id, *LIVE_PLAN_STATES))
+    else:
+        rows = c.execute(select + " AND p.id=?", (old_root_id, plan_id))
+    moved = [(r["id"], r["repo_root"]) for r in rows]
     if not moved:
         return []
     # The person already answered the carried goal's plan-first offer there (planned it, said no
@@ -204,44 +353,51 @@ def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
     # after the approval. Its answer comes across instead, never over a settled one.
     answered = (plans.OFFER_PLANNED, plans.OFFER_DISMISSED, plans.OFFER_ACCEPTED)
     old_offer = c.execute("SELECT offer FROM goal_doc_requests WHERE root_id=?", (old_root_id,)).fetchone()
-    if old_offer and old_offer["offer"] in answered:
+    if (plan_id is None or moves_draft) and old_offer and old_offer["offer"] in answered:
         c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
                   "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (new_root_id,))
         c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? "
                   "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
-    for plan_id, _repo in moved:
-        c.execute("UPDATE plans SET root_id=? WHERE id=?", (new_root_id, plan_id))
-        c.execute("UPDATE visuals SET root_id=? WHERE id=?", (new_root_id, plan_id))
+    for moved_id, _repo in moved:
+        c.execute("UPDATE plans SET root_id=?, state=CASE WHEN state!='closed' THEN state "
+                  "WHEN rev=0 THEN 'writing' WHEN json_extract(decision, '$.approved')=0 THEN 'redirected' "
+                  "ELSE 'open' END WHERE id=?", (new_root_id, moved_id))
+        c.execute("UPDATE visuals SET root_id=?, repo_root=COALESCE(?, repo_root) WHERE id=?",
+                  (new_root_id, repo_root, moved_id))
         # A plan's verdicts and notices queued for the old supervisor would reach nobody.
         c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
-                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, plan_id))
+                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, moved_id))
     # The one revision a draft or a Redirect allows: the new supervisor writes it now.
-    if c.execute("UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
-                 (new_root_id, old_root_id)).rowcount:
+    if (plan_id is None or moves_draft) and c.execute(
+            "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
+            (new_root_id, old_root_id)).rowcount:
         c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
                   (new_root_id, old_root_id))
     return moved
 
 
 def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]],
-                done: list[tuple[Path, Path]]) -> None:
+                done: list[tuple[Path, Path]], *, target_repo: str | None = None) -> None:
     """Move the moved plans' revision pages to the new session's visuals,
     noting each move in ``done`` so a failed commit can put them back. A page
     folder that can't be moved (a file held open on Windows, say) doesn't stop
     the handover: the plan moves all the same, and only its earlier pages are
-    missing from the reader."""
+    missing from the reader. Finding a plan supplies ``target_repo`` and
+    lets a failed move abort the adoption."""
     from brindle import visuals
 
     for plan_id, repo_root in moved:
         src = visuals.page_path(repo_root, old_root_id, plan_id, 1).parent
         if not src.is_dir():
             continue
-        dst = visuals.page_path(repo_root, new_root_id, plan_id, 1).parent
+        dst = visuals.page_path(target_repo or repo_root, new_root_id, plan_id, 1).parent
         try:
-            visuals._private_dir(visuals.store_root(repo_root))
+            visuals._private_dir(visuals.store_root(target_repo or repo_root))
             dst.parent.mkdir(parents=True, exist_ok=True)
             src.rename(dst)
         except OSError as e:
+            if target_repo is not None:
+                raise
             log.warning("brindle: plan %s's pages couldn't move from %s to %s: %s", plan_id, src, dst, e)
             continue
         done.append((src, dst))
@@ -250,11 +406,48 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
 # The note on a goal handed to another session: it is no longer this one's.
 # set_goal clears it, so a goal set afterwards is the session's own again.
 HANDED_AWAY = "Handed over to session "
+TRANSFERRED_TO = "session-transferred-to"
+OWNERSHIP_REVISION = "session-ownership-revision"
+
+
+def transfer_destination(db: DB, root_id: str) -> str | None:
+    """Where the session's work went, following successive handovers."""
+    with db.snapshot():
+        seen = {root_id}
+        destination = None
+        while successor := db.mark(destination or root_id, TRANSFERRED_TO):
+            if successor in seen:
+                raise agents.AgentError(f"Session {root_id}'s handovers need reconciliation.")
+            seen.add(successor)
+            destination = successor
+        return destination
+
+
+def _redirect_transfers(c, root_id: str, successor: str) -> None:
+    """Keep earlier sessions pointing at their work after this hop is retired."""
+    c.execute("UPDATE agent_marks SET value=? WHERE kind=? AND value=?",
+              (successor, TRANSFERRED_TO, root_id))
+
+
+def reclaim_work(c, root_id: str) -> None:
+    """Retire the previous transfer and its cleanup when this root takes on new work."""
+    previous = c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? RETURNING value",
+                         (root_id, TRANSFERRED_TO)).fetchone()
+    if previous:
+        _redirect_transfers(c, root_id, previous["value"])
+        c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                  (root_id, OWNERSHIP_REVISION, uuid.uuid4().hex))
+        c.execute("DELETE FROM session_switches WHERE root_id=? AND state='done'", (root_id,))
+        c.execute("UPDATE session_switches SET pending_pause=NULL WHERE root_id=?", (root_id,))
 
 
 def handed_away(ap) -> bool:
     """Whether autopilot row ``ap``'s goal was handed to another session."""
     return ap.state == "blocked" and (ap.note or "").startswith(HANDED_AWAY)
+
+
+def _owns_unfinished_goal(ap) -> bool:
+    return bool(ap and ap.goal and ap.state != "done" and not handed_away(ap))
 
 
 @dataclass
@@ -270,7 +463,9 @@ def handover(db: DB, old_root_id: str, dest: Workspace, note: str | None = None,
 
 
 def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = None, *,
-                pause_old: bool = True, provider: str | None = None) -> Handover:
+                pause_old: bool = True, provider: str | None = None, fresh: bool = False,
+                before_release: Callable[[Agent], None] | None = None,
+                worker_routes=None) -> Handover:
     """Hand a supervisor session to a supervisor running in ``dest``: the
     live one there on ``provider`` (the old session's by default), else a new one.
 
@@ -280,22 +475,37 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     goal driver is blocked and, with ``pause_old``, the old session paused
     (not when the old supervisor itself is calling: it ends its own turn).
     A live supervisor with an unfinished goal of its own keeps it: a new
-    supervisor is started beside it, and ``why`` says so."""
+    supervisor is started beside it, and ``why`` says so. With ``fresh`` the
+    handover always starts a new supervisor. Recovering an unstaged switch
+    with a retained company owner also requires a new supervisor so the
+    prompt clears its launch check before the transfer. ``before_release`` receives the
+    recorded successor before the launch and transfer can release work."""
     from brindle import autopilot as pilot
+    from brindle import identity_lock, provider_switch, session_switch
+    from brindle.milestone_gate import landing_owner_lock
 
+    revision = db.mark(old_root_id, OWNERSHIP_REVISION)
+    claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
+    owner = claim["source_owner"] if claim and claim["state"] == "failed" else None
     old = db.get_agent(old_root_id)
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
     provider = old.provider if provider is None else provider
-    ap = db.get_autopilot(old_root_id)
-    prompt = handover_prompt(db, old, note)
+    snapshot = None
+    if provider != old.provider:
+        full = note or ""
+        prompt = provider_switch.handoff_preview(full)
+        snapshot = (provider_switch.handoff_entry(prompt), full, provider_switch.original_request(db, old))
+    else:
+        prompt = handover_prompt(db, old, note)
     # A live supervisor already in ``dest`` takes the session over: a second
     # one there would split the work. Only with none (or a dead or paused
     # one) is a new supervisor started -- or when that live one is busy with
     # an unfinished goal of its own, which taking over would overwrite.
-    new, why = _live_supervisor(db, dest, old_root_id, provider), None
+    # A retained owner's prompt must pass the guarded launch before work moves.
+    new, why = (None if fresh or owner else _live_supervisor(db, dest, old_root_id, provider)), None
     own = db.get_autopilot(new.id) if new else None
-    if own and own.goal and own.state != "done" and not handed_away(own):
+    if _owns_unfinished_goal(own):
         why = (f"{new.id} is live in {dest.id} with an unfinished goal of its own "
                f"(\"{goal_line(db, new)}\"), so a new supervisor was started instead")
         new = None
@@ -309,41 +519,43 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
+        launch_hook = {"start_paused": True} if worker_routes is not None else {"before_launch": before_release}
+        if owner or snapshot or worker_routes is not None:
+            def record_launch(agent: Agent) -> None:
+                if worker_routes is not None and before_release is not None:
+                    before_release(agent)
+                elif owner:
+                    identity_lock.ensure_owner(owner)
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                    (agent.id, session_switch.HANDOVER_OWNER, owner))
+                if snapshot:
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)",
+                                    (agent.id, provider_switch.HANDOFF_STARTUP, snapshot[0]))
+                    # Quota switches can start their successor before the transfer commits.
+                    if worker_routes is None:
+                        provider_switch.copy_handoffs(db.conn, old_root_id, agent.id)
+                        provider_switch.save_handoff(db.conn, agent.id, *snapshot)
+
+            launch_hook["on_insert"] = record_launch
         new = agents.spawn(db, dest, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                            watch_pane=True, background_setup=True, autopilot=True,
-                           claim_goals=False)
-    elif db.get_autopilot(new.id) is None:
-        db.add_autopilot(new.id)
-    if ap and ap.goal:
-        old_ms = db.milestones(old_root_id)
-        pilot.set_goal(db, new.id, ap.goal,
-                       [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
-                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True)
-        for prev, m in zip(old_ms, db.milestones(new.id)):
-            if prev.status != "pending":
-                db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
-                                passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
-                                ever_passed=prev.ever_passed)
-            if ap.state == "done":
-                # Copying a historical result is not a fresh check.
-                with db.tx() as c:
-                    c.execute("UPDATE milestones SET checked_at=? WHERE id=?", (prev.checked_at, m.id))
-        db.update_autopilot(new.id, goal_sha=ap.goal_sha, audit_history=ap.audit_history)   # the audit reviews the whole goal's work
-        if ap.state == "done":
-            # Handover changes the supervisor, not the completed goal's verdict.
-            db.update_autopilot(new.id, state="done", audit_sha=ap.audit_sha, audit_ok=ap.audit_ok)
-        if ap.state != "done":
-            pilot.remove_goals_file(db, old_root_id)  # active work lives in the new session's file
-        pilot.sync_goals_file(db, new.id)
-    if ap and ap.state != "done":
-        db.update_autopilot(old_root_id, state="blocked", note=f"{HANDED_AWAY}{new.id}", question=None)
+                           claim_goals=False, **launch_hook)
+    else:
+        if before_release is not None:
+            before_release(new)
+        if db.get_autopilot(new.id) is None:
+            db.add_autopilot(new.id)
+    if took_over and own and own.goals_file:
+        pilot._adopt_legacy(db, new.id)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages)
+        with landing_owner_lock(old_root_id):
+            moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
         raise
+    _finish_goal_transfer(db, old_root_id, new.id)
     if not moved and plans_clash(db, old_root_id, new.id):
         # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
         stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
@@ -371,15 +583,102 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     return Handover(new, why)
 
 
+def _finish_goal_transfer(db: DB, old_id: str, new_id: str, *, replay: bool = False) -> None:
+    from brindle import autopilot as pilot
+
+    old = db.get_autopilot(old_id)
+    if not old or not old.goal:
+        return
+    carried = db.get_autopilot(new_id)
+    if carried and carried.goal == old.goal:
+        if replay:
+            path = pilot.session_goals_path(db, new_id)
+            if path and not path.exists():
+                pilot.write_goals_file(db, new_id)
+        else:
+            pilot.publish_goal(db, new_id, carried.goal, [m.title for m in db.milestones(new_id)])
+        pilot.sync_goals_file(db, new_id)
+    if old.state == "blocked" and old.note == f"{HANDED_AWAY}{new_id}":
+        pilot.remove_goals_file(db, old_id)
+
+
+def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
+    """Copy the goal and its results in the transaction that moves its workers."""
+    from brindle.milestone_carry import AFTER_PUSH_KINDS, after_push_marks, carry_after_push
+
+    ap = db.get_autopilot(old_id)
+    if ap is None:
+        return
+    if ap.goal:
+        done = ap.state == "done"
+        db.update_autopilot(new_id, goal=ap.goal, detail=ap.detail, summary=ap.summary,
+                            state="done" if done else "running", note=None, goal_sha=ap.goal_sha,
+                            auditor_id=None, audit_history=ap.audit_history,
+                            audit_sha=ap.audit_sha if done else None, audit_ok=ap.audit_ok if done else None)
+        milestones = db.milestones(old_id)
+        carried = [(m, after_push_marks(db, m)) for m in milestones]
+        for m in db.milestones(new_id):   # the rows set_milestones replaces lose their marks
+            db.conn.execute(f"DELETE FROM agent_marks WHERE agent_id=? AND kind IN ({','.join('?' * len(AFTER_PUSH_KINDS))})",
+                            (new_id, *(f"{kind}:{m.id}" for kind in AFTER_PUSH_KINDS)))
+        db.set_milestones(new_id, [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
+                                   for m in milestones])
+        # After-push marks and their complete result are bound to the new rows here.
+        carry_after_push(db, carried, new_id)
+        for (prev, marks), m in zip(carried, db.milestones(new_id)):
+            if prev.kind != m.kind:
+                if prev.kind is None:
+                    db.conn.execute("DELETE FROM milestone_kinds WHERE milestone_id=?", (m.id,))
+                else:
+                    db.conn.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) VALUES (?, ?)",
+                                    (m.id, prev.kind))
+            if prev.status != "pending" and not marks:
+                db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
+                                passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
+                                ever_passed=prev.ever_passed)
+            if done:
+                db.conn.execute("UPDATE milestones SET checked_at=? WHERE id=?", (prev.checked_at, m.id))
+        db.bump_progress(new_id)
+    if ap.state != "done":
+        db.update_autopilot(old_id, state="blocked", note=f"{HANDED_AWAY}{new_id}", question=None)
+
+
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
-                    pages: list[tuple[Path, Path]]) -> list[tuple[str, str]]:
+                    pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None,
+                    snapshot: tuple[str, str, str] | None = None) -> list[tuple[str, str]]:
     """:func:`handover_to`'s one transaction: the workers, their open items
     and messages, the tasks, the attached repos, an outside wait and the live
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
+    from brindle import provider_switch, session_switch
+    from brindle.tasks import session_queue_lock
 
-    with db.tx() as c:
+    with session_queue_lock(db, old_root_id, transfer=True), db.tx() as c:
+        if db.mark(old_root_id, OWNERSHIP_REVISION) != revision:
+            raise agents.AgentError("the source took on new work during handover")
+        session_switch.check_transfer_target(db, old_root_id, new)
+        if _owns_unfinished_goal(db.get_autopilot(new.id)):
+            raise agents.AgentError(f"{new.id} acquired an unfinished goal during handover")
+        if worker_routes is not None:
+            session_switch.move_paused_workers(db, old_root_id, new.provider, worker_routes)
+        _hand_over_goal(db, old_root_id, new.id)
+        reclaim_work(c, new.id)
+        c.execute("INSERT INTO person_model_grants SELECT ?,profile,words,said_at "
+                  "FROM person_model_grants WHERE root_id=? "
+                  "ON CONFLICT(root_id, profile) DO UPDATE SET words=excluded.words, said_at=excluded.said_at "
+                  "WHERE excluded.said_at>said_at", (new.id, old_root_id))
+        c.execute("DELETE FROM person_model_grants WHERE root_id=?", (old_root_id,))
+        c.execute("INSERT OR REPLACE INTO agent_milestone_profiles SELECT ?,title,profile "
+                  "FROM agent_milestone_profiles WHERE root_id=?", (new.id, old_root_id))
+        # Completed goals and sessions without autopilot have no blocked-goal note.
+        c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                  (old_root_id, TRANSFERRED_TO, new.id))
+        provider_switch.copy_handoffs(c, old_root_id, new.id)
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind GLOB ?",
+                  (old_root_id, provider_switch.HANDOFF_ARCHIVE + "*"))
+        if snapshot:
+            provider_switch.save_handoff(c, new.id, *snapshot)
+        session_switch.transfer_pin(db, old_root_id, new)
         # Preserve only messages this supervisor sent while it still owned
         # these descendants. A sender-wide alias would also trust unrelated
         # messages it sends after handover, or messages to workers it never
@@ -393,16 +692,28 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             (old_root_id, old_root_id),
         )
         c.execute("UPDATE agents SET parent_id=? WHERE parent_id=?", (new.id, old_root_id))
+        c.execute("UPDATE session_switches SET state='handed_over' "
+                  "WHERE root_id=? AND new_root_id=? AND state='switching'", (old_root_id, new.id))
+        # Its workers' worktrees belong to the session now led by ``new``.
+        c.execute("UPDATE workspaces SET session_root=? WHERE session_root=?", (new.id, old_root_id))
         # What its workers wait on is the new supervisor's to settle: left
         # here it would refuse the old session's stops, and it can't close it.
         c.execute("UPDATE open_items SET supervisor_id=? WHERE supervisor_id=?", (new.id, old_root_id))
         # A queued task for the session's own repo is cut from the new
         # supervisor's checkout; one for an attached repo keeps its own.
+        # An interrupted launch moves too: only its caller may cancel it.
+        # A claim that hasn't launched loses its admission under the old
+        # provider. Preserve interrupted or registered starts for recovery.
+        c.execute("UPDATE tasks SET state='pending', started_at=NULL, forced=NULL "
+                  "WHERE caller_id=? AND state='starting' AND agent_id IS NULL "
+                  "AND id NOT IN (SELECT task_id FROM task_interruptions) "
+                  "AND id NOT IN (SELECT task_id FROM task_launches) "
+                  "AND id NOT IN (SELECT task_id FROM task_launch_ends)", (old_root_id,))
+        moves = "state IN ('pending', 'starting', 'started')"
         c.execute("UPDATE tasks SET caller_id=?, caller_ws_id=? WHERE caller_id=? "
-                  f"AND state IN ('pending', 'started') AND {paths.sql_same('repo_root')}",
+                  f"AND {moves} AND {paths.sql_same('repo_root')}",
                   (new.id, dest.id, old_root_id, paths.sql_arg(dest.repo_root)))
-        c.execute("UPDATE tasks SET caller_id=? WHERE caller_id=? AND state IN ('pending', 'started')",
-                  (new.id, old_root_id))
+        c.execute(f"UPDATE tasks SET caller_id=? WHERE caller_id=? AND {moves}", (new.id, old_root_id))
         # The attached repos (brindle.repos) move across with the session.
         c.execute("INSERT OR IGNORE INTO session_repos (root_id, alias, repo_root, added_at) "
                   "SELECT ?, alias, repo_root, added_at FROM session_repos WHERE root_id=?",
@@ -421,8 +732,21 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             c.execute("UPDATE OR IGNORE agent_waits SET agent_id=? WHERE agent_id=? AND kind='declared'",
                       (new.id, old_root_id))
             c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
-        c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
-                  "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
+        if worker_routes is not None:
+            unread = c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                               "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
+                               "RETURNING body, sender_id", (new.id, old_root_id)).fetchall()
+            # agents._message_text stores the full report as already delivered.
+            # Move only the held copy referenced by each transferred one-liner.
+            for row in unread:
+                pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
+                if pointer:
+                    c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
+                              "AND held=1 AND delivered_at IS NOT NULL",
+                              (new.id, pointer[1], old_root_id, row["sender_id"]))
+        else:
+            c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                      "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
         # The session's plan: the new supervisor revises and withdraws it, and
         # the tasks moved above wait on it there. Its pages move last, so a
         # failure before the commit has nothing on disk to put back.
@@ -461,16 +785,49 @@ def _repoint_orphaned_tasks(db: DB, root_id: str) -> None:
         db.update_task(t.id, caller_ws_id=ws.id)
 
 
-def _forget(db: DB, s: Session) -> None:
-    """Drop a session: its records, and any of its worktrees that are clean and
-    not used by anything else. Branches and dirty worktrees stay."""
+def _exclusive_worktrees(db: DB, members: list[Agent], *,
+                         workspace_ids: set[str] | None = None) -> Iterator[Workspace]:
+    """Managed worktrees that only these session members use."""
+    from brindle import repos
+
+    member_ids = {a.id for a in members}
+    if workspace_ids is None:
+        workspace_ids = {a.workspace_id for a in members}
+    for ws_id in workspace_ids:
+        ws = db.get_workspace(ws_id)
+        if (ws and ws.kind == "worktree" and os.path.isdir(ws.path)
+                and disk._owned(ws.repo_root, ws.path)
+                and all(a.id in member_ids for a in db.list_agents(ws.id))
+                and not any(db.list_agents(other.id) for other in
+                            db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id))
+                and not repos.is_session_branch(db, ws.repo_root, ws.branch)):
+            yield ws
+
+
+def _pending_worktree(db: DB, members: list[Agent]) -> bool:
+    """Keep the rows until the guarded hourly sweep removes the worktree."""
+    return next(_exclusive_worktrees(db, members), None) is not None
+
+
+def _forget(db: DB, s: Session) -> bool | None:
+    """Drop a session's records. The hourly sweep handles closed worktrees first."""
+    closed = _closed_chat(s.root)
     try:   # its goal, with its goal file's text, before anything of it goes
         db.archive_goals(root_id=s.root.id)
     except GoalArchiveError:
-        return  # kept for a later try
+        return False  # kept for a later try
+    with db.tx() as c:
+        if successor := db.mark(s.root.id, TRANSFERRED_TO):
+            # Workspace removal can delete this root and its transfer mark.
+            _redirect_transfers(c, s.root.id, successor)
     worktrees = {}
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
+    # A member's pane may have opened while the goal was being archived.
+    if closed and any(
+        _owned_pane_running(db, a, panes, owners) for a in agents.tree(db, s.root.id)
+    ):
+        return False
     for a in s.members:
         # Only a window that is still really this agent's: pausing already
         # closed its windows, and its recorded pane id may since have been
@@ -479,7 +836,7 @@ def _forget(db: DB, s: Session) -> None:
         # launched right now.
         # And only on this tmux server: another server's pane id would name
         # some other pane here (see agents.same_server).
-        if (a.tmux_window and agents.same_server(a, panes) and agents.is_alive(a, panes)
+        if (not closed and a.tmux_window and agents.same_server(a, panes) and agents.is_alive(a, panes)
                 and agents.owns_pane(db, a, owners)):
             from brindle.sidebar_follow import rescue_sidebar_from_window
 
@@ -488,42 +845,144 @@ def _forget(db: DB, s: Session) -> None:
         ws = db.get_workspace(a.workspace_id)
         if ws and ws.kind == "worktree":
             worktrees[ws.id] = ws
-    member_ids = {a.id for a in s.members}
+    members = {a.id: a for a in s.members}
+
+    def member_changed() -> bool:
+        if any(a.id not in members for a in agents.tree(db, s.root.id)):
+            return True
+        for aid, current in db.get_agents(members).items():
+            a = members[aid]
+            if (
+                current.mode != a.mode or current.status != a.status or current.status_since != a.status_since
+                or current.dismissed_at != a.dismissed_at or current.workspace_id != a.workspace_id
+                or current.parent_id != a.parent_id
+            ):
+                return True
+        return False
+
+    def removal_guard(ws_id: str) -> str | None:
+        if any(a.id not in members for a in db.list_agents(ws_id)):
+            return "another session is using it"
+        if member_changed():
+            return "a session member changed"
+        return None
+
     for ws in worktrees.values():
-        if any(a.id not in member_ids for a in db.list_agents(ws.id)):
-            continue  # someone else still works here
+        workspaces.settle_landed(db, ws)   # its workers go below, even if it stays
+        if closed or removal_guard(ws.id):
+            continue
         if os.path.isdir(ws.path) and git.dirty_files(ws.path):
             continue  # uncommitted work: keep it, quietly
         try:
-            workspaces.remove(db, ws, force=False, delete_branch=False, stop=())
+            workspaces.remove(db, ws, force=False, delete_branch=False, stop=(),
+                              guard=lambda: removal_guard(ws.id))
         except (workspaces.WorkspaceError, git.GitError):
             pass
+    if member_changed() or (closed and _pending_worktree(db, s.members)):
+        return False
     if not history.archive(db, None, [a for a in s.members if db.get_agent(a.id)],
                            "session dropped"):
-        return  # kept for a later try
-    from brindle import autopilot as pilot
-    pilot.remove_goals_file(db, s.root.id)   # the session's own goal file goes with it (archived above)
+        return False  # kept for a later try
+    if closed:
+        current = agents.tree(db, s.root.id)
+        holds = _recovery_holds()
+        if holds is None:
+            return None
+        if (not holds.isdisjoint(a.id for a in current)
+                or _pending_worktree(db, current) or _session_running(db, current) or member_changed()):
+            return False
+    if not closed or s.workspace.kind == "worktree":
+        from brindle import autopilot as pilot
+
+        pilot.remove_goals_file(db, s.root.id)   # archived above
     knowledge.note(db, s.root.id, knowledge.END)
     for a in s.members:
         agents._note_reviewer_end(db, a)
         db.delete_agent(a.id)
         agents.forget_files(a)
+    return True
+
+
+def _recovery_holds() -> set[str] | None:
+    from brindle import signin_pause
+    from brindle.daemon import lifecycle
+
+    entries = lifecycle._read_resume(strict=True)
+    signin = signin_pause.paused_for_signin(strict=True)
+    if entries is None or signin is None:
+        return None
+    return {entry["id"] for entry in entries} | signin.keys()
+
+
+def _days_as_seconds(value: str) -> float:
+    try:
+        days = float(value)
+    except ValueError:
+        return math.inf
+    return days * 86400 if math.isfinite(days) and days >= 0 else math.inf
+
+
+def retention_seconds() -> float:
+    value = os.environ.get("BRINDLE_SESSION_DAYS")
+    return _days_as_seconds(config.paused_session_retention() if value is None else value)
+
+
+def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
+    """Forget a closed or expired session under its resume lock. None stops the pass."""
+    age = now - (root.status_since or root.created_at)
+    closed = _closed_chat(root)
+    if not closed and (not subject_to_retention(root) or age <= retention_seconds()):
+        return False
+    moved = db.mark(root.id, TRANSFERRED_TO)
+    with ExitStack() as lock:
+        try:
+            lock.enter_context(agents.resume_lock(root.id, wait=False))
+        except BlockingIOError:
+            return False
+        tree = agents.tree(db, root.id)
+        if not tree:
+            return False
+        current = tree[0]
+        if (current.mode != root.mode or current.parent_id != root.parent_id or current.status != root.status
+                or current.status_since != root.status_since
+                or current.dismissed_at != root.dismissed_at
+                or current.workspace_id != ws.id or db.mark(root.id, TRANSFERRED_TO) != moved):
+            return False
+        holds = _recovery_holds()
+        if holds is None:
+            return None
+        if (not holds.isdisjoint(a.id for a in tree)
+                or (not closed and age <= retention_seconds())):
+            return False
+        if (closed or current.status == "failed") and _session_running(db, tree if closed else (current,)):
+            return False
+        session = Session(current, ws, tree, [])
+        removed = _forget(db, session)
+    if removed:
+        debuglog.record("sessions", "info", "Dropped session",
+                        {"root": root.id, "reason": "closed" if closed else "age", "paused_seconds": age})
+    return removed
+
+
+def _drop_expired_in_repo(db: DB, repo_root: str, now: float) -> int:
+    if _recovery_holds() is None:
+        return 0
+    dropped = 0
+    candidates = [(a, ws) for ws in db.find_workspaces(repo_root) for a in db.list_agents(ws.id)
+                  if _closed_chat(a) or subject_to_retention(a)]
+    for a, ws in sorted(candidates, key=lambda item: item[0].status_since or item[0].created_at, reverse=True):
+        removed = drop_expired(db, a, ws, now)
+        if removed is None:
+            break
+        dropped += removed
+    if dropped:
+        db.prune_usage_marks()
+    return dropped
 
 
 def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
-    """Keep the KEEP newest paused sessions in ``repo_root`` that are younger
-    than MAX_AGE_DAYS. Returns how many were dropped."""
-    now = now or time.time()
-    dropped = 0
-    for i, s in enumerate(paused(db, repo_root)):
-        too_old = now - s.paused_at > MAX_AGE_DAYS * 86400
-        if i >= KEEP or too_old:
-            _forget(db, s)
-            dropped += 1
-    if dropped:
-        # _forget deletes agent rows; a dropped agent's usage mark (if its
-        # history rows are gone too, e.g. never reported) is now dead weight.
-        db.prune_usage_marks()
+    """Drop expired paused and moved sessions, preserving recovery holds."""
+    dropped = _drop_expired_in_repo(db, repo_root, time.time() if now is None else now)
     try:
         # Sweeping and trimming happen in the detached fill process, so a
         # large trim's rmtree never blocks whoever's calling enforce (e.g.
@@ -535,28 +994,33 @@ def enforce(db: DB, repo_root: str, now: float | None = None) -> int:
 
 
 def prune_scratch(db: DB, now: float | None = None) -> int:
-    """Delete scratch sessions older than MAX_AGE_DAYS whose work was
-    transferred (or that never had any), with no agent still running there."""
+    """Remove old scratch folders once their work is transferred and nobody can resume there."""
     from brindle import pipeline
 
-    now = now or time.time()
+    now = time.time() if now is None else now
+    # The folder has its own age. Any paused chats inside follow session retention.
+    folder_age_limit = _days_as_seconds(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
     removed = 0
     for ws in scratch.sessions(db):
-        if now - ws.created_at <= MAX_AGE_DAYS * 86400:
+        if now - ws.created_at <= folder_age_limit:
             continue
         if any(agents.is_alive(a) for a in db.list_agents(ws.id)):
             continue
         has_work = scratch.commit_count(ws) > 0 or bool(git.dirty_files(ws.path))
         if has_work and not scratch.transferred_to(ws.path):
             continue  # untransferred work stays
-        if disk.live_in(db, ws.path, own=ws, stops_work=True):   # its paused sessions go next
+        if disk.live_in(db, ws.path, own=ws, stops_work=True):
             continue  # a shell, a pane or a dev server is in it: deleting would strand it
-        for s in paused(db, ws.repo_root):
-            _forget(db, s)
+        _drop_expired_in_repo(db, ws.repo_root, now)
+        if paused(db, ws.repo_root, include_moved=True) or any(_closed_chat(a) for a in db.list_agents(ws.id)):
+            continue  # deleting the workspace would also delete retained agent records
         # Done sessions aren't paused ones: their records go with the workspace.
         if not history.archive(db, ws, db.list_agents(ws.id), "scratch session dropped"):
             continue
-        if disk.live_in(db, ws.path, own=ws, stops_work=True):
+        if (paused(db, ws.repo_root, include_moved=True)
+                or any(_closed_chat(a) for a in db.list_agents(ws.id))
+                or any(agents.is_alive(a) for a in db.list_agents(ws.id))
+                or disk.live_in(db, ws.path, own=ws, stops_work=True)):
             continue  # read afresh, right before its session goes: something came in meanwhile
         tmux.kill_session(ws.tmux_session)
         doomed = ws.path

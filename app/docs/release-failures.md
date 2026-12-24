@@ -19,7 +19,7 @@ are from its earlier history; the workflow is now
 | rc.6 | **success** | | | | |
 | rc.7 attempt 1 | failure | Intel | Build | `codesign` of libpython failed; its error was hidden | acb2695, the rc.9 fixes |
 | rc.7 attempt 1 | failure | windows | WSL client tests | pty_view's tests don't compile on Windows | 9ed9a81 |
-| rc.7 attempt 2 (re-run) | startup_failure | — | — | GitHub created no jobs; no annotation says why | don't re-run tag runs |
+| rc.7 attempt 2 (re-run) | startup_failure | — | — | GitHub created no jobs; no annotation says why | fix the builds and tag a new version |
 | rc.8 | failure | Intel | Notarize and staple the DMG | `stapler staple` lost Apple's connection (-1005, error 68) | 9ed9a81, the rc.9 fixes |
 | rc.8 | failure | windows | WSL client tests | Same pty_view compile errors as rc.7 | 9ed9a81 |
 
@@ -140,9 +140,9 @@ shows no annotation. It wasn't the workflow file: attempt 1 ran that same
 file (32a6cec) and started six jobs, and the environment's tag policy
 admits the tag. rc.8 ran normally 16 minutes later.
 
-**Fixed by**: the workflow's header now says not to re-run a tag's run: push
-the next release candidate's tag instead. A re-run would also publish its
-Linux bundles again.
+For a tag run with build or startup failures, fix the cause and push a new
+version's tag. If all three OS builds succeeded and `desktop-publish` failed
+or was cancelled, re-run only that job with the existing build artifacts.
 
 ### rc.8: Apple dropped the connection during the DMG's staple, and Windows tests again
 

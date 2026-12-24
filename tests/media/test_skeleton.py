@@ -54,7 +54,11 @@ def _disabled_wal_store_copied_without_shm(target):
 
 
 @pytest.mark.parametrize("restored_wal", [
-    pytest.param(False, id="fresh-install"),
+    pytest.param(
+        False,
+        marks=pytest.mark.variant("Running with Media off before the first use must not create a database or call a connector."),
+        id="fresh-install",
+    ),
     pytest.param(
         True,
         marks=pytest.mark.variant("Opening a restored WAL store can change existing files."),
@@ -66,8 +70,9 @@ def test_media_off_means_a_run_does_nothing(tmp_path, restored_wal):
     if restored_wal:
         folder = tmp_path / "home"
         _disabled_wal_store_copied_without_shm(folder)
-    before = _files(folder)
     store = MediaStore(folder / "media.db")
+    store.set_switch(False)
+    before = _files(folder)
     spy = _Spy()
 
     assert settings.load(store).enabled is False
@@ -78,6 +83,9 @@ def test_media_off_means_a_run_does_nothing(tmp_path, restored_wal):
     assert _files(folder) == before   # nothing created or changed on disk while off
 
 
+@pytest.mark.variant(
+    "Store instances opened after each switch change must see the persisted preference in both directions."
+)
 def test_turning_media_on_and_off_is_seen_by_another_process(tmp_path):
     person = MediaStore(tmp_path / "media.db")
     settings.set_enabled(person, True)

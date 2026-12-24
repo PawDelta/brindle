@@ -58,16 +58,16 @@ import os
 import re
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import PurePosixPath
 
 from brindle import (
-    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
-    learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
+    agents, autopilot, bus, cascade, codemap, codemap_docs, conflicts, engineering, events, filelock, gates, git,
+    history, learning, milestone_gate, policy, savings, session_switch, session_sync, tasks, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
-from brindle.db import DB, Agent, Review, Workspace
+from brindle.db import DB, Agent, Milestone, Review, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -479,6 +479,11 @@ def fast_path(db: DB, cfg: RepoConfig, worker: Agent) -> bool:
     return cfg.fast_path and tasks.fast_path_worker(db, worker.id)
 
 
+def _default_branch_merge_blocked(cfg: RepoConfig, ws: Workspace) -> bool:
+    return (not cfg.auto_merge_default_branch and ws.base_branch is not None
+            and ws.base_branch == git.default_branch(ws.repo_root))
+
+
 def second_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace) -> str | None:
     """The reviewer profile of the second review ``cfg.second_review`` asks
     for on ``worker``'s branch, by the weight its task was sized at. This
@@ -489,23 +494,40 @@ def second_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace) -> str
     return cfg.second_review.get(weight or "") or None
 
 
-def second_review_pending(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
+def second_review_pending(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace,
+                          *, sha: str | None = None) -> bool:
     """Whether a second review is required for ``ws``'s current commit and
     hasn't approved it yet (the first reviewer's approval must wait for it)."""
     profile = second_profile(db, cfg, worker, ws)
     if profile is None:
         return False
-    reviews = gates.standing_reviews(db, ws.id, gates.head(ws))   # as the merge gate counts them
-    if not reviews or not all(r.approved for r in reviews):
-        return True   # one is missing, or one asked for changes (the worker is fixing it)
+    return not {"", _slot(profile, ws.repo_root)} <= _approved_review_slots(db, ws, sha or gates.head(ws))
+
+
+def _approved_review_slots(db: DB, ws: Workspace, sha: str) -> set[str | None]:
+    reviews = gates.standing_reviews(db, ws.id, sha)
+    if any(not r.approved for r in reviews):
+        return set()   # a request for changes needs another review round
     # An approval in each slot: the commit's review ("") and the second
     # review's (its profile). Two in one slot are one review.
     # From the reviews row first: the reviewer's own row is deleted once it's closed.
-    slots = {_slot(r.review_slot if r.review_slot is not None
-                   else _review_slot(db, a) if (a := db.get_agent(r.reviewer_id)) is not None else None,
-                   ws.repo_root)
-             for r in reviews if r.reviewer_id}
-    return not {"", _slot(profile, ws.repo_root)} <= slots
+    return {_slot(r.review_slot if r.review_slot is not None
+                  else _review_slot(db, a) if (a := db.get_agent(r.reviewer_id)) is not None else None,
+                  ws.repo_root)
+            for r in reviews if r.reviewer_id}
+
+
+def review_complete_reason(db: DB, cfg: RepoConfig, ws: Workspace, sha: str) -> str | None:
+    """Why dispatch needs no reviewer for this commit, if its review is complete."""
+    if db.merged_sha(ws.id) == sha:
+        return f"{ws.branch} at {sha[:8]} already merged into {ws.base_branch}."
+    review = gates.verdict(db, ws.id, sha)
+    if review is None or not review.approved:
+        return None
+    worker = piped_worker(db, ws) if cfg.second_review else None
+    if worker is None or not second_review_pending(db, cfg, worker, ws, sha=sha):
+        return f"{ws.branch} at {sha[:8]} is already approved."
+    return None
 
 
 def _slot(slot: str | None, repo_root: str) -> str | None:
@@ -528,7 +550,7 @@ def _review_slot(db: DB, reviewer: Agent) -> str | None:
 def _report_only(worker: Agent, ws: Workspace) -> bool:
     """A review profile's worker, or one whose branch finished with no commits
     and no tracked edits: there is nothing for the pipeline to review or merge."""
-    if agents.is_review_profile(worker.profile, ws.repo_root):
+    if agents.is_review_profile(worker.profile, ws.repo_root, worker.agent):
         return True
     try:
         if git.ahead_behind(ws.path, workspaces.require_base(ws))[1]:
@@ -567,7 +589,21 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
         return False
     if _report_only(worker, ws):
         return False   # nothing to review or merge: the report goes straight to the supervisor
-    review = gates.verdict(db, ws.id, gates.head(ws))
+    sha = gates.head(ws)
+    if db.merged_sha(ws.id) == sha:
+        return False   # forward the report without reclaiming the merged branch
+    review = gates.verdict(db, ws.id, sha)
+    if review is not None and review.approved and not second_review_pending(db, cfg, worker, ws, sha=sha):
+        current = db.get_agent(worker.id)
+        if (current is not None and not current.pipeline and current.merge_failed
+                and not _default_branch_merge_blocked(cfg, ws)
+                and not git.dirty_files(ws.path, tracked_only=True)):
+            message = agents._report_message(db, parent, result, worker.id)
+            if db.outbox_deliver(outbox_id, message=message, agent_fields={"pipeline": "ready", "merge_failed": None}):
+                agents.drain_later(ws.repo_root, ws.base_branch)
+                agents._notify_supervisor(db, parent)
+            return True
+        return False   # preserve the current merge state and forward the report
     if review is not None and not review.approved:
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
@@ -702,20 +738,27 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         second = second_profile(db, cfg, worker, ws)
         parent_id = parent.id if parent else None
         first = second_reviewer = None
+        approved_slots = set()
         if second:
+            approved_slots = _approved_review_slots(db, ws, gates.head(ws))
             preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
             first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
                                                          different_from=first)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
-        started = agents.start_review(db, parent, ws, first, focus, cfg, slot="", report=report)
-        if second:
+        started = None
+        if "" not in approved_slots:
+            started = agents.start_review(db, parent, ws, first, focus, cfg, slot="", report=report)
+        if second and _slot(second, ws.repo_root) not in approved_slots:
             try:
                 agents.start_review(db, parent, ws, second_reviewer, None, cfg, second=True, slot=second, report=report)
             except agents.AgentError:
                 if started is not None:
                     agents.close(db, started.id)   # don't leave a lone first review running
                 raise
+    except agents.ReviewAlreadyComplete:
+        if _settled(db, ws) and still_claimed(db, ws, report):
+            db.update_agent(worker.id, pipeline=None)
     except agents.AgentError as e:
         review_start_failed(db, ws, report, str(e))
 
@@ -755,14 +798,19 @@ def _report_fallback(db: DB, worker: Agent, ws: Workspace, result: str, row) -> 
         agents._notify_supervisor(db, parent)
 
 
-def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
+def _review_in_progress(ws_id: str) -> bool:
+    return review_running(ws_id) or gates.marked("checks-running", ws_id)
+
+
+def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool | None:
     """#186/#190: ``worker`` reported and its branch has waited in review
     since ``since`` with nothing at work on it: no check run (stopped with
     its worker, or crashed), no reviewer, no verdict. The caller has seen to
     the last two. Start the review again, once per such wait, unless a check
-    run for it is still at work. Returns whether it was started."""
-    if worker.review_restarted == since or review_running(ws.id):
-        return False
+    run for it is still at work. Return None while work is in progress,
+    otherwise whether the review was restarted."""
+    if _review_in_progress(ws.id):
+        return None
     try:
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
@@ -772,10 +820,15 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
         return False
     with agents.review_dispatch_lock(ws.id):
         current = db.get_agent(worker.id)
+        if _review_in_progress(ws.id):
+            return None
         if (current is None or current.pipeline != "reviewing"
-                or current.reviewing_since != worker.reviewing_since
-                or current.review_restarted == since or review_running(ws.id)):
-            return False
+                or current.reviewing_since != worker.reviewing_since):
+            return None
+        try:
+            sha = gates.head(ws)
+        except git.GitError:
+            return None   # The worktree may have disappeared since the sweep read it.
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
@@ -784,15 +837,16 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
             preferred = agents.default_review_profile(cfg, current, db, ws.repo_root, current.task,
                                                       parent_id=parent_id) if second else None
             first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id) if second else None
-            sha = gates.head(ws)
             request_key = first or ""
             if first is None and not agents._automatic_review_pool(cfg, first):
                 request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
             live = agents._live_reviewer(db, ws, sha, slot="")
             if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
-                return False
+                return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
+        if current.review_restarted == since:
+            return False
         db.update_agent(worker.id, review_restarted=since)
         _start_review(db, cfg, parent, current, ws, current.result or "", current.reviewing_since)
         return True
@@ -1098,6 +1152,9 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
             cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
         except ValueError:
             cfg = RepoConfig()
+        if review_complete_reason(db, cfg, ws, sha):
+            db.update_agent(reviewer.id, status="done")
+            return True
         error = launch_health.last_error(reviewer) or "No error text remains in the dead pane."
         # Prefer a different model after a provider failure. Availability and
         # policy still decide which alternatives can take this review.
@@ -1126,6 +1183,9 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
                         db.update_agent(reviewer.id, status="done")
                     return True
                 except agents.ReviewHeadMoved:
+                    return True
+                except agents.ReviewAlreadyComplete:
+                    db.update_agent(reviewer.id, status="done")
                     return True
                 except (agents.AgentError, tmux.TmuxError, OSError) as exc:
                     error += f" Replacement {profile} could not start: " + redact.mask(str(exc))[:1000]
@@ -1161,6 +1221,7 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
     model. Also return the reasons other candidates could not run."""
     from brindle import cascade, review_scope
     from brindle.profiles import existing_profiles, load_profile
+    from brindle import session_switch
 
     taken = {a.profile for a in db.list_agents(ws.id) if a.mode == "review" and a.id != reviewer.id
              and a.review_sha == sha and a.result is None and agents.alive_or_starting(a)}
@@ -1176,7 +1237,11 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
         if configured is not None:
             pool = configured
             locked = size in cfg.agent_models["reviewer"] or bool(cfg.routing_locked.get(size))
-    pool, same_model = review_scope.writer_model_last(existing_profiles(pool, ws.repo_root), worker, ws.repo_root,
+    pin = session_switch.routing_pin(db, reviewer.parent_id or (worker.id if worker else None))
+    pool = cascade.on_provider(existing_profiles(pool, ws.repo_root), ws.repo_root, pin)
+    if pin and not pool:
+        return [], f"no replacement reviewer on pinned provider {pin}"
+    pool, same_model = review_scope.writer_model_last(pool, worker, ws.repo_root,
                                                       db=db, workspace=ws,
                                                       parent_id=worker.parent_id if worker else None)
 
@@ -1243,6 +1308,13 @@ def on_reviewer_unreported(db: DB, reviewer: Agent, ws: Workspace) -> bool:
               f"so nothing is left to review or merge. remove_workspace(\"{ws.id}\") clears "
               "its record.", reviewer.id)
         return True
+    try:
+        complete = review_complete_reason(db, cfg, ws, gates.head(ws))
+    except git.GitError:
+        complete = None
+    if complete:
+        agents.close_later(reviewer.id)
+        return True
     tried = any(a.id != reviewer.id and a.mode == "review" and a.result is None
                 and a.unreported_noted and a.review_sha == reviewer.review_sha
                 for a in db.list_agents(ws.id))
@@ -1300,6 +1372,9 @@ def on_reviewer_unreported(db: DB, reviewer: Agent, ws: Workspace) -> bool:
             slot = _review_slot(db, reviewer)
             agents.start_review(db, parent, ws, selected, focus="\n\n".join(focus_parts), cfg=cfg,
                                 second=bool(slot), slot=slot)
+            agents.close_later(reviewer.id)
+            return True
+        except agents.ReviewAlreadyComplete:
             agents.close_later(reviewer.id)
             return True
         except agents.AgentError as exc:
@@ -1488,7 +1563,8 @@ def _review_round_pending(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig,
 def _review_stalled(db: DB, ws: Workspace, reviewer: Agent) -> bool:
     """Compare standing findings with the preceding review round.
 
-    Ignore line order and whitespace, but treat any changed text as progress.
+    Ignore line order, whitespace, and the reviewed revision range. Treat
+    changes in the remaining text as progress.
     Missing history or a verdict for an old commit cannot establish a stall.
     """
     sha = reviewer.review_sha
@@ -1496,9 +1572,11 @@ def _review_stalled(db: DB, ws: Workspace, reviewer: Agent) -> bool:
         return False
     history = db.workspace_reviews(ws.id)
 
-    def lines(reviews) -> set[str]:
-        return {" ".join(line.split()) for r in reviews
-                if not r.approved for line in r.summary.splitlines() if line.strip()}
+    def lines(reviews: list[Review]) -> set[str]:
+        normalized = {" ".join(line.split()) for r in reviews
+                      if not r.approved for line in r.summary.splitlines() if line.strip()}
+        return {line for line in normalized if not re.fullmatch(
+            r"Revisions examined: [0-9a-f]{7,64}\.\.\.[0-9a-f]{7,64}", line, re.IGNORECASE)}
 
     standing = gates.standing_reviews(db, ws.id, sha)
     current_ids = {r.id for r in standing}
@@ -1585,8 +1663,7 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
             approved = False
             summary = "\n\n".join(r.summary for r in rejected)
     if approved:
-        if not cfg.auto_merge_default_branch and ws.base_branch \
-                and ws.base_branch == git.default_branch(ws.repo_root):
+        if _default_branch_merge_blocked(cfg, ws):
             db.update_agent(worker.id, pipeline=None)
             _escalate(db, ws, worker)
             _tell(db, parent_id,
@@ -1660,6 +1737,10 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
     fix message; ``what``: "review" or "checks", for the wording. Under the
     merge lock."""
     report = worker.result or ""
+    # Review findings at a second commit: related ones point at the design, not one more
+    # patch. Counted from the reviews, as a fix round may also be a failed check run's.
+    repeat = (f"{engineering.REPEAT_FINDINGS}\n\n" if what == "review" and len(
+        {r.sha for r in db.workspace_reviews(ws.id) if not r.approved}) > 1 else "")
     # One round per report: a second verdict on the report already sent back
     # (the second review's, or a late one) adds its findings, not a round.
     rounds = (worker.pipeline_rounds or 1) if worker.pipeline == "fixing" else (worker.pipeline_rounds or 0) + 1
@@ -1673,7 +1754,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
                   "stop it with remove_workspace.", worker.id)
         progress = (f"round {rounds}, past the suggested {cfg.review_rounds}"
                     if rounds > cfg.review_rounds else f"round {rounds} of {cfg.review_rounds}")
-        fix = (f"{subject} ({progress}) {verb}:\n\n{summary}\n\n"
+        fix = (f"{subject} ({progress}) {verb}:\n\n{summary}\n\n{repeat}"
                "Fix what's valid, commit, and call report_result "
                f"again; brindle will have it {'checked and ' if what == 'checks' else ''}"
                "reviewed again.")
@@ -1699,7 +1780,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
             return
     if not needs_sup and _retry_on_heavy(db, worker, ws, cfg,
                        f"the {what} still asked for changes after {rounds - 1} fix round(s): "
-                       f"{summary}", report):
+                       f"{summary}\n\n{repeat}".strip(), report):
         return
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)
@@ -1773,31 +1854,47 @@ def drain(db: DB, repo_root: str, base: str | None, reviewer: Agent | None = Non
     ``reviewer`` is the agent running this code, whose session a removal
     must not take down. Returns one line per branch handled."""
     lines: list[str] = []
+    audits: list[tuple[str, Workspace]] = []
     key = hashlib.sha1(f"{repo_root}\0{base or ''}".encode()).hexdigest()[:16]
     with _file_lock("drain-" + key):
         while True:
             ready = ready_branches(db, repo_root, base)
             if not ready:
-                return lines
+                break
             # Branches that become ready while these merge are picked up by
             # the next round, synced onto whatever tip the round left.
             for worker, ws in merge_order(ready):
-                lines.append(_finish(db, worker, ws, reviewer))
+                lines.append(_finish(db, worker, ws, reviewer, audits))
+    for root_id, home in audits:
+        if note := _start_merge_audit(db, root_id, home):
+            gates.tell(db, root_id, f"[brindle] {note}")
+    return lines
 
 
-def _finish(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None) -> str:
+def _finish(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None,
+            audits: list[tuple[str, Workspace]] | None = None) -> str:
     """Merge one ready branch and settle what the result means for its worker
     and its supervisor. Under the branch's lock from the first look at its
     state: a branch that stopped being ready since it was listed (its worker
     reported new commits, a supervisor merged it by hand) is left alone."""
+    pending: list[tuple[str, Workspace]] = [] if audits is None else audits
     with merge_lock(ws.id), gates.marker("merge-run", ws.id):
         current = db.get_agent(worker.id)
         if current is None or current.pipeline not in ("ready", "sync_wait"):
             return f"Skipped {ws.branch}: no longer ready."
-        return _finish_locked(db, current, ws, reviewer)
+        # The automatic merge continues the reported branch's check run,
+        # including any milestone that holds up the rest of this base's drain.
+        with gates.queue_place(current.reviewing_since or time.time()):
+            text = _finish_locked(db, current, ws, reviewer, pending)
+    if audits is None:
+        for root_id, home in pending:
+            if note := _start_merge_audit(db, root_id, home):
+                text += " " + note
+    return text
 
 
-def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None) -> str:
+def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None,
+                   audits: list[tuple[str, Workspace]] | None = None) -> str:
     parent_id = worker.parent_id
     parent = db.get_agent(parent_id) if parent_id else None
     try:
@@ -1826,11 +1923,11 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
               f"checks{usually}, for {sha[:8]}. Nothing to do: brindle merges it when they pass, "
               "and tells you either way.", worker.id)
 
-    text = _try_merge(db, parent, ws, conflicting, waiting_on_checks)
+    text = _try_merge(db, parent, ws, conflicting, waiting_on_checks, audits)
     if text.startswith("Not merged. "):
         # A gate failed on an approved branch. That has been a flaky check
         # often enough (#186) to try once more before anyone is asked.
-        text = _try_merge(db, parent, ws, conflicting, waiting_on_checks)
+        text = _try_merge(db, parent, ws, conflicting, waiting_on_checks, audits)
     if text.startswith((ALREADY_MERGED, GONE)):
         if db.get_agent(worker.id):
             db.update_agent(worker.id, pipeline=None)   # reported when it merged; nothing to add
@@ -1896,9 +1993,9 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
 
 
 def _try_merge(db: DB, parent: Agent | None, ws: Workspace, conflicting: list[str],
-               waiting_on_checks=None) -> str:
+               waiting_on_checks=None, audits: list[tuple[str, Workspace]] | None = None) -> str:
     try:
-        return merge(db, parent, ws, conflicts_out=conflicting, waiting_on_checks=waiting_on_checks)
+        return merge(db, parent, ws, conflicts_out=conflicting, waiting_on_checks=waiting_on_checks, audits=audits)
     except workspaces.WorkspaceError as e:   # one branch's trouble mustn't stall the others
         return f"Not merged: {e}"
 
@@ -1978,6 +2075,9 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
     if cfg.max_weight and cfg.max_weight in ("light", "medium"):
         return False
     if ESCALATION_PROFILE not in cfg.routing.get("heavy", []):
+        return False
+    pin = session_switch.routing_pin(db, worker.id)
+    if not cascade.on_provider([ESCALATION_PROFILE], ws.repo_root, pin):
         return False
     weight = next((t.weight for t in db.list_tasks(ws.repo_root) if t.agent_id == worker.id), None)
     if weight != "heavy":
@@ -2094,6 +2194,9 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
                  "markers left, the tests covering the conflicting files pass, and report_result "
                  "was called")
     try:
+        pin = session_switch.routing_pin(db, worker.id)
+        if not cascade.on_provider([profile], ws.repo_root, pin):
+            raise agents.AgentError(f"cannot use {profile!r}: session is pinned to {pin}")
         problem = autopilot._unavailable(profile, cfg, ws.repo_root)
         if problem:
             raise agents.AgentError(problem)
@@ -2179,8 +2282,18 @@ def busy_worker(db: DB, ws: Workspace, exclude_id: str | None) -> Agent | None:
     return None
 
 
+def _start_merge_audit(db: DB, root_id: str, home: Workspace) -> str:
+    try:
+        autopilot.start_audit(db, root_id, home)
+    except Exception:
+        log.exception("couldn't start the completion audit after merging for %s", root_id)
+        return "The completion audit couldn't start. Call check_milestone to try again."
+    return ""
+
+
 def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
-          conflicts_out: list[str] | None = None, waiting_on_checks=None) -> str:
+          conflicts_out: list[str] | None = None, waiting_on_checks=None, *,
+          audits: list[tuple[str, Workspace]] | None = None) -> str:
     """Sync the branch with its base, run the merge gates, and merge. The
     reply starts with "Merged" on success, else "Not merged: ...". Merging is
     idempotent: a branch that already merged at its current commit gets
@@ -2194,15 +2307,25 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     worker's says so (``tasks.merge_hunk_warning``), read before it lands.
     A branch whose task serves a goal milestone also passes that milestone's
     check on the merged code (``brindle.milestone_gate``); a slow one runs
-    once before the base lock too, so the lock is held only for a re-run."""
+    once before the base lock too, so the lock is held only for a re-run.
+    Every check run of the merge, the repo's and the milestone's, waits in
+    the check queue as of the merge's arrival (``gates.queue_place``): one
+    that queued afresh under the base lock would wait behind every run that
+    arrived meanwhile, and hold up every other merge into the base for it.
+    A drain supplies ``audits`` to start those audits after it releases its lock."""
     from brindle import tasks
 
-    with merge_lock(ws.id):
+    pending: list[tuple[str, Workspace]] = [] if audits is None else audits
+    with gates.queue_place(time.time()), merge_lock(ws.id):
         gate = None if _settled(db, ws) else milestone_gate.for_branch(db, ws)
         early = milestone_gate.early(db, ws, gate) if gate else None
         with base_lock(ws.repo_root, ws.base_branch):
             drift = tasks.merge_hunk_warning(db, ws)
-            text = _merge(db, caller, ws, squash, conflicts_out, waiting_on_checks, early)
+            text = _merge(db, caller, ws, squash, conflicts_out, waiting_on_checks, early, pending)
+    if audits is None:
+        for root_id, home in pending:
+            if note := _start_merge_audit(db, root_id, home):
+                text += " " + note
     if text.startswith("Merged"):
         from brindle import usage_events
 
@@ -2234,9 +2357,64 @@ def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
     analysis_docs.publish_drafts(db, ws)
 
 
+def land_workspace(db: DB, ws: Workspace, squash: bool, gate: milestone_gate.Gate | None, *,
+                   track_base: bool, sha: str | None = None
+                   ) -> tuple[str, str | None, milestone_gate.Gate | None, list[tuple[Milestone, str]]]:
+    """Land under the caller's base lock, recording any followed ranges before Git merges."""
+    followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws) if gate else []
+    old_target = None
+    if followers or track_base:
+        try:
+            old_target = git.out(["rev-parse", f"refs/heads/{workspaces.require_base(ws)}"], ws.path)
+        except git.GitError:
+            if followers:
+                raise
+            log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
+    if followers:
+        sha = sha or gates.head(ws)
+        parent = git.out(["merge-base", sha, old_target], ws.path)
+        if parent == sha and not squash:
+            followers = []  # Git already contains this worker.
+    baselines = {}
+    for m, target in followers:
+        if (m.repo, target) not in baselines:
+            baselines[m.repo, target] = milestone_gate.push_baseline(db, m, target)
+    orders = set()
+    with milestone_gate.landing_owner_lock(gate.root_id) if followers else nullcontext():
+        if followers:
+            with db.tx() as c:
+                current = milestone_gate.for_branch(db, ws)
+                if current != gate and not (current and gate.after_push and current.after_push == gate.after_push
+                                            and current.root_id == gate.root_id
+                                            and current.milestone.title == gate.milestone.title):
+                    raise workspaces.WorkspaceError("the goal changed while reading the push baseline. Call merge_workspace again.")
+                gate = current
+                followers = milestone_gate.push_milestones(db, gate.root_id, gate.milestone.title, ws)
+                if any((m.repo, target) not in baselines for m, target in followers):
+                    raise workspaces.WorkspaceError("a push target changed. Call merge_workspace again to read its baseline.")
+                for m, target in followers:
+                    order = autopilot.wait_for_push(db, m, target, sha, baselines[m.repo, target],
+                                                    parent=parent, source=gate.milestone.title, branch=ws.base_branch)
+                    if order is not None:
+                        orders.add(order)
+                c.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
+                          (gate.root_id,))
+        try:
+            if sha is not None and gates.head(ws) != sha:
+                raise workspaces.WorkspaceError(f"{ws.branch} got new commits while the gates ran. "
+                                                "Call merge_workspace again to check the new commits.")
+            target = workspaces.merge_back(db, ws, squash=squash, commit=sha)
+        except Exception:
+            if followers:
+                autopilot.remove_push_parts(db, gate.root_id, parent, sha, gate.milestone.title, orders, followers)
+            raise
+    return target, old_target, gate, followers
+
+
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
            conflicts_out: list[str] | None = None, waiting_on_checks=None,
-           early: milestone_gate.Early | None = None) -> str:
+           early: milestone_gate.Early | None = None,
+           audits: list[tuple[str, Workspace]] | None = None) -> str:
     settled = _settled(db, ws)
     if settled:
         return settled
@@ -2313,18 +2491,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             if review and (problem := gates.review_problem(db, ws, report.sha)):
                 return _settled(db, ws) or f"Not merged. {problem}"
             report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
-        if gates.head(ws) != report.sha:
-            return (f"Not merged: {ws.branch} got new commits while the gates ran. "
-                    "Call merge_workspace again to check the new commits.")
         deliverables = _deliverables(db, ws)
-        old_target = None
-        if home is not None:
-            try:
-                old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
-            except git.GitError:
-                log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-        # git.merge_into serializes merges into one checkout (checkout_lock).
-        target = workspaces.merge_back(db, ws, squash=squash)
+        target, old_target, gate, followers = land_workspace(db, ws, squash, gate, sha=report.sha,
+                                                            track_base=home is not None)
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
     db.set_merged(ws.id, report.sha)
@@ -2333,8 +2502,10 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     recorded = False
     if gate is not None and not gate.waiting:
         try:
-            note, recorded = milestone_gate.after_merge(db, gate, outcome, target, cfg)
+            note, recorded, audit_home = milestone_gate.after_merge(db, gate, outcome, target)
             text += note
+            if audit_home is not None and audits is not None:
+                audits.append((gate.root_id, audit_home))
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
     if home is not None and old_target is not None:
@@ -2350,6 +2521,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     tasks.on_merged(db, ws)
     if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
         text += milestone_gate.reconcile(db, gate)
+    for m, push_target in followers:
+        text += milestone_gate.observe_push(db, m, push_target)
     codemap.refresh_later(target, repo_root=ws.repo_root)
     doc_note = codemap_docs.docs_refresh_note(ws, target=target)
     if doc_note:

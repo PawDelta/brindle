@@ -52,6 +52,7 @@ pub(crate) const ENGINE_STARTING: &str = "engine starting";
 const WS_UNAUTHORIZED: u16 = 4401;
 /// A request's answer; long actions answer at once with a job id.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const MEDIA_REPLY_GRACE: Duration = Duration::from_secs(5);
 /// What a request says when the daemon doesn't answer within `REQUEST_TIMEOUT`.
 const BUSY_MESSAGE: &str = "The brindle daemon is busy and didn't answer within 60 seconds.";
 /// How many requests may have a connection to the daemon open at once; more
@@ -95,6 +96,15 @@ const PAUSE_GRACE: Duration = Duration::from_secs(20);
 /// The file in brindle's home that names the daemon (its pid) while it
 /// pauses on its way out (lifecycle.PAUSING_FILE).
 const PAUSING_FILE: &str = "daemon-pausing";
+/// How long in all a daemon being replaced has once it said it is renewing the
+/// Pro sign-in: PAUSE_GRACE, and the longest a renewal takes
+/// (brindle.pro.auth.ROTATION_LIMIT, 100 s). Killed between the server's answer and
+/// its save, it would sign the person out. A renewal normally ends in a moment.
+#[cfg(not(windows))]
+const SAVE_GRACE: Duration = Duration::from_secs(120);
+/// The file in brindle's home that names the daemon (its pid) while it renews
+/// the sign-in, stopping or not (lifecycle.SAVING_FILE).
+const SAVING_FILE: &str = "daemon-saving-sign-in";
 /// How long a killed daemon has to be gone.
 #[cfg(not(windows))]
 const KILL_GRACE: Duration = Duration::from_secs(2);
@@ -241,20 +251,23 @@ fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
 /// is already pausing, and wait until it's gone. Still there after `grace`,
 /// SIGKILL it (the next daemon takes over the files it left). While
 /// it says it is pausing its sessions (`pausing`), the wait goes on, up to
-/// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
+/// PAUSE_GRACE in all, and ends `grace` after it stops saying so. Once it says
+/// it is renewing the sign-in (`saving`), the same holds with SAVE_GRACE in all.
 #[cfg(not(windows))]
 fn stop_daemon(home: &Path, pid: u32, grace: Duration) -> Result<(), String> {
-    stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid))
+    stop_daemon_while(pid, grace, Instant::now, || is_daemon(pid), || pausing(home, pid), || saving(home, pid))
 }
 
-/// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
-/// `says_pausing` whether it still says it is pausing.
+/// `stop_daemon`, told by `now` the time, by `running` whether `pid` is still the
+/// daemon, and by `says_pausing` and `says_saving` whether it still says so.
 #[cfg(not(windows))]
 fn stop_daemon_while(
     pid: u32,
     grace: Duration,
+    now: impl Fn() -> Instant,
     mut running: impl FnMut() -> bool,
     mut says_pausing: impl FnMut() -> bool,
+    mut says_saving: impl FnMut() -> bool,
 ) -> Result<(), String> {
     let pid_t = libc::pid_t::try_from(pid).map_err(|_| format!("bad daemon pid {pid}"))?;
     let already_pausing = says_pausing();
@@ -264,28 +277,32 @@ fn stop_daemon_while(
     }
     // A second SIGTERM during the daemon's pause cleanup can interrupt it.
     // One already pausing gets the same budget without another signal.
-    let stopped = Instant::now();
+    let stopped = now();
     let mut deadline = stopped + grace;
-    let (mut killed, mut said_pausing) = (false, already_pausing);
+    let (mut killed, mut said, mut most) = (false, already_pausing, PAUSE_GRACE);
     while running() {
         if !killed {
-            let says = says_pausing();
-            if says {
-                deadline = stopped + PAUSE_GRACE;
-            } else if said_pausing {
-                // Its pause is over: what it still does on its way out gets the short wait.
-                deadline = (Instant::now() + grace).min(stopped + PAUSE_GRACE);
+            let saves = says_saving();
+            if saves {
+                most = SAVE_GRACE;
             }
-            said_pausing = says;
+            let says = saves || says_pausing();
+            if says {
+                deadline = stopped + most;
+            } else if said {
+                // That is over: what it still does on its way out gets the short wait.
+                deadline = (now() + grace).min(stopped + most);
+            }
+            said = says;
         }
-        if Instant::now() >= deadline {
+        if now() >= deadline {
             if killed {
                 return Err(format!("the previous brindle daemon (pid {pid}) didn't stop, even killed"));
             }
             // SAFETY: as above; is_daemon has just said it's still the daemon.
             unsafe { libc::kill(pid_t, libc::SIGKILL) };
             killed = true;
-            deadline = Instant::now() + KILL_GRACE;
+            deadline = now() + KILL_GRACE;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -295,7 +312,16 @@ fn stop_daemon_while(
 /// Whether the daemon `pid` says it is pausing the sessions it runs on its
 /// way out: PAUSING_FILE in brindle's home `home` names it.
 pub(crate) fn pausing(home: &Path, pid: u32) -> bool {
-    read_info_text(&home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
+    names(home, PAUSING_FILE, pid)
+}
+
+/// Whether the daemon `pid` says it is renewing the Pro sign-in now (SAVING_FILE).
+pub(crate) fn saving(home: &Path, pid: u32) -> bool {
+    names(home, SAVING_FILE, pid)
+}
+
+fn names(home: &Path, file: &str, pid: u32) -> bool {
+    read_info_text(&home.join(file)).is_ok_and(|text| text.trim() == pid.to_string())
 }
 
 /// Whether a daemon answers an authenticated `GET /v1/meta` on 127.0.0.1:`port`
@@ -1192,6 +1218,22 @@ pub struct Reply {
     pub body: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct RequestFailure {
+    message: String,
+    not_sent: bool,
+}
+
+impl RequestFailure {
+    fn before_send(message: String) -> Self {
+        Self { message, not_sent: true }
+    }
+
+    fn unconfirmed(message: String) -> Self {
+        Self { message, not_sent: false }
+    }
+}
+
 /// Parse a whole HTTP/1.1 response (the connection was closed after it).
 pub fn parse_response(raw: &[u8]) -> Result<Reply, String> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
@@ -1534,14 +1576,19 @@ impl Engine {
         }
     }
 
-    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<Reply, String> {
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<Reply, RequestFailure> {
         if !matches!(method, "GET" | "POST" | "PATCH" | "PUT" | "DELETE") {
-            return Err(format!("not an HTTP method: {method:?}"));
+            return Err(RequestFailure::before_send(format!("not an HTTP method: {method:?}")));
         }
-        check_route(path)?;
+        check_route(path).map_err(RequestFailure::before_send)?;
+        // The daemon's Media model calls can use the full request window before relaying their answer.
+        let media_proxy_write = method == "POST" && path.split_once('?').is_some_and(|(route, query)| {
+            route.starts_with("/v1/media/") && query.split('&').any(|param| param == "_media_source=server-if-connected")
+        });
+        let wait = self.request_timeout + if media_proxy_write { MEDIA_REPLY_GRACE } else { Duration::ZERO };
         // Held until the answer is in, so the request's connection (closed with it) is counted.
-        let _slot = self.slots.take()?;
-        let mut info = self.current()?;
+        let _slot = self.slots.take().map_err(RequestFailure::before_send)?;
+        let mut info = self.current().map_err(RequestFailure::before_send)?;
         let mut retried = false;
         loop {
             let mut conn = match Conn::open(&info) {
@@ -1549,31 +1596,33 @@ impl Engine {
                 // The daemon is gone (idle exit, an engine upgrade): find or start the next, once.
                 Err(_) if !retried => {
                     retried = true;
-                    info = self.refresh()?;
+                    info = self.refresh().map_err(RequestFailure::before_send)?;
                     continue;
                 }
-                Err(e) => return Err(format!("the brindle daemon is unreachable: {e}")),
+                Err(e) => {
+                    return Err(RequestFailure::before_send(format!("the brindle daemon is unreachable: {e}")));
+                }
             };
-            conn.set_timeout(Some(self.request_timeout))
-                .map_err(|e| e.to_string())?;
+            conn.set_timeout(Some(wait))
+                .map_err(|e| RequestFailure::before_send(e.to_string()))?;
             let reply = match send_request(&mut conn, &info.token, method, path, body) {
                 Ok(reply) => reply,
                 // The daemon didn't answer in time: busy, not broken. Nothing is retried.
-                Err(e) if timed_out(&e) => return Err(BUSY_MESSAGE.into()),
+                Err(e) if timed_out(&e) => return Err(RequestFailure::unconfirmed(BUSY_MESSAGE.into())),
                 // The daemon died under the request (a crash mid-answer). A GET changed nothing:
                 // find or start the next daemon and ask it, once. Anything else may have been
                 // acted on before the daemon went, so it is reported, not sent again.
                 Err(e) if method == "GET" && !retried && died(&e) => {
                     retried = true;
-                    info = self.refresh()?;
+                    info = self.refresh().map_err(RequestFailure::unconfirmed)?;
                     continue;
                 }
-                Err(e) => return Err(format!("the brindle daemon: {e}")),
+                Err(e) => return Err(RequestFailure::unconfirmed(format!("the brindle daemon: {e}"))),
             };
             // A daemon restarted since daemon.json was read has a new token. A 401 ran nothing: retry.
             if reply.status == 401 && !retried {
                 retried = true;
-                let fresh = self.refresh()?;
+                let fresh = self.refresh().map_err(RequestFailure::before_send)?;
                 if fresh.token != info.token {
                     info = fresh;
                     continue;
@@ -1586,7 +1635,7 @@ impl Engine {
     /// A GET from the shell itself (the update check, `--headless-check`):
     /// its status and body.
     pub fn get(&self, path: &str) -> Result<(u16, String), String> {
-        let reply = self.request("GET", path, None)?;
+        let reply = self.request("GET", path, None).map_err(|e| e.message)?;
         Ok((reply.status, reply.body))
     }
 
@@ -1765,9 +1814,11 @@ pub async fn daemon_request(
     method: String,
     path: String,
     body: Option<String>,
-) -> Result<Reply, String> {
+) -> Result<Reply, RequestFailure> {
     let engine = engine.inner().clone();
-    blocking(move || engine.request(&method, &path, body.as_deref())).await
+    tauri::async_runtime::spawn_blocking(move || engine.request(&method, &path, body.as_deref()))
+        .await
+        .map_err(|e| RequestFailure::unconfirmed(e.to_string()))?
 }
 
 /// Open a WebSocket route (`/v1/events?since=...`);
@@ -1801,6 +1852,14 @@ pub fn daemon_stream_close(engine: State<'_, Engine>, id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn bind_test_socket(path: &Path) -> std::os::unix::net::UnixListener {
+        // The relative path fits macOS's socket limit, and Cargo may build elsewhere.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(path);
+        std::os::unix::net::UnixListener::bind(path).unwrap()
+    }
 
     #[test]
     fn parses_daemon_json() {
@@ -2502,9 +2561,33 @@ mod tests {
             }
             is_daemon(pid)
         };
-        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid)).unwrap();
+        stop_daemon_while(pid, Duration::ZERO, Instant::now, running, || pausing(&home, pid), || false).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert_eq!(looks.get(), 4, "killed while it said it was pausing, or not once it stopped");
+
+        // One renewing the sign-in keeps its time past PAUSE_GRACE, the pause it goes on to
+        // included, on virtual time: each look at whether it runs takes 30 s.
+        let mut busy = busy_daemon();
+        let pid = busy.id();
+        std::fs::write(home.join(SAVING_FILE), format!("{pid}\n")).unwrap();
+        let (began, looks, asked) = (Instant::now(), std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let running = || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 3 {
+                std::fs::remove_file(home.join(SAVING_FILE)).unwrap();   // it is saved
+            }
+            is_daemon(pid)
+        };
+        // Time stands still from the 4th look, where it is killed: its end takes real time.
+        let now = || began + Duration::from_secs(30) * looks.get().min(4);
+        let pauses = || {
+            asked.set(asked.get() + 1);
+            looks.get() == 3
+        };
+        stop_daemon_while(pid, Duration::ZERO, now, running, pauses, || saving(&home, pid)).unwrap();
+        assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
+        // Asked before the signal, then at the looks after the save (3 and 4), and no more after the kill.
+        assert_eq!(asked.get(), 3, "killed while it was saving or pausing after it, or not once that was over");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -2544,10 +2627,8 @@ mod tests {
     /// (status 200) on every connection; `connections` bounds it.
     #[cfg(unix)]
     fn http_daemon(name: &str, connections: usize, body: &'static str) -> PathBuf {
-        use std::os::unix::net::UnixListener;
         let sock = PathBuf::from(format!("target/{name}.sock"));
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
                 let mut stream = stream.unwrap();
@@ -2574,10 +2655,8 @@ mod tests {
     /// closes without a byte of answer; after `connections` it is gone.
     #[cfg(unix)]
     fn dying_daemon(name: &str, connections: usize) -> PathBuf {
-        use std::os::unix::net::UnixListener;
         let sock = PathBuf::from(format!("target/{name}.sock"));
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         let path = sock.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
@@ -2619,6 +2698,10 @@ mod tests {
         // started) again, and the request goes to the new one.
         let gone = PathBuf::from("target/self-repair-gone.sock");
         let _ = std::fs::remove_file(&gone);
+        let offline = daemon_info(&gone, "old");
+        let (engine, _) = engine_over(offline.clone(), offline);
+        let err = engine.request("POST", "/v1/plans/plan/comments", Some("{}")).unwrap_err();
+        assert!(err.not_sent, "{err:?}");
         let (engine, looked) = engine_over(daemon_info(&gone, "old"), new.clone());
         let reply = engine.request("GET", "/v1/meta", None).unwrap();
         assert_eq!(reply, Reply { status: 200, body: r#"{"pid": 2}"#.into() });
@@ -2638,7 +2721,7 @@ mod tests {
         // A POST the daemon died under may have been acted on: reported, never sent again.
         let (engine, looked) = engine_over(daemon_info(&dying, "old"), new);
         let err = engine.request("POST", "/v1/agents/w1/kill", Some("{}")).unwrap_err();
-        assert!(err.starts_with("the brindle daemon:"), "{err}");
+        assert!(!err.not_sent, "{err:?}");
         assert_eq!(looked.load(Ordering::SeqCst), 1);
 
         // What a daemon's death looks like to a request, and what doesn't count as one.
@@ -2742,14 +2825,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn streams_closed_while_the_daemon_stays_silent_give_their_sockets_back() {
-        use std::os::unix::net::UnixListener;
         let _counting = COUNTING_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
         // The real daemon holds every stream open at once and says nothing on a quiet bus:
         // each connection gets a thread that takes the token and then only waits.
         const N: usize = 60;
         let sock = PathBuf::from("target/fd-silent.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(2 * N) {
                 let stream = stream.unwrap();
@@ -2814,13 +2895,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stream_still_connecting_when_its_page_goes_is_closed_not_registered() {
-        use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
         let _counting = COUNTING_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
         // A daemon that says nothing on its streams, and tells when one is closed.
         let sock = PathBuf::from("target/fd-stale-page.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         let (closed_tx, closed) = mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming().take(3) {
@@ -2915,10 +2994,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_request_ends_with_its_answer_even_while_the_daemon_keeps_the_connection_open() {
-        use std::os::unix::net::UnixListener;
         let sock = PathBuf::from("target/fd-linger.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             let mut stream = listener.incoming().next().unwrap().unwrap();
             read_head(&mut stream);
@@ -2940,14 +3017,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_burst_of_requests_holds_only_a_few_sockets_at_once() {
-        use std::os::unix::net::UnixListener;
         let _counting = COUNTING_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
         // The webview asks many things at once (a reload per replayed event at launch,
         // each a request per repo), of a daemon that takes a while to answer each.
         const N: usize = 200;
         let sock = PathBuf::from("target/fd-burst.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(N) {
                 let mut stream = stream.unwrap();
@@ -2986,7 +3061,7 @@ mod tests {
             })
             .collect();
         for request in requests {
-            assert_eq!(request.join().unwrap(), Ok(200));
+            assert_eq!(request.join().unwrap().unwrap(), 200);
         }
         done.store(true, Ordering::SeqCst);
         let peak = sampler.join().unwrap();
@@ -3015,11 +3090,9 @@ mod tests {
         connections: usize,
         serve: impl Fn(&mut tungstenite::WebSocket<std::os::unix::net::UnixStream>) + Send + 'static,
     ) -> PathBuf {
-        use std::os::unix::net::UnixListener;
         // Relative: a socket path must stay short (104 bytes on macOS).
         let sock = PathBuf::from(format!("target/{name}.sock"));
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
                 let mut ws = tungstenite::accept(stream.unwrap()).unwrap();
@@ -3110,15 +3183,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stream_finds_a_daemon_restarted_with_a_new_token() {
-        use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
         use tungstenite::protocol::frame::coding::CloseCode;
         use tungstenite::protocol::CloseFrame;
 
         // Relative: a socket path must stay short (104 bytes on macOS).
         let sock = PathBuf::from("target/stream-test.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         // The daemon running now wants "new", and closes 4401 on any other token.
         std::thread::spawn(move || {
             for stream in listener.incoming().take(2) {
@@ -3178,13 +3249,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_read_timeout_shows_the_busy_message() {
-        use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
 
         // Relative: a socket path must stay short (104 bytes on macOS).
         let sock = PathBuf::from("target/busy-test.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         // Accepts the connection and holds it open, never answering, until the test ends.
         let (release, held) = mpsc::channel::<()>();
         std::thread::spawn(move || {
@@ -3197,7 +3266,7 @@ mod tests {
             discover: Arc::new(move || Ok(info.clone())),
             ..Engine::default()
         };
-        assert_eq!(engine.request("GET", "/v1/status", None).unwrap_err(), BUSY_MESSAGE);
+        assert_eq!(engine.request("GET", "/v1/status", None).unwrap_err().message, BUSY_MESSAGE);
         drop(release);
         let _ = std::fs::remove_file(&sock);
     }

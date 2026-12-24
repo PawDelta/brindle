@@ -19,7 +19,7 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
     ["ready", { design: { rev: 1, ready: true, reviewers: [{ sub: "maya" }], sign_offs: [{ sub: "maya", rev: 1 }] } }],
     ["plan", { verdict: { approved: true }, tasks: [task("a", "queued")] }],           // approved, nothing started
     ["building", { design: { ready: true }, tasks: [task("a", "merged"), task("b", "in review"), task("c", "queued")] }],
-    ["shipped", { tasks: [task("a", "merged"), task("b", "cancelled"), task("c", "merged")] }],
+    ["all-merged", { tasks: [task("a", "merged"), task("b", "cancelled"), task("c", "merged")] }],   // not shipped by itself
     // A shared plan built on another machine: no tasks here, the Library's build state decides.
     ["claimed", { design: { rev: 1, ready: true, sign_offs: [{ sub: "maya", rev: 1 }], ownership: owned("claimed") } }],
     ["shipped-elsewhere", { design: { rev: 1, ready: true, sign_offs: [{ sub: "maya", rev: 1 }], ownership: owned("shipped") } }],
@@ -30,9 +30,9 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
     { kind: "plan", reason: "r" },                      // no doc: not a Library design
   ]);
   const stages = Object.fromEntries([...records.keys()].map((id) => [id, stageOf(id, queue, records.get(id))]));
-  expect(stages).toEqual({ draft: "drafting", review: "in-review", asked: "in-review", ready: "approved", plan: "approved", building: "building", shipped: "shipped", claimed: "building", "shipped-elsewhere": "shipped" });
+  expect(stages).toEqual({ draft: "drafting", review: "in-review", asked: "in-review", ready: "approved", plan: "approved", building: "building", "all-merged": "building", claimed: "building", "shipped-elsewhere": "shipped" });
   const docs = [...records.keys()].map((id) => ({ id }));
-  expect(stageCounts(docs, queue, records)).toEqual({ "needs-you": 2, drafting: 1, "in-review": 2, approved: 2, building: 2, shipped: 2 });
+  expect(stageCounts(docs, queue, records)).toEqual({ "needs-you": 2, drafting: 1, "in-review": 2, approved: 2, building: 3, shipped: 1 });
 });
 
 it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {

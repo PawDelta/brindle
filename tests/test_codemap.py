@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import sh
 from brindle import agents, codemap, git, workspaces
 from brindle.codemap import _broad_search
 from brindle.db import Agent
@@ -78,7 +79,7 @@ def _fake_graph(path: Path, hub: str) -> None:
     path.write_text(json.dumps({"nodes": nodes, "links": links}))
 
 
-def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_mtime(db, mapped):
+def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_revision(db, mapped, monkeypatch):
     graph = mapped / "graphify-out" / "graph.json"
     _fake_graph(graph, "Hub")
     stamp = graph.stat().st_mtime
@@ -89,11 +90,12 @@ def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_mt
     assert "graphify affected" in prompt
     worker = agents.worker_brief(ws)
     assert "Alpha (3)" not in worker
+    renders, render = [], codemap._render_map
+    monkeypatch.setattr(codemap, "_render_map", lambda data: renders.append(data) or render(data))
     assert "Hub src" in codemap.supervisor_map(mapped)
+    assert renders == []
     _fake_graph(graph, "Renamed")
     os.utime(graph, (stamp, stamp))
-    assert "Hub src" in codemap.supervisor_map(mapped)   # same mtime: not re-read
-    os.utime(graph, (stamp + 5, stamp + 5))
     assert "Renamed src" in codemap.supervisor_map(mapped)
 
 
@@ -122,6 +124,8 @@ def test_graphify_single_flight(mapped, monkeypatch):
                 assert len(started) == 1
 
     def launch(argv, **kw):
+        if argv[0] == "git":      # finding the repo's main checkout
+            return real_popen(argv, **kw)
         if "graphify" not in argv:
             # Exercise the child bootstrap (brindle.entry, with the real
             # interpreter flags), replacing only its graph update work.
@@ -185,6 +189,99 @@ def test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over(mapped
     assert len(builds) == 2 and not runners       # the loser's request became a follow-up
 
 
+def test_first_graph_is_built_at_repo_root(db, repo, monkeypatch, first_code_graph):
+    monkeypatch.setattr("brindle.git.paths", lambda *a, **kw: [])
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")
+    runners, builds = [], []
+
+    def start(argv, **kw):
+        if "_graphify-refresh" in argv:
+            runners.append((argv[-3], argv[-2], os.dup(kw["pass_fds"][0]) if kw["pass_fds"] else -1))
+        else:
+            builds.append(argv)
+            graph = repo / codemap.GRAPH
+            graph.parent.mkdir(exist_ok=True)
+            graph.write_text('{"nodes": []}')
+        return SimpleNamespace(stdin=None)
+
+    monkeypatch.setattr(codemap.spawn, "start", start)
+    # A graph built by hand at the root (or whose store was pruned) is kept out of git,
+    # not rebuilt, and stored, so a new session's checkout is seeded from it.
+    (repo / codemap.GRAPH.parent).mkdir()
+    (repo / codemap.GRAPH).write_text('{"nodes": []}')
+    assert not codemap.seed_session(repo, str(repo)) and not builds
+    assert not [f for f in git.dirty_files(str(repo)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+    # Not while a build at the root holds its lock: its graph may be half-written.
+    with codemap._refresh_files(str(repo.resolve()))[0].open("a") as held:
+        codemap.filelock.acquire(held)
+        assert not codemap.seed_session(repo / "elsewhere", str(repo))
+        assert not codemap.store_path(repo).is_file()
+    ws = workspaces.create(db, str(repo), "brindle/session-9").workspace
+    codemap.seed_session(ws.path, ws.repo_root)
+    assert (Path(ws.path) / codemap.GRAPH).is_file() and codemap.store_path(repo).is_file()
+    runners.clear()
+    (repo / codemap.GRAPH).unlink()
+    codemap.store_path(repo).unlink()
+    # A merge's refresh can be what starts the first build.
+    codemap.refresh_later(str(repo), str(repo))
+    assert len(runners) == 1
+    # While it holds the lock, a session seeding neither builds nor queues a redo
+    # (where the runner inherits the lock: on Windows it takes it once started).
+    if codemap._HANDS_LOCK_OVER:
+        assert not codemap.seed_session(repo, str(repo)) and len(runners) == 1
+    codemap._run_refresh(*runners.pop())
+    assert len(builds) == 1
+    assert builds[0][-4:] == ["graphify", "extract", ".", "--code-only"]
+    assert codemap.store_path(repo).is_file()
+    # Its output stays out of the next `git add -A`.
+    assert not [f for f in git.dirty_files(str(repo)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+    (repo / codemap.GRAPH).unlink()
+    codemap.store_path(repo).unlink()
+    # A first build that makes no graph isn't started again for the same commit.
+    monkeypatch.setattr(codemap.spawn, "start",
+                        lambda argv, **kw: runners.append((argv[-3], argv[-2], -1)) if "_graphify-refresh" in argv
+                        else builds.append(argv) or SimpleNamespace(stdin=None))
+    assert codemap.seed_session(repo, str(repo))
+    codemap._run_refresh(*runners.pop())
+    assert len(builds) == 2 and not codemap.seed_session(repo, str(repo)) and not runners
+    codemap._failed_marker(repo).unlink()
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: None)
+    assert not codemap.seed_session(repo, str(repo))
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")
+    config = repo / ".brindle"
+    config.mkdir(exist_ok=True)
+    (config / "config.json").write_text(json.dumps({"graphify": False}))
+    assert not codemap.seed_session(repo, str(repo))
+    assert not runners
+
+
+def test_only_a_repos_own_checkouts_are_seeded_from_its_code_map(tmp_path, monkeypatch):
+    monkeypatch.setattr(codemap.shutil, "which", lambda cmd: f"/bin/{cmd}")
+    monkeypatch.setattr(codemap, "refresh_later", lambda *args: None)
+    one, two = tmp_path / "one" / "app", tmp_path / "two" / "app"
+    for root in (one, two):
+        root.mkdir(parents=True)
+        sh("git init -q && git commit -qm base --allow-empty", root)
+    (one / codemap.GRAPH.parent).mkdir()
+    (one / codemap.GRAPH).write_text('{"nodes": []}')
+    codemap.copy_to_store(one / codemap.GRAPH, str(one))
+    assert not codemap.seed_session(two) and not (two / codemap.GRAPH).exists()
+    worktree = tmp_path / "feat"
+    sh(f'git worktree add -q -b feat "{worktree}"', one)
+    assert codemap.seed_session(worktree) and (worktree / codemap.GRAPH).is_file()
+    # A stored graph copied into a folder of the checkout's own stays out of `git add -A`.
+    codemap.copy_to_store(one / codemap.GRAPH, str(two))
+    assert codemap.seed_session(two) and (two / codemap.GRAPH).is_file()
+    assert not [f for f in git.dirty_files(str(two)) if f.startswith(codemap.GRAPH.parent.as_posix())]
+
+
+def test_an_unwritable_git_exclude_does_not_stop_a_seeding(mapped):
+    exclude = mapped / ".git" / "info" / "exclude"
+    exclude.unlink(missing_ok=True)
+    exclude.mkdir(parents=True)      # opening it fails with an OSError on every platform
+    assert codemap.seed_session(mapped, str(mapped)) is False
+
+
 @pytest.mark.parametrize("tracked", [
     pytest.param(True, marks=pytest.mark.variant("issue 235: automatic graphify must preserve tracked semantic artifacts")),
     pytest.param(False, marks=pytest.mark.variant("disabling graphify refresh must preserve untracked artifacts too")),
@@ -223,9 +320,7 @@ def test_automatic_rebuild_preserves_tracked_graph_or_can_be_disabled(mapped, mo
 
 
 def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
-    from brindle.config import brindle_home
-
-    store = brindle_home() / "graphs" / mapped.name / "graph.json"
+    store = codemap.store_path(mapped)
     store.parent.mkdir(parents=True, exist_ok=True)
     store.write_text('{"nodes": [{"id": "seed-node"}]}')
     cache = mapped / "graphify-out" / "cache" / "ast" / "v1"
@@ -270,13 +365,6 @@ def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
     (mapped / codemap.GRAPH).unlink()
     assert codemap.seed_session(mapped, str(mapped)) is True
     codemap._run_refresh(*runners.pop())
-
-    # No stored graph: the repo hasn't opted in, so nothing is seeded or started
-    (mapped / codemap.GRAPH).unlink(missing_ok=True)
-    store.unlink()
-    runs = len(started)
-    assert codemap.seed_session(mapped, str(mapped)) is False
-    assert not runners and len(started) == runs and not (mapped / codemap.GRAPH).exists()
 
     # Config switch disables graph
     monkeypatch.setattr("brindle.config.load_repo_config", lambda root: type("Cfg", (), {"graphify": False})())

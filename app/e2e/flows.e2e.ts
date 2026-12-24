@@ -93,7 +93,8 @@ test("sidebar foot pill stays compact in calm and busy states", async ({ page },
     // The pill and strip shrink inside even a sidebar narrower than the app's usual rail.
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = "190px"; });
     expect(await foot.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await pill.click();
+    await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = ""; });
+    await pill.getByTestId("profile-usage").click();      // the avatar beside it opens the photo's sheet
     await expect(page.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
   }
 });
@@ -242,8 +243,8 @@ test("a plan's versions: a draft is asked for approval, approved and built, and 
   await expect(shown).toHaveAttribute("data-state", "approved");
   await page.getByTestId("plan-build").click();
   await expect(shown).toHaveAttribute("data-state", "building");
-  // Changing a building version starts a new draft from it (where Editing was), which holds it.
-  await page.getByTestId("plan-start-draft").click();
+  // Editing a building version starts a new draft from it, which holds it.
+  await page.getByRole("radio", { name: "Editing" }).click();
   const paused = page.getByTestId("plan-paused");
   await expect(paused).toHaveAttribute("data-version", "1");
   await expect(shown).toHaveAttribute("data-state", "draft");

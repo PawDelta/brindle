@@ -62,6 +62,18 @@ def _link(base: str, target: str) -> str | None:
     return None
 
 
+def _root(body: bytes) -> ET.Element:
+    return ET.fromstring(body, parser=ET.XMLParser(target=_FeedTree()))
+
+
+def is_feed(body: bytes) -> bool:
+    """Whether a response is a feed this module reads, going by its XML root."""
+    try:
+        return _root(body).tag in ("rss", _ATOM + "feed")
+    except (ET.ParseError, ValueError, LookupError):
+        return False
+
+
 class RSSConnector:
     kind: ClassVar[str] = "rss"
 
@@ -80,9 +92,12 @@ class RSSConnector:
             url = public_web_url(self.url)
         except ValueError:
             raise SourceError("The feed needs a valid public URL.") from None
-        body = read_body(self.http_get, url)
+        return self.parse(url, read_body(self.http_get, url), since)
+
+    def parse(self, url: str, body: bytes, since: datetime | None) -> list[SourceItem]:
+        """The entries of a feed already read from ``url``."""
         try:
-            root = ET.fromstring(body, parser=ET.XMLParser(target=_FeedTree()))
+            root = _root(body)
         except (ET.ParseError, ValueError, LookupError):
             raise SourceError("The source returned invalid feed XML.") from None
 

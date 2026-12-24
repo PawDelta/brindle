@@ -191,3 +191,58 @@ def test_continuing_a_closed_session_reopens_its_draft_plan(db, session, monkeyp
     assert started == [] and db.get_task(task.id).state == "pending" and db.cancelled_hold(task.id) == pid
     assert (pid in {i.visual_id for i in inbox.items(db, None)}) == (state != "redirected")  # sent back: off it
     assert f"plan {pid}" in mcp_server.propose_plan(PLAN + "\n\nRevised.", plan_id=pid)
+
+
+@pytest.mark.variant("regression: a failed resume must not reopen the session's closed plan")
+def test_failed_resume_keeps_session_plan_closed(db, session, monkeypatch):
+    boss, _ = session
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
+
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = mcp_server.propose_plan(PLAN).split()[2]
+
+    assert view._stopped_root(db, db.get_agent(boss.id), set(), time.time() + 3600)
+    sessions.close_session(db, boss.id)
+
+    assert plans.get(db, pid)["state"] == "closed"
+    assert pid not in {i.visual_id for i in inbox.items(db, None)}
+
+    def fail_launch(*args, **kwargs):
+        raise agents.AgentError("simulated launch failure")
+
+    monkeypatch.setattr(agents, "_launch", fail_launch)
+
+    with pytest.raises(agents.AgentError, match="simulated launch failure"):
+        agents.resume(db, boss.id)
+
+    assert db.get_agent(boss.id).status == "paused"
+    assert plans.get(db, pid)["state"] == "closed"
+    assert pid not in {i.visual_id for i in inbox.items(db, None)}
+
+
+@pytest.mark.variant("regression: a cancelled resume must not reopen the session's closed plan")
+def test_cancelled_resume_keeps_session_plan_closed(db, session, monkeypatch):
+    boss, _ = session
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
+
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = mcp_server.propose_plan(PLAN).split()[2]
+
+    assert view._stopped_root(db, db.get_agent(boss.id), set(), time.time() + 3600)
+    sessions.close_session(db, boss.id)
+
+    assert plans.get(db, pid)["state"] == "closed"
+    assert pid not in {i.visual_id for i in inbox.items(db, None)}
+
+    def cancel_launch(*args, **kwargs):
+        raise agents.Cancelled("simulated resume cancellation")
+
+    monkeypatch.setattr(agents, "_launch", cancel_launch)
+
+    with pytest.raises(agents.Cancelled, match="simulated resume cancellation"):
+        agents.resume(db, boss.id)
+
+    assert plans.get(db, pid)["state"] == "closed"
+    assert pid not in {i.visual_id for i in inbox.items(db, None)}
