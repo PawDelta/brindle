@@ -34,6 +34,7 @@ import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { StateMark as Dot, type DotTone } from "./StateMark";
 import { useMediaEnabled } from "../media/enabled";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
@@ -315,8 +316,7 @@ export function NeedsYou({ count, className = "" }: { count: number; className?:
   );
 }
 
-/* The mockup's dot for a CLI status: work, wait, done, idle, fail, paused. */
-export type DotTone = "work" | "wait" | "done" | "idle" | "fail" | "paused";
+export { Dot, type DotTone };
 
 export function dotTone(status: CliStatus, agentStatus: string): DotTone {
   if (status.style === "busy") return "work";
@@ -326,8 +326,6 @@ export function dotTone(status: CliStatus, agentStatus: string): DotTone {
   if (status.glyph === "‖") return "paused";
   return "idle";
 }
-
-export const Dot = ({ tone, className = "" }: { tone: DotTone; className?: string }) => <span className={`side-dot ${className}`} data-tone={tone} aria-hidden />;
 
 /* The agent's state in plain words (C2b: the tree says what the agent is
    doing, never that it needs a person; that is the Inbox's): a worker

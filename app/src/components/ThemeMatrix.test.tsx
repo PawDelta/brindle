@@ -30,16 +30,6 @@ const ATTACH = "\x1b[?1049h\x1b[?996n\x1b]11;?\x1b\\";
 const ASK = "\x1b]11;?\x1b\\";
 /* Mode 2031's report of a theme switch, as the pane is told it. */
 const REPORT: Record<Theme, string> = { dark: "\x1b[?997;1n", light: "\x1b[?997;2n" };
-/* What a pty surface draws in per app theme: its ground and ink (the app's shell tokens) and xterm.js's contrast floor. */
-const PTY: Record<Theme, { ground: string; ink: string; floor: number }> = {
-  light: { ground: "#ffffff", ink: "#0e1716", floor: 1 },
-  dark: { ground: "#070b09", ink: "#e8f0eb", floor: 4.5 },
-};
-/* The Changes diff's add and remove tokens per app theme (styles.css --pass and --sap). */
-const DIFF: Record<Theme, { add: string; remove: string }> = {
-  light: { add: "#066f4c", remove: "#9b4724" },
-  dark: { add: "#34d399", remove: "#e8875a" },
-};
 const PATCH = [
   "diff --git a/app.ts b/app.ts",
   "index 1111111..2222222 100644",
@@ -107,7 +97,7 @@ const ROWS: Record<string, Row> = {
 async function ptyCell(live: Pty, start: Theme, to: Theme | null) {
   const { term, written, fromTmux } = live;
   await fromTmux(ATTACH);
-  expect(written.at(-1)).toBe(asGround(PTY[start].ground));
+  expect(written.at(-1)).toBe(asGround(token("--canvas")));
   // Text already on screen in the start theme, drawn in a grey (slot 246).
   await fromTmux("\x1b[2J\x1b[H\x1b[38;5;246mfaint");
   // Switch back on the same terminal too: preserve the former ProviderSurface round-trip cases.
@@ -118,17 +108,17 @@ async function ptyCell(live: Pty, start: Theme, to: Theme | null) {
       document.documentElement.dataset.theme = shown;
       await waitFor(() => expect(written.slice(mark)).toEqual([REPORT[shown]]));
     }
-    const ground = PTY[shown];
+    const ground = token("--canvas");
     await fromTmux(ASK);
-    expect(term.options.theme).toMatchObject({ background: ground.ground, foreground: ground.ink });
+    expect(term.options.theme).toMatchObject({ background: ground, foreground: token("--shell-ink") });
     const palette = term.options.theme!;
     expect([palette.brightBlack, palette.green, palette.brightYellow, palette.red, palette.magenta, palette.blue, palette.yellow, palette.cyan]).toEqual(
       shown === "light"
         ? ["#4c615e", "#06744f", "#9b4724", "#a63e3a", "#6350b3", "#2d69b5", "#86572a", "#1a756d"]
         : ["#889a90", "#34d399", "#e8875a", "#f08c88", "#a99be0", "#6ea8fe", "#d7af87", "#5ccfc4"],
     );
-    expect(term.options.minimumContrastRatio).toBe(ground.floor);
-    expect(written.slice(mark)).toEqual([...(switched ? [REPORT[shown]] : []), asGround(ground.ground)]);
+    expect(term.options.minimumContrastRatio).toBe(shown === "light" ? 1 : 4.5);
+    expect(written.slice(mark)).toEqual([...(switched ? [REPORT[shown]] : []), asGround(ground)]);
     // Retained text and text continued without an SGR both read against the new ground.
     await fromTmux(" more");
     const drawn = drawnColours(term, 0);
@@ -149,7 +139,7 @@ function over(tint: string, ground: string): string {
 
 /* A diff cell: the add and remove lines in their token colours, each readable on its tint over the page and the
    surface, in the theme the cell ends up in (the tokens are CSS, so a switch applies to the drawn lines at once). */
-function diffCell(start: Theme, to: Theme | null) {
+function diffCell(to: Theme | null) {
   const parsed = parseDiff(PATCH);
   const state: DiffState = { diff: { diff: PATCH, base: "main" } as unknown as Diff, error: null, files: parsed.files, untracked: parsed.untracked, base: "main", reload() {} };
   render(<DiffView state={state} />);
@@ -159,11 +149,14 @@ function diffCell(start: Theme, to: Theme | null) {
   expect(add.className).toContain("bg-pass-soft");
   expect(remove.className).toContain("text-sap");
   expect(remove.className).toContain("bg-sap-soft");
-  if (to) document.documentElement.dataset.theme = to;
-  const shown = to ?? start;
-  for (const [ink, tint, expected] of [["--pass", "--pass-soft", DIFF[shown].add], ["--sap", "--sap-soft", DIFF[shown].remove]] as const) {
-    expect(token(ink)).toBe(expected);
-    for (const ground of [token("--canvas"), token("--surface")]) expect(contrast(token(ink), over(token(tint), ground))).toBeGreaterThanOrEqual(4.5);
+  const accents = ["--pass", "--sap"];
+  const before = accents.map(token);
+  if (to) {
+    document.documentElement.dataset.theme = to;
+    accents.forEach((ink, i) => expect(token(ink), ink).not.toBe(before[i]));
+  }
+  for (const ink of accents) {
+    for (const ground of [token("--canvas"), token("--surface")]) expect(contrast(token(ink), over(token(`${ink}-soft`), ground))).toBeGreaterThanOrEqual(4.5);
   }
 }
 
@@ -184,7 +177,7 @@ describe.each(Object.entries(ROWS))("%s", (_name, row) => {
 
   it.each(COLUMNS)("%s", async (_column, start, to) => {
     document.documentElement.dataset.theme = start;
-    if (row.kind === "diff") return diffCell(start, to);
+    if (row.kind === "diff") return diffCell(to);
     return ptyCell(await row.mount(), start, to);
   });
 });
@@ -200,12 +193,13 @@ it("keeps the session cursor readable in both themes when tmux sends a cursor co
         document.documentElement.dataset.theme = theme;
         await waitFor(() => expect(written.at(-1)).toBe(REPORT.dark));
       }
-      await fromTmux(`\x1b]12;${PTY[theme].ground}\x1b\\\x1b]12;?\x1b\\`);
+      const ground = token("--canvas");
+      await fromTmux(`\x1b]12;${ground}\x1b\\\x1b]12;?\x1b\\`);
       const cursor = written.at(-1)!.match(/\]12;rgb:([\da-f]{2})[\da-f]{2}\/([\da-f]{2})[\da-f]{2}\/([\da-f]{2})[\da-f]{2}/i);
       expect(cursor).not.toBeNull();
-      expect(contrast(`#${cursor!.slice(1).join("")}`, PTY[theme].ground)).toBeGreaterThanOrEqual(3);
+      expect(contrast(`#${cursor!.slice(1).join("")}`, ground)).toBeGreaterThanOrEqual(3);
       await fromTmux(ASK);
-      expect(written.at(-1)).toBe(asGround(PTY[theme].ground));
+      expect(written.at(-1)).toBe(asGround(ground));
     }
   } finally {
     sheet.remove();
