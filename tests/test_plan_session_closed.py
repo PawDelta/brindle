@@ -7,7 +7,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import (agents, cull, mcp_server, plan_find, plan_ownership, plan_reattach, plans, procs, tasks, tmux, view,
+from brindle import (agents, cull, mcp_server, plan_docs, plan_find, plan_ownership, plan_reattach, plans, procs, tasks, tmux, view,
                      visual_offers, visuals)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
@@ -275,6 +275,7 @@ def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, work
     if ended == "approved":
         plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
     elif ended not in ("paused", "failed"):     # sent back before, and its session ended without revising it
+        plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, "Name the owner.")
         plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)
     assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
     if ended == "failed":
@@ -304,7 +305,8 @@ def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, work
     if ended != "sent":
         assert sum("Cover migration." in m for m in got) == 1
     if ended in ("closed", "removed", "sent"):      # what it was sent before still reaches it
-        assert "Shorter." in got[-1] and plans.SENT_BACK_BLANK not in got[-1]
+        assert "Name the owner." in got[-1] and plans.SENT_BACK_BLANK not in got[-1]
+        assert ended != "sent" or "Shorter." in got[-1]
     revised = plans.propose(db, supervisor, "# Test plan\n\n## Goal\n\nCover migration.", plan_id=pid)
     assert (revised["rev"], revised["state"]) == (sent.json()["rev"] + 1, "open")
 
@@ -316,6 +318,11 @@ def test_send_back_leaves_a_failed_chat_that_still_runs(db, worktree_session, mo
     monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
     body = {"rev": 1, "approved": False}
     assert plan_reattach.for_send_back(db, pid, body) == (body, False)
+    db.conn.execute("UPDATE plans SET state='redirected' WHERE id=?", (pid,))
+    db.conn.commit()
+    with pytest.raises(ServiceError) as nothing:        # nothing would be sent, so it doesn't look sent
+        plan_reattach.for_send_back(db, pid, {**body, "follow_up": True})
+    assert nothing.value.code == "nothing_new"
     assert db.get_agent(root.id).status == "failed"
 
 

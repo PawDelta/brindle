@@ -43,8 +43,7 @@ def _new_session(db: DB, plan_id: str, repo_root: str) -> None:
         raise
     with db.tx() as c:      # queued with the move, not with the verdict: a verdict that fails after it can't lose it
         plans._queue_message(c, root_id, f"You are taking over plan {plan_id} (\"{row['title']}\"): the session that "
-                             "had it has ended. Read it and its comments with read_plan and read_plan_state. What the "
-                             "person wants changed follows.", plan_id=plan_id)
+                             "had it has ended. Read it with read_plan. What the person wants changed follows.", plan_id=plan_id)
 
 
 def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
@@ -66,7 +65,13 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
         follow_up = bool(body.get("follow_up"))
         if p["state"] != plans.CLOSED:
             # A window showing another state than the plan's is out of date: its verdict is refused.
-            if p["state"] != ("redirected" if follow_up else "open") or not _stopped(db, root):
+            if p["state"] != ("redirected" if follow_up else "open"):
+                return body, False
+            if not _stopped(db, root):
+                if follow_up and root is not None and root.status == "failed" and not plan_docs.pending(db, p)[2]:
+                    # The app offers Send back on any failed chat: say so, rather than seem to have sent it.
+                    raise ServiceError("nothing_new", "Its session is still running and has this feedback already. "
+                                       "Add a comment to send more.", 409)
                 return body, False
         if not p["rev"] or (body.get("rev") != p["rev"]
                             and not plans.came_in_as(db, p, plans._version(body.get("version")))):
@@ -85,5 +90,9 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
             rev = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev)["draft_rev"]
         with db.tx() as c:      # sent back before, to a session that stopped: this verdict replaces that one
             c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state='redirected'", (plan_id, rev))
-        return ({**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev},
-                (p["decision"] or {}).get("approved") is False)
+        body = {**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev}
+        before = p["decision"] or {}
+        again = before.get("approved") is False
+        if again:       # the comments on the doc come from plan_docs.pending
+            body |= {k: body.get(k) or before.get(k) for k in ("note", "comments")}
+        return body, again

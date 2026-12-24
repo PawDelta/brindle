@@ -2335,11 +2335,10 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         if claimed:
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
-            doc, doc_record, threads = plan_docs.pending(db, p)
+            doc, doc_record, threads = plan_docs.pending(db, p, again=p["decision"]["rev"] if again else None)
             if again:
-                doc.insert(0, "They sent it back before, and its session stopped before revising it: what they asked "
-                              "for then still stands. Read its comments with read_plan_state."
-                           + (f" Their note then: {p['decision']['note']}" if p["decision"].get("note") else ""))
+                doc.insert(0, "They sent it back before, and its session stopped before revising it. All they asked "
+                              "for, then and now, is here.")
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
                 # question immediately, before its background delivery has finished.
