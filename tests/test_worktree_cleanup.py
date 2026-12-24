@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, claude_scratch, config, cull, disk, git, history, services, sessions, workspaces, worktree_cleanup
+from brindle import (
+    agents, claude_scratch, config, cull, disk, git, history, services, sessions, tmux, workspaces, worktree_cleanup,
+)
 from brindle.db import Agent
 
 LATER = 2 * disk.FRESH   # past the quiet time a finished worktree is left alone for
@@ -172,6 +174,56 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
     else:
         assert path.is_dir() and db.get_agent("chat").dismissed_at is None
         assert not _patches()
+
+
+@pytest.mark.parametrize("pane_opens", [
+    pytest.param("before-close", marks=pytest.mark.variant(
+        "Closing only the supervisor leaves the worker running and must defer expiry")),
+    pytest.param("during-archive", marks=pytest.mark.variant(
+        "A worker's pane may open after the first eligibility check while the goal is being archived")),
+])
+def test_hourly_cleanup_waits_for_a_closed_checkout_chats_worker(db, repo, monkeypatch, pane_opens):
+    root = workspaces.adopt_root(db, str(repo))
+    worker = workspaces.create(db, str(repo), "working").workspace
+    _agent(db, root.id, id="chat", mode="interactive", status="paused", result=None)
+    _agent(db, worker.id, id="worker", status="processing", result=None)
+    db.update_agent("worker", parent_id="chat", tmux_window="")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    monkeypatch.setattr(tmux, "list_panes", lambda: panes)
+    killed = []
+    monkeypatch.setattr(tmux, "kill_window", killed.append)
+    archive_goals = db.archive_goals
+
+    def open_worker_pane():
+        db.update_agent("worker", tmux_window="%2")
+        panes["%2"] = True
+        panes.tags["%2"] = {agents.AGENT_TAG: "worker"}
+
+    def archive_and_open_pane(**kwargs):
+        archive_goals(**kwargs)
+        open_worker_pane()
+
+    if pane_opens == "before-close":
+        open_worker_pane()
+    else:
+        monkeypatch.setattr(db, "archive_goals", archive_and_open_pane)
+    agents.close(db, "chat")
+    now = time.time()
+
+    worktree_cleanup.sweep(db, now + disk.FRESH)
+
+    assert not killed
+    assert db.get_agent("chat") is not None and db.get_agent("worker") is not None
+    assert Path(worker.path).is_dir()
+
+    panes.clear()
+    panes.tags.clear()
+    monkeypatch.setattr(db, "archive_goals", archive_goals)
+    db.set_status("worker", "paused")
+    worktree_cleanup.sweep(db, now + LATER)
+
+    assert db.get_agent("chat") is None and db.get_agent("worker") is None
+    assert not killed
 
 
 @pytest.mark.parametrize("sweep", [
