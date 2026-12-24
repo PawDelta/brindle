@@ -81,6 +81,9 @@ export interface AppState {
   settledVisuals: Record<string, number>;
   /* The newest bus events, oldest first (for notifications). */
   recent: BusEvent[];
+  /* Sessions with no subscription to move to (`provider_switch.waiting`), by root agent id: the engine's
+     only word on it, so kept here rather than left to age out of `recent`. Ends when the session works again. */
+  quotaWaits: Record<string, { reset: number }>;
   error: string | null;
   /* The app's own updates, as the shell last announced them (appUpdates.ts); null without a shell. */
   appUpdate: AppUpdateStatus | null;
@@ -125,6 +128,7 @@ export const initialState: AppState = {
   panes: {},
   settledVisuals: {},
   recent: [],
+  quotaWaits: {},
   error: null,
   appUpdate: null,
 };
@@ -290,8 +294,15 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published" || m.kind === "library.plan_filed"
         || m.kind === "library.plan_archive_changed"
         || (m.kind === "visual.answered" && m.payload.option === "approved");
+      let { quotaWaits } = state;
+      if (m.kind === "provider_switch.waiting" && m.root_id) {
+        quotaWaits = { ...quotaWaits, [m.root_id]: { reset: Number(m.payload.reset) } };
+      } else if (m.kind === "agent.status" && m.payload.status === "processing" && m.agent_id && quotaWaits[m.agent_id]) {
+        quotaWaits = { ...quotaWaits };
+        delete quotaWaits[m.agent_id];
+      }
       return applyEvent(
-        { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
+        { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS), quotaWaits,
           libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent },
         m,
       );

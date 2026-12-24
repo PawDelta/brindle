@@ -1,0 +1,266 @@
+[
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/inbox",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": []
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/inbox",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": [
+        {
+          "kind": "provider_switch",
+          "reason": "Switch provider or choose Not now",
+          "product": null,
+          "media_stories": null,
+          "media_offer": null,
+          "inbox_group": "needs_you",
+          "from_person": null,
+          "to_person": null,
+          "read": null,
+          "item_key": null,
+          "thread_id": null,
+          "excerpt": null,
+          "signoff": null,
+          "access_role": null,
+          "share_role": null,
+          "decision_count": null,
+          "from_name": null,
+          "file_count": null,
+          "checks_state": null,
+          "agent_id": "session",
+          "workspace_id": "workspace",
+          "root_id": "session",
+          "detail": "claude → codex",
+          "notice_id": null,
+          "request_id": "offer-1",
+          "doc": null,
+          "section": null,
+          "fix": null,
+          "preflight": null,
+          "permission": null,
+          "action": {
+            "method": "POST",
+            "path": "/v1/sessions/session/provider-switch"
+          },
+          "choices": null,
+          "visual_id": null,
+          "visual_kind": null,
+          "plan_writing": null,
+          "plan_version": null,
+          "plan_offer": null,
+          "url": null,
+          "pr_head_sha": null
+        }
+      ]
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/sessions/session/provider-switch",
+      "body": {
+        "offer": "offer-1",
+        "accept": false
+      }
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "accepted": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/inbox",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": []
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/inbox",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": []
+    },
+    "events": [
+      {
+        "type": "event",
+        "id": 2,
+        "ts": 1800604920.0,
+        "kind": "agent.status",
+        "repo_root": "demo",
+        "root_id": "session",
+        "agent_id": "session",
+        "workspace_id": "workspace",
+        "task_id": null,
+        "payload": {
+          "status": "paused"
+        }
+      },
+      {
+        "type": "event",
+        "id": 3,
+        "ts": 1800604920.0,
+        "kind": "session.handover",
+        "repo_root": "demo",
+        "root_id": "new1",
+        "agent_id": "new1",
+        "workspace_id": "workspace",
+        "task_id": null,
+        "payload": {
+          "from_root": "session"
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/inbox",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": [
+        {
+          "kind": "provider_switch_back",
+          "reason": "Switched to codex · claude's limit resets at 08:43",
+          "product": null,
+          "media_stories": null,
+          "media_offer": null,
+          "inbox_group": "needs_you",
+          "from_person": null,
+          "to_person": null,
+          "read": null,
+          "item_key": null,
+          "thread_id": null,
+          "excerpt": null,
+          "signoff": null,
+          "access_role": null,
+          "share_role": null,
+          "decision_count": null,
+          "from_name": null,
+          "file_count": null,
+          "checks_state": null,
+          "agent_id": "new1",
+          "workspace_id": "workspace",
+          "root_id": "new1",
+          "detail": "notice: claude → codex · 08:43",
+          "notice_id": null,
+          "request_id": "offer-2",
+          "doc": null,
+          "section": null,
+          "fix": null,
+          "preflight": null,
+          "permission": null,
+          "action": {
+            "method": "POST",
+            "path": "/v1/sessions/new1/provider-switch"
+          },
+          "choices": null,
+          "visual_id": null,
+          "visual_kind": null,
+          "plan_writing": null,
+          "plan_version": null,
+          "plan_offer": null,
+          "url": null,
+          "pr_head_sha": null
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "event",
+        "id": 4,
+        "ts": 1800604920.0,
+        "kind": "provider_switch.waiting",
+        "repo_root": "demo",
+        "root_id": "waiting",
+        "agent_id": "waiting",
+        "workspace_id": "workspace",
+        "task_id": null,
+        "payload": {
+          "reset": 1800780192.0,
+          "reason": "Waiting for quota or an eligible replacement provider."
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/inbox",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": [
+        {
+          "kind": "provider_switch_back",
+          "reason": "Switched to codex · claude's limit resets at 08:43",
+          "product": null,
+          "media_stories": null,
+          "media_offer": null,
+          "inbox_group": "needs_you",
+          "from_person": null,
+          "to_person": null,
+          "read": null,
+          "item_key": null,
+          "thread_id": null,
+          "excerpt": null,
+          "signoff": null,
+          "access_role": null,
+          "share_role": null,
+          "decision_count": null,
+          "from_name": null,
+          "file_count": null,
+          "checks_state": null,
+          "agent_id": "new1",
+          "workspace_id": "workspace",
+          "root_id": "new1",
+          "detail": "notice: claude → codex · 08:43",
+          "notice_id": null,
+          "request_id": "offer-2",
+          "doc": null,
+          "section": null,
+          "fix": null,
+          "preflight": null,
+          "permission": null,
+          "action": {
+            "method": "POST",
+            "path": "/v1/sessions/new1/provider-switch"
+          },
+          "choices": null,
+          "visual_id": null,
+          "visual_kind": null,
+          "plan_writing": null,
+          "plan_version": null,
+          "plan_offer": null,
+          "url": null,
+          "pr_head_sha": null
+        }
+      ]
+    }
+  }
+]

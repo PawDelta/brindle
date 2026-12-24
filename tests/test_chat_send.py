@@ -256,6 +256,8 @@ def test_queue_turn_end_releases_one_fifo_message_and_deduplicates_turn(db, live
     chat.on_turn_end(db, "a", "turn-1")
     assert live.turns == ["First"]
     assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Second"]
+    db.set_status("a", "processing")
+    db.set_status("a", "idle")
     chat.on_turn_end(db, "a", "turn-2")
     assert live.turns == ["First", "Second"]
 
@@ -443,22 +445,38 @@ def test_queue_remove_refuses_a_message_being_typed(db, live, monkeypatch, trigg
     assert chat.queue_snapshot(db, "a") == []
 
 
-@pytest.mark.parametrize(("provider", "event", "payload"), [
-    ("claude", "stop", {"session_id": "s"}),
-    ("codex", "codex-notify", {"type": "agent-turn-complete", "turn-id": "t1", "thread-id": "s"}),
+@pytest.mark.parametrize(("provider", "event", "payload", "first"), [
+    ("claude", "stop", {"session_id": "s"}, "helper"),
+    ("codex", "codex-notify", {"type": "agent-turn-complete", "turn-id": "t1", "thread-id": "s"}, "helper"),
+    pytest.param("claude", "stop", {"session_id": "s"}, "send", marks=pytest.mark.variant(
+        "A send can release the head before the turn's own helper runs, while the CLI still reads idle")),
+    pytest.param("codex", "codex-notify", {"type": "agent-turn-complete", "turn-id": "t1", "thread-id": "s"}, "send_now",
+                 marks=pytest.mark.variant("Send now types the item the person picked, ahead of the late helper")),
 ])
-def test_queue_stop_hook_releases_one_item_per_turn(db, live, monkeypatch, provider, event, payload):
+def test_queue_stop_hook_releases_one_item_per_turn(db, live, monkeypatch, provider, event, payload, first):
     helpers = []
     monkeypatch.setattr(agents.processes, "detach", lambda argv, **kwargs: helpers.append(argv))
-    for text in ("First", "Second"):
-        routes_actions.chat_enqueue(db, {"id": "a"}, {"text": text})
-    db.update_agent("a", status="processing", provider=provider)
-    for _ in range(2):  # the turn's end, then a repeated observation of it
-        agents.handle_hook(db, "a", event, payload)
-    for argv in helpers:  # what each started `_chat-turn-end` helper runs
-        chat.on_turn_end(db, "a", argv[-1])
+    waiting = [routes_actions.chat_enqueue(db, {"id": "a"}, {"text": text})["message_id"] for text in ("First", "Second")]
+    db.update_agent("a", provider=provider)
+
+    def turn_ends(payload, before_helper=lambda: None):
+        helpers.clear()
+        db.set_status("a", "processing")
+        for _ in range(2):  # the turn's end, then a repeated observation of it
+            agents.handle_hook(db, "a", event, payload)
+        before_helper()
+        for argv in helpers:  # what each started `_chat-turn-end` helper runs
+            chat.on_turn_end(db, "a", argv[-1])
+
+    turn_ends(payload, {
+        "helper": lambda: None,
+        "send": lambda: routes_actions.chat_send(db, {"id": "a"}, {"text": "Third"}),
+        "send_now": lambda: routes_actions.chat_send_now(db, {"id": "a", "message_id": waiting[0]}, {}),
+    }[first])
     assert live.turns == ["First"]
-    assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Second"]
+    assert chat.queue_snapshot(db, "a")[0].text == "Second"
+    turn_ends({**payload, "turn-id": "t2"} if "turn-id" in payload else payload)
+    assert live.turns == ["First", "Second"]
 
 
 # -- attach owner -------------------------------------------------------------

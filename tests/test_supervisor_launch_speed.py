@@ -103,7 +103,8 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, supervisor_r
             if pane is panes[0]:
                 assert clock() == before
 
-    assert selected == ["sonnet-4-6", "haiku", "sonnet", "sonnet", "sonnet-4-6"]
+    # The second runs on its backup's provider, so on its backup's model, not the supervisor file's own.
+    assert selected == ["sonnet-4-6", "sonnet", "sonnet", "sonnet", "sonnet-4-6"]
     assert clock() == 2 * 7.786
 
 

@@ -19,12 +19,14 @@ import pytest
 from starlette.testclient import TestClient
 
 from brindle import agents, autopilot, config, plugins, preflight, quota, subscription_usage, tmux, workspaces
+from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
 from brindle.daemon.events import Feed
 from brindle.db import Agent
 from brindle.pro import audit_chain
 from brindle.quota import Window
 from test_agents_fixture_contract import FIXTURES, load_scenario
+from test_provider_switch import _order, spawned  # noqa: F401 - a fixture
 
 # Each journey is one of the person's end-to-end tests: 20-odd requests through the real daemon.
 # 1-3s here, but coverage and slower CI runners put several of them at the 10s limit.
@@ -89,6 +91,9 @@ class Journey:
                 if window["resets_at"] <= now:
                     window["resets_at"] += WEEK
             quota.record(provider, [Window(**w) for w in entry["windows"]])
+        # The session list is drawn anew after each reading, on a fast machine as on a slow one: drawing it
+        # is what pauses a session whose terminal is gone, and the shared copy lasts 0.25 s of real time.
+        self.client.app.state.snapshot_view.rows = None
 
     def send(self, method, path, body=None, status=200):
         """The daemon's reply to one request, which the transcript leaves out."""
@@ -164,10 +169,10 @@ class Journey:
                          {"repo": "demo", "definition": definition, "rules": list(rules), "accept_warning": False,
                           "dispositions": list(dispositions), "expected_version": version, "source": source})
 
-    def session(self, db, root_id):
+    def session(self, db, root_id, window=""):
         ws = workspaces.adopt_root(db, str(self.repo))
         self.names[ws.id] = "workspace"
-        db.add_agent(Agent(root_id, ws.id, "supervisor", "claude", None, "interactive", "running", "", None,
+        db.add_agent(Agent(root_id, ws.id, "supervisor", "claude", None, "interactive", "running", window, None,
                            self.usage["now"]))
         db.add_autopilot(root_id)
 
@@ -365,6 +370,58 @@ def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo
         j.read_usage(later=4 * 86400, claude=5, codex=5)
         assert states(j.page_load()[0]) == {"claude": "on_track", "codex": "on_track"}
         assert j.call("GET", path) == {"enabled": True, "low": False}
+
+
+@pytest.fixture
+def handoffs(brindle_home, monkeypatch, spawned):  # noqa: F811 - the imported fixture
+    """The accounts ready to run a supervisor, and each replacement a handoff started."""
+    ready = {"claude", "codex"}
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    # Every supervisor's terminal, and the replacement's: one without is recorded as paused, and never moved.
+    panes.update(dict.fromkeys(("@session", "@waiting", "@n1"), True))
+    monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw:
+                        [] if provider in ready else [f"{provider} not installed"])
+    monkeypatch.setattr(tmux, "list_panes", lambda *args, **kw: panes)
+    monkeypatch.setattr(agents, "pause", lambda db, root_id, **kw: db.update_agent(root_id, status="paused"))
+    monkeypatch.setattr(quota.time, "localtime", quota.time.gmtime)   # the card's times, on any machine
+    return ready, spawned
+
+
+def test_j8_supervisor_is_asked_then_handed_off(record, db, repo, handoffs):
+    ready, spawned = handoffs  # noqa: F811
+    with record("J8") as j:
+        j.load("usage-75")
+        j.read_usage(codex=26)
+        _order(repo, "claude", "codex")
+        j.session(db, "session", "@session")
+
+        def inbox():
+            lifecycle._provider_switch_sweep()
+            return j.call("GET", INBOX)
+
+        assert inbox() == []   # 84% used and forecast to run out: nothing to ask yet
+        j.read_usage(later=60, claude=97)
+        [card] = inbox()
+        assert (card["kind"], card["root_id"]) == ("provider_switch", "session")
+        j.call("POST", card["action"]["path"], {"offer": card["request_id"], "accept": False})
+        assert j.call("GET", INBOX) == []
+        j.read_usage(later=60, claude=100)
+        assert inbox() == [] and spawned == []   # answered for this limit
+        # With automatic switching picked in Settings, the next week's limit moves it unasked.
+        config.set_user("quota_switch", "auto")
+        j.read_usage(later=WEEK, claude=100)
+        [notice] = inbox()
+        assert [call["provider_name"] for call in spawned] == ["codex"]
+        assert (notice["kind"], notice["root_id"]) == ("provider_switch_back", "new1")
+        ready.discard("codex")
+        j.session(db, "waiting", "@waiting")
+        lifecycle._provider_switch_sweep()
+        events = j.pushed()
+        found = [event for event in events if event["kind"] == "provider_switch.waiting"]
+        assert len(found) == 1, [(event["kind"], event.get("root_id")) for event in events]
+        [waiting] = found
+        assert waiting["root_id"] == "waiting" and waiting["payload"]["reset"] and waiting["payload"]["reason"]
+        assert len(spawned) == 1 and len(j.call("GET", INBOX)) == 1
 
 
 @pytest.mark.variant("each new reading must change the next read's status: a cached forecast would keep the old one")
