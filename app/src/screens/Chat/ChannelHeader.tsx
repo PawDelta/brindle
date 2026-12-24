@@ -1,10 +1,9 @@
 /* A conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8; UC-10): its name,
-   the root address and linked repositories under it (or its topic), and its controls: Search and Members.
-   Later cards render theirs in `slots`: mute (c2), the Library board (r2); the Slack mark (b2) shows itself from
-   `conv.slack`, so every channel header has it. A channel's name
-   can be changed in place. */
+   the root address and linked repositories (or its topic), and the conversation's controls. A channel's
+   name can be changed in place. */
 
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useState, type ReactElement } from "react";
+import { BellIcon, BellOffIcon } from "../../components/icons";
 import { field, main, panel, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
 import { ConflictNote } from "./conflict";
@@ -14,7 +13,8 @@ export interface ChannelHeaderProps {
   conv: ChatConvDTO;
   onMembers(): void;
   onSearch(q: string): void;
-  slots?: ReactNode;
+  onLibrary?(): void;
+  onMute?(muted: boolean): Promise<unknown>;
   /* A conflict returns the current conversation for the person to review before submitting again. */
   onRename?(name: string, version: number): Promise<ChatConvDTO | null>;
 }
@@ -29,23 +29,25 @@ export function linksLine(conv: ChatConvDTO): string {
   return addresses.join(", ");
 }
 
-/* Mute, in the header's slots (c2, UC-61): a muted conversation keeps only a mention of the person in the
+const action = "inline-flex items-center gap-1 whitespace-nowrap text-xs text-ink-2 hover:text-ink hover:underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-branch";
+
+/* Mute (c2, UC-61): a muted conversation keeps only a mention of the person in the
    sidebar and the Inbox, and raises no notification for anything else. `onMute` resolves once the daemon
    took it (its outbox sends it on); a failure says so in place. */
-export function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: boolean): Promise<unknown> }): ReactElement {
+function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: boolean): Promise<unknown> }): ReactElement {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const muted = !!conv.muted;
   return (
-    <span className="inline-flex items-center gap-1">
-      <button type="button" className={quiet} aria-pressed={muted} data-testid="mute-toggle" data-state={muted ? "muted" : "on"} disabled={busy}
+    <span className="relative inline-flex">
+      <button type="button" className={action} aria-pressed={muted} data-testid="mute-toggle" data-state={muted ? "muted" : "on"} disabled={busy}
         title={muted ? "Muted: only a mention of you shows" : "Mute: only a mention of you will show"}
         onClick={() => {
           setBusy(true);
           setError(null);
           onMute(!muted).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
-        }}>{muted ? "Unmute" : "Mute"}</button>
-      {error && <span role="alert" className="text-[12px] text-sap">{error}</span>}
+        }}>{muted ? <BellOffIcon size={14} /> : <BellIcon size={14} />}{muted ? "Unmute" : "Mute"}</button>
+      {error && <span role="alert" className={`${panel} absolute right-0 top-full z-10 mt-1 w-56 p-2 text-xs text-sap`}>{error}</span>}
     </span>
   );
 }
@@ -58,7 +60,7 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
   const there = conv.slack_channel?.name ? ` #${conv.slack_channel.name}` : "";
   return (
     <span className="relative inline-flex">
-      <button type="button" className={quiet} data-testid="slack-mark" aria-expanded={open} title={`Linked to Slack${there}`}
+      <button type="button" className={action} data-testid="slack-mark" aria-expanded={open} title={`Linked to Slack${there}`}
         onClick={() => setOpen(!open)}>⇄ Slack</button>
       {open && (
         <div role="dialog" aria-label="Slack" data-testid="slack-pop"
@@ -75,12 +77,13 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
 
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
-export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, onSearch, onLibrary, onMute, onRename }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
   const [naming, setNaming] = useState<{ name: string; base: ChatConvDTO; was?: ChatConvDTO } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sub = linksLine(conv) || conv.topic || "";
+  const title = <>{channel && <span className="mr-2 font-mono text-ink-3">#</span>}{convTitle(conv)}</>;
   const save = () => {
     if (busy || !naming || naming.base.version == null) return;
     const name = naming.name.trim().replace(/^#/, "");
@@ -93,32 +96,35 @@ export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename }: Ch
       .finally(() => setBusy(false));
   };
   return (
-    <header className="shrink-0 border-b border-line px-5 py-3" data-testid="channel-header" data-state={conv.state ?? "active"}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <header className="shrink-0 border-b border-line px-7" data-testid="channel-header" data-state={conv.state ?? "active"}>
+      <div className={`flex min-h-[51px] items-center gap-x-4 gap-y-1 ${naming ? "flex-wrap py-2" : ""}`}>
         {naming !== null ? (
           <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); save(); }}>
-            <input className={`${field} w-56`} aria-label="Channel name" value={naming.name} autoFocus disabled={busy}
+            <input className={`${field} w-56 min-w-0`} aria-label="Channel name" value={naming.name} autoFocus disabled={busy}
               onChange={(e) => setNaming({ ...naming, name: e.target.value })} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} />
             <button type="submit" className={main} disabled={busy || !naming.name.trim() || naming.base.version == null}>Rename</button>
             <button type="button" className={quiet} disabled={busy} onClick={() => setNaming(null)}>Cancel</button>
           </form>
         ) : (
-          <h1 className="min-w-0 truncate text-[17px] font-semibold text-ink" title={conv.visibility === "private" ? "Only its members can read this channel" : "Everyone here can read everything in this channel"}>
-            {channel && <span className="mr-0.5 font-mono text-ink-3">#</span>}{convTitle(conv)}
+          <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink" aria-label={channel && onRename ? `#${convTitle(conv)}` : undefined}
+            title={conv.visibility === "private" ? "Only its members can read this channel" : "Everyone here can read everything in this channel"}>
+            {channel && onRename ? <button type="button" className="min-w-0 truncate text-left hover:underline disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-branch"
+              aria-label="Rename" disabled={conv.version == null}
+              onClick={() => { setError(null); setNaming({ name: conv.name ?? "", base: conv }); }}>{title}</button>
+              : <span className="min-w-0 truncate">{title}</span>}
             {conv.visibility === "private" && <span className="ml-2 align-middle text-xs font-normal text-ink-3" data-visibility="private">private</span>}
             {conv.state === "archived" && <span className="ml-2 align-middle text-xs font-normal text-ink-3">archived</span>}
           </h1>
         )}
-        <nav className="ml-auto flex flex-wrap items-center gap-1" aria-label="Conversation">
-          <button type="button" className={quiet} onClick={() => onSearch("")}>Search</button>
-          <button type="button" className={quiet} onClick={onMembers}>Members</button>
-          {channel && onRename && naming === null && <button type="button" className={quiet} disabled={conv.version == null}
-            onClick={() => { setError(null); setNaming({ name: conv.name ?? "", base: conv }); }}>Rename</button>}
-          {slots}
+        {sub && naming === null && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={sub}>{sub}</p>}
+        <nav className="ml-auto flex shrink-0 items-center gap-3.5" aria-label="Conversation">
+          <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
+          {channel && onLibrary && <button type="button" className={action} data-testid="channel-library" onClick={onLibrary}>Library</button>}
+          <button type="button" className={action} onClick={onMembers}>Members</button>
+          {onMute && <MuteToggle conv={conv} onMute={onMute} />}
           {channel && conv.slack && <SlackMark conv={conv} />}
         </nav>
       </div>
-      {sub && <p className="mt-0.5 truncate text-[12.5px] text-ink-3" title={sub}>{sub}</p>}
       {error && <p role="alert" className="mt-1 text-[12.5px] text-sap">{error}</p>}
       {naming?.was && <div className="mt-1"><ConflictNote was={naming.was} now={naming.base} /></div>}
     </header>

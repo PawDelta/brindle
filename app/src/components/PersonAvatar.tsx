@@ -17,10 +17,11 @@ export interface PersonAvatarProps {
   you?: boolean;
 }
 
-/* A name's initials: the first and last word's ("Maya Chen" → MC), one word's first letter; an email
-   with no name behind it gives its first letter only, and an id (digits, no @) gives "?". */
+/* A name's initials: the first and last word's ("Maya Chen" → MC), one word's first letter.
+   An email or @handle gives one character, and an id (digits, no @) gives "?". */
 export function initials(who: string): string {
   const name = who.trim();
+  if (name.startsWith("@")) return name.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "?";
   if (!name || (/\d/.test(name) && !name.includes("@"))) return "?";
   if (name.includes("@")) return /^\p{L}/u.test(name) ? name[0].toUpperCase() : "?";
   const words = name.split(/\s+/).filter(Boolean);
@@ -46,14 +47,14 @@ export function personTone(key: string): string {
 export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = false, you = false }: PersonAvatarProps): ReactElement {
   const box = size === "sm" ? "size-4 text-[7.5px]" : "size-6 text-[10px]";
   if (kind === "brindle") {
-    return <span role="img" aria-label="brindle" title="brindle" data-avatar="brindle" className="inline-flex flex-none"><BrindleAvatar small={size === "sm"} /></span>;
+    return <span role="img" aria-label="brindle" title="brindle" data-avatar="brindle" className="inline-flex flex-none"><BrindleAvatar small={size === "sm"} quiet={quiet} /></span>;
   }
   const letters = name.trim() ? initials(name) : sub ? subInitials(sub) : "?";
   const shape = kind === "person" || kind === "slack" ? "rounded-full" : "rounded-[5px]";
   if (quiet) {
     const tone = kind === "agent" ? "border border-dashed border-ink-3 font-mono font-medium text-ink-3"
       : kind === "supervisor" ? "bg-[color-mix(in_srgb,var(--branch)_12%,transparent)] font-mono font-medium text-branch"
-      : you ? "bg-[color-mix(in_srgb,var(--pass)_12%,transparent)] font-semibold text-pass"
+      : you ? "bg-pass-soft font-semibold text-pass"
       : "bg-surface-2 font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--line)]";
     return (
       <span aria-hidden="true" title={name || sub} data-avatar={kind} data-you={you || undefined}

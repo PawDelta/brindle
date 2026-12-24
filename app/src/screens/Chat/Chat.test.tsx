@@ -15,7 +15,6 @@ import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
-import { Prose } from "../Session/Native/Prose";
 import { ChannelView, LINK_GRACE_MS, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
@@ -66,17 +65,25 @@ describe("Chat", () => {
   });
 
   it("c1 a reply opens in the thread panel", async () => {
-    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "the answer", {
+    const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
-    }), message(2, "another post")]);
+    });
+    const { client } = fakeChat([message(1, "## the [question](https://example.org) is about **cached** reads", { replies: 1 }), answer, message(2, "another post")]);
     render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
     fireEvent.click(await screen.findByTestId("reply-box"));
     const panel = await screen.findByTestId("thread-panel");
     expect(panel.textContent).toContain("the answer");
     expect(panel.querySelector('[data-notice="not_member"]')).toBeTruthy();
     expect(within(panel).queryByTestId("notice-add")).toBeNull();
-    // The channel's footer names who wrote the last reply, once the thread's rows say.
-    expect(within(screen.getByTestId("reply-box")).getByTestId("ai-badge")).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: "the question is about cached" })).toBeTruthy();
+    const summary = screen.getByTestId("reply-box");
+    expect(summary.textContent).toContain("the question is about cached");
+    const replyTime = summary.querySelector("time");
+    expect(replyTime?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
+    expect(replyTime?.textContent).toMatch(/.+ \d{2}:\d{2}$/);
+    expect([...panel.querySelectorAll("time")].map((time) => time.textContent)).toEqual([
+      expect.stringMatching(/.+ \d{2}:\d{2}$/), expect.stringMatching(/.+ \d{2}:\d{2}$/),
+    ]);
   });
 
   it("says why a channel's messages may be missing, and does not call it empty while it is unfilled", async () => {
@@ -547,7 +554,7 @@ describe("Chat event_reads", () => {
       threadPage: { messages: [message(2, "its reply", { root: 1 })], more: true, have: 2, head: 2 } });
     focus.mockReturnValue(false);
     await act(async () => {});   // Flush the older page and the completion of the history walk.
-    const row = screen.getByText(root ? "its reply" : "first");
+    const row = screen.getByText(root ? "its reply" : "first", { selector: "p" });
     const list = row.closest<HTMLElement>('[role="log"]')!;
     Object.defineProperty(list, "scrollHeight", { value: 300, configurable: true });
     fireEvent.scroll(list);
@@ -573,14 +580,14 @@ describe("Chat event_reads", () => {
 
   it("event_reads message 1 then an edit at 2: opening the channel reads through 2 and clears unread", async () => {
     const { store, reads } = open({ head: 2, have: 2 });
-    await screen.findByText("first");
+    await screen.findByText("first", { selector: "p" });
     await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: undefined }));
     await waitFor(() => expect(store.getState().chat.convs.c_general.unread).toBe(false));
   });
 
   it("event_reads a log the daemon has not synced past 2 is read through 2 only, never through its head", async () => {
     const { reads } = open({ head: 5, have: 2 });
-    await screen.findByText("first");
+    await screen.findByText("first", { selector: "p" });
     await waitFor(() => expect(reads.length).toBeGreaterThan(0));
     expect(Math.max(...reads.map((r) => r.seq))).toBe(2);
   });
@@ -866,7 +873,7 @@ describe("Chat screens", () => {
     const { daemon, store } = chatApp([channelRow(conv)]);
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
-    fireEvent.click(header.getByText("Rename"));
+    fireEvent.click(header.getByRole("button", { name: "Rename" }));
     const input = header.getByRole("textbox") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "mine" } });
     const other = channelRow(conv, { name: "theirs", version: 2 });
@@ -889,7 +896,7 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
     act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { version: undefined }) }));
-    fireEvent.click(header.getByText("Rename"));
+    fireEvent.click(header.getByRole("button", { name: "Rename" }));
     expect(header.queryByRole("textbox")).toBeNull();
   });
 
@@ -1249,17 +1256,20 @@ describe("Chat screens", () => {
     await waitFor(() => expect(screen.getByTestId("library-button").getAttribute("aria-pressed")).toBe("true"));
   });
 
-  it("c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing text area, confirms in place, an inline status line and the settings rail", async () => {
-    const proseScale = (render(<Prose text="scale" />).container.firstElementChild as HTMLElement).className;
-    cleanup();
+  it("c1 shows message times, grows the composer, confirms deletion in place and opens the settings rail", async () => {
     const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
     daemon.data.chat!.messages.c_search.push({ id: "c_search:1", seq: 1, at: Date.now() / 1000 - 4 * 60 - 5,
-      by: { kind: "person", sub: "u_me", handle: "me" }, text: "the cache is warm", kind: "message" });
+      by: { kind: "person", sub: "u_me", handle: "me" }, kind: "message",
+      text: "the cache is warm **@me** [@jon.](https://example.org/@me) @me-other @unknown https://example.org/@me",
+      mentions: [{ handle: "me", sub: "u_me" }, { handle: "jon.", sub: "u_jon" }] });
     const confirm = vi.spyOn(window, "confirm");
     fireEvent.click(await sidebarRow("c_search"));
     const row = await screen.findByTestId("message-row");
-    expect((within(row).getByText("the cache is warm").closest("div") as HTMLElement).className).toBe(proseScale);
-    expect(row.querySelector("time")!.textContent).toMatch(/^\d+ min$/);
+    expect(row.querySelector("time")!.textContent).toMatch(/^\d{2}:\d{2}$/);
+    expect(row.querySelector("time")!.title).toBeTruthy();
+    expect(row.querySelector('strong [data-mention="you"]')?.textContent).toBe("@me");
+    expect(row.querySelector('[title="https://example.org/@me"] [data-mention="person"]')?.textContent).toBe("@jon.");
+    expect(row.querySelectorAll("[data-mention]")).toHaveLength(2);
 
     // The message box grows with its text.
     const box = screen.getByTestId("composer").querySelector("textarea")!;
@@ -1270,6 +1280,7 @@ describe("Chat screens", () => {
     // Delete asks in the row itself, never in a dialog.
     fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
     expect(row.querySelector('[data-state="confirm-delete"]')).toBeTruthy();
+    expect(document.activeElement).toBe(within(row).getByRole("button", { name: "Keep" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(daemon.requests.some((r) => r.method === "DELETE" && r.path === "/chat/conversations/c_search/messages/1")).toBe(true));
@@ -1286,9 +1297,10 @@ describe("Chat screens", () => {
     // A failed action is said on a status line in the message's own row.
     cleanup();
     const failing = () => Promise.reject(new Error("the server is unreachable"));
-    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me" }, text: "mine", kind: "message" }}
+    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me", handle: "me2" }, text: "mine", kind: "message" }}
       me="u_me" onDelete={failing} client={{} as DaemonClient} navigate={vi.fn()} />);
     const own = screen.getByTestId("message-row");
+    expect(own.querySelector("[data-avatar]")?.textContent).toBe("M");
     fireEvent.click(within(own).getByRole("button", { name: "Delete" }));
     fireEvent.click(within(own).getByRole("button", { name: "Delete" }));
     expect(own.contains(await screen.findByRole("alert"))).toBe(true);
@@ -1302,7 +1314,7 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow("c_search"));
     const row = await screen.findByTestId("message-row");
     expect(await within(row).findByText("Maya")).toBeTruthy();
-    fireEvent.click(within(row).getByRole("button", { name: "1 reply" }));
+    fireEvent.click(within(row).getByTestId("reply-box"));
     expect(await within(await screen.findByTestId("thread-panel")).findByText("Jon")).toBeTruthy();
     const box = screen.getByTestId("thread-composer").querySelector("textarea")!;
     fireEvent.change(box, { target: { value: "@maya check this" } });
@@ -1322,15 +1334,17 @@ describe("Chat screens", () => {
   it("c1 a person's name on a message opens the person card, and Message opens a direct conversation with them (UC-71)", async () => {
     const { daemon, created } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
     daemon.data.chat!.messages.c_search.push(message(1, "who wrote this"));
+    daemon.data.chat!.people = PEOPLE.map((person) => person.sub === "u_maya" ? { ...person, name: undefined } : person);
     daemon.data.chat!.members.c_search = [{ kind: "person", sub: "u_maya", member: true }];
     fireEvent.click(await sidebarRow("c_search"));
-    fireEvent.click(await within(await screen.findByTestId("message-row")).findByRole("button", { name: "Maya" }));
-    const card = await screen.findByRole("dialog", { name: "Maya" });
+    fireEvent.click(await within(await screen.findByTestId("message-row")).findByRole("button", { name: "@maya" }));
+    const card = await screen.findByRole("dialog", { name: "@maya" });
+    expect(card.querySelector("[data-avatar]")?.textContent).toBe("M");
     expect(card.textContent).toContain("@maya · member of # search");
     fireEvent.click(within(card).getByRole("button", { name: "Message" }));
     await waitFor(() => expect(created()).toEqual([{ type: "dm", members: [{ kind: "person", id: "u_maya" }] }]));
     await waitFor(() => expect(screen.getByTestId("channel-view").querySelector("section")!.getAttribute("aria-label")).not.toBe("#search"));
-    expect(screen.queryByRole("dialog", { name: "Maya" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "@maya" })).toBeNull();
   });
 
   it("l2 the composer links a Library document and resolves mentions before sentence punctuation", async () => {
