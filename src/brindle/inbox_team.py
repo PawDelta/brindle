@@ -51,7 +51,7 @@ CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply"
               "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
               "work_request": "chat_work_request", "permission": "permission"}
 CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
-               "question": "Asked you", "answer": "Answered", "told": "Told your session",
+               "question": "Asked you", "answer": "Answered", "told": "Sent you a request",
                "work_request": "Asked for work", "permission": "Asks permission"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
@@ -134,7 +134,7 @@ def _chat_row(r: dict) -> dict | None:
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request,
-        via=_text(r.get("via")) if request else None, session=session, id=perm)
+        via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm)
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
             "at": _int(r.get("at")) or _int(r.get("created_at")),
             "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}

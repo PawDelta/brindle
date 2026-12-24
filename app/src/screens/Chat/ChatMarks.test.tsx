@@ -32,7 +32,9 @@ function mount() {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], chat: {
     state, threads: {}, pending: [], members: {}, people: [],
     messages: { c_general: [post(1), post(2), post(3), post(4, { text: "@me @ana can you look?",
-      notices: [{ type: "not_member", sub: "u_ana", handle: "ana", offer: "add", sees_history: true }] })] } } });
+      notices: [{ type: "not_member", sub: "u_ana", handle: "ana", offer: "add", sees_history: true },
+        // Kept from when a session could be mentioned: there is nobody to add.
+        { type: "owner_not_member", handle: "maya", offer: "add" }] })] } } });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   store.dispatch({ type: "chat_state", state });
@@ -90,6 +92,7 @@ describe("chat marks", () => {
     await waitFor(() => expect(side("c_general").dataset.mark).toBe("none"));
     const offered = (type: string) => document.querySelector<HTMLElement>(`li[data-notice="${type}"]`)!;
     await waitFor(() => expect(offered("not_member")).toBeTruthy());
+    expect(within(offered("owner_not_member")).queryByTestId("notice-add")).toBeNull();
     const chat = daemon.data.chat!;
     const original = chat.state;
     chat.state = { ...original, org: "other" };

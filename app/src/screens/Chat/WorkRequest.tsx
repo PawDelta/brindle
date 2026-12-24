@@ -69,19 +69,19 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const passed = request.via === "brindle";
   // What says so is shown only where the server offers @brindle; who may answer and where holds either way.
   const shown = useChatFeature("brindle") && passed;
-  const me =useSyncExternalStore(store ? store.subscribe : noSubscribe, () => store?.getState().chat.me?.sub);
+  const me = useSyncExternalStore(store ? store.subscribe : noSubscribe, () => store?.getState().chat.me?.sub);
   const mine = request.mine === "assignee" || (!!me && request.to?.sub === me);
   const named = personName(usePerson(request.to?.sub));
   const to = named || "a teammate";
   // In the channel everyone reads where it stands, the addressee by name too; their Inbox shows only its answers.
-  const status = shown && (!mine || !!named);
+  const status = passed && (!mine || (shown && !!named));
   const from = usePerson(request.from?.sub);
   const sender = (shown && personName(from)) || senderName(request.from);
-  const decision = !shown ? null :state === "rejected" ? "rejected" : ["working", "completed", "failed"].includes(state) ? "accepted" : null;
+  const decision = !shown ? null : state === "rejected" ? "rejected" : ["working", "completed", "failed"].includes(state) ? "accepted" : null;
   const decidedAt = decision && request.exchange?.find((e) => e.type === decision)?.at;
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
   const no = shown ? "Decline" : "Reject";
-  const why = shown ?"Why are you declining it?" : "Why are you rejecting it?";
+  const why = shown ? "Why are you declining it?" : "Why are you rejecting it?";
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. What @brindle passes on is
      work, whichever plan it is about. */
@@ -166,8 +166,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       )}
       {status && decision && (
         <p className="text-xs text-ink-3" data-state={decision}>
-          {decision === "accepted" ? `Accepted by ${to}${at} · it starts as a session of theirs · @brindle tells ${sender} how it goes`
-            : `Declined by ${to}${at} · @brindle told ${sender}`}
+          {decision === "rejected" ? `Declined by ${to}${at} · @brindle told ${sender}`
+            : `Accepted by ${to}${at}${state === "working" ? ` · it starts as a session of theirs · @brindle tells ${sender} how it goes` : ""}`}
         </p>
       )}
       {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}

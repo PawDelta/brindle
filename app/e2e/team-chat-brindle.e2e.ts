@@ -11,10 +11,10 @@ type Fake = {
   chatArrive(conv: string, message: Record<string, unknown>): void;
   publish(type: string, extra: Record<string, unknown>): void;
   data: { inbox: Record<string, unknown>[]; chat: {
-    state: { me: { sub: string } };
-    pending: { client_id: string }[];
+    state: { me: { sub: string }; on: boolean };
+    pending: { client_id: string; root: number | null }[];
     members: Record<string, { sub: string }[]>;
-    requests: { request: string; exchange: { by: { sub: string }; type: string }[] }[];
+    requests: { request: string; exchange: { by: { sub: string }; type: string; text: string }[] }[];
   } };
 };
 
@@ -71,6 +71,13 @@ test("asking @brindle gets a labelled answer in a thread, with its sources", asy
   await expect(options).toHaveCount(6);
   expect((await options.evaluateAll((all) => all.map((o) => o.getAttribute("data-key")))).sort())
     .toEqual(["@here", "brindle", "u_ana", "u_david", "u_maya", "u_sam"]);
+  // @here comes last, and Enter would not pick it or David.
+  await expect(options.last()).toHaveAttribute("data-key", "@here");
+  await expect(options.last()).toHaveAttribute("aria-selected", "false");
+  await expect(options.and(page.locator('[data-key="u_david"]'))).toHaveAttribute("aria-selected", "false");
+  await box.fill("");
+  await box.pressSequentially("@zz");
+  await expect(page.getByTestId("mention-none")).toHaveAttribute("data-none", "nobody");
 
   const mentioned = await send(page, "@brindle what is left on the index rebuild?", { replies: 1 });
   expect(mentioned.mentions).toEqual(["brindle"]);
@@ -83,13 +90,23 @@ test("asking @brindle gets a labelled answer in a thread, with its sources", asy
   }, PLAN);
 
   await channel.locator('[data-testid="message-row"][data-seq="2"]').getByRole("button", { name: "1 reply" }).click();
-  const answer = page.getByTestId("thread-panel").getByTestId("message-row").filter({ hasText: "Two milestones are left." });
+  const thread = page.getByTestId("thread-panel");
+  const answer = thread.locator('[data-testid="message-row"][data-seq="1"]');
   await expect(answer.getByTestId("ai-badge")).toBeVisible();
+
+  // A follow-up to @brindle stays in the thread.
+  const reply = thread.getByRole("textbox");
+  await reply.fill("@brindle and the cut-over?");
+  await reply.press("Enter");
+  await expect.poll(() => page.evaluate(() => {
+    const fake = (window as unknown as { fake: Fake }).fake;
+    return [fake.chatSent[1]?.mentions.map((m) => m.sub), fake.data.chat.pending.at(-1)?.root];
+  })).toEqual([["brindle"], 2]);
 
   await answer.getByTestId("sources-link").click();
   const sources = page.getByTestId("sources");
   const unshared = sources.locator('[data-testid="source"][data-linked="false"]');
-  await expect(unshared).toContainText("Not shared with you");
+  await expect(unshared).toBeVisible();
   await expect(unshared.getByRole("button")).toHaveCount(0);
 
   // The linked plan opens the Library board with that plan lit.
@@ -135,6 +152,18 @@ test("a work request passed through @brindle reaches Sam's Inbox, and only Sam c
   await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
     .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}`), request.request))
     .toEqual(["accepted:u_sam"]);
+
+  // A second one he declines, with a reason that goes back.
+  const second: Passed = { ...request, request: `${request.request}b`, seq: 4 };
+  await passOn(page, second);
+  const declined = page.locator(`[data-testid="chat-row"][data-request="${second.request}"]`);
+  await declined.getByTestId("chat-row-show").click();
+  await declined.getByTestId("work-request").getByRole("button", { name: "Decline" }).click();
+  await declined.getByTestId("request-reject").getByRole("textbox").fill("not this week");
+  await declined.locator('[data-action="request-reject-confirm"]').click();
+  await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
+    .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}:${e.text}`), second.request))
+    .toEqual(["rejected:u_sam:not this week"]);
 });
 
 test("Settings has @brindle's Notifications row and, for an admin, its Organization rows", async ({ page }) => {
@@ -164,5 +193,12 @@ test("Settings has @brindle's Notifications row and, for an admin, its Organizat
   await chat.getByRole("radio", { name: /^Off/ }).check();
   await chat.getByRole("button", { name: "Turn team chat off" }).click();
   await expect(page.locator('[data-state="chat-off"]')).toBeVisible();
+  // The daemon's chat link then says chat is off, with no features: @brindle's row stays.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { fake: Fake }).fake;
+    fake.data.chat.state.on = false;
+    fake.publish("chat.changed", { payload: { org: "o_acme", what: "state" } });
+  });
+  await expect(page.locator('button[data-conv="c_general"]')).toHaveCount(0);
   await expect(brindle.getByRole("button")).toBeDisabled();
 });

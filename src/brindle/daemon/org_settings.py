@@ -7,7 +7,7 @@ from brindle.service.errors import ServiceError
 
 # Team chat (card r2): the chat switches and admin limits, saved for everyone through the server's chat
 # settings route (server.md, "Routes: settings, rules, findings, order (r1)"). Each is one row here.
-CHAT_SWITCHES = ("team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "private_channels",
+CHAT_SWITCHES = ("team_chat", "slack", "outside_agents", "agent_work_requests", "private_channels",
                  "brindle_in_channels")
 CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
 GIT_LOCATIONS = "git_locations"      # a list of addresses; the server checks each

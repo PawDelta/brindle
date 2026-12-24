@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { quiet } from "../../components/ui";
-import { chatDraftKey, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
+import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
 import { saveLastConv } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
@@ -59,6 +59,14 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
       <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
     </div>
   );
+}
+
+/* The footer under a message with replies. The conversation's row holds only when the last one came, so
+   its author is named while the thread's window holds it (a thread counts its replies by thread_seq). */
+function Replies({ conv, root, count, at, onOpen }: { conv: string; root: number; count: number; at?: number | null; onOpen(): void }) {
+  const newest = useAppState((s) => { const rows = chatWindow(s.chat, conv, root)?.messages; return rows?.[rows.length - 1]; });
+  const known = newest && newest.seq >= count && !newest.deleted ? newest : undefined;
+  return <ReplyBox count={count} last={known ?? (at ? { seq: 0, at } : undefined)} onOpen={onOpen} />;
 }
 
 function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
@@ -199,7 +207,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
               onReply={() => openThread(m.seq)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
               onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
-              footer={m.replies ? <ReplyBox count={m.replies} last={m.last_reply_at ? { seq: 0, at: m.last_reply_at } : undefined} onOpen={() => openThread(m.seq)} /> : null} />
+              footer={m.replies ? <Replies conv={conv} root={m.seq} count={m.replies} at={m.last_reply_at} onOpen={() => openThread(m.seq)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
           empty={w && !w.stale && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
@@ -212,7 +220,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
-      {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
+      {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {
           if (!current()) return;
           setMembers(false);
@@ -309,6 +317,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
   const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
   const conv = row.conv;
   const channel = row.type === "channel";
+  const title = channel ? convTitle(row) : undefined;
   const currentAccount = useDirectoryAccount(conv);
   const me = useAppState((s) => s.chat.me?.sub);
   const brindle = useChatFeature("brindle");
@@ -321,7 +330,8 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
       const rows = (got.people ?? []).filter((p) => (p.kind ?? "person") === "person" && p.sub && p.handle && (!p.ai || (channel && brindle)));
-      setScope({ conv, scope: { repliesReach: false, here: channel,
+      setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
+        notified: channel ? rows.filter((p) => p.member !== false && !p.ai).length : undefined,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
             self: p.sub === me, group: p.member === false ? "outside" as const : "member" as const })) } });
@@ -329,6 +339,6 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, currentAccount, me, brindle]);
+  }, [client, conv, channel, title, currentAccount, me, brindle]);
   return scope?.conv === conv ? scope.scope : undefined;
 }

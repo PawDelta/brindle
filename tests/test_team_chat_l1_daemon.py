@@ -14,7 +14,7 @@ from test_routes_chat import ME, ThreadApi, link_repo, signed_in, synced
 
 from brindle import chat_cache, chat_verbs, plan_outbox
 from brindle.daemon import holds
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, Agent, Workspace, _set_up
 from brindle.native.events import EventLog
 from brindle.pro import chat_link, session_log
 
@@ -59,6 +59,21 @@ def test_l1_a_mention_of_a_session_in_a_message_or_a_reply_is_never_delivered_in
     assert db.conn.execute("SELECT body FROM inbox WHERE agent_id='boss'").fetchall() == []
 
 
+def test_l1_a_teammates_mail_an_earlier_version_queued_is_never_delivered(db, tmp_path, monkeypatch):
+    lead(db, tmp_path, monkeypatch)
+    old = f"[team chat #search chat:{CONV}:1]\n@boss look"
+    db.enqueue("boss", old, "remote:person:maya")
+    db.enqueue_held("boss", old, "remote:person:maya")
+    db.enqueue("boss", "Add a dry-run flag", "remote:agent:planner-bot")     # an accepted work request
+
+    _set_up.clear()                     # the next process to open the database is the upgraded one
+    upgraded = DB(db.path)
+
+    assert upgraded.unread("boss") == []
+    assert upgraded.pop_pending("boss").body == "Add a dry-run flag"
+    assert upgraded.pop_pending("boss") is None
+
+
 class WritesApi(FakeApi):
     """The server's side of the outbox, with ``ChatApi``'s own dispatch: each write's path and body."""
 
@@ -86,7 +101,8 @@ def test_l1_no_chat_write_goes_out_as_a_session(db, tmp_path, monkeypatch):
     lead(db, tmp_path, monkeypatch)
     queued_as = {"session": "boss"}             # what an earlier version left waiting in the outbox
     for key, tail, body, kind in (("k_message_1", "/messages", {"text": "from the session"}, "chat"),
-                                  ("k_request_1", "/requests", {"title": "queued earlier"}, "request")):
+                                  ("k_request_1", "/requests", {"title": "queued earlier"}, "request"),
+                                  ("k_passed_01", "/messages/1/passed", {"to": "maya"}, "chat")):   # Pass-on, removed
         plan_outbox.queue_chat(db, api.sub, f"{ORG}/{CONV}",
                                (key, tail, {**body, "as": queued_as, "idempotency_key": key}), kind=kind)
 
@@ -96,6 +112,8 @@ def test_l1_no_chat_write_goes_out_as_a_session(db, tmp_path, monkeypatch):
     path = f"/conversations/{CONV}/requests"
     assert [(to, body.get("title"), "as" in body) for to, body in api.writes] == [
         (path, "queued earlier", False), (path, "asked now", False)]
+    assert db.conn.execute("SELECT 1 FROM plan_outbox WHERE state='refused' AND tail LIKE '%/passed'").fetchone() is None
+    assert db.conn.execute("SELECT 1 FROM plan_outbox WHERE state='waiting' AND tail LIKE '%/passed'").fetchone() is None
 
 
 class SessionServer:

@@ -16,6 +16,8 @@ import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAcco
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 import { AiBadge, PresenceDot, useChatFeature } from "./people";
+import { PersonCard } from "./PersonCard";
+import type { Route } from "../../routes";
 
 export interface MembersProps {
   client: DaemonClient;
@@ -24,6 +26,8 @@ export interface MembersProps {
   /* A direct conversation's people are fixed (UC-35): adding someone starts the group conversation of
      everyone in it and them, which opens here. */
   onGroup?(conv: ChatConvDTO): void;
+  /* Where a person card's Message goes. */
+  navigate?(route: Route): void;
 }
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -44,9 +48,15 @@ function useSourceRow(client: DaemonClient, conv: string) {
   };
 }
 
-export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
+export function Members({ client, conv, onClose, onGroup, navigate }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
+  // The person card open from a name, and the name it sits under.
+  const [card, setCard] = useState<{ sub: string; name: string; handle?: string; presence?: ChatMemberDTO["presence"]; ai?: boolean; at: HTMLElement } | null>(null);
+  const named = (who: Omit<NonNullable<typeof card>, "at">) => (
+    <button type="button" className="truncate text-left hover:underline" aria-haspopup="dialog" aria-expanded={card?.sub === who.sub}
+      onClick={(e) => { const at = e.currentTarget; setCard((open) => (open?.sub === who.sub ? null : { ...who, at })); }}>{who.name}</button>
+  );
   const chat = useAppState((s) => s.chat);
   const generation = chat.gen;
   // The list and the selection belong to the person who opened the sheet.
@@ -142,7 +152,7 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
                   <li key="brindle" data-kind="ai" className="flex items-center gap-2.5 rounded-md px-1 py-1">
                     <PersonAvatar name="brindle" sub="brindle" kind="brindle" />
                     <span className="grid min-w-0 flex-1 gap-0.5">
-                      <span className="flex items-center gap-1.5 text-[13.5px] text-ink">brindle <AiBadge /> <span className="font-mono text-[12px] text-ink-3">@brindle</span></span>
+                      <span className="flex items-center gap-1.5 text-[13.5px] text-ink">{named({ sub: "brindle", name: "brindle", handle: "brindle", ai: true })} <AiBadge /> <span className="font-mono text-[12px] text-ink-3">@brindle</span></span>
                       <small className="text-[12px] text-ink-3">in every channel · answers from the Library board and passes questions and work requests to teammates · never accepts work for anyone</small>
                     </span>
                   </li>
@@ -151,7 +161,9 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
               return (
                 <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className="flex items-center gap-2.5 rounded-md px-1 py-1">
                   <PersonAvatar name={name} sub={m.sub} kind="person" />
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13.5px] text-ink"><span className="truncate">{name}</span><PresenceDot presence={m.presence} /></span>
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13.5px] text-ink">{kind === "person" && m.sub
+                    ? named({ sub: m.sub, name, handle: m.handle ?? undefined, presence: m.presence })
+                    : <span className="truncate">{name}</span>}<PresenceDot presence={m.presence} /></span>
                   {!KNOWN.has(kind) && <span className="text-xs text-ink-3">{kind}</span>}
                   {kind === "team" && <span className="text-xs text-ink-3">team</span>}
                   {m.sub && KNOWN.has(kind) && (
@@ -165,6 +177,9 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
         )}
         {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
       </div>
+      {active && card && <PersonCard key={card.sub} client={client} navigate={(route) => { onClose(); navigate?.(route); }}
+        sub={card.sub} name={card.name} handle={card.handle} presence={card.presence} ai={card.ai} anchor={card.at} onClose={() => setCard(null)}
+        role={card.sub === account.sub ? "you" : channel && conv.name ? `member of # ${conv.name}` : undefined} />}
     </Sheet>
   );
 }

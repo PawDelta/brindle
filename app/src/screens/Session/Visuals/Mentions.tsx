@@ -48,6 +48,11 @@ export interface MentionScope {
   repliesReach: boolean;
   /* Team chat (c2): `@here` is offered (a channel's composer). */
   here?: boolean;
+  /* The channel's name, and how many people `@here` notifies in it. */
+  channel?: string;
+  notified?: number;
+  /* A direct conversation where @brindle exists: nobody is offered, and it is asked in a channel. */
+  askElsewhere?: boolean;
   replyQuestions?: boolean;
 }
 
@@ -291,15 +296,17 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
 }
 
 /* ---- The chat composer's mention picker (Team chat card c2; spec.md UC-20, UC-22) ----
-   Typing "@" at the start of a word opens the list above the box: `@here` (everyone in a channel), the
-   conversation's members, then, under their own heading, people in the organization who are not in it
-   (a mention of one notifies nobody, and the sent message offers to add them). Typing narrows it by handle;
-   Enter, Tab or a click picks; Esc leaves a plain "@". Where @brindle is a member it is listed with the
-   people, marked an AI agent. */
+   Typing "@" at the start of a word opens the list above the box: the conversation's members (the person
+   themselves last), people in the organization who are not in it (a mention of one notifies nobody, and
+   the sent message offers to add them), then, under "Everyone", `@here` (a channel only). The list never
+   starts on `@here` or on oneself while another person is listed. Typing narrows it by the words of a
+   handle or full name; Enter, Tab or a click picks; Esc leaves a plain "@". Where @brindle is a member
+   it is listed with the people, marked an AI agent; a direct conversation says to ask it in a channel. */
 
 type PickRow = { key: string; name: string; group: "here" | "member" | "outside"; full?: string; ai?: boolean; self?: boolean };
 
-const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation" };
+const words = (text: string) => text.toLowerCase().split(/[\s._-]+/).filter(Boolean);
+const EVERYONE = ["here", "channel", "everyone", "all"];
 
 export interface ChatMentions {
   /* The list, to render beside the box (it opens upward), or null while closed. */
@@ -311,26 +318,29 @@ export interface ChatMentions {
   close(): void;
 }
 
-export function useChatMentions({ people, here, value, onText, box }: {
-  people?: MentionPerson[];
-  here?: boolean;
+export function useChatMentions({ scope, value, onText, box }: {
+  scope?: MentionScope;
   value: string;
   onText(text: string): void;
   box: { current: HTMLTextAreaElement | HTMLInputElement | null };
 }): ChatMentions {
+  const people = scope?.people;
   const [token, setToken] = useState<{ start: number; query: string } | null>(null);
-  const dismissed = useRef<number | null>(null);
-  const [active, setActive] = useState(0);
+  // A picked or dismissed "@" stays closed until the text is cut back into it.
+  const closed = useRef<{ start: number; end: number } | null>(null);
+  const [active, setActive] = useState<number | null>(null);
   const caret = useRef<number | null>(null);
 
   const onCaret = (el: HTMLInputElement | HTMLTextAreaElement) => {
     if (!people) return;
     const end = el.selectionStart ?? el.value.length;
-    const query = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, end))?.[2] ?? null;
-    const start = query === null ? null : end - query.length - 1;
-    if (start === null || dismissed.current !== start) dismissed.current = null;
-    const next = start === null || query === null || dismissed.current === start ? null : { start, query };
-    if (!next || !token || token.start !== next.start) setActive(0);
+    // A full name's words may follow the "@", each after a single space.
+    const query = /(^|\s)@((?:[^\s@]+(?: [^\s@]+)*)?)$/.exec(el.value.slice(0, end))?.[2] ?? null;
+    const start = query === null || query.length > 40 ? null : end - query.length - 1;
+    const shut = closed.current;
+    if (shut && (el.value[shut.start] !== "@" || el.value.length < shut.end)) closed.current = null;
+    const next = start === null || query === null || closed.current?.start === start ? null : { start, query };
+    if (!next || token?.start !== next.start || token.query !== next.query) setActive(null);
     setToken(next);
   };
 
@@ -343,18 +353,32 @@ export function useChatMentions({ people, here, value, onText, box }: {
   }, [loaded]);
 
   const q = token?.query.toLowerCase() ?? "";
-  const matches = (name: string) => !q || name.toLowerCase().startsWith(q) || name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q));
-  const found = (people ?? []).filter((p) => matches(p.name));
+  // Split on spaces only: a sentence's full stop after a handle still closes the list.
+  const toks = q.split(" ").filter(Boolean);
+  const matches = (p: MentionPerson) => {
+    if (!q || p.name.toLowerCase().startsWith(q)) return true;
+    const hay = [...words(p.name), ...words(p.full ?? "")];
+    return toks.length > 0 && toks.every((t) => hay.some((w) => w.startsWith(t)));
+  };
+  const elsewhere = !!scope?.askElsewhere;
+  const found = elsewhere ? [] : (people ?? []).filter(matches);
   const row = (group: "member" | "outside") => (p: MentionPerson): PickRow => ({ key: p.key, name: p.name, group, full: p.full, ai: p.ai, self: p.self });
+  const everyone = !!scope?.here && toks.length <= 1 && EVERYONE.some((w) => w.startsWith(q));
   const rows: PickRow[] = token && people ? [
-    ...(here && "here".startsWith(q) ? [{ key: "@here", name: "here", group: "here" as const }] : []),
     ...found.filter((p) => p.group !== "outside").sort((a, b) => Number(!!a.self) - Number(!!b.self)).map(row("member")),
     ...found.filter((p) => p.group === "outside").map(row("outside")),
+    ...(everyone ? [{ key: "@here", name: "here", group: "here" as const }] : []),
   ] : [];
   // With @brindle listed, each row says what it is.
   const agents = !!people?.some((p) => p.ai);
   const open = rows.length > 0;
-  const chosen = Math.min(active, rows.length - 1);
+  const someone = rows.findIndex((r) => r.group !== "here" && !r.self);
+  // Nothing starts chosen when only `@here` matches: Enter must not turn a word into a channel-wide mention.
+  const first = someone >= 0 ? someone : rows.findIndex((r) => r.group !== "here");
+  const chosen = active === null ? first : Math.min(active, rows.length - 1);
+  // In place of the list: why nobody is offered.
+  const none = !token || !people || open || q.includes(" ") ? null
+    : elsewhere ? "direct" : q ? "nobody" : null;
 
   useLayoutEffect(() => {
     if (caret.current === null || !box.current) return;
@@ -367,35 +391,52 @@ export function useChatMentions({ people, here, value, onText, box }: {
     const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w.-]+/, "");
     const word = `@${row.name}${rest ? "" : " "}`;
     caret.current = token.start + word.length;
+    closed.current = { start: token.start, end: caret.current };
     setToken(null);
     onText(value.slice(0, token.start) + word + rest);
     box.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!open) return false;
+    if (!open && !none) return false;
     const handled = () => { e.preventDefault(); e.stopPropagation(); return true; };
+    if (e.key === "Escape") {
+      closed.current = { start: token!.start, end: token!.start + 1 + token!.query.length };
+      setToken(null);
+      return handled();
+    }
+    // With nothing chosen, Enter is the box's own: the text goes as typed, and the list with it.
+    if (e.key === "Enter" && chosen < 0) setToken(null);
+    if (!open) return false;
     if (e.key === "ArrowDown") { setActive((chosen + 1) % rows.length); return handled(); }
     if (e.key === "ArrowUp") { setActive((chosen - 1 + rows.length) % rows.length); return handled(); }
-    if ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab") { pick(rows[chosen]); return handled(); }
-    if (e.key === "Escape") { dismissed.current = token!.start; setToken(null); return handled(); }
+    if (chosen >= 0 && ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab")) { pick(rows[chosen]); return handled(); }
     return false;
   };
 
-  const list = open && (
+  const box_ = "absolute bottom-full left-3 z-20 m-0 mb-1 rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]";
+  const hereLine = scope?.channel && scope.notified
+    ? ` · notifies ${scope.notified === 1 ? "1 person" : `all ${scope.notified} people`} in #${scope.channel}` : "";
+  const list = none ? (
+    <div role="status" data-testid="mention-none" data-none={none} className={`${box_} w-[340px] px-[9px] py-1.5 text-ink-3`}>
+      {none === "direct" ? "Nobody else can be mentioned in a direct message. To ask @brindle, write in a channel."
+        : `No member matches “@${token!.query}”. Try a name${agents ? ", or @brindle" : ""}.`}
+    </div>
+  ) : open && (
     <ul role="listbox" aria-label="Mention" data-testid="mention-list"
-      className="absolute bottom-full left-3 z-20 m-0 mb-1 grid max-h-72 w-[280px] list-none overflow-y-auto rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
+      className={`${box_} grid max-h-72 w-[340px] list-none overflow-y-auto`}
       onMouseDown={(e) => e.preventDefault()}>
       {rows.map((row, i) => {
-        const heading = row.group !== "here" && rows[i - 1]?.group !== row.group ? GROUP_HEADING[row.group] : "";
+        const group = row.group === "here" ? "here" : "people";
+        const heading = i === 0 || (row.group === "here") !== (rows[i - 1].group === "here");
         return [
-          heading && <li key={`h:${row.group}`} role="presentation" className="px-[7px] pb-0.5 pt-1.5 text-[11px] font-medium text-ink-3" data-group-heading={row.group}>{heading}</li>,
+          heading && <li key={`h:${group}`} role="presentation" className="px-[7px] pb-0.5 pt-1.5 text-[11px] font-medium text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : "People"}</li>,
           <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
             className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""}`}
             onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
             {row.group === "here" ? <span className="inline-flex size-[18px] items-center justify-center font-mono text-ink-3">@</span>
               : row.ai ? <BrindleAvatar small /> : <Avatar who={row.name} small />}
-            <span className="min-w-0 flex-1 truncate font-medium">{row.ai ? "brindle · @brindle" : row.full ? `${row.full} · @${row.name}` : `@${row.name}`}</span>
-            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">{agents ? "people only" : "everyone here"}</span>}
+            <span className="min-w-0 flex-1 truncate font-medium">{row.ai ? "brindle · @brindle" : row.full ? `${row.full} · @${row.name}` : `@${row.name}`}{row.group === "here" && <span className="font-normal text-ink-3">{hereLine}</span>}</span>
+            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">people only</span>}
             {row.group === "outside" && <span className="shrink-0 text-[11px] text-ink-3">won't be notified</span>}
             {row.group === "member" && agents && <span className="shrink-0 text-[11px] text-ink-3">{row.ai ? "AI agent" : row.self ? "you" : "person"}</span>}
           </li>,

@@ -54,6 +54,8 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
   const [state, setState] = useState<"offered" | "adding" | "added" | "failed">("offered");
   const [error, setError] = useState<string | null>(null);
   const who = `@${n.handle ?? "someone"}`;
+  // Stored from when a session could be mentioned: it names no person to add.
+  const offered = n.offer && n.type !== "owner_not_member";
   const add = () => {
     setState("adding");
     setError(null);
@@ -67,12 +69,12 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
       {state === "added" ? <span>{who} was added and told about this message.</span> : (
         <>
           <span>{who} isn't in this conversation and wasn't notified.</span>
-          {n.offer && onAdd && (
+          {offered && onAdd && (
             <button type="button" data-testid="notice-add" className={`${button} px-2 py-0.5 text-xs`} disabled={state === "adding"} onClick={add}>
               Add them
             </button>
           )}
-          {n.offer && onAdd && n.sees_history && <span className="text-ink-3" data-field="history">They will see this channel's history.</span>}
+          {offered && onAdd && n.sees_history &&<span className="text-ink-3" data-field="history">They will see this channel's history.</span>}
         </>
       )}
       {error && <span role="alert" className="text-sap">{error}</span>}
