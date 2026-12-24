@@ -2157,7 +2157,7 @@ def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[b
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,
            note: Any = None, *, approval: Any, attachments: Any = None, confirmed: bool = False,
            version: Any = None, on_screen_version: Any = NOT_SAID, expected_hold: str | None = None,
-           reply: ApprovalReply | None = None, then_build: bool = False) -> dict:
+           reply: ApprovalReply | None = None, then_build: bool = False, taken_over: bool = False) -> dict:
     """The person's verdict on the revision on their screen (``rev``, with the plan version
     it showed in ``on_screen_version``):
     approve, or redirect with their picks and per-section comments. Only a
@@ -2192,7 +2192,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     heard from the Library, and the gate is still read in the verdict's own
     transaction. Once the Library has answered, the verdict is on the plan as
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
-    frozen version on screen) approves the revision it came in as."""
+    frozen version on screen) approves the revision it came in as. ``taken_over``: the plan's
+    session ended and a new one has it (plan_reattach), so the message says to read it first."""
     from brindle import agents, approval_sources, inbox_team, plan_docs
 
     visuals.require_enabled()
@@ -2342,6 +2343,9 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                     doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
             text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
                             drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
+            if taken_over:
+                text = (f"You are taking over plan {p['id']} (\"{p['visual']['title']}\"): the session that had it "
+                        "has ended. Read it and its comments with read_plan and read_plan_state first.\n" + text)
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",
                                    plan_docs.PERSON, at, rev=rev)
             plan_docs.mark_sent(c, threads, rev)

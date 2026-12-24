@@ -76,3 +76,25 @@ it("lets the owner send back a teammate reply and a later comment once each on t
   const afterSend = screen.getByTestId<HTMLButtonElement>("plan-send-back");
   expect(afterSend.disabled).toBe(true);
 });
+
+it("sends back a plan whose session ended as a whole verdict, not a follow-up", async () => {
+  const visual: VisualDTO = { id: "v_ended", session: "gone", title: "Presets", by: "supervisor",
+    kind: "plan", rev: 1, kept: false, unread: false, created_at: 1 };
+  let plan: Plan = atPhase({ ...visual, state: "closed", verdict: null, markdown: "Presets.", lede: "", queued: 0,
+    split: [], decisions: [], sections: [{ id: "summary", title: "Summary", markdown: "Presets." }], threads: [] }, "draft");
+  const read = async () => plan;
+  const verdicts: unknown[] = [];
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual,
+    keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    plan: read, commentPlan: read, replyPlan: read, resolvePlanThread: read, suggestPlan: read,
+    acceptPlanSuggestion: read, rejectPlanSuggestion: read, editPlan: read, confirmPlan: read, ...versionSteps(() => plan),
+    decidePlan: async (_id, verdict) => { verdicts.push(verdict); return (plan = { ...plan, state: "redirected" }); },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const button = await screen.findByTestId("plan-send-back");
+  await act(async () => { fireEvent.click(button); });
+  expect(verdicts).toEqual([expect.objectContaining({ rev: 1, approved: false })]);
+  expect(verdicts[0]).not.toHaveProperty("follow_up");
+  expect(screen.getByTestId("plan-decided").dataset.state).toBe("redirected");
+});

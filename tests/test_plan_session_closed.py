@@ -5,15 +5,17 @@ import os
 import time
 
 import pytest
+from starlette.testclient import TestClient
 
-from brindle import agents, cull, mcp_server, plans, procs, tasks, tmux, view, visual_offers, visuals
+from brindle import agents, cull, mcp_server, plan_ownership, plans, procs, tasks, tmux, view, visual_offers, visuals
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon.app import build_app
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import shared_docs
 from brindle.service import inbox, sessions
 from brindle.service.errors import ServiceError
 from test_plan_versions import library  # noqa: F401 - a fixture
-from test_plans import PLAN, session, work  # noqa: F401 - session is a fixture
+from test_plans import AUTH, PLAN, TOKEN, session, work  # noqa: F401 - session is a fixture
 
 
 @pytest.fixture
@@ -246,3 +248,48 @@ def test_cancelled_resume_keeps_session_plan_closed(db, session, monkeypatch):
 
     assert plans.get(db, pid)["state"] == "closed"
     assert pid not in {i.visual_id for i in inbox.items(db, None)}
+
+
+@pytest.mark.parametrize("ended", [
+    pytest.param("closed", marks=pytest.mark.variant("regression: Send back on a closed session's plan was refused")),
+    pytest.param("removed", marks=pytest.mark.variant("regression: a plan with no session had nobody to revise it")),
+    pytest.param("paused", marks=pytest.mark.variant("regression: the verdict waited for a chat nobody restarted")),
+])
+def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, worktree_session, monkeypatch, ended):
+    root, pid = worktree_session
+    new = []
+
+    def start_session(db_, repo_root):
+        db_.add_agent(Agent("fresh", root.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%2",
+                            None, time.time()))
+        new.append(repo_root)
+        return "fresh"
+
+    monkeypatch.setattr(plan_ownership, "_start_session", start_session)
+    monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    if ended != "paused":       # sent back before, and its session ended without revising it
+        plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)
+    assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
+    if ended != "paused":
+        sessions.close_session(db, root.id)
+    if ended == "removed":
+        db.conn.execute("DELETE FROM agents WHERE id=?", (root.id,))
+        db.conn.commit()
+    body = {"rev": 1, "approved": False, "picks": {}, "comments": [], "note": "Cover migration."}
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(f"/v1/plans/{pid}/decide", json={**body, "rev": 9}).status_code == 409
+        before = db.get_agent(root.id)
+        assert new == [] and (before is None or before.status == "paused")      # a stale screen starts nothing
+        sent = client.post(f"/v1/plans/{pid}/decide", json=body)
+        assert sent.status_code == 200, sent.text
+        assert client.post(f"/v1/plans/{pid}/decide", json=body).status_code == 409     # pressed twice: sent once
+    owner = "fresh" if ended == "removed" else root.id
+    assert len(new) == (ended == "removed")
+    assert (sent.json()["state"], sent.json()["session"]) == ("redirected", owner)
+    supervisor = db.get_agent(owner)
+    assert supervisor.status == "idle" and supervisor.dismissed_at is None
+    got = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (owner,))]
+    assert sum("Cover migration." in m for m in got) == 1
+    revised = plans.propose(db, supervisor, "# Test plan\n\n## Goal\n\nCover migration.", plan_id=pid)
+    assert (revised["rev"], revised["state"]) == (2, "open")
