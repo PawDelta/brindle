@@ -82,6 +82,22 @@ it.each([false, true])("opens the expired account from Today when the account li
   expect(within(details).getByRole("button", { name: "Resume" })).toBeTruthy();
 });
 
+it.each([
+  ["the person paused", true, "paused"],
+  ["the network locked", false, "reconnect"],
+] as const)("offers sign-in only when it helps an account %s", async (_who, pausedHere, state) => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  const daemon = mediaDaemon();
+  daemon.mediaSetup = { ...daemon.mediaSetup, done: true, accounts: [{ id: "own", platform: "bluesky", handle: "@own" }] };
+  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "paused" }];
+  if (pausedHere) daemon.mediaPauses.own = { accountId: "own", kind: "manual", date: "Today", reason: "", at: "now", canReconnect: "You", held: [], more: [], told: [] };
+  show({ screen: "media", view: "accounts", item: "own" }, daemon);
+
+  const details = await screen.findByRole("region", { name: "@own details" });
+  await waitFor(() => expect(details.querySelector(`[data-state=${state}]`)).toBeTruthy());
+  expect(within(details).queryByRole("button", { name: /Continue with Bluesky/ }) === null).toBe(pausedHere);
+});
+
 it("opens Set up with a disconnected handle and leaves it disconnected if sign-in is unavailable", async () => {
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();

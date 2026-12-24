@@ -18,7 +18,7 @@ const CODE = /^[A-Za-z0-9._~+/=-]{1,2113}$/;
 
 type ConnectProblem = "connect_forbidden" | "account_limit" | "connect_conflict" | "tokens_unavailable";
 type Phase = "idle" | "starting" | "waiting" | "finishing" | "connected" | "cancelled" | "expired" | "refused" | "unavailable" | "signed-out" | "failed" | ConnectProblem;
-type Attempt = { client: DaemonClient; grant?: { state: string; session: string; expires: number } };
+type Attempt = { client: DaemonClient; target: ConnectTarget; finishing?: boolean; grant?: { state: string; session: string; expires: number } };
 export type ConnectTarget = { view: "accounts" | "setup"; accountId: string; platform: Platform };
 export type ConnectSnapshot = { phase: Phase; revision: number; sessionRevision: number; target?: ConnectTarget; account?: OfficialAccount };
 
@@ -35,6 +35,8 @@ export function connectedLoginAccount(accounts: Pick<MediaAccount, "id" | "platf
 
 // One browser flow per app. Pending credentials stay here, outside React state and storage.
 let pending: Attempt | undefined;
+// Logins still open in the browser when the person moved on to another account. Each can still finish.
+let earlier: Attempt[] = [];
 let snapshot: ConnectSnapshot = { phase: "idle", revision: 0, sessionRevision: 0 };
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
@@ -51,6 +53,17 @@ function end(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   if (pending !== attempt) return;
   pending = undefined;
   show(phase, { account });
+}
+
+function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
+  if (pending === attempt) return end(attempt, phase, account);
+  if (!earlier.includes(attempt)) return;
+  earlier = earlier.filter((a) => a !== attempt);
+  if (!pending) return show(phase, { target: attempt.target, account });
+  if (phase !== "connected") return;
+  // Another login is on screen: leave its status alone, and have the account lists read again.
+  snapshot = { ...snapshot, revision: snapshot.revision + 1 };
+  for (const listener of listeners) listener();
 }
 
 function expired() {
@@ -73,12 +86,11 @@ function failure(error: unknown): Phase {
 export async function startOfficialConnect(client: DaemonClient, target: ConnectTarget) {
   expired();
   if (pending) {
-    // Choosing another account gives up a login still waiting in the browser; its late callback no longer matches.
-    const same = snapshot.target?.view === target.view && snapshot.target.accountId === target.accountId;
+    const same = pending.target.view === target.view && pending.target.accountId === target.accountId;
     if (same || snapshot.phase !== "waiting") return;
-    cancelOfficialConnect();
+    earlier = [...earlier.filter((a) => a.finishing || Date.now() < (a.grant?.expires ?? 0)), pending];
   }
-  const attempt: Attempt = { client };
+  const attempt: Attempt = { client, target };
   pending = attempt;
   show("starting", { target, account: undefined });
   try {
@@ -104,27 +116,29 @@ export function cancelOfficialConnect() {
 
 export function officialConnectSessionChanged() {
   pending = undefined;
+  earlier = [];
   show("idle", { target: undefined, account: undefined, sessionRevision: snapshot.sessionRevision + 1 });
 }
 
 export function handleMediaConnectLink(raw: string): boolean {
   if (raw !== CALLBACK && !raw.startsWith(`${CALLBACK}?`)) return false;
-  if (!pending?.grant || snapshot.phase !== "waiting" || raw.includes("#")) return true;
-  const attempt = pending;
-  const { state, session } = pending.grant;
+  if (raw.includes("#") || expired()) return true;
   const query = new URLSearchParams(raw.slice(CALLBACK.length + 1));
   const states = query.getAll("state");
-  if (states.length !== 1 || states[0] !== state || expired()) return true;
+  const attempt = [pending, ...earlier].find((a) => states.length === 1 && a?.grant?.state === states[0]);
+  if (!attempt?.grant || attempt.finishing || Date.now() >= attempt.grant.expires) return true;
+  const { state, session } = attempt.grant;
   const codes = query.getAll("code");
   const errors = query.getAll("error");
   if (codes.length === 0 && errors.length === 1 && errors[0]) {
-    end(attempt, errors[0] === "access_denied" ? "cancelled" : "refused");
+    settle(attempt, errors[0] === "access_denied" ? "cancelled" : "refused");
   } else if (errors.length === 0 && codes.length === 1 && CODE.test(codes[0])) {
-    show("finishing");
+    attempt.finishing = true;
+    if (attempt === pending) show("finishing");
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     void attempt.client.finishMediaConnect({ state, session, code: codes[0], timezone }).then(
-      ({ account }) => account.status === "connected" ? end(attempt, "connected", account) : end(attempt, "failed"),
-      (error: unknown) => end(attempt, failure(error)),
+      ({ account }) => account.status === "connected" ? settle(attempt, "connected", account) : settle(attempt, "failed"),
+      (error: unknown) => settle(attempt, failure(error)),
     );
   }
   return true;

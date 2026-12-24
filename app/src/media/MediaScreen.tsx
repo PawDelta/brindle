@@ -40,8 +40,8 @@ import "./palette.css";
    it done only once the engine has saved it. */
 
 /* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
-   until it answers; `failed` says it could not. */
-function useLoaded<T>(load: (() => Promise<T>) | null, key = 0, client?: DaemonClient): { data: T | null; failed: boolean; again(): void } {
+   until it answers; `failed` says it could not. `stale` says a later read failed, so `data` is the last one that worked. */
+function useLoaded<T>(load: (() => Promise<T>) | null, key = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): void } {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
   const [tries, setTries] = useState(0);
@@ -54,7 +54,7 @@ function useLoaded<T>(load: (() => Promise<T>) | null, key = 0, client?: DaemonC
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, tries, client]);
-  return { data: load ? data : null, failed: failed && data === null, again: () => setTries((n) => n + 1) };
+  return { data: load ? data : null, failed: failed && data === null, stale: failed && data !== null, again: () => setTries((n) => n + 1) };
 }
 
 /* A view's title over what stands in for it until what it shows has been read. */
@@ -266,7 +266,9 @@ function withOfficialAccounts(accounts: MediaAccount[], official: OfficialAccoun
     const match = confirmed.get(identity);
     if (!match) return { ...a, state: a.state === "invited" ? "invited" : official === null ? "unknown" : "not-connected" };
     confirmed.delete(identity);
-    return { ...a, state: match.status === "connected" && a.state === "paused" ? "paused" : state(match) };
+    // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
+    // the account, which signing in again ends.
+    return { ...a, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
   });
   for (const a of confirmed.values()) {
     if (!NETWORKS.includes(a.platform)) continue;
@@ -363,7 +365,7 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;
   const connecting = connect.phase === "starting" || connect.phase === "finishing";
-  const connectionWarning = client && officialLoad.failed && (
+  const connectionWarning = client && (officialLoad.failed || officialLoad.stale) && (
     <div className="mt-s2 flex items-center gap-s2 rounded-xl bg-surface-2 px-s2 py-2 text-sm text-ink-2">
       <p role="alert">Couldn't check which accounts are connected.</p>
       <button type="button" className={quiet} onClick={officialLoad.again}>Try again</button>
@@ -376,8 +378,10 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
     }
   };
 
-  // Media switched on with no account to post from opens on Set up, until the engine holds a finished one.
-  const needsSetup = !!officialLoad.data && accounts !== null && !accounts.some((a) => a.state === "connected" || a.state === "paused") && saved !== null && !saved.done;
+  // Encore opens on Set up until the engine holds a finished one. Signing in to a network connects it on the server
+  // alone, so only an account the engine holds too counts as set up.
+  const needsSetup = !!officialLoad.data && !!engineAccounts && !accounts?.some((a) => (a.state === "connected" || a.state === "paused") && engineAccounts.some((e) => e.id === a.id))
+    && saved !== null && !saved.done;
   const shown = view ?? (needsSetup ? "setup" : "today");
   useEffect(() => {
     if (view === undefined && needsSetup) onView?.("setup");

@@ -168,6 +168,31 @@ it("keeps a banned phrase being typed when Enter is pressed in the emoji picker'
   expect(screen.queryByRole("button", { name: "Remove game" })).toBeNull();
 });
 
+it("reopens on an unfinished Set up after a sign-in, and says when the account list can't be read again", async () => {
+  const daemon = newDaemon();
+  daemon.mediaNoAccounts = true;
+  daemon.mediaOfficial = [{ account_id: "x:1", platform: "x", handle: "@acme", status: "connected" }];
+  const state = "s".repeat(43);
+  daemon.mediaConnectRoute = (_method, path) => path.endsWith("/finish")
+    ? Response.json({ account: { account_id: "bluesky:1", platform: "bluesky", handle: "@acme.bsky.social", status: "connected" } })
+    : Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+  let nudge = () => {};
+  const waiting: string[] = [];
+  open(daemon, undefined, new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } }));
+
+  await screen.findByRole("heading", { level: 1, name: "Set up" });
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  daemon.mediaOfficialUnavailable = true;
+  await act(async () => { waiting.push(`brindle://media/connect?state=${state}&code=accepted`); nudge(); });
+
+  const warning = await screen.findByRole("alert");
+  expect(screen.getByText("@acme.bsky.social")).toBeTruthy();
+  daemon.mediaOfficialUnavailable = false;
+  fireEvent.click(within(warning.parentElement!).getByRole("button"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
 it("saves preferences for a finished setup with only a local account", async () => {
   const daemon = newDaemon();
   const accounts = [{ id: "legacy", platform: "bluesky" as const, handle: "@legacy" }];
