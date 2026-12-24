@@ -5,24 +5,26 @@
 
 import { useEffect, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
-import { CloseIcon, FileIcon } from "../../components/icons";
+import { FileIcon } from "../../components/icons";
 import { field } from "../../components/ui";
+import { addChoice } from "../Session/Chat/Composer";
 import { useDirectoryAccount } from "./people";
 
 export interface LibraryLinkProps {
   client: DaemonClient;
   conv: string;
-  linked: AnalysisDoc | null;
+  visible: boolean;
+  onClose(): void;
   onLink(doc: AnalysisDoc | null): void;
   disabled?: boolean;
 }
 
-export function LibraryLink({ client, conv, linked, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+export function LibraryLink({ client, conv, visible, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
   const currentAccount = useDirectoryAccount(conv);
   const [open, setOpen] = useState(false);
   const [docs, setDocs] = useState<AnalysisDoc[] | "loading" | "failed">("loading");
   useEffect(() => {
-    if (!open) return;
+    if (!visible || !open) return;
     const account = currentAccount();
     if (!account) {
       setDocs("failed");
@@ -34,26 +36,18 @@ export function LibraryLink({ client, conv, linked, onLink, disabled = false }: 
       (got) => { if (live && currentAccount()) setDocs(got.docs.filter((d) => !d.draft && !d.local_only)); },
       () => { if (live && currentAccount()) setDocs("failed"); });
     return () => { live = false; };
-  }, [client, open, currentAccount]);
-
-  if (linked) {
-    return (
-      <span data-testid="library-linked" data-doc={linked.id}
-        className="inline-flex max-w-[260px] items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
-        <FileIcon size={13} className="flex-none text-ink-3" />
-        <span className="truncate">{linked.title || "Untitled"}</span>
-        <button type="button" aria-label="Remove the Library link" className="text-ink-3 hover:text-ink" onClick={() => onLink(null)}>
-          <CloseIcon size={12} />
-        </button>
-      </span>
-    );
-  }
+  }, [client, visible, open, currentAccount]);
+  if (!visible && open) setOpen(false);
   if (!open) {
     return (
       <button type="button" data-action="library-link" disabled={disabled} aria-label="Link a Library document" title="Link a Library document"
-        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"
-        onClick={() => setOpen(true)}>
+        className={addChoice}
+        onClick={() => {
+          setDocs("loading");
+          setOpen(true);
+        }}>
         <FileIcon size={15} />
+        Link a Library item
       </button>
     );
   }
@@ -64,7 +58,10 @@ export function LibraryLink({ client, conv, linked, onLink, disabled = false }: 
       onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
       onChange={(e) => {
         const doc = Array.isArray(docs) ? docs.find((d) => d.id === e.target.value) : undefined;
-        if (doc && currentAccount()) onLink(doc);
+        if (doc && currentAccount()) {
+          onLink(doc);
+          onClose();
+        }
         setOpen(false);
       }}>
       <option value="">{docs === "loading" ? "Loading the Library…" : docs === "failed" ? "The Library couldn't be read" : "Link a document…"}</option>

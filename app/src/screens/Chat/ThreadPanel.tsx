@@ -81,7 +81,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-3 pb-3">
-        <Composer value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} testId="thread-composer" />
+        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} testId="thread-composer" />
       </div>
     </RailShell>
   );

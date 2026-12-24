@@ -326,10 +326,11 @@ describe("Chat draft_isolation", () => {
   it("picker_account a mounted channel cannot list the next person's Library", async () => {
     const { store, chat, daemon, client } = sender();
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
-    const link = await screen.findByRole("button", { name: "Link a Library document" });
+    const add = await screen.findByRole("button", { name: "Add to message" });
     chat.state = as("usr_b");
     daemon.data.libraryDocs = [{ doc_id: "doc_b", title: "Private B" }];
-    await act(async () => { fireEvent.click(link); });
+    fireEvent.click(add);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Link a Library document" })); });
     const picker = screen.getByRole("combobox", { name: "Library document to link" });
     expect(within(picker).queryByRole("option", { name: "Private B" })).toBeNull();
     expect((picker as HTMLSelectElement).disabled).toBe(true);
@@ -814,6 +815,7 @@ describe("Chat screens", () => {
       throw new TypeError("connection lost");
     });
     if (kind === "document") {
+      fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
       fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
       const pick = await screen.findByRole("combobox", { name: "Library document to link" });
       await waitFor(() => expect(pick.querySelector('option[value="doc_plan"]')).toBeTruthy());
@@ -821,7 +823,15 @@ describe("Chat screens", () => {
     }
     const text = kind === "mention" ? "@maya see attached" : "see attached";
     fireEvent.change(box, { target: { value: text } });
-    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [new File(["a"], "a.txt")] } });
+    const file = new File(["a"], "a.txt");
+    if (kind === "mention") {
+      const input = screen.getByTestId("chat-file-picker");
+      input.addEventListener("click", () => fireEvent.change(input, { target: { files: [file] } }), { once: true });
+      fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    } else {
+      fireEvent.paste(box, { clipboardData: { getData: () => "", files: [file] } });
+    }
     await screen.findByTestId("attachment-chip");
     await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
     expect(box.value).toBe(text);
@@ -1352,6 +1362,7 @@ describe("Chat screens", () => {
     fireEvent.change(box, { target: { value: "First message" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
     const pick = await screen.findByRole("combobox", { name: "Library document to link" });
     await waitFor(() => expect(within(pick).queryByRole("option", { name: "Cache plan" })).toBeTruthy());
