@@ -61,6 +61,8 @@ function accountNote({ forecast, window, excluded }: Account, now: number): stri
   return state + resets;
 }
 
+const SAVING_FROM = 97;
+
 export function TokenUse({ forecast, excluded }: {
   forecast: Forecast[];
   /* The providers routing leaves out. */
@@ -77,6 +79,8 @@ export function TokenUse({ forecast, excluded }: {
   const open = routed.filter((a) => a.forecast.state !== "limited");
   const left = (a: Account) => a.window?.remaining_per_day ?? 0;
   const low = routed.filter((a) => a.forecast.state === "shortfall").sort((a, b) => left(b) - left(a));
+  /* Work moves only once the plan itself, not one model's cap, is this far used (provider_health.CLOSING_PERCENT). */
+  const saving = low.filter((a) => !a.forecast.model && a.forecast.windows.some((w) => w.used >= SAVING_FROM));
   return (
     <section className={`${card} py-3.5`} aria-labelledby="tokens-title" data-testid="tokens">
       <div className="flex flex-wrap items-baseline justify-between gap-x-s2">
@@ -112,7 +116,7 @@ export function TokenUse({ forecast, excluded }: {
       {open.length > 0 && (
         <details className="text-xs text-ink-3">
           <summary className="cursor-pointer">How the forecast works</summary>
-          At your average pace so far, Brindle starts saving if you’d use more than 100% before reset.
+          A plan is running low if, at your average pace so far, you’d use more than 100% before reset. Brindle starts saving once one is {SAVING_FROM}% used.
           {open.map(
             (a, i) =>
               a.window?.projected_percent != null && (
@@ -130,10 +134,14 @@ export function TokenUse({ forecast, excluded }: {
         </p>
       ) : (
         low.length > 0 && (
-          <div className="mt-s1 flex gap-s1 rounded-md bg-sap-soft px-s2 py-s1 text-sm" data-testid="quota" data-state="saving">
+          <div className="mt-s1 flex gap-s1 rounded-md bg-sap-soft px-s2 py-s1 text-sm" data-testid="quota" data-state={saving.length > 0 ? "saving" : "pending"}>
             <span className="mt-1.5 size-2 shrink-0 rounded-full bg-sap" aria-hidden />
             <div>
-              <b className="font-semibold">Saving {low.map((a) => a.name).join(" and ")} quota</b>
+              <b className="font-semibold">
+                {saving.length > 0
+                  ? `Saving ${saving.map((a) => a.name).join(" and ")} quota`
+                  : `${low.map((a) => a.name).join(" and ")} may run out. Saving starts at ${SAVING_FROM}% of the plan used`}
+              </b>
               <div className="text-xs text-ink-2">
                 Brindle favors subscriptions on track, then lower-cost models.{" "}
                 {low.length > 1 && `${low[0].name} has more quota left per day, so it comes first among plans running low. `}

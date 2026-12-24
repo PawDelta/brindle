@@ -1,6 +1,7 @@
 """Canonical Agents Preview inputs and daemon replies, shared with the app's FakeDaemon."""
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -110,6 +111,9 @@ def test_agents_preview_scenarios_round_trip(brindle_home, tmp_path, monkeypatch
         assert reply.status_code == 200, reply.text
         for scenario in names:
             expected = FIXTURES / scenario / fixture
+            if os.environ.get("AGENTS_RECORD") == "1" and reply.json() != (old := read_reply(expected, dto)):
+                new = {**old, **{k: v for k, v in reply.json().items() if v != old.get(k)}}   # in the recorded order
+                expected.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             assert reply.json() == read_reply(expected, dto), expected
 
 

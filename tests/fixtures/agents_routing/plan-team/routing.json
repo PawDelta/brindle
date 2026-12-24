@@ -1079,9 +1079,9 @@
       "pin_reason": null
     },
     "heavy": {
-      "pick": "dev.gpt",
-      "fallback": "dev.claude-opus",
-      "source": "saving",
+      "pick": "dev.claude-opus",
+      "fallback": "developer",
+      "source": "table",
       "rule": {},
       "skipped": [
         {
@@ -1112,9 +1112,9 @@
       "pin_reason": null
     },
     "advanced": {
-      "pick": "dev.gpt",
-      "fallback": "dev.claude-opus",
-      "source": "saving",
+      "pick": "dev.claude-opus",
+      "fallback": "developer",
+      "source": "table",
       "rule": {},
       "skipped": [
         {

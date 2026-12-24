@@ -1013,9 +1013,9 @@
   },
   "sizes": {
     "light": {
-      "pick": "dev.gpt-luna",
-      "fallback": "dev.gpt",
-      "source": "saving",
+      "pick": "dev.gpt",
+      "fallback": "dev.claude-haiku",
+      "source": "table",
       "rule": {},
       "skipped": [
         {
@@ -1046,9 +1046,9 @@
       "pin_reason": null
     },
     "medium": {
-      "pick": "dev.gpt-luna",
-      "fallback": "dev.gpt",
-      "source": "saving",
+      "pick": "dev.gpt",
+      "fallback": "dev.claude-sonnet",
+      "source": "table",
       "rule": {},
       "skipped": [
         {
@@ -1079,9 +1079,9 @@
       "pin_reason": null
     },
     "heavy": {
-      "pick": "dev.gpt-luna",
-      "fallback": "dev.claude-opus",
-      "source": "saving",
+      "pick": "dev.claude-opus",
+      "fallback": "developer",
+      "source": "table",
       "rule": {},
       "skipped": [
         {
@@ -1112,9 +1112,9 @@
       "pin_reason": null
     },
     "advanced": {
-      "pick": "dev.gpt-luna",
-      "fallback": "dev.claude-opus",
-      "source": "saving",
+      "pick": "dev.claude-opus",
+      "fallback": "developer",
+      "source": "table",
       "rule": {},
       "skipped": [
         {

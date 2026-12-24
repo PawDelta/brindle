@@ -178,7 +178,7 @@ export const JOURNEYS: Journey[] = [
     scenario: "codex-free",
     transcript: "J4",
     async run(page) {
-      for (const size of SIZES) await page.attr(pick(size), "data-pick", "dev.claude-haiku");
+      for (const size of SIZES) await page.attr(pick(size), "data-pick", /^dev\.claude/);
       // Each says why.
       await page.text(`${row("medium")} [data-skipped="dev.gpt-sol"]`, /·.*Codex/);
       await page.text(`${row("medium")} [data-skipped="dev.gemini"]`, /·\s*\S/);
@@ -220,15 +220,22 @@ export const JOURNEYS: Journey[] = [
     },
   },
   {
-    name: "J6 work moves so a limit lasts",
+    name: "J6 work moves once a plan is at its limit",
     open: "agents",
     scenario: "usage-75",
     transcript: "J6",
     async run(page) {
       await page.attr(provider("claude"), "data-state", "shortfall");
       await page.attr(provider("claude"), "data-resets", /^\d/);
+      // Forecast to run out, but nothing moves yet.
+      await page.attr(id("quota"), "data-state", "pending");
+      for (const size of SIZES) await page.attr(pick(size), "data-source", "table");
+      await page.advance();
+      await page.press("← Sessions");
+      await openAgents(page);
       await page.attr(id("quota"), "data-state", "saving");
-      for (const size of SIZES) {
+      for (const size of ["heavy", "advanced"]) {
+        await page.attr(pick(size), "data-pick", /^dev\.gpt/);
         await page.attr(pick(size), "data-source", "saving");
         await page.text(pick(size), "Saving quota");
       }

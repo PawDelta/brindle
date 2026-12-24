@@ -305,16 +305,19 @@ def test_j5_pin_is_cleared_restored_and_kept(record):
         assert j.page_load() == (before, kept)
 
 
-@pytest.mark.variant("with both plans running short, picks must still move to the one that lasts longer")
-def test_j6_work_moves_to_make_a_limit_last(record, db):
+@pytest.mark.variant("with both plans running short, picks move to the one that lasts longer, and only at the limit")
+def test_j6_work_moves_once_a_plan_is_at_its_limit(record, db):
+    def moved(routing):
+        return {size for size, (name, source) in picks(routing).items()
+                if source == "saving" and name.startswith(("dev.gpt", "review.gpt"))}
+
     with record("J6") as j:
         j.load("usage-75")
         j.session(db, "session")
-        routing, _ = j.page_load()
-        assert states(routing) == {"claude": "shortfall", "codex": "shortfall"}
-        saving = {size for size, (_, source) in picks(routing).items() if source == "saving"}
-        assert saving and all(name.startswith(("dev.gpt", "review.gpt")) for name in
-                              (routing["sizes"][size]["pick"] for size in saving))
+        early, _ = j.page_load()
+        assert states(early) == {"claude": "shortfall", "codex": "shortfall"} and not moved(early)
+        j.read_usage(claude=97)
+        assert moved(j.page_load()[0])
         assert j.call("GET", "/v1/sessions/session/token-saving") == {"enabled": True, "low": True}
 
 
@@ -337,9 +340,12 @@ def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo
         j.session(db, "session")
         j.session(db, "other")
         assert j.call("GET", path) == {"enabled": True, "low": True}
+        early = new_task("session")
+        j.read_usage(codex=97)     # the plan its usual model runs on
         saving = new_task("session")
         assert j.call("PUT", path, {"enabled": False}) == {"enabled": False, "low": True}
         normal = new_task("session")
+        assert early == normal     # saving was on, but a forecast alone moves nothing
         assert states(j.page_load()[0])["claude"] == "shortfall"
         assert j.call("GET", path) == {"enabled": False, "low": True}
         assert j.call("GET", other) == {"enabled": True, "low": True}
@@ -347,7 +353,7 @@ def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo
         assert j.call("POST", "/v1/sessions/session/pause", {}) == {"paused": ["session"]}
         assert j.call("POST", "/v1/sessions/session/continue", {})["state"] == "resumed"
         assert j.call("GET", path) == {"enabled": False, "low": True} and new_task("session") == normal
-        j.read_usage(later=600, claude=86, codex=77)
+        j.read_usage(later=600, claude=77, codex=98)
         assert states(j.page_load()[0])["claude"] == "shortfall"
         assert j.call("GET", path) == {"enabled": False, "low": True} and new_task("session") == normal
         # A day into the fresh weeks, both plans are on track.

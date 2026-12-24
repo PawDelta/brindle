@@ -1248,12 +1248,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 75.0,
+                "used": 97.0,
                 "observed_at": 1800000000.0,
                 "resets_at": 1800241920.0,
-                "projected_percent": 125.0,
-                "exhausts_at": 1800120960.0,
-                "remaining_per_day": 8.928571428571429,
+                "projected_percent": 161.66666666666666,
+                "exhausts_at": 1800011223.0927835,
+                "remaining_per_day": 1.0714285714285714,
                 "confident": true,
                 "reason": null
               }
@@ -2484,12 +2484,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 75.0,
+                "used": 97.0,
                 "observed_at": 1800000000.0,
                 "resets_at": 1800241920.0,
-                "projected_percent": 125.0,
-                "exhausts_at": 1800120960.0,
-                "remaining_per_day": 8.928571428571429,
+                "projected_percent": 161.66666666666666,
+                "exhausts_at": 1800011223.0927835,
+                "remaining_per_day": 1.0714285714285714,
                 "confident": true,
                 "reason": null
               }
@@ -4085,7 +4085,7 @@
         },
         "sizes": {
           "light": {
-            "pick": "dev.gpt-luna",
+            "pick": "dev.claude-haiku",
             "fallback": "dev.gpt",
             "source": "saving",
             "rule": {},
@@ -4118,7 +4118,7 @@
             "pin_reason": null
           },
           "medium": {
-            "pick": "dev.gpt-luna",
+            "pick": "dev.claude-haiku",
             "fallback": "dev.gpt",
             "source": "saving",
             "rule": {},
@@ -4151,9 +4151,9 @@
             "pin_reason": null
           },
           "heavy": {
-            "pick": "dev.gpt-luna",
-            "fallback": "dev.claude-opus",
-            "source": "saving",
+            "pick": "dev.claude-opus",
+            "fallback": "developer",
+            "source": "table",
             "rule": {},
             "skipped": [
               {
@@ -4184,9 +4184,9 @@
             "pin_reason": null
           },
           "advanced": {
-            "pick": "dev.gpt-luna",
-            "fallback": "dev.claude-opus",
-            "source": "saving",
+            "pick": "dev.claude-opus",
+            "fallback": "developer",
+            "source": "table",
             "rule": {},
             "skipped": [
               {
@@ -4271,12 +4271,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 75.0,
+                "used": 97.0,
                 "observed_at": 1800000000.0,
                 "resets_at": 1800241920.0,
-                "projected_percent": 125.0,
-                "exhausts_at": 1800120960.0,
-                "remaining_per_day": 8.928571428571429,
+                "projected_percent": 161.66666666666666,
+                "exhausts_at": 1800011223.0927835,
+                "remaining_per_day": 1.0714285714285714,
                 "confident": true,
                 "reason": null
               }
@@ -5632,12 +5632,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 86.0,
+                "used": 77.0,
                 "observed_at": 1800000600.0,
                 "resets_at": 1800175392.0,
-                "projected_percent": 120.95774962326283,
-                "exhausts_at": 1800070601.3023255,
-                "remaining_per_day": 6.920225181930523,
+                "projected_percent": 108.2993804766423,
+                "exhausts_at": 1800129043.948052,
+                "remaining_per_day": 11.368941370314431,
                 "confident": true,
                 "reason": null
               }
@@ -5652,12 +5652,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 77.0,
+                "used": 98.0,
                 "observed_at": 1800000600.0,
                 "resets_at": 1800241920.0,
-                "projected_percent": 128.12149224166393,
-                "exhausts_at": 1800109171.948052,
-                "remaining_per_day": 8.234709099950274,
+                "projected_percent": 163.06371739848134,
+                "exhausts_at": 1800008017.9591837,
+                "remaining_per_day": 0.7160616608652411,
                 "confident": true,
                 "reason": null
               }
@@ -6868,12 +6868,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 86.0,
+                "used": 77.0,
                 "observed_at": 1800000600.0,
                 "resets_at": 1800175392.0,
-                "projected_percent": 120.95774962326283,
-                "exhausts_at": 1800070601.3023255,
-                "remaining_per_day": 6.920225181930523,
+                "projected_percent": 108.2993804766423,
+                "exhausts_at": 1800129043.948052,
+                "remaining_per_day": 11.368941370314431,
                 "confident": true,
                 "reason": null
               }
@@ -6888,12 +6888,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 77.0,
+                "used": 98.0,
                 "observed_at": 1800000600.0,
                 "resets_at": 1800241920.0,
-                "projected_percent": 128.12149224166393,
-                "exhausts_at": 1800109171.948052,
-                "remaining_per_day": 8.234709099950274,
+                "projected_percent": 163.06371739848134,
+                "exhausts_at": 1800008017.9591837,
+                "remaining_per_day": 0.7160616608652411,
                 "confident": true,
                 "reason": null
               }
@@ -8489,7 +8489,7 @@
         },
         "sizes": {
           "light": {
-            "pick": "dev.gpt-luna",
+            "pick": "dev.claude-haiku",
             "fallback": "dev.gpt",
             "source": "saving",
             "rule": {},
@@ -8522,7 +8522,7 @@
             "pin_reason": null
           },
           "medium": {
-            "pick": "dev.gpt-luna",
+            "pick": "dev.claude-haiku",
             "fallback": "dev.gpt",
             "source": "saving",
             "rule": {},
@@ -8555,9 +8555,9 @@
             "pin_reason": null
           },
           "heavy": {
-            "pick": "dev.gpt-luna",
-            "fallback": "dev.claude-opus",
-            "source": "saving",
+            "pick": "dev.claude-opus",
+            "fallback": "developer",
+            "source": "table",
             "rule": {},
             "skipped": [
               {
@@ -8588,9 +8588,9 @@
             "pin_reason": null
           },
           "advanced": {
-            "pick": "dev.gpt-luna",
-            "fallback": "dev.claude-opus",
-            "source": "saving",
+            "pick": "dev.claude-opus",
+            "fallback": "developer",
+            "source": "table",
             "rule": {},
             "skipped": [
               {
@@ -8655,12 +8655,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 86.0,
+                "used": 77.0,
                 "observed_at": 1800000600.0,
                 "resets_at": 1800175392.0,
-                "projected_percent": 120.95774962326283,
-                "exhausts_at": 1800070601.3023255,
-                "remaining_per_day": 6.920225181930523,
+                "projected_percent": 108.2993804766423,
+                "exhausts_at": 1800129043.948052,
+                "remaining_per_day": 11.368941370314431,
                 "confident": true,
                 "reason": null
               }
@@ -8675,12 +8675,12 @@
             "windows": [
               {
                 "scope": "plan",
-                "used": 77.0,
+                "used": 98.0,
                 "observed_at": 1800000600.0,
                 "resets_at": 1800241920.0,
-                "projected_percent": 128.12149224166393,
-                "exhausts_at": 1800109171.948052,
-                "remaining_per_day": 8.234709099950274,
+                "projected_percent": 163.06371739848134,
+                "exhausts_at": 1800008017.9591837,
+                "remaining_per_day": 0.7160616608652411,
                 "confident": true,
                 "reason": null
               }

@@ -18,6 +18,7 @@ def routing(db, repo, monkeypatch):
     now = [1_800_000_000.0]
     reset = [now[0] + 3600]
     shortfall = [True]
+    used = {"claude": 97, "codex": 35}
     monkeypatch.setattr(time, "time", lambda: now[0])
     monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(provider_health, "check", lambda *args, **kwargs: provider_health.Health("ok"))
@@ -28,11 +29,13 @@ def routing(db, repo, monkeypatch):
     def forecast(reading, *, model=None, now=None):
         low = reading.provider == "claude" and shortfall[0]
         state = "shortfall" if low else "on_track"
-        window = quota.WindowForecast("plan", 85 if low else 35, now, reset[0], 110 if low else 55,
+        window = quota.WindowForecast("plan", used["claude"] if low else 35, now, reset[0], 110 if low else 55,
                                       now + 1200 if low else None, 10, True, None)
         return quota.Forecast(reading.provider, model, state, [window], window.scope, reset[0])
 
-    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: quota.Quota(provider))
+    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: quota.Quota(
+        provider, [quota.Window(used[provider], reset[0])] if provider in used else []))
+    monkeypatch.setattr(quota, "_non_subscription_route", lambda *args, **kwargs: False)
     monkeypatch.setattr(quota, "forecast", forecast)
     if not hasattr(quota, "forecast_order"):
         # The quota worker supplies and tests the preference independently.
@@ -54,7 +57,18 @@ def routing(db, repo, monkeypatch):
     def pick(caller_id="first", weight="heavy"):
         return autopilot.choose_profile(db, caller_id, ws.repo_root, task="Implement a feature", weight=weight)[0]
 
+    pick.used = used
     return pick, now, reset, shortfall
+
+
+@pytest.mark.parametrize("weight", ["heavy", pytest.param(None, marks=pytest.mark.variant(
+    "an unsized task takes the default agent's path to the same reorder"))])
+def test_a_forecast_alone_keeps_new_work_on_its_provider(routing, weight):
+    pick, _, _, _ = routing
+    pick.used["claude"] = 96
+    assert pick(weight=weight) == NORMAL
+    pick.used["claude"] = 97
+    assert pick(weight=weight) == SAVING
 
 
 @pytest.mark.variant("turning saving off then on must change new picks without rewriting existing agents")
@@ -129,7 +143,7 @@ def test_switch_survives_pause_continue_and_forecast_refresh(db, routing, monkey
     agents.record_pauses(db, ["first"])
     assert db.get_agent("first").status == "paused"
     shortfall[0] = False
-    reset[0] += 60
+    reset[0] += 3600
     assert pick("second") == NORMAL  # The other session consumes the refreshed forecast.
     assert db.session_token_saving("first") is False
     monkeypatch.setattr(agents, "is_alive", lambda *args: False)

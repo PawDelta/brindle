@@ -1063,9 +1063,9 @@
       "pin_reason": null
     },
     "heavy": {
-      "pick": "dev.gemini",
-      "fallback": "dev.claude-opus",
-      "source": "saving",
+      "pick": "dev.claude-opus",
+      "fallback": "dev.gemini",
+      "source": "table",
       "rule": {},
       "skipped": [
         {
@@ -1088,9 +1088,9 @@
       "pin_reason": null
     },
     "advanced": {
-      "pick": "dev.gemini",
-      "fallback": "dev.claude-opus",
-      "source": "saving",
+      "pick": "dev.claude-opus",
+      "fallback": "dev.gemini",
+      "source": "table",
       "rule": {},
       "skipped": [
         {
