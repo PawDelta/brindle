@@ -300,6 +300,7 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
     assert asked == ["https://github.com/o/r/pull/0"]
 
 
+@pytest.mark.variant("The app must hear that recording changed even when no agent did")
 def test_liveness_reports_recording_changes_without_agent_changes(db, monkeypatch):
     from brindle import debuglog
     from brindle.daemon.events import Feed, LIVENESS_SECONDS

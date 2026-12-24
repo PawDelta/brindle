@@ -318,7 +318,7 @@ def test_merged_cleanup_keeps_a_chat_reopened_during_teardown(db, repo, process_
 
 
 @pytest.mark.parametrize("change", [
-    "joined",
+    pytest.param("joined", marks=pytest.mark.variant("A chat that joins the worktree during teardown must keep its row")),
     pytest.param("joined-shared-path", marks=pytest.mark.variant(
         "A worktree shared with a stale row still needs the guard before deleting its workspace row")),
     pytest.param("reopened", marks=pytest.mark.variant("A reopened chat must keep its checkout and records")),

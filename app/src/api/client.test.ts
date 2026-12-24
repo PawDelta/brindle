@@ -43,6 +43,14 @@ describe("DaemonClient", () => {
       await Promise.resolve();
       logDebug("pty_view", "info", "after switch off");
       expect(sent()).toBe(1);
+
+      daemon.send({ ...grant, debug_enabled: false });
+      await Promise.resolve();
+      daemon.data.debug = { staff: true, enabled: true };
+      daemon.send(grant);
+      await Promise.resolve();
+      logDebug("pty_view", "info", "after logging is enabled elsewhere");
+      expect(daemon.data.debugLog).toHaveLength(2);
     } finally {
       sync.stop();
     }
