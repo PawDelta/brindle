@@ -164,6 +164,7 @@ class Feed:
         self._panes = panes
         self._git_status = git_status
         self._alive: dict[str, bool] | None = None
+        self._debug_enabled: bool | None = None
         self._changes = _session_changes(db)
         self._git: dict[str, dict] = {}
         self._git_seen: dict[str, tuple[str, dict]] | None = None
@@ -249,7 +250,7 @@ class Feed:
 
     @sweep_timing.timed("event_liveness")
     def _liveness(self) -> list[dict]:
-        from brindle import agents, tmux
+        from brindle import agents, debuglog, tmux
 
         panes = self._panes() if self._panes else tmux.shared_panes()
         self._last_panes = panes
@@ -257,11 +258,16 @@ class Feed:
                  if a.status != "done"
                  and (self.repo_root is None or self._repo_of(a.workspace_id) == self.repo_root)}
         was, self._alive = self._alive, alive
+        recording = debuglog.enabled()
+        recording_changed = self._debug_enabled != recording
+        self._debug_enabled = recording
         if was is None:
-            return [{"type": "liveness", "agents": alive}]
+            return [{"type": "liveness", "agents": alive, "debug_enabled": recording}]
         changed = {k: v for k, v in alive.items() if was.get(k) != v}
         gone = [k for k in was if k not in alive]
-        return [{"type": "liveness", "agents": changed, "gone": gone}] if changed or gone else []
+        if changed or gone or recording_changed:
+            return [{"type": "liveness", "agents": changed, "gone": gone, "debug_enabled": recording}]
+        return []
 
     def _repo_of(self, workspace_id: str) -> str | None:
         ws = self.db.get_workspace(workspace_id)
