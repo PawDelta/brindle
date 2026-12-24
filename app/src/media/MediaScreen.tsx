@@ -376,10 +376,9 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
     }
   };
 
-  // Encore opens on Set up until the engine holds a finished one. Signing in to a network connects it on the server
-  // alone, so only an account the engine holds too counts as set up.
-  const needsSetup = !!officialLoad.data && !!engineAccounts && !accounts?.some((a) => (a.state === "connected" || a.state === "paused") && engineAccounts.some((e) => e.id === a.id))
-    && saved !== null && !saved.done;
+  // Encore opens on Set up until the engine holds a finished one, whether or not the server can be asked which networks
+  // are signed in to: signing in connects an account there, and only finishing Set up adds it to the engine.
+  const needsSetup = !!client && engineAccounts?.length === 0 && saved !== null && !saved.done;
   const shown = view ?? (needsSetup ? "setup" : "today");
   useEffect(() => {
     if (view === undefined && needsSetup) onView?.("setup");

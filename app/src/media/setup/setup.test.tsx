@@ -204,6 +204,34 @@ it("reopens on an unfinished Set up after a sign-in, and says when the account l
   expect(screen.getAllByText("@acme.bsky.social")).toHaveLength(1);
 });
 
+it("opens Set up when the server can't be asked, and finds an account whose confirmation was lost", async () => {
+  const daemon = newDaemon();
+  daemon.mediaNoAccounts = true;
+  daemon.mediaOfficial = [];
+  daemon.mediaOfficialUnavailable = true;
+  const state = "s".repeat(43);
+  daemon.mediaConnectRoute = (_method, path) => {
+    if (!path.endsWith("/finish")) return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+    daemon.mediaOfficial!.push({ account_id: "bluesky:1", platform: "bluesky", handle: "@acme.bsky.social", status: "connected" });
+    return Response.json({ error: { code: "connect_unavailable" } }, { status: 502 });
+  };
+  let nudge = () => {};
+  const waiting: string[] = [];
+  open(daemon, undefined, new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } }));
+
+  await screen.findByRole("heading", { level: 1, name: "Set up" });
+  const warning = await screen.findByRole("alert");
+  daemon.mediaOfficialUnavailable = false;
+  fireEvent.click(within(warning.parentElement!).getByRole("button"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  await act(async () => { waiting.push(`brindle://media/connect?state=${state}&code=accepted`); nudge(); });
+  await screen.findByText("@acme.bsky.social");
+  expect((screen.getByRole("button", { name: /Start drafting/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 it("saves preferences for a finished setup with only a local account", async () => {
   const daemon = newDaemon();
   const accounts = [{ id: "legacy", platform: "bluesky" as const, handle: "@legacy" }];

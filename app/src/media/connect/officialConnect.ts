@@ -60,9 +60,11 @@ function end(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
 /* Ends an attempt wherever it is. One the person moved on from leaves the login on screen as it is. */
 function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   if (pending !== attempt && !earlier.includes(attempt)) return;
-  if (phase === "connected" && account) {
+  if (attempt.finishing) {
+    // The server may have saved the account even when its answer was lost, so the lists are read again either way.
     const revision = snapshot.revision + 1;
-    snapshot = { ...snapshot, revision, confirmed: [...snapshot.confirmed.filter((c) => c.account.account_id !== account.account_id), { account, revision }] };
+    const confirmed = account ? [...snapshot.confirmed.filter((c) => c.account.account_id !== account.account_id), { account, revision }] : snapshot.confirmed;
+    snapshot = { ...snapshot, revision, confirmed };
   }
   if (pending === attempt) return end(attempt, phase, account);
   earlier = earlier.filter((a) => a !== attempt);
