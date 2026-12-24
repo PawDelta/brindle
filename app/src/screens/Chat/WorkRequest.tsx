@@ -39,7 +39,8 @@ export function AcceptPlanNote({ request }: { request: ChatRequestDTO }): ReactE
   const moves = request.from?.kind === "person";
   return (
     <p className="basis-full text-xs text-ink-3" data-field="accept-plan" data-transfers={moves}>
-      {moves ? "Accepting makes you the plan's owner. Nothing is built until you press Build." : "Accepting sends your answer. The plan's owner does not change."}
+      {moves ? "If your team has plan ownership on, accepting makes you the plan's owner. Nothing is built until you press Build."
+        : "Accepting sends your answer. The plan's owner does not change."}
     </p>
   );
 }
@@ -94,8 +95,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
   const no = shown ? "Decline" : "Reject";
   const why = shown ? "Why are you declining it?" : "Why are you rejecting it?";
-  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49). Accepting a person's makes
-     the accepter the plan's owner (the server moves it); a session's or an outside agent's is the answer only.
+  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49). With plan ownership on,
+     accepting a person's makes the accepter its owner (the server moves it) and settles the request as
+     `completed`, shown as accepted; a session's or an outside agent's is the answer only.
      Neither starts a session, so there is no checkout to pick and no preset to explain. What @brindle passes
      on is work, whichever plan it is about. */
   const plan = !passed && typeof request.about?.plan === "string" ? request.about.plan : null;
@@ -142,7 +144,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
         <div className="text-xs text-ink-3">
           <b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}
           {shown && <span data-via="brindle"> · via @brindle</span>}
-          {(!passed || mine || state !== "submitted") && <> · <span data-request-state={state}>{STATES[state] ?? state}</span></>}
+          {(!passed || mine || state !== "submitted") && <> · <span data-request-state={state}>{plan && state === "completed" && request.from?.kind === "person" ? "Accepted" : STATES[state] ?? state}</span></>}
         </div>
         <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
         {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}

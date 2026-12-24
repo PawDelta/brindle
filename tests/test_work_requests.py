@@ -155,15 +155,31 @@ def test_withdrawn_write_during_request(accepting, monkeypatch, during):
     assert not any(r["state"] == "waiting" for r in plan_outbox.chat_rows(db, api.sub, f"{ORG}/{CONV}"))
 
 
-def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(accepting):
-    """UC-49: a request about a Library plan (Ask a teammate, D-88) is the message only: Accept needs no
-    checkout and starts no session; the server holds the answer."""
+def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(accepting, monkeypatch):
+    """UC-49: a request about a Library plan (Ask a teammate, D-88): Accept needs no checkout and starts no
+    session. The server moves the plan and answers ``completed``; accepting again after a lost answer succeeds.
+    A plan the person can't read is refused in words about the plan."""
     api, launched, client, _repo = accepting
     api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, **{"from": {"kind": "person", "sub": "usr_maya"}})
-    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted"})
-    assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["request"]["state"] == "working" and accepted.json().get("session") is None
-    assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
+    real, unreadable = api._call, [chat_link.ChatError(404, "not_found", "Not found", {})]
+
+    def hand_over(method, tail, body=None):
+        if unreadable:
+            raise unreadable.pop()
+        real(method, tail, body)
+        api.requests["req_1"]["state"] = "completed"
+        return {"request": dict(api.requests["req_1"])}
+
+    monkeypatch.setattr(api, "_call", hand_over)
+    body = {"action": "accept", "expect": "submitted"}
+    refused = client.post("/v1/chat/requests/req_1/act", json=body)
+    assert refused.status_code == 404 and "plan" in refused.text
+
+    for _ in ("accept", "again, its answer lost"):
+        accepted = client.post("/v1/chat/requests/req_1/act", json=body)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["request"]["state"] == "completed" and accepted.json().get("session") is None
+    assert launched == [] and api.acts == [("req_1", body)]
 
 
 @pytest.mark.variant("A request @brindle passed on that names a plan is answered as an ask to take the plan, starting nothing")

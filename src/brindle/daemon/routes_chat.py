@@ -2072,6 +2072,10 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             existing = session_log.session_for_request(db, org, sub, request)
             if existing is not None:
                 return ChatActedDTO(request=_request_dto(db, org, sub, view), session=existing).to_json()
+            # A take that handed the plan over reads ``completed``: accepting it again (its answer was
+            # lost) is already done.
+            if _takes_plan(view) and view.get("state") == "completed":
+                return _acted(db, org, sub, view, None, None)
         if act.action in ("accept", "reject"):
             decision = _pending_decision(db, org, sub, view)
             if decision == act.action:
@@ -2104,8 +2108,16 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if _takes_plan(view):
             # A request to take a Library plan (UC-48, UC-49, D-88): the answer only, here. Accepting starts no
-            # session or build and needs no checkout; the server moves the plan for a person's own request.
-            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect}, live=live)
+            # session or build and needs no checkout. With plan ownership on, the server moves the plan for a
+            # person's own request and answers ``completed``; otherwise ``working``.
+            try:
+                after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect},
+                                  live=live)
+            except ServiceError as e:
+                if e.http_status != 404:
+                    raise
+                raise ServiceError(e.code, "You can't open that plan, so you can't take it. "
+                                           "You can still reject the request.", 404) from None
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if recovering:
