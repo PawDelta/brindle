@@ -228,9 +228,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "waiting":
       return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "review_requested":
-      return [kindLabel(item), ...(row.items.length > 1
-        ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>)
-        : [personName(item.from_person), "plan", decisionCount(item)])];
+      return [<><b>{personName(item.from_person)}</b> needs your approval</>, ...(row.items.length > 1
+        ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [decisionCount(item)])];
     case "shared_with_you":
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
@@ -507,7 +506,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     }
     return out.map((x) => ("row" in x
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
-        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
+          navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}

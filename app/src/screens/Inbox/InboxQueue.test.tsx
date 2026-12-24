@@ -9,6 +9,7 @@ import type { AppStore } from "../../store/store";
 import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, question, root, worker } from "../../test/fixtures";
+import { WorkRequestCard } from "../Chat/WorkRequest";
 import { InboxScreen } from "./InboxScreen";
 import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
@@ -616,16 +617,16 @@ describe("the Inbox queue", () => {
     // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
     fireEvent.click(within(chatRow("chat_mention")).getByTestId("row-go"));
     fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
+    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("chat-row-show"));
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
       { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2 }]);
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
 
-    // One line until Show; the filter by who it is from, remembered.
-    expect(within(chatRow("chat_answer")).queryByText("the cache is warm", { selector: "[data-field=body]" })).toBeNull();
-    fireEvent.click(within(chatRow("chat_answer")).getByTestId("chat-row-show"));
+    expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(items[3].excerpt);
+    expect(within(chatRow("chat_answer")).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-go"));
     expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
-    expect(within(chatRow("chat_answer")).getByText("the cache is warm", { selector: "[data-field=body]" })).toBeTruthy();
 
     // Offline retention removes even an expanded excerpt while outstanding requests remain.
     await act(async () => sync.idle());
@@ -680,6 +681,7 @@ describe("the Inbox queue", () => {
       chat: { key, org: state.org, conv: "c_general", root: 2 },
     }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { ...state.me } } }));
+    fireEvent.click(await screen.findByTestId("chat-row-show"));
     const unfollow = await screen.findByTestId("row-unfollow");
     return { daemon, store, sync, state, unfollow };
   }
@@ -715,6 +717,7 @@ describe("the Inbox queue", () => {
       await sync.idle();
     });
     expect(daemon.chatFollows).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("chat-row-show"));
     expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
     expect(daemon.data.inbox[0].read).toBe(false);
   });
@@ -764,7 +767,7 @@ describe("the Inbox queue", () => {
     expect(pressed()).toBe("all");
   });
 
-  it("a3 a work request's row opens it with Accept and Reject, and Reject sends the reason", async () => {
+  it.each(["accept", "reject"] as const)("a3 %s in the Inbox settles the request in its channel and removes the Inbox row", async (answer) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",
       chat: { key: "chat-req:wr_1", org: "o_acme", conv: "c_general", conv_name: "general", seq: 3, request: "wr_1", waiting: true,
@@ -773,25 +776,36 @@ describe("the Inbox queue", () => {
     const request = { request: "wr_1", kind: "work" as const, state: "submitted", from: { kind: "agent" as const, agent: "ag_1" }, to: { sub: "u_me" },
       title: "Add a changelog entry", text: "Please add an entry for 0.7.", mine: "assignee" as const, actions: ["accept", "reject"] };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const signed = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
+    const addedSession = { ...session, id: "req-wr_1" };
+    const signed = mount([item], { sessions: [session, addedSession], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
     // The request is read for the person signed in to Team chat.
-    const { store, onNavigate } = signed;
+    const { client, store, onNavigate } = signed;
     act(() => { store.dispatch({ type: "chat_state", state }); });
+    render(inTestContext(<WorkRequestCard client={client} request={request.request} title={request.title} navigate={onNavigate} />, { client, store }));
+    const channel = await screen.findByTestId("work-request");
     const line = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-kind="chat_work_request"]');
       expect(found?.dataset.state).toBe("waiting");
       return found!;
     });
-    fireEvent.click(within(line).getByTestId("chat-row-show"));
     const card = await within(line).findByTestId("work-request");
     expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
-    fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
-    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(request).toMatchObject({ state: "rejected", exchange: [{ type: "rejected", text: "Not this sprint" }] }));
-    fireEvent.click(within(line).getByTestId("row-go"));
-    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "chat-request", request: "wr_1" });
+    if (answer === "accept") {
+      fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    } else {
+      fireEvent.click(within(card).getByRole("button", { name: "Decline" }));
+      fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
+      fireEvent.click(within(card).getByRole("button", { name: "Decline" }));
+      await waitFor(() => expect(request).toMatchObject({ state: "rejected", exchange: [{ type: "rejected", text: "Not this sprint" }] }));
+    }
+    await waitFor(() => expect(channel.dataset.state).toBe(answer === "accept" ? "working" : "rejected"));
+    expect(within(channel).queryByRole("button", { name: "Accept" })).toBeNull();
+    await waitFor(() => expect(line.isConnected).toBe(false));
+    if (answer === "accept") {
+      fireEvent.click(within(channel).getByRole("button", { name: "Open the session" }));
+      await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ screen: "session", root: addedSession.id, repo: REPO }));
+    }
   });
 
 });

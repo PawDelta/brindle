@@ -14,7 +14,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, chat_cache, git, permissions, plan_outbox, tmux
+from brindle import agents, bus, chat_cache, git, inbox_team, permissions, plan_outbox, tmux
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -89,11 +89,26 @@ def accepting(monkeypatch, repo):
 
 
 @pytest.mark.variant("An accepted agent request must arrive as remote mail under the preset, never as an owner goal")
-def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason(accepting):
+def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason(accepting, monkeypatch):
+    from brindle.pro import review_queue
+
     api, launched, client, repo = accepting
     db = DB()
+    monkeypatch.setattr(inbox_team, "_seen", {})
+    feed = [{"item_key": f"chat-req:{request}", "kind": "work_request", "org": ORG, "conv": CONV,
+             "request": request, "waiting": True} for request in api.requests]
+
+    class Library:
+        def call(self, *args, **kwargs):
+            return 200, {"items": feed}
+
+    monkeypatch.setattr(review_queue, "account", lambda *_: (Library(), "usr_me", "tok"))
+    inbox_team.poll(db)
+    assert {row.chat.request for row in inbox_team.items("usr_me", db)} == {"req_1", "req_2"}
     accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
     assert accepted.status_code == 200, accepted.text
+    inbox_team.poll(db)  # The Library can still be serving its pre-accept feed.
+    assert [row.chat.request for row in inbox_team.items("usr_me", db)] == ["req_2"]
     root = accepted.json()["session"]
     assert permissions.load_store().session_presets[root] == "restricted"    # the store is its one record
     assert launched == [root] and accepted.json()["provider"] == "claude"     # codex isn't ruled by the hook
@@ -114,6 +129,7 @@ def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting
     assert rejected.status_code == 200, rejected.text
     assert api.acts[-1] == ("req_2", {"action": "reject", "expect": "submitted", "reason": "out of scope for this repo"})
     assert rejected.json()["request"]["state"] == "rejected" and launched == [root]   # nothing started
+    assert not inbox_team.items("usr_me", db)
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'sent'").fetchone()[0] == 2
 
 

@@ -1,8 +1,5 @@
-/* The Inbox rows for chat: mentions, direct messages, followed threads and requests to join
-   (Team chat card c2; docs/design/team-chat/spec.md, sections 5.8 and 5.9). Each is one line (who, where,
-   the message's words) until opened with Show; its one action opens what it is about: the message, the
-   direct conversation or the thread. A row someone is stopped on (an open question, a work request, a
-   permission) reads as waiting. Opening it, or Show, marks it read on every machine (`onRead`). */
+/* Chat Inbox rows show the message first and mark it read when opened. Followed threads
+   reveal both opening the conversation and managing the follow in their expanded row. */
 
 import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
@@ -112,6 +109,11 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
   const kind = (chat.sender?.kind && AVATAR.has(chat.sender.kind) ? chat.sender.kind : "person") as PersonAvatarProps["kind"];
   const count = chat.count && chat.count > 1 ? chat.count : 0;
   const passed = useChatFeature("brindle") && chat.via === "brindle";
+  const followed = item.kind === "chat_thread_reply" && !!chat.root;
+  const openMessage = go && (
+    <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
+      onClick={() => { read(); navigate(go); }}>{item.kind === "chat_mention" ? "Reply" : "Open"}</button>
+  );
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={item.kind} data-key={row.key}
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
@@ -120,27 +122,24 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
         <span className="iq-u" />
         <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} quiet />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title">
-            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span className="text-ink-2">{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
+          <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt || item.reason}</div>
+          <div className="iq-m">
+            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
             {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
           </div>
-          {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
         </div>
         <div className="iq-end">
           {waiting && <span className="iq-pill" data-state="waiting">waiting</span>}
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
-          {item.excerpt && (
-            <button type="button" className="btn btn-quiet sm iq-x text-xs" aria-expanded={open} data-testid="chat-row-show"
-              onClick={() => { setOpen((o) => !o); read(); }}>{open ? "Hide" : "Show"}</button>
-          )}
-          {item.kind === "chat_thread_reply" && chat.root && <Unfollow client={client} chat={chat} read={read} />}
-          {go && (
-            <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
-              onClick={() => { read(); navigate(go); }}>Open</button>
-          )}
+          {followed ? (
+            <button type="button" className="btn btn-secondary iq-go text-xs" aria-expanded={open} data-testid="chat-row-show"
+              onClick={() => setOpen((o) => !o)}>{open ? "Hide" : "Show"}</button>
+          ) : openMessage}
         </div>
       </div>
-      {open && item.excerpt && <p className="iq-body whitespace-pre-wrap px-[46px] pb-2 text-[13.5px] text-ink" data-field="body">{item.excerpt}</p>}
+      {followed && open && <div className="iq-body flex gap-2 px-[46px] pb-2" data-field="body">
+        {openMessage}<Unfollow client={client} chat={chat} read={read} />
+      </div>}
     </div>
   );
 }

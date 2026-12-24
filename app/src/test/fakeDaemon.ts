@@ -4434,11 +4434,20 @@ export class FakeDaemon {
         if ((action === "delete" ? request.from?.sub : request.to?.sub) !== me) return error("forbidden", `${action} is not yours to take on this request`, 403);
         const state = request.state ?? "submitted";
         if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
+        const settleInbox = () => {
+          const items = this.data.inbox ?? [];
+          const remaining = items.filter((item) => item.kind !== "chat_work_request" || item.chat?.org !== org
+            || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv));
+          if (remaining.length === items.length) return;
+          this.data.inbox = remaining;
+          this.publish("inbox.changed");
+        };
         if (action === "delete") {
           // Its sender withdraws it (routes_chat.chat_act): the server cancels it.
           Object.assign(request, { state: "canceled", version: (request.version ?? 0) + 1, exchange: [...(request.exchange ?? []),
             { at: now(), by: { kind: "person", sub: me ?? "" }, type: "deleted", text: String(body.reason ?? "") }] });
           this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+          settleInbox();
           return json({ request: this.chatRequestOut(request, me), session: null, provider: null, pending: false });
         }
         // What @brindle passes on is work, whichever plan it is about.
@@ -4452,6 +4461,7 @@ export class FakeDaemon {
           session, exchange: [...(request.exchange ?? []), { at: now(), by: { kind: "person", sub: me ?? "" },
             type: action === "reject" ? "rejected" : "accepted", text: action === "reject" ? String(body.reason ?? "") : "" }] });
         this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+        settleInbox();
         return json({ request: this.chatRequestOut(request, me), session, provider: session ? "claude" : null, pending: false });
       }
     }

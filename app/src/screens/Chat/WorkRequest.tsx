@@ -23,6 +23,7 @@ export interface WorkRequestProps {
   /* The Inbox row gives the sender, and may already say it came via @brindle. */
   inboxShowsBrindle?: boolean;
   onOpen?(): void;
+  openLabel?: string;
   /* After an accept: the session started for it, in the checkout picked. */
   onStarted?(session: string, repo: string): void;
 }
@@ -54,7 +55,7 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
   return repos[index]?.repo_root;
 }
 
-export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, onOpen, onStarted }: WorkRequestProps): ReactElement {
+export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
   const store = useContext(StoreContext);
   // useWorkRequest unmounts this card when the account that read it changes.
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
@@ -63,7 +64,6 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [queued, setQueued] = useState<ChatRequestDTO | null>(null);
-  useEffect(() => { if (!repo && repos[0]) setRepo(repos[0]); }, [repos, repo]);
   const state = request.state ?? "submitted";
   const pending = state === "submitted" && (!!request.pending_decision || queued === request);
   const actions = pending ? [] : request.actions ?? [];
@@ -80,11 +80,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const status = passed && (!mine || (shown && !!named));
   const from = usePerson(request.from?.sub);
   const sender = (shown && personName(from)) || senderName(request.from);
-  const decision = !shown ? null : state === "rejected" ? "rejected" : ["working", "completed", "failed"].includes(state) ? "accepted" : null;
+  const decision = state === "rejected" ? "rejected" : ["accepted", "working", "completed", "failed"].includes(state) ? "accepted" : null;
   const decidedAt = decision && request.exchange?.find((e) => e.type === decision)?.at;
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
-  const no = shown ? "Decline" : "Reject";
-  const why = shown ? "Why are you declining it?" : "Why are you rejecting it?";
+  const no = "Decline";
+  const why = "Why are you declining it?";
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. What @brindle passes on is
      work, whichever plan it is about. */
@@ -92,14 +92,18 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
   const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
   const chooseCheckout = !plan && !target;
-  const showState = !passed || mine || state !== "submitted";
+  const showState = inboxShowsBrindle === undefined && (!decision || state === "failed" || state === "completed" || (!mine && !status))
+    && (!passed || mine || state !== "submitted");
   const showSender = inboxShowsBrindle === undefined || !!plan;
   const showVia = shown && !inboxShowsBrindle;
-  const canAccept = actions.includes("accept") && !rejecting && (!passed || mine);
+  const canAnswer = actions.includes("accept") && (!passed || mine);
+  const canAccept = canAnswer && !rejecting;
   const canDelete = actions.includes("delete");
+  const checkout = repos.includes(repo) ? repo : repos[0];
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
   const generation = useRef(0);
+  const fresh = (current: number) => current === generation.current && (!store || (account && chatAccountFresh(store.getState().chat, account)));
   useEffect(() => {
     setBusy(false);
     return () => { generation.current++; };
@@ -107,30 +111,40 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
 
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     const current = generation.current;
-    const fresh = () => current === generation.current && (!store || (account && chatAccountFresh(store.getState().chat, account)));
-    if (!fresh()) return;
+    if (busy || !fresh(current)) return;
     setBusy(true);
     setError(null);
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
     result.then(async (acted) => {
-      if (!fresh()) return;
+      if (!fresh(current)) return;
       let checkout = body.repo;
       if (acted.session && onStarted && target && body.action === "accept") {
         // A failed lookup must not turn an accepted request into a failed action.
         checkout = await sessionCheckout(client, acted.session).catch(() => undefined);
-        if (!fresh()) return;
+        if (!fresh(current)) return;
       }
       setQueued(acted.pending ? request : null);
       setRejecting(false);
       if (acted.session && checkout) onStarted?.(acted.session, checkout);
       if (!acted.pending) onDone();
     }, (e: unknown) => {
-      if (fresh()) setError(e instanceof Error ? e.message : String(e));
-    }).finally(() => { if (fresh()) setBusy(false); });
+      if (fresh(current)) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (fresh(current)) setBusy(false); });
+  };
+
+  const openSession = async (session: string) => {
+    const current = generation.current;
+    setBusy(true);
+    setError(null);
+    const root = await sessionCheckout(client, session).catch(() => undefined);
+    if (!fresh(current)) return;
+    setBusy(false);
+    if (root) onStarted?.(session, root);
+    else setError("Couldn't find the session's checkout on this Mac.");
   };
 
   return (
-    <article className={compact ? "grid gap-[3px]" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
+    <article className={compact ? `grid gap-[3px]${inboxShowsBrindle === undefined && canAnswer ? " rounded-md bg-surface-2 px-4 py-3" : ""}` : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
       <header className="grid gap-[3px]">
         {(showSender || showVia || showState) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
@@ -141,23 +155,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
           </div>
         )}
-        <h3 className="break-words text-sm font-semibold text-ink">{request.title || "A work request"}</h3>
-        {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
+        {inboxShowsBrindle === undefined && <h3 className="break-words text-sm font-semibold text-ink">{request.title || "A work request"}</h3>}
       </header>
       {request.text && (
-        <blockquote className="whitespace-pre-wrap break-words border-l-2 border-line pl-3.5 text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>
+        <blockquote className="whitespace-pre-wrap break-words text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>
       )}
-      {!compact && !plan && (
-        <p className="text-xs text-ink-3">
-          Accepting starts a restricted session in its own worktree. {request.allow?.write_files
-            ? "It can write files and stage changes. Each commit or configured check needs your one-time approval."
-            : "It can use local Git and run configured checks."} It never pushes, merges, deploys, installs or fetches from the network. Other actions require one-time approval.
-        </p>
-      )}
-      {!plan && request.allow?.write_files && (
-        <p className="text-xs text-ink-3">Running the repository's configured checks requires your one-time approval.</p>
-      )}
-      {!compact && plan && <p className="text-xs text-ink-3">Accepting sends your answer. The plan's owner does not change.</p>}
       {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
       {!compact && !!request.exchange?.length && (
         <ol className="grid gap-1.5" data-testid="request-exchange">
@@ -170,7 +172,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           ))}
         </ol>
       )}
-      {request.session && <p className={notice} data-testid="request-session">A session on this machine works on it.</p>}
+      {request.session && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
+        ? <button type="button" className="text-ink underline" disabled={busy} onClick={() => void openSession(request.session!)}>Open the session</button>
+        : "A session on this machine works on it."}</p>}
       {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
       {!pending && request.refused_action && (
         <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
@@ -189,24 +193,28 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         </p>
       )}
       {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
+      {canAnswer && <p className="mt-2 break-words text-xs text-ink-3">{plan
+        ? "Accepting sends your answer. The plan's owner does not change."
+        : <>Accept starts {request.allow?.write_files ? "an agent" : "a read-only agent"} on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {request.allow?.write_files ? "It never pushes or merges." : "It can use local Git and run configured checks, and it never pushes or merges."}</>}
+      </p>}
       {(canAccept || canDelete || onOpen) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {canAccept && (
             <>
               {chooseCheckout && repos.length > 1 && (
-                <select className={`${field} max-w-full text-xs!`} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
+                <select className={`${field} max-w-full text-xs!`} aria-label="Checkout to work in" value={checkout} onChange={(e) => setRepo(e.target.value)}>
                   {repos.map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
               )}
-              <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || (chooseCheckout && !repo)}
-                onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
+              <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || (chooseCheckout && !checkout)}
+                onClick={() => act(chooseCheckout ? { action: "accept", repo: checkout } : { action: "accept" })}>Accept</button>
               {actions.includes("reject") && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
             </>
           )}
           {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
           {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
             onClick={() => act({ action: "delete" })}>Delete the request</button>}
-          {onOpen && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={onOpen}>Open</button>}
+          {onOpen && !request.session && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={onOpen}>{openLabel}</button>}
           {canAccept && showVia && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
