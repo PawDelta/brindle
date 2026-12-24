@@ -258,7 +258,11 @@ class Feed:
                  if a.status != "done"
                  and (self.repo_root is None or self._repo_of(a.workspace_id) == self.repo_root)}
         was, self._alive = self._alive, alive
-        recording = debuglog.enabled()
+        try:
+            recording = debuglog.enabled()
+        except (OSError, ValueError):
+            # Unreadable settings stop recording and leave the event feed connected.
+            recording = False
         recording_changed = self._debug_enabled != recording
         self._debug_enabled = recording
         if was is None:
