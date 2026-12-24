@@ -3743,13 +3743,16 @@ class DB:
             "WHERE memory_index_asks.asked_at <= ?", (paths.key(path), now, last_allowed))
 
     def memory_index_asked_at(self, path: Path) -> float | None:
-        row = self.conn.execute("SELECT asked_at FROM memory_index_asks WHERE path=?", (paths.key(path),)).fetchone()
+        row = self.conn.execute(
+            "SELECT asked_at FROM memory_index_asks WHERE path=?",  # spelling-ok: stored and looked up as paths.key
+            (paths.key(path),)).fetchone()
         return row["asked_at"] if row else None
 
     def forget_memory_index_ask(self, path: Path, asked_at: float) -> None:
         """Drop that ask only: another session may have made a newer one since."""
-        self._memory_index_write("DELETE FROM memory_index_asks WHERE path=? AND asked_at=?",
-                                 (paths.key(path), asked_at))
+        self._memory_index_write(
+            "DELETE FROM memory_index_asks WHERE path=? AND asked_at=?",  # spelling-ok: stored as paths.key
+            (paths.key(path), asked_at))
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
