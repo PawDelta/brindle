@@ -53,7 +53,8 @@ def network(monkeypatch, request):
 
 
 @pytest.mark.parametrize(("platform", "code"), [
-    ("bluesky", CODE),
+    pytest.param("bluesky", CODE, marks=pytest.mark.variant(
+        "Bluesky returns the state beside the URL, and its issuer-prefixed code is the longest accepted.")),
     pytest.param("x", "valid-code", marks=pytest.mark.variant("Existing providers put the state in the browser URL.")),
 ])
 def test_staff_can_finish_connect_and_read_the_server_account(api, network, platform, code):
