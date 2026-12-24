@@ -600,6 +600,9 @@ def _queue(ctx: _Ctx, row: dict, key: str, tail: str, payload: dict, kind: str) 
     conv = row["conv"]
     with conversation_write(ctx.db, ctx.sub, ctx.link, conv, row["live"]):
         _check_authority(ctx, conv)
+        if tail.startswith("/act/"):
+            # In the write's transaction: an act turned away leaves the earlier refusal to be seen.
+            plan_outbox.discard_refused_acts(ctx.db, ctx.sub, f"{ctx.org}/{conv}", tail.removeprefix("/act/"))
         plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
 
@@ -794,8 +797,7 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
     body = {"action": action, "expect": req.get("state"), field: str(args.get(field) or args.get("text") or "")}
     if not conv:
         raise VerbError("that request's channel isn't known here")
-    plan_outbox.discard_refused_acts(ctx.db, ctx.sub, f"{ctx.org}/{conv}", ident)
-    _queue(ctx, {"conv": conv, "live": lambda: memberships(conv)},
+    _queue(ctx,{"conv": conv, "live": lambda: memberships(conv)},
            uuid.uuid4().hex, f"/act/{ident}", body, "request")
     return f"{action} on request:{ident} queued as your owner's."
 

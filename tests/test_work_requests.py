@@ -14,7 +14,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, chat_cache, git, permissions, plan_outbox, tmux
+from brindle import agents, bus, chat_cache, git, permissions, plan_outbox, tmux
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -1347,12 +1347,25 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     def settled(*args):
         raise chat_link.ChatError(409, "request_settled", "settled")
 
-    # A queued act the server refuses is told to the agent the next time it asks.
+    # A queued act the server refuses is told to the agent the next time it asks, and to an open card now.
     complete = {"id": "request:req_1", "action": "complete", "summary": "done"}
     with monkeypatch.context() as patch:
         patch.setattr(api, "act", settled)
         chat_verbs.run(db, root, "team_request_status", complete)
+        before = max(e["id"] for e in bus.tail(db, limit=10_000))
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert "req_1" in [e["payload"].get("request") for e in bus.tail(db, before, kinds=("chat.changed",))
+                       if e["payload"].get("what") == "request"]
+    assert "request_settled" in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+
+    # A second act turned away as it is written leaves the first one's refusal to be seen.
+    def turned_away(*args):
+        raise chat_verbs.VerbError("the session was made private")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_verbs, "_check_authority", turned_away)
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, root, "team_request_status", complete)
     assert "request_settled" in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
     chat_verbs.run(db, root, "team_request_status", complete)
     assert "request_settled" not in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})

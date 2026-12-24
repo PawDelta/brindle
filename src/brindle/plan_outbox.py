@@ -471,6 +471,9 @@ def discard_chat(db, owner, doc, client_id):
                            "AND state='refused'", (owner, doc, client_id)).rowcount > 0
 
 
+_ACT_TAIL = re.compile(r"/requests/([^/]+)/act|/act/([^/]+)")
+
+
 def _act_tails(request):
     """The outbox tails of an act on a work request: the person's answer, and an agent's act."""
     return (f"/requests/{request}/act", f"/act/{request}")
@@ -710,6 +713,10 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                if row["kind"] == "request" and (act := _ACT_TAIL.fullmatch(row["tail"])):
+                    # The server has no event for an act it refused: an open card reads it again from this.
+                    org, _, conv = doc.partition("/")
+                    bus.publish(db, "chat.changed", org=org, what="request", request=act[1] or act[2], conv=conv)
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue
