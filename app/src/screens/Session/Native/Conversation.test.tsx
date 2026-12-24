@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
 import type { NativeEvent } from "./events";
@@ -416,19 +415,12 @@ describe("native conversation", () => {
   });
 });
 
-// Team chat s3: `readOnly` and `told` are s3's props on Conversation (docs/design/team-chat/spec.md, section 5.8).
+// Team chat s3: `told` is s3's prop on Conversation (docs/design/team-chat/spec.md, section 5.8).
 describe("native conversation, Team chat", () => {
-  it("s3 a Told-by card stays in view when its turn folds and a teammate reading sees no answer buttons", () => {
+  it("s3 a Told-by card stays in view when its turn folds", () => {
     const told = [{ by: "jon", text: "The index moved to v2.", at: 1_764_756_010 }];
-    const props = { conversation: build(LONG), agent: "brindle", told } as unknown as ComponentProps<typeof Conversation>;
-    render(<Conversation {...props} />);
+    render(<Conversation conversation={build(LONG)} agent="brindle" told={told} />);
     expect(screen.getByTestId("told").textContent).toContain("The index moved to v2.");
     expect(screen.getByTestId("told").closest("[data-testid=folded-work]")).toBeNull();
-    cleanup();
-
-    const reading = { conversation: build(WAITING), agent: "developer", readOnly: true,
-                      permission: { always: null, answer: vi.fn(async () => ({})) } } as unknown as ComponentProps<typeof Conversation>;
-    render(<Conversation {...reading} />);
-    expect(within(screen.getByTestId("permission")).queryAllByRole("button")).toHaveLength(0);
   });
 });

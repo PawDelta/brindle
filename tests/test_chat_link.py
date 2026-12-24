@@ -2211,7 +2211,8 @@ def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(m
     async def scenario():
         async with switching_accounts(monkeypatch) as (ent, _, recheck):
             params = {"root": "boss"}
-            routes_chat.chat_session_tag(db, params, {"tag": "secret"})
+            with db.tx() as c:      # a tag an earlier offer left on the session's row
+                session_log._save(c, "boss", tag="secret")
 
             def switch(db, root_id, private):
                 done = set_private(db, root_id, private)
@@ -2230,7 +2231,7 @@ def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(m
             db.conn.execute("DROP TRIGGER fail_clear")
             await recheck()
             assert routes_chat.chat_state(db, {}, {})["me"]["sub"] == ent.sub
-            assert not routes_chat.chat_session_get(db, params, {}).get("tag")
+            assert not session_log.row(db, "boss")["tag"]
             assert session_log.row(db, "boss")["private"]
 
     asyncio.run(scenario())
@@ -2589,11 +2590,10 @@ def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_
     license.clear_cache()
 
 
-def test_quick_return_after_a_logout_uploads_nothing_written_while_signed_out(monkeypatch, tmp_path):
+def test_quick_return_after_a_logout_sends_nothing_queued_while_signed_out(monkeypatch, tmp_path):
     """An authoritative logout, then the same owner signs back in before the 300s check. The old link's
-    uploader kept queuing a native session's transcript while signed out; its next delivery sends none of
-    it, the logout retires its queue and the session's offer, and the fresh link offers the session again
-    from a fresh boundary: only what is written after that reaches the session's log."""
+    uploader kept queuing the session's status while signed out; its next delivery sends none of it, the
+    logout retires its queue and the session's offer, and the fresh link offers the session again."""
     import time
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -2601,7 +2601,6 @@ def test_quick_return_after_a_logout_uploads_nothing_written_while_signed_out(mo
 
     from brindle import plan_outbox
     from brindle.db import Agent, Workspace
-    from brindle.native.events import EventLog
     from brindle.pro import auth, credentials, license, session_log
 
     db = DB()
@@ -2610,19 +2609,16 @@ def test_quick_return_after_a_logout_uploads_nothing_written_while_signed_out(mo
     store = credentials.default_store()
     rechecks = Rechecks()
     db.add_workspace(Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0))
-    transcript = tmp_path / "events.jsonl"
-    db.add_agent(Agent("root_1", "ws", "supervisor", "native", None, "interactive", "idle", "", None, 200,
-                       transcript_path=str(transcript)))
+    db.add_agent(Agent("root_1", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 200))
     monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
-    log_file = EventLog(transcript)
     boot = {"settings": {"team_chat": True}, "me": {"sub": "usr_me", "head": 0}, "conversations": [
         {"conv": "c_general", "type": "channel", "links": ["github.com/acme/search"]}]}
-    logged: list[str] = []
+    sent: list[tuple[str, str]] = []
 
     def authed(client, store, method, path, form=None, **kwargs):
-        if path.endswith("/log"):           # the session's log, as the server appends a batch
-            logged.extend(e["text"] for e in form["events"])
-            return 200, {"head": form["first"] + len(form["events"]) - 1}
+        if path.endswith("/sessions/root_1"):           # the session's status, as the server takes it
+            sent.append((form["event"], form["goal"]))
+            return 200, {"tag": form["tag"]}
         return 200, {}
 
     monkeypatch.setattr(auth, "authed", authed)
@@ -2637,8 +2633,7 @@ def test_quick_return_after_a_logout_uploads_nothing_written_while_signed_out(mo
         def start(self) -> None:
             """What the link's own run does first: read the bootstrap. Its socket and loop aren't needed."""
             self.me = boot["me"]
-            self.uploader = session_log.Uploader(DB, live=lambda db: {"root_1": db.get_agent("root_1")},
-                                                 holds=object())
+            self.uploader = session_log.Uploader(DB, live=lambda db: {"root_1": db.get_agent("root_1")})
             self.uploader.org = self.org
             cache = DB()
             self._save(cache, boot, *chat_cache.bootstrap_base(cache, self.org), self._gen)
@@ -2657,33 +2652,34 @@ def test_quick_return_after_a_logout_uploads_nothing_written_while_signed_out(mo
         task = asyncio.create_task(acct.run())
         await first
         old = acct.link
+        db.add_autopilot("root_1")
+        db.update_autopilot("root_1", goal="before")
         old.uploader.tick(1)                # offered in #general
-        log_file.record("assistant", text="before")
-        old.uploader.tick(2)
         await old.deliver_session("root_1")
-        assert logged == ["before"]
+        assert sent == [("start", "before")]
         plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "not sent yet"}))
 
         auth.logout(None, store)            # authoritative: the sign-in marker moves and the credentials go
-        log_file.record("assistant", text="signed out")
-        old.uploader.tick(3)                # the old link's uploader still runs: it queues that event
+        db.update_autopilot("root_1", goal="signed out")
+        old.uploader.tick(100)             # the old link's uploader still runs: it queues a renewal
+        assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE tail='/status' AND state='waiting'"
+                               ).fetchone()[0] == 1
         sign_in()                           # the same owner is back before the next 300s check
         auth._note_signin()
 
         rechecked = next_check()
         # The old link's next delivery (it may end with the link, which the switch stops meanwhile).
         await asyncio.gather(old.deliver_session("root_1"), return_exceptions=True)
-        assert logged == ["before"]
+        assert sent == [("start", "before")]
         await rechecked                     # the refusal had the account link check at once
         new = acct.link
         assert old._stopping and new is not old and new is not None
         assert plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "draft")["state"] == "refused"
 
-        new.uploader.tick(4)                # offered again: a new start, from the transcript's end
-        log_file.record("assistant", text="fresh")
-        new.uploader.tick(5)
+        db.update_autopilot("root_1", goal="fresh")
+        new.uploader.tick(101)              # offered again: a new start
         await new.deliver_session("root_1")
-        assert logged == ["before", "fresh"]
+        assert sent == [("start", "before"), ("start", "fresh")]
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await acct.stop()

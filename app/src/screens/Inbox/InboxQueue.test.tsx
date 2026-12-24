@@ -545,7 +545,7 @@ describe("the Inbox queue", () => {
       chat("chat_told", "chat:c_general:7", { seq: 7 }),
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
-      chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me", tag: "migrate" }, sender_kind: "own_supervisor" }, "needs_you"),
+      chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
     const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
@@ -643,114 +643,6 @@ describe("the Inbox queue", () => {
     expect(daemon.chatFollows).toHaveLength(1);
     expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
     expect(daemon.data.inbox[0].read).toBe(false);
-  });
-
-  function mountPassOn(read = false) {
-    const told: InboxItemDTO = { kind: "chat_told", reason: "Told your session", inbox_group: "from_team", item_key: "chat:c_general:7", read,
-      excerpt: "keep the old doc ids", chat: { key: "chat:c_general:7", org: "o_acme", conv: "c_general", conv_name: "general", seq: 7,
-        sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
-    const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [
-      { conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 7, read_seq: 7, mentions: 0, version: 1, links: [] }] };
-    const mine = (session: string, tag: string) => ({ session, tag, mine: true, root_id: session, goal: "Lay out the page" });
-    const mounted = mount([told], { sessions: [session, { ...session, id: "sup2" }], chat: { state, threads: {}, pending: [], members: {}, people: [],
-      messages: { c_general: [{ seq: 7, text: "keep the old doc ids" }] },
-      work: { c_general: { people: [{ sub: "u_me", handle: "me", sessions: [mine("sup1", "index"), mine("sup2", "migrate")] }], finished: [] } } } });
-    act(() => mounted.store.dispatch({ type: "chat_state", state }));
-    let release!: () => void;
-    const tell = mounted.client.chatSessionTell.bind(mounted.client);
-    vi.spyOn(mounted.client, "chatSessionTell").mockImplementationOnce((...args) => new Promise((resolve) => { release = () => resolve(tell(...args)); }));
-    return { ...mounted, state, release: () => release() };
-  }
-
-  it("keeps the original remaining recipients after a partial All and an individual send", async () => {
-    const { daemon, client, release } = mountPassOn();
-    daemon.data.sessions.push({ ...session, id: "sup3" });
-    const sessions = daemon.data.chat!.work!.c_general.people![0].sessions;
-    sessions.push({ ...sessions[0], session: "sup3", root_id: "sup3", tag: "third" });
-    vi.mocked(client.chatSessionTell).mockRejectedValueOnce(new Error("unavailable"));
-    const toggle = () => fireEvent.click(screen.getByTestId("chat-row-show"));
-    fireEvent.click(await screen.findByTestId("chat-row-show"));
-    fireEvent.click(await screen.findByRole("button", { name: "All" }));
-    await act(async () => release());
-    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "migrate" })));
-    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1", "sup2"]);
-    toggle();
-    sessions.push({ ...sessions[0], session: "sup4", root_id: "sup4", tag: "newcomer" });
-    await act(async () => { toggle(); });
-    const card = within(screen.getByTestId("pass-on"));
-    expect(card.queryByRole("button", { name: "newcomer" })).toBeNull();
-    fireEvent.click(card.getByRole("button", { name: "third" }));
-    await waitFor(() => expect(screen.getByTestId("pass-on").dataset.state).toBe("passed"));
-    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1", "sup2", "sup3"]);
-  });
-
-  it("hides shared channel targets when the daemon switches organizations first", async () => {
-    const { daemon } = mountPassOn(true);
-    const show = await screen.findByTestId("chat-row-show");
-    const chat = daemon.data.chat!;
-    chat.state = { ...chat.state, org: "o_other" };
-    await act(async () => fireEvent.click(show));
-    const card = within(screen.getByTestId("pass-on"));
-    expect(card.queryByRole("button", { name: "index" })).toBeNull();
-    expect(card.getByRole("alert")).toBeTruthy();
-  });
-
-  it("stops passing to remaining sessions when the account resets during the first delivery", async () => {
-    const { daemon, store, state, release } = mountPassOn();
-    fireEvent.click(await screen.findByTestId("chat-row-show"));
-    fireEvent.click(await screen.findByRole("button", { name: "Both" }));
-    await act(async () => {
-      store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_other" } } });
-      store.dispatch({ type: "chat_state", state });
-      // Restore the same card in the new generation before React commits the switch.
-      store.dispatch({ type: "snapshot", workspaces: [root, worker], inbox: daemon.data.inbox });
-      release();
-    });
-    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);
-    expect(posts(daemon, "/chat/sessions/sup1/tell")[0].body).not.toHaveProperty("expected_text");
-    expect(screen.getByTestId("pass-on").dataset.state).toBe("offer");
-    expect(await screen.findByRole("button", { name: "index" })).toBeTruthy();
-  });
-
-  it("stops an instruction batch on an edit and waits for a new choice after showing the replacement", async () => {
-    const { daemon, release } = mountPassOn();
-    const message = daemon.data.chat!.messages.c_general[0];
-    fireEvent.click(await screen.findByTestId("chat-row-show"));
-    const card = await screen.findByTestId("pass-on");
-    fireEvent.change(within(card).getByRole("combobox"), { target: { value: "instruction" } });
-    await waitFor(() => expect(card.textContent).toContain(message.text));
-    fireEvent.click(await within(card).findByRole("button", { name: "Both" }));
-    message.text = "use the new doc ids instead";
-    await act(async () => release());
-    await waitFor(() => expect(card.textContent).toContain(message.text));
-    expect(daemon.chatTells).toEqual([]);
-    fireEvent.click(within(card).getByRole("button", { name: "migrate" }));
-    await waitFor(() => expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup2"]));
-  });
-
-  it("UC-23 a teammate's note to your session can be passed on from its card, as information or as an instruction (F-inbox-supervisors-2)", async () => {
-    const { daemon, release } = mountPassOn();
-    const full = "keep the old doc ids\n  except for archived pages";
-    daemon.data.chat!.messages.c_general[0].text = full;
-    await waitFor(() => expect(screen.getByTestId("chat-row")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("chat-row-show"));
-    let card = await screen.findByTestId("pass-on");
-    const how = within(card).getByRole("combobox") as HTMLSelectElement;
-    expect(how.value).toBe("information");
-    fireEvent.change(how, { target: { value: "instruction" } });
-    await waitFor(() => expect(card.textContent).toContain(full));
-    fireEvent.click(await within(card).findByRole("button", { name: "index" }));
-    // Hidden and shown again while it sends: nothing to press, and it says passed once it has.
-    fireEvent.click(screen.getByTestId("chat-row-show"));
-    fireEvent.click(screen.getByTestId("chat-row-show"));
-    card = await screen.findByTestId("pass-on");
-    expect((await within(card).findByRole("button", { name: "index" }) as HTMLButtonElement).disabled).toBe(true);
-    await act(async () => release());
-    await waitFor(() => expect(card.dataset.state).toBe("passed"));
-    expect(daemon.chatTells).toEqual([{ root: "sup1", conv: "c_general", seq: 7, as: "instruction" }]);
-    expect(posts(daemon, "/chat/sessions/sup1/tell")[0].body).toMatchObject({ expected_text: full });
-    expect(posts(daemon, "/chat/sessions/sup1/tell")[0].query).toMatchObject({ expected_org: "o_acme", expected_sub: "u_me" });
   });
 
   it("a request set aside with Later that leaves the inbox does not set aside the next one under its key (UC-24)", async () => {

@@ -64,21 +64,14 @@ export interface ConversationProps {
   /* A lead's conversation or a worker's: what brindle does behind the scenes is left out of the
      person's view (turns.forPerson). Without it, everything is drawn. */
   role?: Role;
-  /* Team chat (s3, UC-25, UC-32): a teammate reading this session's log through a channel. Nothing here
-     answers anything: no answer buttons on a permission, no keys, no Continue or Retry now. */
-  readOnly?: boolean;
   /* Team chat (s3, UC-65): teammates' notes given from outside the log, drawn as Told-by cards that stay in
      view when their turn folds (a told prompt in the log is one already). */
   told?: Told[];
 }
 
-export function Conversation({ conversation, agent, where, now = null, permission: port = null, resending = null, onResendNow: resendNow, onContinue: carryOn, continuing, role, readOnly = false, told }: ConversationProps) {
+export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing, role, told }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
-  // Read-only: the hold on the owner's machine is the only authority, so nothing here can answer it.
-  const permission = readOnly ? null : port;
-  const onResendNow = readOnly ? undefined : resendNow;
-  const onContinue = readOnly ? undefined : carryOn;
   const view = useMemo(() => forPerson(conversation.turns, role), [conversation.turns, role]);
   const { folded, summary, shown } = useMemo(() => layout({ ...conversation, turns: view.turns }), [conversation, view]);
   const cards = useMemo(() => toldCards({ folded, shown }, told), [folded, shown, told]);
@@ -105,10 +98,10 @@ export function Conversation({ conversation, agent, where, now = null, permissio
   };
 
   const notes = useMemo(() => planNotes(conversation.turns), [conversation.turns]);
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null, readOnly, told: cards.byTurn };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null, told: cards.byTurn };
   const last = shown[shown.length - 1];
   return (
-    <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation" data-state={readOnly ? "read-only" : undefined}>
+    <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-[736px] flex-col gap-8 px-6 pb-6 pt-8">
           {(folded.length > 0 || summary || cards.early.length > 0) && <History turns={folded} summary={summary} agent={agent} told={cards.early} ctx={ctx} />}
@@ -146,8 +139,6 @@ interface Ctx {
   credits: Map<Said, Credit>;
   /* A worker's chat: the message that gave it its task. */
   task: Message | null;
-  /* A teammate reading (Conversation's readOnly). */
-  readOnly: boolean;
   /* Told-by cards given from outside the log, by the shown turn they arrived in (turns.toldCards). */
   told: Map<number, Told[]>;
 }
@@ -350,9 +341,7 @@ function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx:
       return (
         <>
           {rows.length > 0 && <StepsBlock steps={rows} now={ctx.now} />}
-          {held && (ctx.readOnly
-            ? <ReadOnlyPermission step={held} agent={ctx.agent} where={ctx.where} />
-            : <Permission step={held} agent={ctx.agent} where={ctx.where} port={ctx.permission} />)}
+          {held && <Permission step={held} agent={ctx.agent} where={ctx.where} port={ctx.permission} />}
         </>
       );
     }
@@ -798,24 +787,6 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
 
 /* The same request as a teammate reads it in the session's log (UC-25): what is asked and that it waits on
    the session's owner, with no buttons and no keys. The hold on the owner's machine is the only authority. */
-function ReadOnlyPermission({ step, agent, where }: { step: Step; agent: string; where?: string }) {
-  return (
-    <div className="rounded-card bg-sap-soft p-3" data-testid="permission" data-state="waiting-owner">
-      <div className="flex items-center gap-2 px-1 text-[13px]">
-        <span className="size-1.5 shrink-0 rounded-full bg-sap" />
-        <span className="font-medium text-ink">{asking(step, agent)}</span>
-        <span className="flex-1" />
-        {where && <span className="truncate text-[12px] text-ink-2">in {where}</span>}
-      </div>
-      <div className={`mt-2.5 ${well} overflow-x-auto px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink`}>
-        {step.name === "Bash" && <span className="select-none text-ink-3">$ </span>}
-        {targetOf(step)}
-      </div>
-      <p className="mt-2 px-1 text-[12px] text-ink-2">Waiting on the session's owner to answer.</p>
-    </div>
-  );
-}
-
 function Key({ children }: { children: ReactNode }) {
   return <span className="rounded-[4px] bg-field px-1.5 py-px font-mono text-[11px] text-ink-2">{children}</span>;
 }

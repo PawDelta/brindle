@@ -536,7 +536,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     core = core_tools(ws.path, write_scope=profile.write_scope, read_scope=profile.read_scope, lsp=lsp)
     own = (resources.enter_context(supervisor.SupervisorTools(agent_id)).tools() if lead
            else brindle_tools(db, agent_id, ws, agent.mode))
-    if lead:    # Team chat's seven verbs, offered while the session is (they replace the MCP server's copies)
+    if lead:    # Team chat's verbs, offered while the session is (they replace the MCP server's copies)
         own = [*(t for t in own if t.name not in chat_verbs.VERBS), *chat_tools(agent_id)]
     toolbox = Toolbox().add(*core).add(*own)
     # With the patterns the person allowed for this profile in the app since (asks.add_allowed).

@@ -217,7 +217,7 @@ def test_saved_reads_reach_every_visible_chat_for_an_allowed_person_only(db, tmp
     assert conv in ordinary and dm not in ordinary
     for verb, args in (("team_list", {"channel": dm}), ("team_read", {"id": f"chat:{dm}:1"}),
                        ("team_search", {"area": "chat", "query": "Bea", "channel": dm}),
-                       ("team_post_message", {"channel": dm, "kind": "update", "text": "hi"})):
+                       ("team_send_work_request", {"channel": dm, "to": "bea", "title": "hi"})):
         assert call(verb, **args).status_code == 409
 
     # Leaving, archiving or unlinking the repository revokes access even while the local offer lags.

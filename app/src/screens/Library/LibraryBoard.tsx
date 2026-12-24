@@ -8,16 +8,15 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
-import { sharedChatWork, sharedOrder } from "../../api/libraryReads";
-import type { Route } from "../../routes";
+import { sharedOrder } from "../../api/libraryReads";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
-import { applyMove, asksTeammate, BOARD_STAGES, builderRoute, buildersOf, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type Builder, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
+import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
+import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -143,7 +142,7 @@ function withApplied(records: Map<string, DesignRecord>, means?: Ownership | nul
    the version read or last saved. Each move is kept as the card's neighbours (CardMove) until it is saved, so the
    cards a filter hides keep their places, a move made while an earlier one is saving goes after it, on the version
    that save returned, and a save another member beat is made again on their order, keeping their move too. */
-export type BoardOrderProps = { conv: string; client: Pick<DaemonClient, "chatOrder" | "chatPutOrder"> & Partial<Pick<DaemonClient, "chatWork">> };
+export type BoardOrderProps = { conv: string; client: Pick<DaemonClient, "chatOrder" | "chatPutOrder"> };
 
 /* A board showing a channel's order: what it draws and the note it shows. */
 type OrderBoard = { show(order: ChatOrderDTO): void; tell(note: string): void };
@@ -204,7 +203,6 @@ async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
 
 function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null) {
   const [state, setState] = useState<{ conv: string; order: ChatOrderDTO } | null>(null);
-  const [work, setWork] = useState<{ conv: string; builders: Map<string, Builder> } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const asked = useRef(0);
   const board = useRef<OrderBoard | undefined>(undefined);
@@ -213,7 +211,6 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
     if (!conv || !client || !chat?.fresh(conv)) return;
     const key = orderKey(chat, conv);
     const n = ++asked.current;
-    let live = true;
     const me: OrderBoard = { show: (got) => setState({ conv, order: got }), tell: setNote };
     board.current = me;
     const busy = unsavedOrders.get(client)?.get(key);
@@ -226,18 +223,13 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
       const joined = unsavedOrders.get(client)?.get(key);
       me.show(joined ? unsavedShown(joined) : got);
     }, () => undefined);
-    if (client.chatWork) sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv, chat.account, chat.membership(conv)).then((got) => {
-      if (live && chat.fresh(conv)) setWork({ conv, builders: buildersOf([{ conv, work: got }]) });
-    }, () => undefined);
     return () => {
       asked.current++;
-      live = false;
       board.current = undefined;
       const mine = unsavedOrders.get(client)?.get(key);
       if (mine?.board === me) mine.board = undefined;
     };
   }, [conv, client, chat]);
-  const builders = work && work.conv === conv ? work.builders : undefined;
   const current = state && state.conv === conv ? state.order : null;
   const save = (move: CardMove) => {
     if (!conv || !client || !current || !chat?.fresh(conv)) return;
@@ -253,7 +245,7 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
     setNote(null);
     if (!u.saving) void flushOrder(u, client);
   };
-  return { order: conv ? current : null, save, note, setNote, builders };
+  return { order: conv ? current : null, save, note, setNote };
 }
 
 /* Team chat UC-84: the outside agents' Library proposals waiting on a person, in the board's channel (all of the
@@ -340,23 +332,23 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
   ownership?: Ownership | null;
   /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
   ask?: Omit<AskTeammateProps, "docId" | "title"> | null;
-  /* r2: the channel's stored order (absent without a channel: newest first); who builds each plan, from Active
-     work; a card to bring into view. */
-  order?: BoardOrderProps | null; builders?: Map<string, Builder>; navigate?(route: Route): void; card?: string };
+  /* r2: the channel's stored order (absent without a channel: newest first); a card to bring into view and
+     light (a plan @brindle named). */
+  order?: BoardOrderProps | null; card?: string };
 
 export function LibraryBoard(props: LibraryBoardProps) {
   const chat = useLibraryChat();
   const order = chat?.fresh(props.order?.conv) ? props.order : null;
   const proposals = chat?.fresh(props.proposals?.conv ?? undefined) ? props.proposals : null;
   const channel = chat && !chat.fresh(props.channel?.conv) ? null : props.channel;
-  // Reset the displayed order, builders, notes, drag and proposals together, even on a return to the same account.
+  // Reset the displayed order, notes, drag and proposals together, even on a return to the same account.
   const key = [chat?.account, order?.conv, order && chat?.membership(order.conv),
     proposals?.conv, proposals?.conv && chat?.membership(proposals.conv)];
   return <Board key={JSON.stringify(key)} {...props}
     chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -394,9 +386,9 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
     if (next) board.save({ ...next, local });
   };
   const builtBy = (d: AnalysisDoc): ReactNode => {
-    const b = (builders ?? board.builders)?.get(d.id);
-    if (!b || !navigate || (chat && !chat.fresh(b.conv))) return null;
-    return <button key="builder" type="button" className="text-[11.5px] text-ink-2 hover:underline" data-testid="card-builder" onClick={() => navigate(builderRoute(b))}>Built by {b.tag}</button>;
+    const owner = records.get(d.id)?.design?.ownership?.owner;
+    if (!owner) return null;
+    return <span key="builder" className="text-[11.5px] text-ink-2" data-testid="card-builder">Built by {nameOf(owner, means?.viewer)}</span>;
   };
   const withFooter = (got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode }, ...more: ReactNode[]) => {
     const extra = more.filter(Boolean);
@@ -462,6 +454,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
                 const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, arrows);
                 return (
                   <div key={d.id} draggable={!!arrows} data-card={d.id} data-focused={focus === d.id || undefined}
+                    className="rounded-md data-[focused]:outline data-[focused]:outline-2 data-[focused]:outline-offset-2 data-[focused]:outline-branch"
                     onDragStart={() => { if (arrows) setDragging({ id: d.id, column: column.id }); }} onDragEnd={() => setDragging(null)}
                     onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); drop(index)(e); }}>
                     <Card doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...shown} />

@@ -7,6 +7,7 @@ import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import type { Route } from "../../routes";
+import { useChatFeature } from "../Chat/people";
 import { WorkRequest, useWorkRequest } from "../Chat/WorkRequest";
 import { senderOf } from "./ChatRows";
 import { seenAt } from "./items";
@@ -34,6 +35,8 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
   const request = chat.request ?? "";
   const [open, setOpen] = useState(false);
   const who = senderOf(item);
+  // @brindle passed it on, said only where the server offers it.
+  const passed = useChatFeature("brindle") && chat.via === "brindle";
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);
@@ -44,10 +47,12 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
       data-part={row.part} data-state="waiting" data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} asks for work`}>
       <div className="iq-r">
         <span className="iq-u" />
-        <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={chat.sender?.kind === "person" ? "person" : "agent"} />
+        <PersonAvatar name={passed ? "brindle" : chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined}
+          kind={passed ? "brindle" : chat.sender?.kind === "person" ? "person" : "agent"} />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title"><b>{who}</b> <span className="text-ink-2">asks for work</span>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
+          <div className="iq-t" data-field="title"><b>{who}</b> <span className="text-ink-2">asks for work{passed && <span data-via="brindle"> · via @brindle</span>}</span>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
           {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
+          {passed && <div className="iq-m" data-field="only-you">Only you can accept it: your session would run the work</div>}
         </div>
         <div className="iq-end">
           <span className="iq-pill" data-state="waiting">waiting</span>

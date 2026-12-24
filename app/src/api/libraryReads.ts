@@ -50,16 +50,13 @@ export const sharedDoc = (client: Pick<DaemonClient, "doc">, id: string, repo: s
 export const sharedWorkItems = (client: Pick<DaemonClient, "libraryWorkItems">, ids: string[], repo: string | undefined, generation: string) =>
   shared(client, `work|${generation}|${ids.join(",")}`, () => client.libraryWorkItems(ids, repo));
 
-/* The scopes the person reads, and a channel's board order and Active work: a view that mounts again at
-   once (the Library opened on a stage, then its card) asks again while the first ask is out. */
+/* The scopes the person reads and a channel's board order: a view that mounts again at once (the Library
+   opened on a stage, then its card) asks again while the first ask is out. */
 export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined, signIn: string): Promise<{ scopes: DocScope[] }> =>
   shared(client, `scopes|${signIn}|${repo ?? ""}`, () => client.docScopes(repo));
 
 export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string, account: ChatAccount, membership = 0): Promise<ChatOrderDTO> =>
   shared(client, JSON.stringify(["order", account, conv, membership]), () => client.chatOrder(conv, account));
-
-export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string, account: ChatAccount, membership = 0): ReturnType<DaemonClient["chatWork"]> =>
-  shared(client, JSON.stringify(["chat-work", account, conv, membership]), () => client.chatWork(conv, account));
 
 export const sharedChatLibraryLinks = (client: Pick<DaemonClient, "chatLibraryLinks">, doc: string, generation: number, account: ChatAccount): ReturnType<DaemonClient["chatLibraryLinks"]> =>
   shared(client, JSON.stringify(["chat-library-links", account, generation, doc]), () => client.chatLibraryLinks(doc, account));

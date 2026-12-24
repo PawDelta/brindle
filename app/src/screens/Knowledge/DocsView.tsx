@@ -24,7 +24,7 @@ import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges, useLibrarySignIn } from "../../store/libraryReader";
-import { LIBRARY_STAGES, type LibraryStage, type Route } from "../../routes";
+import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
 import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { useLibraryRecords } from "../../components/useLibraryRecords";
 import type { ChatConvDTO } from "../../store/chat";
@@ -70,11 +70,9 @@ export interface DocsViewProps {
   /* A doc to open in the reader on arrival. */
   doc?: string;
   pickFolder?: PickFolder;
-  /* Team chat r2: the channel whose board order the board shows and saves, a card to bring into view, and the
-     app's navigation for a Building card's builder. */
+  /* Team chat r2: the channel whose board order the board shows and saves, and a card to bring into view. */
   conv?: string;
   card?: string;
-  navigate?(route: Route): void;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
   archived?: boolean;
@@ -505,7 +503,7 @@ export function DocsView(props: DocsViewProps) {
   return <SignedInDocs key={JSON.stringify([signIn.key, !!props.archived])} {...props} signIn={signIn} />;
 }
 
-function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
+function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
   // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
   // Archived plans are a list only.
   const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : conv || focusCard ? "board" : readLayout()));
@@ -866,7 +864,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={"chatOrder" in client ? boardChannelOf : null}
           proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
-          navigate={navigate} card={focusCard} folderOf={(id) => {
+          card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

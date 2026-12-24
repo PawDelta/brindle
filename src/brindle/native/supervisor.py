@@ -137,7 +137,7 @@ def _sender(db: DB, sender_id: str | None) -> str | None:
     if not sender_id or sender_id == "brindle":
         return "brindle"
     if wake.remote_name(sender_id) is not None:
-        return sender_id        # a teammate (wake.remote_sender): the drawn view reads who from the id
+        return sender_id        # a teammate (wake.REMOTE): the drawn view reads who from the id
     sender = db.get_agent(sender_id)
     return f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
 

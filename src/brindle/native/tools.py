@@ -324,7 +324,7 @@ def lsp_tools(lsp: LSP) -> list[Tool]:
 
 
 def chat_tools(root_id: str) -> list[Tool]:
-    """The seven Team chat verbs (brindle.chat_verbs) for session lead ``root_id``, added to its Toolbox
+    """The Team chat verbs (brindle.chat_verbs) for session lead ``root_id``, added to its Toolbox
     beside core_tools. Each is offered only while chat_verbs.verbs offers it (the session offered: chat on,
     not private, its repository linked to a channel the person is in; or a work request's lead, its
     request's verbs only), asked again before every request; the daemon checks each call too."""

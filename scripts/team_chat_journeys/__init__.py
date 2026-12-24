@@ -12,7 +12,6 @@ import pkgutil
 import subprocess
 import sys
 import threading
-import time
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,40 +64,6 @@ class Driver:
         lines = got.stdout.strip().splitlines()
         return lines[-1] if lines else ""
 
-    def session(self, body: dict) -> dict:
-        """s3's supervisor session of the owner's, in a repository the channel ``conv`` links: the channel
-        links a checkout of the owner's through their daemon, then the session's status and its last turn go
-        to the server's own routes as s2's uploader sends them. No model runs."""
-        conv, address = body["conv"], "github.com/acme/search"
-        root = checkout(self.run.work, f"journey-search-{conv}", address)
-        linked = self.owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(root)]})
-        if address not in json.dumps(linked.get("links")):
-            raise tc.Failed(f"the channel does not link {address}: {linked.get('links')}")
-        self.settings(transcripts=True)
-        session = f"journey-{uuid.uuid4().hex[:10]}"
-        status = {"repo": address, "branch": "feat/cache", "tag": "cache", "goal": "Cache the search index",
-                  "state": "working", "conv": conv}
-        self.server("owner", "PUT", f"/sessions/{session}", {**status, "event": "start"})
-        events = [
-            {"v": 1, "masked": 1, "seq": 1, "ts": time.time(), "type": "turn_start", "content": "Cache the search index"},
-            {"v": 1, "masked": 1, "seq": 2, "ts": time.time(), "type": "assistant", "content": "Warming the cache.",
-             "stop_reason": "end_turn"},
-            {"v": 1, "masked": 1, "seq": 3, "ts": time.time(), "type": "turn_end", "reason": "done", "steps": 0},
-        ]
-        self.server("owner", "POST", f"/sessions/{session}/log",
-                    {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
-        self.server("owner", "PUT", f"/sessions/{session}", {**status, "event": "milestone", "milestone": "cache warmed"})
-        return {"session": session, "tag": "cache", "address": address}
-
-    def listed(self, conv: str, session: str) -> dict:
-        """The owner's ``session`` as the member's Active work of ``conv`` lists it, once it does."""
-        def found():
-            got = self.member.api("GET", f"/chat/conversations/{conv}/work")
-            return next((s for p in got.get("people") or [] for s in p.get("sessions") or []
-                         if s.get("session") == session), None)
-
-        return tc.look("the owner's session to show in the member's Active work", found, step=tc.SERVER_STEP)
-
     def decision(self, body: dict) -> dict:
         """A decision recorded on the owner's machine (``brindle decide``), queued for the Library: found in
         the Library from both daemons before it is linked in a message."""
@@ -145,8 +110,7 @@ class Driver:
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON. The
         actions are the shared ones and every journey module's."""
-        actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request,
-                   "/channel": self.channel}
+        actions = {"/decision": self.decision, "/work-request": self.work_request, "/channel": self.channel}
         # A real session on the owner's daemon, its Claude Code scripted (team_chat_scripted_owner).
         actions["/claude-session"] = lambda body: scripted.claude_session(self.owner, body)
         for module in pkgutil.iter_modules(__path__):

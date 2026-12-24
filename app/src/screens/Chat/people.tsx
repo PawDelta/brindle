@@ -3,12 +3,45 @@
    the conversation's members (which keep former members), read once a conversation opens and again when a
    sender is in neither. A sub is never shown: a sender not yet named is "Someone". */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { ChatBy, ChatPostDTO, ChatPrincipalDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
-import { useAppState, useStore } from "../../store/useStore";
-import { sessionHandle } from "./ActiveWork";
+import { StoreContext, useAppState, useStore } from "../../store/useStore";
+
+const noSubscribe = () => () => undefined;
+
+/* Whether the server supports a feature ("l1", "brindle"); false outside the app's store. */
+export function useChatFeature(feature: "l1" | "brindle"): boolean {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => !!store && store.getState().chat.features.includes(feature));
+}
+
+/* What marks everything @brindle writes, and its rows in the picker and Members. */
+export function AiBadge() {
+  return (
+    <span className="rounded border border-line bg-surface-2 px-1 font-mono text-[10.5px] text-ink-2" data-testid="ai-badge"
+      title="An AI agent: brindle wrote this, not a person">AI · brindle</span>
+  );
+}
+
+/* A person's presence, "active" or "away"; nothing from a server that doesn't say. */
+export function PresenceDot({ presence }: { presence?: "active" | "away" | null }) {
+  const shown = useChatFeature("l1");
+  if (!shown || !presence) return null;
+  return (
+    <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${presence === "active" ? "bg-pass" : "bg-line"}`}
+      role="img" aria-label={presence === "active" ? "Active" : "Away"} title={presence === "active" ? "Active" : "Away"} data-presence={presence} />
+  );
+}
+
+/* How an earlier message addressed a session: its owner's handle and its tag ("maya.cache"). Nothing sends
+   these any more; a "passed to" line on an old message still names the session so. */
+export function sessionHandle(owner: string, tag?: string | null, session?: string): string {
+  const t = tag || session || "";
+  if (t.includes(".") || !owner) return t;
+  return `${owner}.${t}`;
+}
 
 export interface ChatPeople {
   conv: string;
@@ -97,17 +130,16 @@ export function usePerson(sub?: string): ChatPrincipalDTO | undefined {
 /* A person's name as the screens say it: their name, else @handle. */
 export const personName = (p?: Pick<ChatBy, "name" | "handle">) => p?.name || (p?.handle ? `@${p.handle}` : "");
 
-/* What a sender is called. A supervisor is its session's handle ("maya.cache"), as the mock-up heads its
-   messages; until the server names its tag, its owner's supervisor. */
-export function byName(m: Pick<ChatPostDTO, "by" | "session">, person?: ChatPrincipalDTO): string {
+/* What a sender is called. An earlier message a session posted reads as its owner's ("Maya's session"):
+   sessions are not chat users. */
+export function byName(m: Pick<ChatPostDTO, "by">, person?: ChatPrincipalDTO): string {
   const by = m.by;
   if (!by) return "Someone";
   if (by.kind === "brindle") return "brindle";
   const own = personName(by) || personName(person);
   if (by.kind === "supervisor") {
-    const tag = m.session?.tag;
-    if (tag) return sessionHandle(by.handle || person?.handle || "", tag);
-    return own ? `${own}'s supervisor` : "A supervisor";
+    const owner = by.name || person?.name || own;
+    return owner ? `${owner}'s session` : "A session";
   }
   return own || (by.kind === "agent" ? "An agent" : "Someone");
 }

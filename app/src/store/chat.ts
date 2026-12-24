@@ -73,6 +73,18 @@ export interface ChatStateDTO {
   me?: ChatMeDTO;
   settings?: Record<string, unknown>;
   conversations?: ChatConvDTO[];
+  /* What the server supports ("l1", "brindle"); absent from an older one. */
+  features?: string[];
+}
+
+/* Where @brindle's answer came from. `linked: false`: the reader can't open it, so it is only named. A kind
+   the app doesn't know is ignored. */
+export interface ChatSourceDTO {
+  kind: string;
+  id: string;
+  title: string;
+  detail?: string | null;
+  linked: boolean;
 }
 
 export interface ChatFileDTO {
@@ -100,12 +112,10 @@ export interface ChatMention {
 }
 
 export interface ChatNotice {
-  type: "not_member" | "owner_not_member";
+  type: "not_member";
   sub?: string;
   handle?: string;
-  session?: string;
-  owner?: { sub: string; handle: string };
-  offer?: "add" | "add_owner";
+  offer?: "add";
   sees_history?: boolean;
 }
 
@@ -137,6 +147,7 @@ export interface ChatPostDTO {
   edited_at?: number | null;
   deleted?: boolean;
   via?: string | null;
+  sources?: ChatSourceDTO[];                 // @brindle's answers
   request?: string | null;
   client_id?: string | null;                 // the idempotency key, echoed to the message's sender
   mine?: boolean;
@@ -199,21 +210,18 @@ export interface ChatSendDTO {
   here?: boolean;
   files?: string[];
   library?: string | null;
-  as_session?: string | null;
-  kind?: "update" | "question" | "answer";
   expects_answer?: boolean;
 }
 
 export interface ChatPrincipalDTO {
-  kind?: "person" | "team" | "session";
+  kind?: "person" | "team";
   sub?: string;
   handle?: string;
   name?: string;
-  tag?: string;
-  goal?: string;
   member?: boolean;
-  owner?: string;
   size?: number;          // a team's people
+  ai?: boolean;           // @brindle
+  presence?: "active" | "away" | null;       // people only; null: not known (an older server)
 }
 
 export type ChatMemberDTO = ChatPrincipalDTO;
@@ -245,48 +253,16 @@ export interface ChatHitDTO {
 
 export interface ChatSessionDTO {
   root_id?: string;
-  tag?: string;
   /* The person's stored switch; it holds whether or not the session is offered now (`offered`). */
   private?: boolean;
   offered?: boolean;
-  /* The delete of a private session's uploaded log: waiting (queued, goes when the server answers) or
+  /* The delete of a private session's already uploaded log: waiting (queued, goes when the server answers) or
      unconfirmed (not known to be queued, or refused: switching private again repeats it). */
   log_delete?: "waiting" | "unconfirmed" | null;
   conv?: string;
   state?: string;
   request?: string | null;
   preset?: string | null;
-}
-
-export interface ChatWorkRow {
-  session?: string;
-  tag?: string;
-  goal?: string;
-  state?: string;
-  branch?: string;
-  repo?: string;
-  milestone?: string | null;
-  blocked_on?: string | null;
-  plan?: string | null;                      // the Library document id of the plan it builds
-  plan_title?: string | null;                // its title, when the person may read it (the daemon's)
-  mine?: boolean;
-  root_id?: string;
-  /* s3: whose session, on which machine, and since when (a log read names owner and device). */
-  sub?: string | null;
-  device?: string | null;
-  since?: number | null;
-}
-
-export interface ChatWorkDTO {
-  people?: { sub: string; handle?: string; name?: string; sessions: ChatWorkRow[] }[];
-  finished?: ChatWorkRow[];
-}
-
-export interface ChatLogDTO {
-  events?: Record<string, unknown>[];
-  head?: number;
-  more?: boolean;
-  read_only?: boolean;
 }
 
 export interface ChatOrderDTO {
@@ -318,6 +294,7 @@ export interface ChatRequestDTO {
   pending_decision?: "accept" | "reject" | null;
   actions?: string[];
   session?: string | null;
+  via?: string | null;                       // "brindle": it passed the request on
 }
 
 export type ChatGrantLevel = "none" | "read" | "propose";
@@ -401,6 +378,7 @@ export interface ChatState {
   org: string | null;
   me: ChatMeDTO | null;
   settings: Record<string, unknown> | null;
+  features: readonly string[];               // what the server supports (ChatStateDTO.features)
   convs: Record<string, ChatConvDTO>;        // by conv id
   removed: ReadonlyMap<string, ReadonlySet<string>>; // confirmed losses by org, even before the first GET
   rejoins: ReadonlyMap<string, number>; // membership generation per conversation within this account
@@ -439,7 +417,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -699,7 +677,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
-        me: s.me ?? null, settings: s.settings ?? null, convs, removed, rejoins, order: sidebarOrder(rows),
+        me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
         open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_conv": {

@@ -239,25 +239,12 @@ step(1, "UC-15 [search] the member searches the channel from its header and find
   await header.getByRole("button", { name: "Search" }).click();
 });
 
-step(2, "UC-16, UC-19 [active-work, tell] the owner's session shows in the member's Active work; the member's Tell reaches the owner's channel", async () => {
-  const session = await drive<{ session: string; tag: string; address: string }>("session", { conv: made.conv });
-  for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
-  const member = page("member");
-  await member.getByTestId("active-work-toggle").click();
-  const work = member.locator(`[data-testid="work-row"][data-session="${session.session}"]`);
-  await expect(work).toHaveAttribute("data-state", "working");
-  await expect(work.locator('[data-field="repo"]')).toHaveText(session.address);
-
-  await work.getByTestId("work-tell").click();
-  const sheet = member.getByTestId("tell-sheet");
-  const note = `the index moved to v2 ${tag()}`;
-  await sheet.getByRole("textbox").fill(note);
-  await sheet.getByTestId("tell-send").click();
-  await expect(sheet).toHaveCount(0);
-
-  // The owner's screen: the channel shows the note, to the session.
-  await expect(messageRow(page("owner"), note)).toContainText(`.${session.tag}`);
-  await member.getByRole("button", { name: "Close Active work" }).click();
+step(2, "UC-16, UC-19 [channel] the channel offers neither Active work nor Tell, on either screen", async () => {
+  for (const who of ["owner", "member"] as const) {
+    await sidebarRow(who, made.conv!).click();
+    await expect(page(who).getByTestId("channel-header")).toContainText(made.channel!);
+    for (const gone of ["active-work-toggle", "work-tell", "supervisor-chip"]) await expect(page(who).getByTestId(gone)).toHaveCount(0);
+  }
 });
 
 step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document into a message; the member's screen shows its card with the title", async () => {

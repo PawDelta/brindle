@@ -7,12 +7,14 @@ from brindle.service.errors import ServiceError
 
 # Team chat (card r2): the chat switches and admin limits, saved for everyone through the server's chat
 # settings route (server.md, "Routes: settings, rules, findings, order (r1)"). Each is one row here.
-CHAT_SWITCHES = ("team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "private_channels")
+CHAT_SWITCHES = ("team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "private_channels",
+                 "brindle_in_channels")
 CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
+GIT_LOCATIONS = "git_locations"      # a list of addresses; the server checks each
 DISK_EXCEPTIONS = "agent_disk_access_exceptions"
 DISK_POLICY = "agent_disk_policy"
 DISK_MODES = ("blocked", "selected", "everyone")
-CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES)
+CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES, GIT_LOCATIONS)
 
 
 def _require_identity(ent, org, sub):
@@ -127,6 +129,10 @@ def _save_chat(repo, ent, name, value, previous):
         if value not in ("on", "off"):
             raise ServiceError("invalid", "A chat switch is on or off.")
         want = value == "on"
+    elif name == GIT_LOCATIONS:
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ServiceError("invalid", "Git locations are a list of addresses.", 422)
+        want = value
     elif value not in CHAT_CHOICES[name]:
         raise ServiceError("invalid", "Unknown organization setting or value.")
     else:
@@ -169,7 +175,8 @@ def save(body):
         raise ServiceError("forbidden", "only an organization owner or admin can do this", 403)
     _require_identity(ent, org, actor)
     if name in CHAT_SETTINGS:
-        return _save_chat(repo, ent, name, _get(body, "value", str, required=True), _get(body, "previous", (str, int), required=True))
+        value = _get(body, "value", list if name == GIT_LOCATIONS else str, required=True)
+        return _save_chat(repo, ent, name, value, _get(body, "previous", (str, int), required=True))
     value = _get(body, "value", dict if name == provider_updates.SETTING else str, required=True)
     group = _get(body, "group")
     if (group is None and "analysis_docs_enterprise" not in ent.features) or (

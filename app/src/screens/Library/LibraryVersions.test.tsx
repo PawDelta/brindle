@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AnalysisDoc } from "../../api/client";
-import type { ChatOrderDTO, ChatProposalDTO, ChatWorkDTO } from "../../store/chat";
+import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
@@ -49,28 +49,25 @@ it("a row whose list knows a newer version than its detail says so, and no other
 
 const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });
 
-it("channel removal clears mounted all-channel proposals and discards late work and queued moves", async () => {
+it("channel removal clears mounted all-channel proposals and discards queued moves", async () => {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: signedIn("a") });
-  let finishWork!: (work: ChatWorkDTO) => void, finishSave!: (order: ChatOrderDTO) => void;
-  const work = new Promise<ChatWorkDTO>((resolve) => { finishWork = resolve; });
+  let finishSave!: (order: ChatOrderDTO) => void;
   const saving = new Promise<ChatOrderDTO>((resolve) => { finishSave = resolve; });
   const saved: ChatOrderDTO[] = [];
   let channels = ["c", "other"];
   const client = {
     chatOrder: async () => ({ columns: { drafting: ["p", "q"] } }),
     chatPutOrder: async (_conv: string, order: ChatOrderDTO) => { saved.push(order); return saving; },
-    chatWork: async () => channels.includes("c") ? work : {},
     chatProposals: async () => {
       if (!channels.length) throw new Error("offline");
       return { proposals: channels.map((conv) => ({ conv, proposal: conv })) };
     },
     chatDecide: vi.fn(),
   };
-  const records = new Map([["r", { tasks: [{ id: "t", title: "t", state: "running" }] }]]);
   render(<StoreContext.Provider value={store}>
-    <LibraryBoard docs={[plan("p"), plan("q"), plan("r")]} queue={docQueue([])} records={records} folderOf={() => undefined}
-      onOpen={vi.fn()} navigate={vi.fn()} order={{ conv: "c", client }} proposals={{ client }} />
+    <LibraryBoard docs={[plan("p"), plan("q")]} queue={docQueue([])} records={new Map()} folderOf={() => undefined}
+      onOpen={vi.fn()} order={{ conv: "c", client }} proposals={{ client }} />
   </StoreContext.Provider>);
   expect(await screen.findAllByTestId("library-proposal")).toHaveLength(2);
   const down = () => fireEvent.click(within(screen.getAllByTestId("card-order")[0]).getAllByRole("button")[1]);
@@ -83,11 +80,7 @@ it("channel removal clears mounted all-channel proposals and discards late work 
   await act(async () => {
     store.dispatch({ type: "chat_state", state: { ...signedIn("a"), conversations: [{ conv: "c" }, { conv: "other" }] } });
   });
-  await act(async () => {
-    finishWork({ people: [{ sub: "a", sessions: [{ session: "private", plan: "r" }] }] });
-    finishSave(saved[0]);
-  });
-  expect.soft(screen.queryByTestId("card-builder")).toBeNull();
+  await act(async () => finishSave(saved[0]));
   expect.soft(saved).toHaveLength(1);
   await act(async () => { store.dispatch({ type: "chat_conv", conv: "other", row: null }); });
   expect(screen.queryByTestId("library-proposal")).toBeNull();

@@ -15,6 +15,7 @@ import { RailShell } from "../Session/Visuals/ReviewRail";
 import { useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
+import { useChatFeature } from "./people";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { useChatWindow, useScrollTarget } from "./useChat";
 
@@ -32,6 +33,7 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({ client, conv, root, people, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
+  const brindle = useChatFeature("brindle");
   const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -78,7 +80,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-3 pb-3">
-        <Composer value={text} onText={setText} onSend={send} people={people} placeholder="Reply in thread" draftKey={draftKey} attach={false} testId="thread-composer" />
+        <Composer value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} testId="thread-composer" />
       </div>
     </RailShell>
   );

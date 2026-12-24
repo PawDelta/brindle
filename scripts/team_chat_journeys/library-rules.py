@@ -8,8 +8,7 @@ screens does, at /library-rules/<action>:
   owner's brindle database (a provider that runs no process). The owner's own daemon offers it to the
   channel, or not, as it decides (session_log.Uploader); nothing is sent for it here. ``private`` makes it
   private before the daemon first sees it.
-- session-private: the owner's daemon's private switch for it, the route the app's client has and no
-  screen calls; session-end: its root agent done, as when the person stops it.
+- session-end: its root agent done, as when the person stops it.
 - plan: a plan that session proposed, shared with the organization and taken to ``stage``: drafting,
   review (the member a required reviewer of version 1), approved (the author's sign-off of its revision)
   or building (approved, its build claimed by the owner on the server), read so by the member's daemon
@@ -71,7 +70,7 @@ print(json.dumps(out))
     def actions(self) -> dict:
         return {f"/library-rules/{name}": action for name, action in (
             ("channel", self.lr_channel), ("link", self.lr_link), ("local-session", self.lr_local_session),
-            ("session-private", self.lr_session_private), ("session-end", self.lr_session_end),
+            ("session-end", self.lr_session_end),
             ("plan", self.lr_plan), ("unshare", self.lr_unshare), ("findings", self.lr_findings),
             ("agent", self.lr_agent), ("propose", self.lr_propose), ("rules", self.lr_rules),
             ("rules-at-once", self.lr_rules_at_once))}
@@ -108,18 +107,11 @@ print(json.dumps(out))
 
     def lr_local_session(self, body: dict) -> dict:
         linked = self.lr_link(body)
-        if not self.__dict__.get("lr_transcripts"):   # once: each turn costs the server's limit two calls
-            self.settings(transcripts=True)
-            self.__dict__["lr_transcripts"] = True
         got = json.loads(self.in_owner(self.LIBRARY_RULES_SEED, json.dumps({
             "root": f"journey_{uuid.uuid4().hex[:10]}", "repo": linked["repo"],
             "branch": body.get("branch") or f"feat/cache-{uuid.uuid4().hex[:6]}", "goal": body.get("goal"),
             "private": bool(body.get("private")), "plan": body.get("plan")})))
         return {**got, "address": linked["address"]}
-
-    def lr_session_private(self, body: dict) -> dict:
-        status, got = self._lr_daemon(self.owner, "PUT", f"/chat/sessions/{body['root']}/private", {"private": True})
-        return {"status": status, "answer": got}
 
     def lr_session_end(self, body: dict) -> dict:
         self.in_owner(self.LIBRARY_RULES_END, body["root"])
@@ -183,15 +175,6 @@ print(json.dumps(out))
             return got
 
         tc.look(f"the member's daemon to read the plan at {stage}", read, step=tc.SERVER_STEP)
-        if stage == "building" and body.get("conv"):
-            # The session building it names the plan in its status at the owner's daemon's next pass after the
-            # share (session_log.Uploader): the channel's work the board and Active work read names it then.
-            def named() -> dict | None:
-                status, got = self._lr_daemon(member, "GET", f"/chat/conversations/{body['conv']}/work")
-                return next((s for p in (got or {}).get("people") or [] for s in p.get("sessions") or []
-                             if s.get("session") == made["root"] and s.get("plan") == doc), None) if status == 200 else None
-
-            tc.look("the building session's status to name the plan in the channel's work", named, step=tc.SERVER_STEP)
         return {"doc": doc, "plan": plan, "title": title, "root": made["root"], "address": made["address"]}
 
     def lr_rules(self, body: dict) -> dict:

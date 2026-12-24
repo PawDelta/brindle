@@ -10,6 +10,7 @@ import { button } from "../../components/ui";
 import type { Route } from "../../routes";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import { PresenceDot } from "./people";
 
 export interface PersonCardProps {
   client: DaemonClient;
@@ -19,6 +20,9 @@ export interface PersonCardProps {
   handle?: string;
   /* "you", or "member of # search". */
   role?: string;
+  /* @brindle: an AI agent, in every channel, that isn't messaged directly. */
+  ai?: boolean;
+  presence?: "active" | "away" | null;
   /* The name the card opened from: the card sits under it, and a click on it closes the card itself. */
   anchor: HTMLElement;
   onClose(): void;
@@ -26,7 +30,7 @@ export interface PersonCardProps {
 
 const WIDTH = 300;
 
-export function PersonCard({ client, navigate, sub, name, handle, role, anchor, onClose }: PersonCardProps): ReactElement {
+export function PersonCard({ client, navigate, sub, name, handle, role, ai, presence, anchor, onClose }: PersonCardProps): ReactElement {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const [account] = useState(() => verifiedChatAccount(chat));
@@ -95,16 +99,20 @@ export function PersonCard({ client, navigate, sub, name, handle, role, anchor, 
     <div ref={card} role="dialog" aria-label={name} tabIndex={-1} data-testid="person-card" style={{ ...place, width: WIDTH }}
       className="fixed z-30 grid gap-2.5 rounded-[var(--r)] border border-line-strong bg-surface p-3.5 text-[14px] shadow-xl outline-none">
       <div className="flex items-center gap-2.5">
-        <PersonAvatar name={name} sub={sub} />
+        <PersonAvatar name={name} sub={sub} kind={ai ? "brindle" : "person"} />
         <div className="min-w-0">
-          <b className="block truncate font-semibold text-ink">{name}</b>
+          <b className="flex items-center gap-1.5 truncate font-semibold text-ink">{name}<PresenceDot presence={presence} /></b>
           <small className="block text-[12px] text-ink-2">
-            {handle && <span className="font-mono">@{handle}</span>}
-            {handle && role ? " · " : ""}{role}
+            {ai ? <><span className="font-mono">@brindle</span> · AI agent · a member of every channel</> : (
+              <>
+                {handle && <span className="font-mono">@{handle}</span>}
+                {handle && role ? " · " : ""}{role}
+              </>
+            )}
           </small>
         </div>
       </div>
-      {active && account.sub !== sub && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={message}>Message</button></div>}
+      {!ai && active && account.sub !== sub && <div><button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={message}>Message</button></div>}
       {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
     </div>,
     document.body,

@@ -133,7 +133,8 @@ def _chat_row(r: dict) -> dict | None:
         sender=ChatSenderDTO(kind=_text(sender.get("kind")) or "person", sub=_text(sender.get("sub")),
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
-        waiting=r.get("waiting") is True, request=request, session=session, id=perm)
+        waiting=r.get("waiting") is True, request=request,
+        via=_text(r.get("via")) if request else None, session=session, id=perm)
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
             "at": _int(r.get("at")) or _int(r.get("created_at")),
             "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}

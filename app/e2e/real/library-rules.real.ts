@@ -1,6 +1,7 @@
 /* The library-rules journey in a real browser over real daemons: the Library board, its cards, Ask a
-   teammate, rule suggestions and Team rules, and Active work, which the board's cards open. Its use cases are
-   this journey's in journeys.json; run it with `scripts/team_chat_browser_journey.py --journey library-rules`.
+   teammate, rule suggestions and Team rules. Active work is gone, so its use cases check that no screen offers
+   it. Its use cases are this journey's in journeys.json; run it with
+   `scripts/team_chat_browser_journey.py --journey library-rules`.
 
    Each step is a test whose title, a string literal, is "<UC ids> [<mock-up screens>] <what is checked>"
    (as in team-chat.real.ts): the script finds the steps by their titles, statically, for the coverage check.
@@ -154,26 +155,6 @@ const rule = (rules: Locator, text: string) => rules.locator("li[data-decision]"
 async function rulesOf(who: Who, wait: { has?: string; gone?: string; caught_up?: boolean }): Promise<Locator> {
   await drive("library-rules/rules", { who, ...wait });
   return teamRules(who);
-}
-
-/* The channel's Active work panel, open. */
-async function activeWork(who: Who, conv: string): Promise<Locator> {
-  await openConv(who, conv);
-  const p = page(who);
-  await p.getByTestId("active-work-toggle").click();
-  const work = p.getByTestId("active-work");
-  await expect(work).toHaveAttribute("data-state", "loaded");
-  return work;
-}
-
-/* Refresh Active work until `check` holds: the owner's daemon offers a session to the server on its own
-   pace (the uploader's pass), so the member's screen sees it some seconds later. */
-async function until(work: Locator, check: () => Promise<void>) {
-  await expect(async () => {
-    await work.getByRole("button", { name: "Refresh" }).click();
-    await expect(work).toHaveAttribute("data-state", "loaded");
-    await check();
-  }).toPass({ intervals: [3_000], timeout: 90_000 });
 }
 
 /* The journey runs in parts, each against a server and daemons of its own (E2E_PART, from the script;
@@ -331,82 +312,36 @@ step(1, "UC-54 [channel] Not now closes a rule suggestion and adds no rule", asy
   await expect(rule(await teamRules("owner"), summary)).toHaveCount(0);
 });
 
-/* Part 2's Active work steps come before its steps that open the owner's Library, whose calls would spend
-   the owner's minute (F-library-rules-6) while the owner's Active work reads the channel's work. */
-step(2, "UC-16, UC-86 [active-work] the owner's session shows in the member's Active work under the owner, labelled by its repository, with its tag, branch, state, Tell and Check status; the owner's own screen marks it theirs", async () => {
-  const branch = `feat/cache-${tag()}`;
-  const { root } = await drive<{ root: string }>("library-rules/local-session", { conv: made.conv, branch });
-  const work = await activeWork("member", made.conv!);
-  const row = work.locator('[data-testid="work-person"][data-sub="owner"]').locator(`[data-testid="work-row"][data-session="${root}"]`);
-  await until(work, () => expect(row).toHaveCount(1));
-  await expect(row.locator('[data-field="repo"]')).toHaveText("github.com/acme/search");
-  await expect(row.getByTestId("work-open")).toContainText(branch.split("/")[1]);
-  await expect(row).toContainText(branch);
-  await expect(row.locator('[data-field="state"]')).not.toBeEmpty();
-  await expect(row.getByTestId("work-tell")).toBeVisible();
-  await row.getByTestId("work-status").click();
-  await expect(page("member").getByTestId("status-records")).toBeVisible();
-  await page("member").getByRole("button", { name: "Done" }).click();
-
-  const mine = await activeWork("owner", made.conv!);
-  const own = mine.locator(`[data-testid="work-row"][data-session="${root}"]`);
-  await until(mine, () => expect(own).toHaveAttribute("data-mine", "true"));
+step(2, "UC-16, UC-67, UC-69, UC-86 [channel] a channel shows no Active work, Tell or session on either screen, whether its linked repository has the owner's sessions, one of them private, or none", async () => {
+  const branches = [`feat/cache-${tag()}`, `scratch-${tag()}`];
+  await drive("library-rules/local-session", { conv: made.conv, branch: branches[0] });
+  await drive("library-rules/local-session", { conv: made.conv, branch: branches[1], private: true });
+  const billing = (await drive<{ conv: string }>("channel", { name: `billing-${tag()}` })).conv;
+  await drive("library-rules/link", { conv: billing, address: "github.com/acme/billing" });
+  for (const who of both) {
+    for (const conv of [made.conv!, billing]) {
+      await expect(sidebarRow(who, conv)).toHaveCount(1);
+      await openConv(who, conv);
+      for (const gone of ["active-work-toggle", "active-work", "work-tell", "supervisor-chip"]) await expect(page(who).getByTestId(gone)).toHaveCount(0);
+      for (const branch of branches) await expect(page(who).getByRole("main")).not.toContainText(branch);
+    }
+  }
 });
 
-step(2, "UC-17 [active-work, backlog] Active work's Library link opens the Library", async () => {
-  const work = await activeWork("member", made.conv!);
-  await work.getByRole("button", { name: "Library" }).click();
-  await expect(page("member").getByTestId("library-rail")).toBeVisible();
-  await expect(page("member").getByTestId("docs")).toBeVisible();
-});
-
-step(2, "UC-17 [active-work, backlog] a row whose session builds a plan names the plan, and the name opens its card on the board", async () => {
+step(2, "UC-17 [channel, backlog] a plan being built is a card on the channel's board, opened from the header's Library entry, with no Active work between them", async () => {
   const built = await plan("building", "Cache the index");
-  const work = await activeWork("member", made.conv!);
-  const row = work.locator(`[data-testid="work-row"][data-session="${built.root}"]`);
-  // The owner's daemon names the plan in the session's status at its next pass once the plan is shared, which
-  // can come after the pass that first offered the session: Refresh until the row names it.
-  await until(work, async () => {
-    await expect(row).toHaveCount(1);
-    await expect(row.getByTestId("work-plan")).toContainText(built.title);
-  });
-  await row.getByTestId("work-plan").click();
-  await expect(card(page("member").getByTestId("library-board"), "building", built.title)).toHaveAttribute("data-focused", "true");
+  const theirs = await channelBoard("member");
+  await expect(card(theirs, "building", built.title)).toHaveCount(1);
+  await expect(page("member").getByTestId("active-work-toggle")).toHaveCount(0);
 });
 
-step(4, "UC-51 [backlog, active-work] a card in Building names the session building it, and the name opens its row in Active work", async () => {
+step(4, "UC-51 [backlog] a card in Building names the owner who is building it, as plain text that opens no session", async () => {
   const built = await plan("building", "Shard the index");
   const theirs = await channelBoard("member");
   const building = card(theirs, "building", built.title);
   await expect(building).toHaveCount(1);
-  await expect(building.getByTestId("card-builder")).toBeVisible();
-  await building.getByTestId("card-builder").click();
-  await expect(page("member").locator(`[data-testid="work-row"][data-session="${built.root}"]`)).toBeVisible();
-});
-
-step(2, "UC-69 [active-work] a session private from its start never shows in Active work; one switched to private leaves its running rows", async () => {
-  const hidden = await drive<{ root: string }>("library-rules/local-session", { conv: made.conv, branch: `scratch-${tag()}`, private: true });
-  const shown = await drive<{ root: string }>("library-rules/local-session", { conv: made.conv, branch: `feat/tokens-${tag()}` });
-  const work = await activeWork("member", made.conv!);
-  const running = (root: string) => work.locator('[data-testid="work-person"]').locator(`[data-testid="work-row"][data-session="${root}"]`);
-  await until(work, () => expect(running(shown.root)).toHaveCount(1));
-  // The daemon's pass that offered the second session read the first, private one too.
-  await expect(work.locator(`[data-testid="work-row"][data-session="${hidden.root}"]`)).toHaveCount(0);
-
-  await drive("library-rules/session-private", { root: shown.root });
-  await until(work, () => expect(running(shown.root)).toHaveCount(0));
-  await expect(work.locator(`[data-testid="work-row"][data-session="${hidden.root}"]`)).toHaveCount(0);
-});
-
-step(2, "UC-67 [channel, active-work] a channel whose linked repository has no sessions shows Active work's empty line on both screens", async () => {
-  const billing = (await drive<{ conv: string }>("channel", { name: `billing-${tag()}` })).conv;
-  await drive("library-rules/link", { conv: billing, address: "github.com/acme/billing" });
-  for (const who of both) {
-    await expect(sidebarRow(who, billing)).toHaveCount(1);
-    const work = await activeWork(who, billing);
-    await expect(work.getByTestId("work-empty")).toBeVisible();
-    await expect(work.getByTestId("work-row")).toHaveCount(0);
-  }
+  await expect(building.getByTestId("card-builder")).toContainText("owner");
+  await expect(building.locator('button[data-testid="card-builder"]')).toHaveCount(0);
 });
 
 step(2, "UC-85 [channel, backlog] an outside agent's proposed rule is the rule suggestion marked with its name; nothing changes until the member adds it", async () => {

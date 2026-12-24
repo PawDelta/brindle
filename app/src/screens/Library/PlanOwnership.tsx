@@ -232,7 +232,7 @@ export function needsFooter(o: PlanOwnershipDTO, stage: string, request: CardReq
   return showsOwner(stage) && ownershipState(o) !== "shipped";
 }
 
-const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer?: Viewer) =>
+export const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer?: Viewer) =>
   !p ? "nobody" : viewer?.id && p.id === viewer.id ? "you" : p.name || "A teammate";
 
 const day = (at?: number | null) => (at ? new Date(at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null);

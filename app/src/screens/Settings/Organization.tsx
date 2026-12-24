@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DaemonError, DISK_POLICY, isChatSetting, type ChatSettingName, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
+import { DaemonError, DISK_POLICY, GIT_LOCATIONS, isChatSetting, type ChatSettingName, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
 import { plainError } from "../../api/wording";
 import { alert, field, h2, label, main, quiet } from "../../components/ui";
+import { useChatFeature } from "../Chat/people";
+import { GitLocationsRow } from "./GitLocationsRow";
 import { OutsideAgents } from "./OutsideAgents";
 import { PROVIDER_UPDATE_CHOICES } from "./ProviderUpdatesSetting";
 import { DiskPolicyRow, type DiskUpdate } from "./DiskPolicyRow";
@@ -15,17 +17,20 @@ const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   { id: "import_upload", name: "Imported folders", help: "Folders people add to the Library are uploaded, so briefs can draw on them." },
   { id: "provider_cli_updates", name: "Provider CLI updates", help: "How brindle updates provider CLIs when their workers are idle." },
   // Team chat r2 (UC-34, UC-91, UC-92): the chat switches and admin limits, saved for everyone.
-  { id: "team_chat", name: "Team chat", help: "Channels and direct messages for the organization. Off, the Channels and Direct messages groups are gone." },
-  { id: "transcripts", name: "Supervisor transcripts", help: "Members can read a teammate's supervisor session through a channel they share." },
-  { id: "slack", name: "Slack", help: "Channels can be linked to Slack channels." },
+  { id: "team_chat", name: "Team chat", help: "Channels, direct messages and threads." },
+  { id: "brindle_in_channels", name: "@brindle in channels", help: "brindle's AI agent is a member of every channel. It answers from the Library board, names a plan without linking it when the asker cannot open it, and passes questions and work requests on. Its name always carries “AI · brindle”. It never accepts work; the owner does." },
+  { id: "slack", name: "Slack", help: "Channels can be linked to Slack channels. Slack gets channel messages only; no direct messages or approvals." },
   { id: "outside_agents", name: "Outside agents", help: "Agents outside brindle can join channels with a token." },
-  { id: "agent_work_requests", name: "Agent work requests", help: "An outside agent can ask a member's supervisor for work, through the member's Inbox." },
+  { id: "agent_work_requests", name: "Agent work requests", help: "An outside agent can ask a member for work; it waits in their Inbox." },
   { id: "create_channels", name: "Who creates channels", help: "Everyone, or only admins." },
   { id: "private_channels", name: "Private channels", help: "Whether channels can be private to their members." },
 ];
 
 // The server's defaults (chat_settings.DEFAULTS), for a reply that leaves one out.
-const CHAT_DEFAULTS: Record<ChatSettingName, string> = { team_chat: "off", transcripts: "off", slack: "off", outside_agents: "off", agent_work_requests: "off", create_channels: "everyone", private_channels: "on" };
+const CHAT_DEFAULTS: Record<ChatSettingName, string> = { team_chat: "off", brindle_in_channels: "on", slack: "off", outside_agents: "off", agent_work_requests: "off", create_channels: "everyone", private_channels: "on" };
+
+// What stops with Team chat, so can't be changed while it is off.
+const NEEDS_CHAT: readonly OrgSettingName[] = ["brindle_in_channels", "slack", "outside_agents"];
 
 function chatValue(state: OrgSettings, id: ChatSettingName): string {
   const got = state.chat?.settings[id];
@@ -81,7 +86,7 @@ function display(state: OrgSettings, id: OrgSettingName) {
 
 export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> & Partial<Pick<DaemonClient, "chatPeople">>; adminOrgId?: string }) {
   const [state, setState] = useState<OrgSettings | null>(null);
-  const [editing, setEditing] = useState<OrgSettingName | typeof DISK_POLICY | null>(null);
+  const [editing, setEditing] = useState<OrgSettingName | typeof DISK_POLICY | typeof GIT_LOCATIONS | null>(null);
   const [selected, setSelected] = useState("off");
   const [membersChoose, setMembersChoose] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -119,6 +124,9 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     return (await client.chatPeople(q, undefined, { org: state.org_id, sub: state.actor_sub })).people;
   }, [client, state, chatAvailable]);
   const canControl = !!adminOrgId && adminOrgId === state?.org_id && !scope;
+  // @brindle's row shows where the server has it, and while it is off, so it can be turned back on.
+  const brindle = useChatFeature("brindle") || view?.chat?.settings.brindle_in_channels === false;
+  const chatOff = !!view?.chat && valueOf(view, "team_chat") === "off";
 
   const open = (id: OrgSettingName) => {
     if (!view || !canEdit(id) || saving.current) return;
@@ -128,7 +136,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     setEditing(id);
     setError(null);
   };
-  const save = async (update?: DiskUpdate) => {
+  const save = async (update?: DiskUpdate | string[]) => {
     if (!state || !editing || saving.current) return;
     const current = generation.current;
     const id = editing;
@@ -146,7 +154,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       if (scope && !next.policy.groups[scope]) setScope("");
     };
     if (id === DISK_POLICY && (!state.chat?.agent_disk_policy?.can_edit || scope || !update)) return;
-    const value = id === DISK_POLICY ? update!
+    const value = id === DISK_POLICY || id === GIT_LOCATIONS ? update!
       : id === "provider_cli_updates" ? { mode: selected as ProviderUpdateMode, locked: !membersChoose }
       : id === "share_links" || isChatSetting(id) ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
     saving.current = true;
@@ -156,7 +164,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       let got = await client.setOrgSetting(state, id, value, scope || undefined);
       if (generation.current !== current) return;
       // Policy saves omit chat. Read its current availability before replacing the panel.
-      if (sameAccount(got) && id !== DISK_POLICY && !isChatSetting(id) && !got.chat) {
+      if (sameAccount(got) && id !== DISK_POLICY && id !== GIT_LOCATIONS && !isChatSetting(id) && !got.chat) {
         try {
           got = await client.orgSettings();
         } catch (readError) {
@@ -196,15 +204,18 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     {!state && !error && <p role="status" className="text-sm text-ink-3">Loading organization settings…</p>}
     {view && [true, false].map(isFixed => <div key={String(isFixed)} className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-baseline gap-s2 px-s2"><h3 className={label}>{isFixed ? "Set for everyone" : "Members choose"}</h3><span className="text-xs text-ink-3">{isFixed ? "Members see the value and can't change it." : "Each person starts with the value shown."}</span></div>
-      {ROWS.filter(row => (!scope || (row.id !== "share_links" && row.id !== "provider_cli_updates")) && (!isChatSetting(row.id) || (!!view.chat && !scope)) && fixed(view, row.id) === isFixed).map(row => <div key={row.id} data-testid={`org-setting-${row.id}`} data-state={editing === row.id ? "editing" : "reading"} className={`border-t px-s2 py-s1 ${editing === row.id ? "border-branch" : "border-line"}`}>
+      {ROWS.filter(row => (!scope || (row.id !== "share_links" && row.id !== "provider_cli_updates")) && (!isChatSetting(row.id) || (!!view.chat && !scope)) && (row.id !== "brindle_in_channels" || brindle) && fixed(view, row.id) === isFixed).map(row => <div key={row.id} data-testid={`org-setting-${row.id}`} data-state={editing === row.id ? "editing" : "reading"} className={`border-t px-s2 py-s1 ${editing === row.id ? "border-branch" : "border-line"}`}>
         {editing === row.id ? <div className="flex flex-col gap-s1">
           <div className="flex items-baseline justify-between gap-s2"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p></div><span className="text-xs font-medium uppercase tracking-wider text-branch">Changing</span></div>
           <fieldset disabled={busy} className="flex flex-col gap-1.5"><legend className="sr-only">{row.name}</legend>{choices(row.id).map(choice => <label key={choice.value} className="flex items-start gap-2.5 text-sm"><input type="radio" name={`org-${row.id}`} value={choice.value} checked={selected === choice.value} onChange={() => setSelected(choice.value)} className="mt-1 accent-branch" /><span>{choice.name}<span className="block text-xs text-ink-3">{choice.help}</span></span></label>)}</fieldset>
           {row.id !== "share_links" && !isChatSetting(row.id) && <label className="flex items-center gap-2.5 border-t border-line pt-s1 text-sm"><input type="checkbox" checked={membersChoose} disabled={busy} onChange={e => setMembersChoose(e.target.checked)} />Members can change this<span className="text-ink-3">· unticked, it moves to Set for everyone</span></label>}
-          <p className="text-[13px] text-ink-2">{membersChoose && row.id !== "share_links" ? "This becomes the starting value. Members keep their own choices." : row.id === "store" ? `This fixes the Library destination for ${scope ? "this group" : "everyone"}. Existing plans stay where they are; this change does not move them.` : `This applies to ${scope ? "this group" : "everyone"}. Members see the value in Settings and cannot change it.`}</p>
-          <div className="flex justify-end gap-s1"><button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button type="button" className={main} disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : scope ? "Save for group" : "Save for everyone"}</button></div>
-        </div> : <div className="grid grid-cols-[minmax(0,1fr)_minmax(120px,280px)_64px] items-center gap-x-s3"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p></div><span className="text-sm">{display(view, row.id)}</span>{canEdit(row.id) ? <button type="button" className={`${quiet} justify-self-end text-xs`} aria-label={`Change ${row.name}`} disabled={busy} onClick={() => open(row.id)}>Change</button> : <span className="text-xs text-ink-3">{scope ? "Org policy" : "Enterprise"}</span>}</div>}
+          <p className="text-[13px] text-ink-2">{row.id === "team_chat" && selected === "off" ? `Channels, direct messages and threads are hidden for the whole organization until an organization admin turns this back on. ${brindle ? "@brindle, Slack" : "Slack"} and outside agents stop with it. Sessions keep running.` : membersChoose && row.id !== "share_links" ? "This becomes the starting value. Members keep their own choices." : row.id === "store" ? `This fixes the Library destination for ${scope ? "this group" : "everyone"}. Existing plans stay where they are; this change does not move them.` : `This applies to ${scope ? "this group" : "everyone"}. Members see the value in Settings and cannot change it.`}</p>
+          <div className="flex justify-end gap-s1"><button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button type="button" className={main} disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : row.id === "team_chat" && selected === "off" ? "Turn team chat off" : scope ? "Save for group" : "Save for everyone"}</button></div>
+        </div> : <div className="grid grid-cols-[minmax(0,1fr)_minmax(120px,280px)_64px] items-center gap-x-s3"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p>{row.id === "team_chat" && chatOff && <p className="mt-1 text-xs text-sap" data-state="chat-off">Team chat is off for everyone. The {brindle ? "three" : "two"} settings below depend on it and are unavailable until it is on again.</p>}</div><span className="text-sm">{display(view, row.id)}</span>{canEdit(row.id) ? <button type="button" className={`${quiet} justify-self-end text-xs`} aria-label={`Change ${row.name}`} disabled={busy || (chatOff && NEEDS_CHAT.includes(row.id))} onClick={() => open(row.id)}>Change</button> : <span className="text-xs text-ink-3">{scope ? "Org policy" : "Enterprise"}</span>}</div>}
       </div>)}
+      {isFixed && !scope && view.chat?.settings.git_locations && <GitLocationsRow locations={view.chat.settings.git_locations}
+        editing={editing === GIT_LOCATIONS} busy={busy} onEdit={() => { setEditing(GIT_LOCATIONS); setError(null); }}
+        onCancel={() => setEditing(null)} onSave={(locations) => void save(locations)} />}
       {isFixed && !scope && view.chat && <DiskPolicyRow policy={view.chat.agent_disk_policy}
         editing={editing === DISK_POLICY} busy={busy} chatAvailable={chatAvailable} loadPeople={loadPeople}
         onEdit={() => { setEditing(DISK_POLICY); setError(null); }} onCancel={() => setEditing(null)} onSave={save} />}

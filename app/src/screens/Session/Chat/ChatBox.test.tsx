@@ -351,9 +351,8 @@ describe("ChatBox paste/drop owner", () => {
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
   });
 
-  it("UC-20 the mention picker says what a mention of a teammate's supervisor does (F-inbox-supervisors-1), and opens on words typed before the people arrived", () => {
-    const people = { repliesReach: false, people: [{ key: "s_cache", name: "maya.cache", group: "supervisor" as const,
-      session: { sub: "usr_maya", owner: "maya", tag: "cache" } }] };
+  it("UC-20 the mention picker opens on words typed before the people arrived", () => {
+    const people = { repliesReach: false, people: [{ key: "u_maya", name: "maya", group: "member" as const }] };
     function Box({ loaded }: { loaded?: typeof people }) {
       const [text, setText] = useState("");
       return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="f1-picker" attach={false} people={loaded} />;
@@ -361,10 +360,9 @@ describe("ChatBox paste/drop owner", () => {
     const view = render(<Box />);
     const box = screen.getByPlaceholderText("Message #general");
     act(() => box.focus());
-    fireEvent.change(box, { target: { value: "@maya.", selectionStart: 6, selectionEnd: 6 } });
+    fireEvent.change(box, { target: { value: "@may", selectionStart: 4, selectionEnd: 4 } });
     view.rerender(<Box loaded={people} />);
-    const list = screen.getByTestId("mention-list");
-    expect([...list.querySelectorAll(":not([role=option])")].some((el) => /information/i.test(el.textContent ?? ""))).toBe(true);
+    expect(screen.getByTestId("mention-list").querySelectorAll("[role=option]")).toHaveLength(1);
   });
 
   it("drop screenshot bytes without a path waits for Send", async () => {

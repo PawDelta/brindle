@@ -1,4 +1,4 @@
-/* Settings, Notifications: what notifies, the pause, and how supervisors' messages to the person
+/* Settings, Notifications: what notifies, the pause, and how @brindle's messages to the person
    notify (Team chat card c2; docs/design/team-chat/spec.md, section 5.8; UC-33, UC-62). The level and the
    pause belong to the person (PUT /v1/chat/me, which waits on the server so every machine agrees); a mute
    and a followed thread belong to one conversation (PUT .../prefs, which shows at once). The Inbox and
@@ -26,8 +26,8 @@ const LEVELS: { id: Level; label: string; help: string }[] = [
   { id: "nothing", label: "Nothing", help: "No notifications. The Inbox still lists what is for you." },
 ];
 const TOLD: { id: NonNullable<ChatMeDTO["told_notify"]>; label: string }[] = [
-  { id: "always", label: "Every message a teammate's supervisor sends you" },
-  { id: "asked", label: "Only when it asks you something" },
+  { id: "always", label: "Every message @brindle sends you" },
+  { id: "asked", label: "Only when it needs an answer from you" },
 ];
 
 /* Ends of a pause the person can pick, in epoch seconds from `now` (ms): an hour, or tomorrow at 9:00. */
@@ -152,17 +152,19 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
           ))}
         </div>
       </Part>
-      <Part id="notify-told" title="Supervisors' messages to you" blurb="When a teammate's supervisor messages you.">
-        <div role="radiogroup" aria-label="Supervisors' messages to you" className="grid gap-1 py-1">
-          {TOLD.map((t) => (
-            <label key={t.id} className="flex items-center gap-2 text-sm text-ink">
-              <input type="radio" name="notify-told" value={t.id} checked={(me?.told_notify ?? "always") === t.id} disabled={busy !== null}
-                onChange={() => setMe("told", { told_notify: t.id })} />
-              {t.label}
-            </label>
-          ))}
-        </div>
-      </Part>
+      {chat.features.includes("brindle") && (
+        <Part id="notify-told" title="@brindle's messages to you" blurb="When @brindle brings you a teammate's question or work request.">
+          <div role="radiogroup" aria-label="@brindle's messages to you" className="grid gap-1 py-1">
+            {TOLD.map((t) => (
+              <label key={t.id} className="flex items-center gap-2 text-sm text-ink">
+                <input type="radio" name="notify-told" value={t.id} checked={(me?.told_notify ?? "always") === t.id} disabled={busy !== null}
+                  onChange={() => setMe("told", { told_notify: t.id })} />
+                {t.label}
+              </label>
+            ))}
+          </div>
+        </Part>
+      )}
       <Part id="notify-mute" title="Muted conversations" blurb="A muted conversation shows only a mention of you.">
         {convs.length === 0 ? <p className="py-1 text-sm text-ink-3">You're in no conversations yet.</p> : (
           <ul className="grid gap-0.5 py-1">

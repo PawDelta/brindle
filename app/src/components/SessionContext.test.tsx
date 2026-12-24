@@ -6,63 +6,8 @@ import { connectDaemon, inTestContext } from "../test/harness";
 import { REPO, root } from "../test/fixtures";
 import { SessionContext } from "./SessionContext";
 
-describe("SessionContext chat tag", () => {
-  // Without globals nothing unmounts between tests, and they run in any order.
-  afterEach(cleanup);
-
-  it("shows the session's tag as the server kept it before any rename (F-settings-off-7)", async () => {
-    const session = (id: string) => ({ id, workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" });
-    const daemon = new FakeDaemon({
-      repos: [{ repo_root: REPO, name: "proj" }],
-      workspaces: [root],
-      sessions: [session("sup1"), session("sup2")],
-      chat: {
-        state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
-        messages: {}, threads: {}, pending: [], members: {}, people: [],
-        sessions: { sup1: { root_id: "sup1", tag: "cache2" }, sup2: { root_id: "sup2", tag: "review" } },
-      },
-    });
-    const client = daemon.client();
-    const { store } = connectDaemon(daemon, client);
-    store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] } });
-    const shown = (root: string) => (
-      <SessionContext session={{ root, repo: REPO }} route={{ screen: "session", root, repo: REPO }} navigate={() => {}} refresh={async () => {}} />
-    );
-    const { rerender } = render(inTestContext(shown("sup1"), { client, store }, { daemon: true, sessions: true }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Rename chat tag" }).textContent).toContain("cache2"));
-    rerender(inTestContext(shown("sup2"), { client, store }, { daemon: true, sessions: true }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Rename chat tag" }).textContent).toContain("review"));
-  });
-
-  it("UC-30 reads the tag again when the daemon says the session changed (F-settings-off-10)", async () => {
-    // A session not yet offered to the team has no tag; the server gives it one later.
-    const chat = {
-      state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
-      messages: {}, threads: {}, pending: [], members: {}, people: [],
-      sessions: { sup1: { root_id: "sup1" } as { root_id: string; tag?: string } },
-    };
-    const daemon = new FakeDaemon({
-      repos: [{ repo_root: REPO, name: "proj" }],
-      workspaces: [root],
-      sessions: [{ id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" }],
-      chat,
-    });
-    const client = daemon.client();
-    const { store } = connectDaemon(daemon, client);
-    store.dispatch({ type: "chat_state", state: chat.state });
-    const { container } = render(inTestContext(
-      <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} />,
-      { client, store }, { daemon: true, sessions: true }));
-    const shown = () => within(container).getByRole("button", { name: "Rename chat tag" }).textContent;
-    await waitFor(() => expect(shown()).toContain("set"));
-    await act(async () => {});
-    chat.sessions.sup1.tag = "cache";
-    act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
-    await waitFor(() => expect(shown()).toContain("cache"));
-  });
-});
-
 describe("SessionContext owner_privacy", () => {
+  // Without globals nothing unmounts between tests, and they run in any order.
   afterEach(cleanup);
 
   // A session already offered to the team (it has a channel), so it is not private; `held` overrides what
@@ -71,7 +16,7 @@ describe("SessionContext owner_privacy", () => {
     const chat = {
       state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
       messages: {}, threads: {}, pending: [], members: {}, people: [],
-      sessions: { sup1: { root_id: "sup1", tag: "cache", conv: "c_sessions", private: false, ...held } as ChatSessionDTO },
+      sessions: { sup1: { root_id: "sup1", conv: "c_sessions", private: false, ...held } as ChatSessionDTO },
       privateRefusal: refusal,
     };
     const daemon = new FakeDaemon({
@@ -98,18 +43,6 @@ describe("SessionContext owner_privacy", () => {
   // The daemon says the session changed, as it does when the uploader offers it again or a delete is delivered.
   const told = (daemon: FakeDaemon) => act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
 
-  it("tag_account: a daemon switch during editing cannot rename another person's tag", async () => {
-    const { chat } = offered();
-    await screen.findByRole("switch");
-    fireEvent.click(screen.getByRole("button", { name: "Rename chat tag" }));
-    const input = within(screen.getByTestId("chat-tag")).getByRole("textbox");
-    fireEvent.change(input, { target: { value: "parser" } });
-    chat.state = { ...chat.state, me: { sub: "u_other", handle: "other" } };
-    await act(async () => { fireEvent.blur(input); });
-    expect(chat.sessions.sup1.tag).toBe("cache");
-    expect(within(screen.getByTestId("chat-tag")).getByRole("alert")).not.toBeNull();
-  });
-
   it("a daemon switch before the UI cannot opt another account into sharing", async () => {
     const { chat } = offered(undefined, { private: true });
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
@@ -133,14 +66,13 @@ describe("SessionContext owner_privacy", () => {
     expect(chat.sessions.sup1.private).toBe(false);
     expect(offer()).toBe("false");                       // not private, but not offered until the uploader's next check
     expect(screen.queryByRole("alert")).toBeNull();
-    chat.sessions.sup1.conv = "c_sessions";               // offered again, the tag unchanged: only the event says so
+    chat.sessions.sup1.conv = "c_sessions";               // offered again: only the event says so
     told(daemon);
     await waitFor(() => expect(offer()).toBe("true"));
-    expect(chat.sessions.sup1.tag).toBe("cache");
   });
 
   it("privacy_bootstrap reads the stored switch once the account is ready even without an offer", async () => {
-    const { chat, store, daemon } = offered(undefined, { conv: undefined, tag: undefined }, true);
+    const { chat, store, daemon } = offered(undefined, { conv: undefined }, true);
     await act(async () => {});
     expect(screen.queryByRole("switch")).toBeNull();
     act(() => store.dispatch({ type: "chat_state", state: chat.state }));

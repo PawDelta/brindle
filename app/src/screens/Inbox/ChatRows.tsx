@@ -12,7 +12,6 @@ import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { seenAt } from "./items";
-import { PassOn } from "./PassOn";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
 
 export interface ChatRowsProps {
@@ -22,12 +21,13 @@ export interface ChatRowsProps {
   onRead(keys: string[]): void;
 }
 
-/* Who sent it, as the row names them: @handle, a supervisor session's tag, or brindle. */
+/* Who sent it, as the row names them: @handle, a teammate's session (an earlier message), or brindle. */
 export function senderOf(item: InboxItemDTO): string {
   const s = item.chat?.sender;
   if (!s) return "Someone";
   if (s.kind === "brindle") return "brindle";
-  return s.handle ? `@${s.handle}` : s.tag || "Someone";
+  if (s.kind === "supervisor") return s.handle ? `@${s.handle}'s session` : "A session";
+  return s.handle ? `@${s.handle}` : "Someone";
 }
 
 /* Where the row opens (spec.md 5.9's "Opens"). A told message, a work request and a permission open the
@@ -121,9 +121,6 @@ export function ChatRows({ row, client, navigate, onRead }: ChatRowsProps): Reac
         </div>
       </div>
       {open && item.excerpt && <p className="iq-body whitespace-pre-wrap px-[46px] pb-2 text-[13.5px] text-ink" data-field="body">{item.excerpt}</p>}
-      {open && item.kind === "chat_told" && chat.seq != null && (
-        <PassOn item={item} client={client} onSee={go ? () => { read(); navigate(go); } : undefined} />
-      )}
     </div>
   );
 }

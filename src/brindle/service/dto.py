@@ -328,6 +328,7 @@ class ChatInboxDTO(_DTO):
     count: int = 1
     waiting: bool = False
     request: str | None = None   # a work_request row's request
+    via: str | None = None       # a work_request sent through @brindle: "brindle"
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold
 
@@ -1804,6 +1805,7 @@ class ChatStateDTO(_DTO):
     org: str | None = None
     me: ChatMeDTO | None = None
     settings: dict[str, Any] | None = None
+    features: list[str] = []     # what the server offers ("l1", "brindle"); empty from an older one
     conversations: list[ChatConvDTO] = []
 
 
@@ -1842,6 +1844,16 @@ class ChatLibraryLinkDTO(_DTO):
     access: bool | None = None
 
 
+class ChatSourceDTO(_DTO):
+    """One thing an @brindle answer was taken from. ``linked``: the reader may open it; a source they
+    may not open is named only."""
+    kind: str
+    id: str
+    title: str | None = None
+    detail: str | None = None
+    linked: bool = False
+
+
 class ChatPostDTO(_DTO):
     """A ``Message``, with brindle's ``mine`` (sent by this account), ``files``, ``library`` and
     ``notices`` (the ``Notice`` list of a message this device sent). ``client_id`` is the idempotency
@@ -1858,6 +1870,7 @@ class ChatPostDTO(_DTO):
     session: dict[str, Any] | None = None
     files: list[ChatFileDTO] = []
     library: list[ChatLibraryLinkDTO] = []
+    sources: list[ChatSourceDTO] = []
     replies: int = 0
     last_reply_at: float | None = None
     edited_at: float | None = None
@@ -1912,8 +1925,6 @@ class ChatSendDTO(_DTO):
     here: bool = False
     files: list[str] = []
     library: str | None = None
-    as_session: str | None = None
-    kind: Literal["update", "question", "answer"] | None = None
     expects_answer: bool = False
 
 
@@ -1987,17 +1998,16 @@ class ChatSlackLinkDTO(_DTO):
 
 class ChatPrincipalDTO(_DTO):
     """A row of the picker or of Members. ``member``: whether in the conversation named by
-    ``conv``; ``owner``: a session's owner handle; ``size``: how many people a team has (a team's
-    ``sub`` is its id)."""
-    kind: Literal["person", "team", "session"] = "person"
+    ``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle;
+    ``presence``: ``active`` or ``away``, where the server says (never for a team)."""
+    kind: Literal["person", "team"] = "person"
     sub: str | None = None
     handle: str | None = None
     name: str | None = None
-    tag: str | None = None
-    goal: str | None = None
     member: bool | None = None
-    owner: str | None = None
     size: int | None = None
+    ai: bool = False
+    presence: str | None = None
 
 
 class ChatMemberDTO(ChatPrincipalDTO):
@@ -2090,6 +2100,7 @@ class ChatRequestDTO(_DTO):
     open_question: bool = False
     exchange: list[ChatExchangeDTO] = []
     version: int | None = None
+    via: str | None = None      # "brindle": the sender asked @brindle to send it
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
     actions: list[Literal["accept", "reject", "delete"]] = []
@@ -2184,7 +2195,6 @@ class ChatSessionDTO(_DTO):
     channel it shows in; empty when not offered), ``state`` (the server's: working, waiting_owner or
     idle). ``request`` and ``preset`` are card a3's."""
     root_id: str
-    tag: str | None = None
     private: bool = False
     offered: bool = False
     log_delete: Literal["waiting", "unconfirmed"] | None = None
@@ -2194,42 +2204,9 @@ class ChatSessionDTO(_DTO):
     preset: str | None = None
 
 
-class ChatWorkRowDTO(_DTO):
-    """server.md's ``Work``: one supervisor session. ``mine``: this person's own; ``root_id``: then, the
-    local session (the server's session id is the root agent's id)."""
-    session: str
-    sub: str | None = None
-    device: str | None = None
-    tag: str | None = None
-    goal: str | None = None
-    repo: str | None = None
-    branch: str | None = None
-    state: str | None = None
-    milestone: str | None = None
-    blocked_on: str | None = None
-    plan: str | None = None
-    plan_title: str | None = None     # the daemon's: the plan's title, when the person may read it (UC-17)
-    since: float | None = None
-    mine: bool = False
-    root_id: str | None = None
-
-
-class ChatWorkPersonDTO(_DTO):
-    sub: str
-    handle: str | None = None
-    name: str | None = None
-    sessions: list[ChatWorkRowDTO] = []
-
-
-class ChatWorkDTO(_DTO):
-    """``GET /v1/chat/conversations/{conv}/work``: Active work, not cached."""
-    people: list[ChatWorkPersonDTO] = []
-    finished: list[ChatWorkRowDTO] = []
-
-
 class ChatLogDTO(_DTO):
-    """A teammate's session log, the server's page unchanged. ``read_only`` is always true: nothing in it
-    offers an answer to a permission request (spec.md 5.13, item 6)."""
+    """The person's own session log (one an earlier version uploaded), the server's page unchanged.
+    ``read_only`` is always true: nothing in it offers an answer to a permission request."""
     events: list[dict[str, Any]] = []
     head: int = 0
     more: bool = False
@@ -2239,21 +2216,6 @@ class ChatLogDTO(_DTO):
 class ChatPrivateDTO(_DTO):
     """``PUT /v1/chat/sessions/{root}/private``."""
     private: StrictBool
-
-
-class ChatTagDTO(_DTO):
-    """``PATCH /v1/chat/sessions/{root}/tag``: the server's pattern."""
-    tag: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,15}$")]
-
-
-class ChatTellDTO(_DTO):
-    """``POST /v1/chat/sessions/{root}/tell``: a message of ``conv`` passed to the person's own supervisor,
-    as information (a teammate's) or as an instruction (the person's own word)."""
-    conv: str
-    seq: int = Field(ge=1)
-    root: int | None = Field(None, ge=1)
-    as_: Literal["information", "instruction"] = Field("information", alias="as")
-    expected_text: str | None = None
 
 
 # -- r2: the board order and rule suggestions ----------------------------------------------------------

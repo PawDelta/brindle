@@ -170,7 +170,7 @@ function AccountSlack({ client, open = openExternal, admin, account }: SlackProp
           </span>
         )}
       </div>
-      {on && <span className="text-xs text-ink-3">Slack gets channel messages only; no transcripts, direct messages or approvals. Messages written in Slack appear in the channel tagged “via Slack”.</span>}
+      {on && <span className="text-xs text-ink-3">Slack gets channel messages only; no direct messages or approvals. Messages written in Slack appear in the channel tagged “via Slack”.</span>}
       {on && connected && admin && asking === "disconnect" && (
         <div role="group" aria-label="Disconnect Slack" className="flex flex-wrap items-center gap-1 text-xs">
           <span>Disconnect Slack? Every channel link is removed; nothing already posted is.</span>

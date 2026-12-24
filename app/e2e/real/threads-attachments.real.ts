@@ -24,8 +24,8 @@ type Who = "owner" | "member";
 
 const appUrl = (who: Who) => `http://127.0.0.1:${process.env[`E2E_${who.toUpperCase()}_PORT`]}`;
 
-/* What no screen does (the third person joining, a project on a machine, a supervisor's post), done by the
-   script through the routes its e2e driver uses. */
+/* What no screen does (the third person joining, a project on a machine), done by the script through the
+   routes its e2e driver uses. */
 async function drive<T>(action: string, body: Record<string, unknown>): Promise<T> {
   const got = await fetch(`${process.env.E2E_DRIVER}/${action}`, { method: "POST", body: JSON.stringify(body) });
   const answer = await got.json();
@@ -620,27 +620,8 @@ test.describe("attachments", () => {
   test.describe.configure({ mode: "serial" });
   let conv = "";
 
-  test("UC-82 [attachment] a supervisor's file from its worktree, which its owner allowed always, posts unasked with the secret masked, on the member's screen; a path outside its worktree is refused", async () => {
+  test("UC-37, UC-82 [attachment] the owner attaches a file with a secret, as their own message, no supervisor's: the member's screen shows it masked and downloads it without the secret, twice; taken out of the channel, the member can't get it", async () => {
     conv = await channel("files");
-    const member = page("member");
-    const name = `plan-${tag()}.md`;
-    const text = `the plan for the cache reader ${tag()}`;
-    const got = await drive<{ said: string; refused: string }>("supervisor-file",
-      { conv, name, text, content: `# Plan\ntoken ${SECRET}\n`, saved: true });
-    expect(got.refused).not.toBe("");
-
-    await sidebarRow("member", conv).click();
-    const row = messageRow(member, text);
-    await expect(row).toHaveCount(1);
-    const chip = row.getByTestId("chat-file");
-    await expect(chip).toContainText(name);
-    const [download] = await Promise.all([member.waitForEvent("download"), chip.locator('[data-action="file-download"]').click()]);
-    const body = await readFile((await download.path())!, "utf8");
-    expect(body).toContain("# Plan");
-    expect(body).not.toContain(SECRET);
-  });
-
-  test("UC-37 [attachment] the owner attaches a file with a secret: the member's screen shows it masked and downloads it without the secret, twice; taken out of the channel, the member can't get it", async () => {
     const owner = page("owner"), member = page("member");
     await sidebarRow("owner", conv).click();
     const name = `bench-${tag()}.csv`;
@@ -653,6 +634,7 @@ test.describe("attachments", () => {
     await sidebarRow("member", conv).click();
     const chip = messageRow(member, said).getByTestId("chat-file");
     await expect(chip).toContainText(name);
+    await expect(member.getByTestId("supervisor-chip")).toHaveCount(0);
     const file = await chip.getAttribute("data-file");
 
     // Download, then again (the second from this machine's copy): the numbers, never the secret.
@@ -674,40 +656,6 @@ test.describe("attachments", () => {
     await expect(sidebarRow("member", conv)).toHaveCount(0);
     await expect(member.getByTestId("channel-view")).toHaveAttribute("data-state", "missing");
     expect(await daemon("member", `/chat/files/${file}`)).not.toBe(200);
-  });
-});
-
-test.describe("a supervisor's file asks its owner", () => {
-  test.describe.configure({ mode: "serial" });
-  // A real session of the owner's, its Claude Code scripted (journeys.json's scripted_claude: file-ask).
-  let conv = "", name = "", text = "";
-
-  test("UC-82 [attachment] the owner's supervisor session, its repository linked to the channel, is offered there and posts a file from its worktree with no rule for it: its call answers that it waits for the owner", async () => {
-    conv = await channel("asks");
-    name = `notes-${tag()}.md`;
-    text = `the notes from the cache run ${tag()}`;
-    const { agent, repo } = await drive<{ agent: string; repo: string }>("file-ask", { conv, name, text, content: `# Notes\nkey ${SECRET}\n` });
-    // Offered to the team (its repository is linked to the channel), then its verb's answer.
-    await expect.poll(async () => (await drive<{ conv: string }>("offered", { agent, repo })).conv, FEED_READ).toBe(conv);
-    await expect.poll(async () => (await drive<{ said: string }>("offered", { agent, repo })).said, FEED_READ).toContain(`Waiting for your owner to allow ${name}`);
-  });
-
-  test("UC-82 [attachment, inbox] a supervisor's file with no saved rule waits for its owner: a card on the owner's Inbox names it, nothing reaches the member before Allow once, then the file posts masked", async () => {
-    const owner = page("owner"), member = page("member");
-    await toInbox(owner);
-    const card = owner.getByTestId("permission-card").filter({ hasText: name });
-    await expect(card).toHaveCount(1);
-    await sidebarRow("member", conv).click();
-    await expect(messageRow(member, text)).toHaveCount(0);
-
-    await card.getByRole("button", { name: "Allow once" }).click();
-    await expect(card).toHaveCount(0);
-    const row = messageRow(member, text);
-    await expect(row).toHaveCount(1);
-    const chip = row.getByTestId("chat-file");
-    await expect(chip).toContainText(name);
-    const [download] = await Promise.all([member.waitForEvent("download"), chip.locator('[data-action="file-download"]').click()]);
-    expect(await readFile((await download.path())!, "utf8")).not.toContain(SECRET);
   });
 });
 

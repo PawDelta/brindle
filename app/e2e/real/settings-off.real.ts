@@ -1,6 +1,6 @@
-/* The settings-off journey in a real browser over real daemons: organization settings, chips and person
-   cards, Team chat switched off; notification settings and marks, Slack, session tags. Its use cases are this
-   journey's in journeys.json; run it with `scripts/team_chat_browser_journey.py --journey settings-off`.
+/* The settings-off journey in a real browser over real daemons: organization settings, person cards, Team chat
+   switched off; notification settings and marks, Slack; no session tags or supervisor chips. Its use cases are
+   this journey's in journeys.json; run it with `scripts/team_chat_browser_journey.py --journey settings-off`.
 
    Each step is a test whose title, a string literal, is "<UC ids> [<mock-up screens>] <what is checked>"
    (as in team-chat.real.ts): the script finds the steps by their titles, statically, for the coverage check.
@@ -146,8 +146,7 @@ async function handleOf(who: Who): Promise<string> {
 const made: {
   channel?: { conv: string; name: string };
   general?: string;
-  session?: { root: string; tag: string; address: string; goal: string };
-  update?: string;
+  session?: { root: string; address: string };
   agent?: { name: string; token: string };
 } = {};
 
@@ -172,26 +171,13 @@ async function general(): Promise<string> {
   return made.general;
 }
 
-/* A supervisor session on the owner's machine (no model runs) offered in the private channel, and its update
-   posted there. */
-async function session(): Promise<{ root: string; tag: string; address: string; goal: string }> {
+/* A supervisor session on the owner's machine (no model runs), in a checkout the private channel links. */
+async function session(): Promise<{ root: string; address: string }> {
   if (!made.session) {
     const { conv } = await channel();
-    const goal = `Cache the search index ${tag()}`;
-    made.session = { ...(await drive<{ root: string; tag: string; address: string }>("local-session", { conv, goal })), goal };
+    made.session = await drive<{ root: string; address: string }>("local-session", { conv, goal: `Cache the search index ${tag()}` });
   }
   return made.session;
-}
-
-async function update(): Promise<string> {
-  if (!made.update) {
-    const { conv } = await channel();
-    const { root } = await session();
-    const words = `cache warmed on staging ${tag()}`;
-    await drive("supervisor-post", { root, conv, text: words });
-    made.update = words;
-  }
-  return made.update;
 }
 
 /* Register an outside agent in Settings › Organization › Outside agents, as the owner (an admin): its
@@ -308,7 +294,7 @@ test("UC-33 [notifications] Notifications: the member chooses Nothing and mutes 
   const pane = member.getByTestId("notifications");
   await expect(pane).toHaveAttribute("data-state", "on");
 
-  // Pause, the level, supervisors' messages, muted conversations and followed threads, as the mock-up lists.
+  // Pause, the level, @brindle's messages, muted conversations and followed threads, as the mock-up lists.
   for (const part of ["notify-pause", "notify-level", "notify-told", "notify-mute", "notify-threads"]) await expect(pane.getByTestId(part)).toBeVisible();
   await expect(pane.getByTestId("notify-threads").locator("li")).toHaveCount(0);
 
@@ -657,41 +643,19 @@ test("UC-91 [org-settings, inbox] with Agent work requests off an outside agent'
   }
 });
 
-test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and goal on the member's screen and on the owner's", async () => {
-  const { conv } = await channel();
-  const s = await session();
-  const words = await update();
-  const owner = await handleOf("owner");
-  // What the member's daemon holds for the message (who sent it, as which session): the evidence when the
-  // chip is missing.
-  const held = ((await daemon("member", `/chat/conversations/${conv}/messages`)).body.messages as Record<string, unknown>[] | undefined ?? [])
-    .find((m) => m.text === words);
-  const sent = JSON.stringify({ by: held?.by, session: held?.session });
-  for (const who of ["member", "owner"] as const) {
-    // An earlier step may leave a screen in Settings, where the sidebar lists no conversation.
-    await leaveSettings(page(who));
-    await sidebarRow(who, conv).click();
-    await expect(messageRow(page(who), words)).toHaveCount(1);
-    const chip = messageRow(page(who), words).getByTestId("supervisor-chip");
-    await expect(chip, `the chip on ${who}'s screen; the daemon holds ${sent}`).toContainText(s.tag);
-    await expect(chip).toContainText(`@${owner}`);
-    await expect(chip).toContainText(s.goal);
-  }
-  // A person's own message has no chip.
-  const said = `a person writes ${tag()}`;
-  await send(page("owner"), said);
-  await expect(messageRow(page("member"), said).getByTestId("supervisor-chip")).toHaveCount(0);
-});
-
-test("UC-71 [channel] a person's name on a message opens the person card, with their handle and Message", async () => {
+test("UC-71 [channel] a message carries no supervisor chip, and a person's name on it opens the person card, with their handle and Message", async () => {
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
+  // An earlier step may leave a screen in Settings, where the sidebar lists no conversation.
+  for (const p of [owner, member]) await leaveSettings(p);
   await sidebarRow("owner", conv).click();
   const said = `who wrote this ${tag()}`;
   await send(owner, said);
   const handle = await handleOf("owner");
   await sidebarRow("member", conv).click();
   const row = messageRow(member, said);
+  await expect(row).toHaveCount(1);
+  await expect(member.getByTestId("supervisor-chip")).toHaveCount(0);
   // The mock-up: the name is a button; it opens a card with the person's name, @handle and Message.
   const name = row.getByRole("button", { name: new RegExp(handle, "i") }).first();
   await expect(name).toBeVisible();
@@ -701,70 +665,22 @@ test("UC-71 [channel] a person's name on a message opens the person card, with t
   await expect(card.getByRole("button", { name: "Message" })).toBeVisible();
 });
 
-/* The owner's session in the sidebar's Sessions list, selected: its context shows below the chat groups. */
-async function selectSession(root: string) {
-  const owner = page("owner");
-  const entry = sidebar(owner).getByTestId(`tree-session-${root}`);
-  await expect(entry).toBeVisible();
-  await entry.getByTestId("session-title").click();
-  return owner.getByTestId("chat-tag");
-}
-
-test("UC-30 [session-tag] the session's tag shows in the sidebar's Sessions list before it is renamed", async () => {
-  const s = await session();
-  const chatTag = await selectSession(s.root);
-  // The mock-up's tag dialog starts from the current tag; the context names it.
-  await expect(chatTag.getByRole("button", { name: "Rename chat tag" })).toContainText(s.tag);
-});
-
-test("UC-30 [session-tag] the owner renames the session's tag from the sidebar's Sessions list; the member's Active work shows the new one and the member's earlier Tell keeps the old", async () => {
+test("UC-30 [session-tag] the owner's session, selected in the sidebar's Sessions list, has no tag editor, and the member's channel has no Active work to name it in", async () => {
   const { conv } = await channel();
   const s = await session();
-  const owner = await handleOf("owner");
-  const member = page("member");
+  const owner = page("owner"), member = page("member");
+  await leaveSettings(owner);
+  const entry = sidebar(owner).getByTestId(`tree-session-${s.root}`);
+  await expect(entry).toBeVisible();
+  await entry.getByTestId("session-title").click();
+  await expect(sidebar(owner).getByTestId("session-context")).toBeVisible();
+  await expect(owner.getByTestId("chat-tag")).toHaveCount(0);
+  await expect(owner.getByRole("button", { name: "Rename chat tag" })).toHaveCount(0);
 
-  // Before the rename: the member tells the session something, a message that names it @owner.<tag>.
   await leaveSettings(member);
   await sidebarRow("member", conv).click();
-  await member.getByTestId("active-work-toggle").click();
-  const work = member.locator(`[data-testid="work-row"][data-session="${s.root}"]`);
-  await expect(work.getByTestId("work-open")).toHaveText(`${owner}.${s.tag}`);
-  await work.getByTestId("work-tell").click();
-  const sheet = member.getByTestId("tell-sheet");
-  const note = `the index moved to v2 ${tag()}`;
-  await sheet.getByRole("textbox").fill(note);
-  await sheet.getByTestId("tell-send").click();
-  await expect(sheet).toHaveCount(0);
-  await expect(messageRow(member, note)).toContainText(`${owner}.${s.tag}`);
-
-  await leaveSettings(page("owner"));
-  const chatTag = await selectSession(s.root);
-  await chatTag.getByRole("button", { name: "Rename chat tag" }).click();
-  const input = chatTag.getByRole("textbox", { name: "Chat tag" });
-  // Not a tag: refused in place, and the field stays.
-  await input.fill("Not A Tag!");
-  await input.press("Enter");
-  await expect(chatTag.getByRole("alert")).toBeVisible();
-  const next = `idx${tag().slice(0, 4)}`;
-  await input.fill(next);
-  await input.press("Enter");
-  await expect(chatTag).toHaveAttribute("data-state", "shown");
-  await expect(chatTag.getByRole("button", { name: "Rename chat tag" })).toContainText(next);
-
-  // The member's screen: Active work names the session by its new tag; the Tell sent before keeps the old,
-  // on the member's screen and on the owner's. Active work is read when it opens, and again with Refresh.
-  await member.getByTestId("active-work").getByRole("button", { name: "Refresh" }).click();
-  await expect(work.getByTestId("work-open")).toHaveText(`${owner}.${next}`);
-  for (const who of ["member", "owner"] as const) {
-    if (who === "owner") {
-      await leaveSettings(page("owner"));
-      await sidebarRow("owner", conv).click();
-    }
-    await expect(messageRow(page(who), note)).toContainText(`${owner}.${s.tag}`);
-    await expect(messageRow(page(who), note)).not.toContainText(`${owner}.${next}`);
-  }
-  await member.getByRole("button", { name: "Close Active work" }).click();
-  made.session = { ...s, tag: next };
+  await expect(member.getByTestId("channel-header")).toBeVisible();
+  for (const gone of ["active-work-toggle", "work-tell"]) await expect(member.getByTestId(gone)).toHaveCount(0);
 });
 
 test("UC-92 [org-settings] the owner switches Team chat off: the member's sidebar loses Channels and Direct messages and the member's daemon refuses chat; switched on again, they come back", async () => {
