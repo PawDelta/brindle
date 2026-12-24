@@ -1945,6 +1945,13 @@ class ChatConvDTO(_DTO):
     behind: bool = False
 
 
+class ChatOpenChannelDTO(_DTO):
+    """The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp."""
+    conv: str
+    name: str
+    topic: str
+
+
 class ChatStateDTO(_DTO):
     """``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
     ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat."""

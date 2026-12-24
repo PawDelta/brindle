@@ -373,6 +373,9 @@ class ChatApi:
     def create_conv(self, body: dict) -> dict:
         return self._call("POST", "/conversations", body)
 
+    def open_channels(self) -> dict:
+        return self._call("GET", "/conversations?scope=open")
+
     def conversation(self, conv: str) -> dict:
         """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
         ``version``, which a change to it must name (``if_version``)."""
@@ -765,7 +768,7 @@ class ChatLink:
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
-        self.created: set[str] = set()              # locally created before their first member event
+        self.created: set[str] = set()              # locally created or joined before their first member event
         self._gen = 0                               # moves on when the whole cache is deleted
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
