@@ -8,6 +8,7 @@ import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
 import { isHeld, threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
+import { plansPanelOpen, savePlansPanelOpen } from "../../store/storage";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
@@ -177,11 +178,13 @@ describe("Chat", () => {
     expect(within(screen.getByTestId("plans-panel")).getByRole("heading", { name: "Plans" })).toBeTruthy();
   });
 
-  it("replaces the conversation with either rail in a narrow window", async () => {
+  it.each([true, false])("replaces the conversation with either rail in a narrow window (wide Plans preference: %s)", async (wideOpen) => {
+    savePlansPanelOpen(wideOpen);
     vi.stubGlobal("innerWidth", 959);
     try {
       const { client } = fakeChat([message(1, "a question", { replies: 1 })]);
-      render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+      const navigate = vi.fn();
+      const { rerender } = render(<ChannelView client={client} conv="c_general" navigate={navigate} />);
       const opener = await screen.findByTestId("reply-box");
       const plans = screen.getByRole("button", { name: "Plans" });
       const conversation = screen.getByRole("region", { name: "#general" });
@@ -190,11 +193,13 @@ describe("Chat", () => {
       fireEvent.click(plans);
       const panel = screen.getByTestId("plans-panel");
       expect(conversation.hidden).toBe(true);
+      expect(plansPanelOpen()).toBe(wideOpen);
       expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Back to conversation" }));
       fireEvent.click(document.activeElement!);
       expect(screen.queryByTestId("plans-panel")).toBeNull();
       expect(conversation.hidden).toBe(false);
       expect(document.activeElement).toBe(plans);
+      expect(plansPanelOpen()).toBe(wideOpen);
 
       fireEvent.click(opener);
       const thread = screen.getByTestId("thread-panel");
@@ -204,6 +209,15 @@ describe("Chat", () => {
       expect(screen.queryByTestId("thread-panel")).toBeNull();
       expect(conversation.hidden).toBe(false);
       expect(document.activeElement).toBe(opener);
+
+      fireEvent.click(plans);
+      rerender(<ChannelView client={client} conv="c_general" at={1} navigate={navigate} />);
+      expect(conversation.hidden).toBe(false);
+      expect(screen.queryByTestId("plans-panel")).toBeNull();
+
+      vi.stubGlobal("innerWidth", 1024);
+      act(() => window.dispatchEvent(new Event("resize")));
+      expect(!!screen.queryByTestId("plans-panel")).toBe(wideOpen);
     } finally {
       vi.unstubAllGlobals();
     }

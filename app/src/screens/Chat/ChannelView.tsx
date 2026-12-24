@@ -135,8 +135,10 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
   // `at` names a row of the log the route opens: the thread's (a reply, numbered by thread_seq, which can
   // equal a channel message's seq) when a thread is open, else the channel's.
   const [root, setRoot] = useState(thread);
-  const [plans, setPlans] = useState(plansPanelOpen);
-  const plansVisible = row.type === "channel" && (plans ?? !folded) && root === undefined;
+  const [widePlansOpen, setWidePlansOpen] = useState(() => plansPanelOpen() ?? true);
+  const [narrowPlansOpen, setNarrowPlansOpen] = useState(false);
+  if (!folded && narrowPlansOpen) setNarrowPlansOpen(false);
+  const plansVisible = row.type === "channel" && (folded ? narrowPlansOpen : widePlansOpen) && root === undefined;
   const conversationHidden = folded && (root !== undefined || plansVisible);
   const conversation = useRef<HTMLElement>(null);
   const threadTrigger = useRef<{ seq: number; button: HTMLButtonElement }>(null);
@@ -166,6 +168,7 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
     setRoot(thread);
     setTarget(picked(thread ? undefined : at));
     setReplyAt(picked(thread ? at : undefined));
+    if (!thread && at !== undefined) setNarrowPlansOpen(false);
   }
   // A message older than the window's rows is read in before it is scrolled to.
   const loaded = !!w?.loaded;
@@ -190,8 +193,12 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
   };
   const changePlans = (open: boolean) => {
     restorePlansFocus.current = !open;
-    setPlans(open);
-    savePlansPanelOpen(open);
+    if (folded) {
+      setNarrowPlansOpen(open);
+    } else {
+      setWidePlansOpen(open);
+      savePlansPanelOpen(open);
+    }
   };
   const applyEdit = (next: ChatConvDTO) => {
     const latest = current();
