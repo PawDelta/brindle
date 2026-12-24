@@ -77,6 +77,8 @@ def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, s
 
 @pytest.mark.parametrize("answer, falls_back", [
     pytest.param((503, {"error": "service_unavailable"}), True, id="no-archive-table"),
+    pytest.param((404, {"detail": "Not Found"}), True, id="older-server", marks=pytest.mark.variant(
+        "A server from before the archive routes answers 404, not 503, for a doc it can read")),
     pytest.param((403, {"error": "entitlement_required"}), False, id="refused", marks=pytest.mark.variant(
         "A permission refusal must not be taken for a server that can't archive")),
 ])
