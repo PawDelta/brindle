@@ -173,9 +173,15 @@ it("reopens on an unfinished Set up after a sign-in, and says when the account l
   daemon.mediaNoAccounts = true;
   daemon.mediaOfficial = [{ account_id: "x:1", platform: "x", handle: "@acme", status: "connected" }];
   const state = (platform: string) => platform.padEnd(43, "s");
-  daemon.mediaConnectRoute = (_method, path) => path.endsWith("/finish")
-    ? Response.json({ account: { account_id: "bluesky:1", platform: "bluesky", handle: "@acme.bsky.social", status: "connected" } })
-    : Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: state(path.split("/").at(-1)!), session: "session" });
+  daemon.mediaConnectRoute = (_method, path) => {
+    if (path.endsWith("/finish")) {
+      // as the server does: the account is saved before the login is confirmed
+      const account = { account_id: "bluesky:1", platform: "bluesky" as const, handle: "@acme.bsky.social", status: "connected" as const };
+      daemon.mediaOfficial!.push(account);
+      return Response.json({ account });
+    }
+    return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: state(path.split("/").at(-1)!), session: "session" });
+  };
   let nudge = () => {};
   const waiting: string[] = [];
   open(daemon, undefined, new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } }));
@@ -195,6 +201,7 @@ it("reopens on an unfinished Set up after a sign-in, and says when the account l
   daemon.mediaOfficialUnavailable = false;
   fireEvent.click(within(warning.parentElement!).getByRole("button"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getAllByText("@acme.bsky.social")).toHaveLength(1);
 });
 
 it("saves preferences for a finished setup with only a local account", async () => {

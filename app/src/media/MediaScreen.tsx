@@ -354,7 +354,8 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   const engineAccounts = fresh && fresh.client === client && fresh.revision === connect.revision ? fresh.accounts : accountsLoad.data?.accounts;
   const accounts = useMemo(() => {
     if (!engineAccounts) return client ? null : ACCOUNTS;
-    // A login already confirmed these. They show while the list that will hold them is read, or can't be.
+    // A login already confirmed these. They show until a list asked for since then answers. The server saves an account
+    // before it confirms the login, so one missing from that later list has been disconnected and must go.
     const confirmed = connect.confirmed.filter((c) => c.revision > (officialLoad.data?.revision ?? -1)).map((c) => c.account);
     return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed);
   }, [client, engineAccounts, officialLoad.data, connect.confirmed]);
