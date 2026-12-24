@@ -504,7 +504,7 @@ export function DocsView(props: DocsViewProps) {
 }
 
 function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
-  // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
+  // Opened from a channel (its header) or for a card (a source): its board, whatever was last picked.
   // Archived plans are a list only.
   const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : conv || focusCard ? "board" : readLayout()));
   // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.

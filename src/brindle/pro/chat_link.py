@@ -438,7 +438,7 @@ class ChatApi:
         return self._call("DELETE", f"/sessions/{urllib.parse.quote(session, safe='')}/log")
 
     def send_request(self, conv: str, body: dict) -> dict:
-        """A work request posted in a conversation (``{"to", "title", "text", "about"?, "as"?, ...}``)."""
+        """A work request posted in a conversation (``{"to", "title", "text", "about"?, ...}``)."""
         return self._call("POST", f"/conversations/{conv}/requests", body)
 
     # l2
@@ -564,7 +564,7 @@ class ChatApi:
         ``request_settled``, except for an accept this device already made: the daemon can stop after
         the server commits it and before the outbox records the answer, and the resend must not read
         as a refusal (see ``_accepted_here``)."""
-        fields = ("action", "expect", "reason", "text", "as", "summary")
+        fields = ("action", "expect", "reason", "text", "summary")
         try:
             return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
                               {k: body[k] for k in fields if k in body})

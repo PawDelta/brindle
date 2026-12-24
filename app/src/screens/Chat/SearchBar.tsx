@@ -12,17 +12,19 @@ import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } fro
 import { useAppState } from "../../store/useStore";
 import { convTitle } from "./ChannelHeader";
 import { when } from "./MessageRow";
-import { byName, useDirectoryAccount, usePerson } from "./people";
+import { AiBadge, byName, useDirectoryAccount, usePerson } from "./people";
 
 /* A hit's sender: their avatar and, after it, the line that names them. */
 function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement {
   const name = byName(hit, usePerson(hit.by?.sub));
+  const ai = hit.by?.kind === "brindle";
   return (
     <>
-      <PersonAvatar name={name} sub={hit.by?.sub} size="sm" />
+      <PersonAvatar name={name} sub={hit.by?.sub} size="sm" kind={ai ? "brindle" : "person"} />
       <span className="min-w-0 flex-1">
         <span className="flex gap-2 text-[12px] text-ink-3">
           <b className="font-medium text-ink-2">{name}</b>
+          {ai && <AiBadge />}
           {where && <span>{where}</span>}
           {hit.root ? <span data-in="thread">in a thread</span> : null}
           <span>{when(hit.at)}</span>

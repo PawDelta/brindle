@@ -72,7 +72,7 @@ export const KIND_LABEL: Record<string, string> = {
   chat_thread_reply: "Thread reply",
   chat_question: "Question",
   chat_answer: "Answer",
-  chat_told: "Told your session",
+  chat_told: "Request",
   chat_work_request: "Work request",
 };
 

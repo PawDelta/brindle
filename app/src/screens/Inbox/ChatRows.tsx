@@ -11,6 +11,7 @@ import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAva
 import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import { AiBadge, useChatFeature } from "../Chat/people";
 import { seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
 
@@ -92,6 +93,7 @@ export function ChatRows({ row, client, navigate, onRead }: ChatRowsProps): Reac
   const go = routeOf(item);
   const kind = (chat.sender?.kind && AVATAR.has(chat.sender.kind) ? chat.sender.kind : "person") as PersonAvatarProps["kind"];
   const count = chat.count && chat.count > 1 ? chat.count : 0;
+  const passed = useChatFeature("brindle") && chat.via === "brindle";
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={item.kind} data-key={row.key}
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
@@ -101,7 +103,7 @@ export function ChatRows({ row, client, navigate, onRead }: ChatRowsProps): Reac
         <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
-            <b>{who}</b> <span className="text-ink-2">{item.reason.toLowerCase()}</span>{where && <> in <b>{where}</b></>}
+            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span className="text-ink-2">{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
             {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
           </div>
           {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}

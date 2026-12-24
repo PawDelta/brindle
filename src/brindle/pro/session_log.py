@@ -320,7 +320,7 @@ def _milestone(db: DB, root_id: str) -> str | None:
 
 
 def plan_of(db: DB, root_id: str) -> str | None:
-    """The plan the session builds, as Active work names it (server.md's ``Work.plan``, UC-17): the Library
+    """The plan the session builds, as its status names it (server.md's ``Work.plan``, UC-17): the Library
     document of its newest live plan shared with the team, or None. Only a shared plan is named: a teammate
     can open nothing else, and the board matches a Building card to its session by this id (UC-51)."""
     found = db.conn.execute(
@@ -359,7 +359,7 @@ def _kept_goal(stored: dict[str, Any]) -> str:
 
 
 def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
-    """The status of server.md, "Routes: sessions and Active work (s1)", as ``event`` sends it. The session
+    """The status of server.md's session routes (s1), as ``event`` sends it. The session
     must have a row (``note_offered``) and a repository with an address."""
     from brindle import sessions
 

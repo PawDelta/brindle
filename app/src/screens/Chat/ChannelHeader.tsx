@@ -55,7 +55,7 @@ export function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: 
 export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
   const [open, setOpen] = useState(false);
   const brindle = useChatFeature("brindle");
-  const there =conv.slack_channel?.name ? ` #${conv.slack_channel.name}` : "";
+  const there = conv.slack_channel?.name ? ` #${conv.slack_channel.name}` : "";
   return (
     <span className="relative inline-flex">
       <button type="button" className={quiet} data-testid="slack-mark" aria-expanded={open} title={`Linked to Slack${there}`}

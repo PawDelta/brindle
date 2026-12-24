@@ -3284,6 +3284,12 @@ class DB:
         stale = "kind='session' AND state='refused' AND tail IN ('/status','/log') AND payload!='{}'"
         if self.conn.execute(f"SELECT 1 FROM plan_outbox WHERE {stale} LIMIT 1").fetchone():
             self.conn.execute(f"UPDATE plan_outbox SET payload='{{}}' WHERE {stale}")
+        # Nothing from a conversation is delivered into a session: what an earlier version queued from one is
+        # dropped. Its header tells it from an accepted work request, which also has a ``remote:`` sender.
+        mail = ("delivered_at IS NULL AND substr(sender_id, 1, 7)='remote:'"
+                " AND substr(body, 1, 10)='[team chat'")
+        if self.conn.execute(f"SELECT 1 FROM inbox WHERE {mail} LIMIT 1").fetchone():
+            self.conn.execute(f"DELETE FROM inbox WHERE {mail}")
 
     _CHAT_FTS_TRIGGERS = (
         # The search index of the device cache (spec.md 5.4): a message's text, kept in step with its

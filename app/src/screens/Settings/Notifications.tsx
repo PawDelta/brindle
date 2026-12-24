@@ -157,7 +157,7 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
           <div role="radiogroup" aria-label="@brindle's messages to you" className="grid gap-1 py-1">
             {TOLD.map((t) => (
               <label key={t.id} className="flex items-center gap-2 text-sm text-ink">
-                <input type="radio" name="notify-told" value={t.id} checked={(me?.told_notify ?? "always") === t.id} disabled={busy !== null}
+                <input type="radio" name="notify-told" value={t.id} checked={(me?.told_notify ?? "asked") === t.id} disabled={busy !== null}
                   onChange={() => setMe("told", { told_notify: t.id })} />
                 {t.label}
               </label>

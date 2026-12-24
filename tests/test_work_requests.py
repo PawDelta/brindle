@@ -163,6 +163,7 @@ def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_st
     assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
 
 
+@pytest.mark.variant("A request @brindle passed on that names a plan is answered as an ask to take the plan, starting nothing")
 def test_l1_a_work_request_via_brindle_that_names_a_plan_starts_a_session(accepting):
     """``via: "brindle"`` is a work request about a plan, not an ask to take it: Accept starts the work."""
     api, launched, client, repo = accepting

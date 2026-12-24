@@ -3557,6 +3557,7 @@ export class FakeDaemon {
       return json(filled({ why_off: null, link: "offline", org: null, me: null, settings: null, features: [], conversations: [] }, {
         ...s, me: s.me && filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, s.me),
         settings: on ? { ...CHAT_SETTINGS, ...s.settings } : s.settings,
+        features: on ? s.features ?? [] : [],
         conversations: on ? (s.conversations ?? []).filter((c) => !c.ended_at).map((c) => this.chatConvOut(chat, c)) : [] }));
     }
     if (!chat || !chat.state.on) return error("chat_off", "Team chat needs a brindle Pro account signed in", 403);

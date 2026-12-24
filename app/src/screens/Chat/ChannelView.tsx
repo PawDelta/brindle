@@ -212,7 +212,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
-      {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
+      {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {
           if (!current()) return;
           setMembers(false);
@@ -309,6 +309,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
   const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
   const conv = row.conv;
   const channel = row.type === "channel";
+  const title = channel ? convTitle(row) : undefined;
   const currentAccount = useDirectoryAccount(conv);
   const me = useAppState((s) => s.chat.me?.sub);
   const brindle = useChatFeature("brindle");
@@ -321,7 +322,8 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
       const rows = (got.people ?? []).filter((p) => (p.kind ?? "person") === "person" && p.sub && p.handle && (!p.ai || (channel && brindle)));
-      setScope({ conv, scope: { repliesReach: false, here: channel,
+      setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
+        notified: channel ? rows.filter((p) => p.member !== false && !p.ai).length : undefined,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
             self: p.sub === me, group: p.member === false ? "outside" as const : "member" as const })) } });
@@ -329,6 +331,6 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, currentAccount, me, brindle]);
+  }, [client, conv, channel, title, currentAccount, me, brindle]);
   return scope?.conv === conv ? scope.scope : undefined;
 }

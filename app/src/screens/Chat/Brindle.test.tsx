@@ -90,17 +90,23 @@ it.each([[["l1", "brindle"], ["active"]], [["brindle"], []]])("presence shows on
   render(<Members client={members} conv={channel} onClose={vi.fn()} />, { wrapper: within_(chatStore(features)) });
   await screen.findByRole("list", { name: "Members" });
   expect([...document.querySelectorAll<HTMLElement>("[data-presence]")].map((dot) => dot.dataset.presence)).toEqual(shown);
-  expect(document.querySelector('[data-kind="ai"]')!.querySelector("button, [data-presence]")).toBeNull();
+  const ai = document.querySelector<HTMLElement>('[data-kind="ai"]')!;
+  expect(ai.querySelector("[data-presence]")).toBeNull();
+  // Its name opens its card, which offers no direct message.
+  fireEvent.click(within(ai).getByRole("button", { name: "brindle" }));
+  expect(within(screen.getByTestId("person-card")).queryByRole("button")).toBeNull();
 });
 
+// The daemon reports no features while Team chat is off, so the settings alone decide.
 it.each([
-  ["a server with @brindle", ["brindle"], true, true],
-  ["a server without it", [], true, false],
-  ["switched off, so an admin can switch it on again", [], false, true],
-])("Organization has @brindle's row for %s", async (_when, features, on, shown) => {
+  ["a server with @brindle", { team_chat: true, brindle_in_channels: true }, true],
+  ["a server without it", { team_chat: true }, false],
+  ["switched off, so an admin can switch it on again", { team_chat: true, brindle_in_channels: false }, true],
+  ["Team chat off, with @brindle still on", { team_chat: false, brindle_in_channels: true }, true],
+])("Organization has @brindle's row for %s", async (_when, chat, shown) => {
   const settings = { org_id: "o_acme", actor_sub: "u_me", can_edit_org: true, can_edit_groups: true, policy: { switches: {}, groups: {} },
-    chat: { available: true, version: 1, settings: { team_chat: true, brindle_in_channels: on } } } as unknown as OrgSettings;
-  render(<Organization client={{ orgSettings: async () => settings, setOrgSetting: vi.fn() }} />, { wrapper: within_(chatStore(features)) });
+    chat: { available: true, version: 1, settings: chat } } as unknown as OrgSettings;
+  render(<Organization client={{ orgSettings: async () => settings, setOrgSetting: vi.fn() }} />, { wrapper: within_(chatStore([])) });
   await screen.findByTestId("org-setting-team_chat");
   expect(!!screen.queryByTestId("org-setting-brindle_in_channels")).toBe(shown);
 });
@@ -119,4 +125,19 @@ it.each([
   expect(!!screen.queryByRole("button", { name: "Accept" })).toBe(offered);
   // Accepting it starts a session, so it asks for the checkout, as a plan's answer would not.
   expect(!!screen.queryByRole("combobox")).toBe(offered);
+  // Everyone sees that it waits, the assignee or not.
+  expect(document.querySelector('[data-state="waiting-for"], [data-request-state="submitted"]')).toBeTruthy();
+});
+
+it("declining a request passed on by @brindle sends the reason back", async () => {
+  const chatAct = vi.fn(async () => ({ pending: false }));
+  const done = vi.fn();
+  render(<WorkRequest request={passed} client={{ chatAct } as unknown as DaemonClient} repos={["/repos/search"]} onDone={done} />,
+    { wrapper: within_(chatStore(["brindle"], "u_sam")) });
+  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+  const form = within(screen.getByTestId("request-reject"));
+  fireEvent.change(form.getByRole("textbox"), { target: { value: "not this week" } });
+  fireEvent.click(form.getByRole("button", { name: "Decline" }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  expect(chatAct).toHaveBeenCalledWith("wr_1", { action: "reject", reason: "not this week" }, expect.anything());
 });

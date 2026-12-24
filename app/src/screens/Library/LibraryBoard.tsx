@@ -11,6 +11,7 @@ import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/clie
 import { sharedOrder } from "../../api/libraryReads";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
+import { useChatFeature } from "../Chat/people";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
@@ -352,6 +353,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
+  const brindle = useChatFeature("brindle");
   const [dragging, setDragging] = useState<{ id: string; column: string } | null>(null);
   useEffect(() => {
     if (focus) document.querySelector(`[data-doc="${CSS.escape(focus)}"]`)?.scrollIntoView?.({ block: "nearest" });
@@ -401,6 +403,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
       {(channel || board.note || changer) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
           {channel && <BoardChannelPick channel={channel} />}
+          {channel && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
           {(board.note || changer) && (
             <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
               {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}

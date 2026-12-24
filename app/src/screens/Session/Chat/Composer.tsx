@@ -181,7 +181,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
 
   const editor = useRef<HTMLTextAreaElement>(null);
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
-  const mentions = useChatMentions({ people: people?.people, here: people?.here, value: text, onText, box: editor });
+  const mentions = useChatMentions({ scope: people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
   const shown = useRef({ draftKey, mounted: true });
