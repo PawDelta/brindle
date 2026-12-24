@@ -931,6 +931,27 @@ def test_c1_each_checkout_is_listed_with_its_chat_address_and_an_unread_one_is_l
     assert sorted((Path(r["repo_root"]).name, r["address"]) for r in got) == [
         ("https", "github.com/acme/search"), ("local", None), ("ssh", "github.com/acme/search")]
 
+    # The same checkouts are read to say which one a channel's link is: none of them may fail that.
+    assert chat_cache.keep_conv(db, ORG, "c_general", {"links": ["github.com/acme/search"]})
+    [conv] = client.get("/v1/chat").json()["conversations"]
+    assert Path(conv["links"][0]["repo_root"]).name in ("https", "ssh")
+
+
+def test_chat_state_does_not_say_signed_out_before_the_monitor_has_looked(db, monkeypatch):
+    from brindle.daemon import routes_chat
+
+    monitor = chat_link.AccountLink(account=lambda: None)
+    monkeypatch.setattr(chat_link, "_monitor", monitor)
+    monkeypatch.setattr(chat_link, "_active", None)
+
+    def state():
+        got = routes_chat.chat_state(db, {}, {})
+        return got["on"], got.get("why_off")
+
+    assert state() == (False, None)
+    asyncio.run(monitor._switch(None))
+    assert state() == (False, "signed_out")
+
 
 class MarksApi(FakeApi):
     """The server's read marker, preferences and profile (card c2), sent through the real outbox dispatch."""

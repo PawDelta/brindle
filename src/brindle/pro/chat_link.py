@@ -771,7 +771,6 @@ class ChatLink:
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
         self.created: set[str] = set()              # locally created before their first member event
-        self._listed: dict[str, int] = {}           # each one's head when first listed here: history up to it
         self._gen = 0                               # moves on when the whole cache is deleted
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
@@ -1100,9 +1099,6 @@ class ChatLink:
             for conv in (self.members | self.created.intersection(gone)) - members:
                 self._moved_on(conv)
             self.members = members
-            for row in boot.get("conversations") or []:
-                if isinstance(row, dict) and row.get("conv") in members:
-                    self._listed.setdefault(row["conv"], int(row.get("head") or 0))
             self.created.difference_update(members)
             conn = self._conn
             detached = [sub for conv in gone for sub in self._detach(conv)]
@@ -1158,7 +1154,6 @@ class ChatLink:
         self._follow_presence()
         self.members.clear()
         self.created.clear()
-        self._listed.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
@@ -1328,7 +1323,6 @@ class ChatLink:
         self.members.discard(conv)
         self.created.discard(conv)
         self._refused.discard(conv)     # joining again subscribes again
-        self._listed.pop(conv, None)
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
 
@@ -1708,11 +1702,13 @@ class ChatLink:
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
             self._publish(db, "message", conv=conv, seq=row.get("have"))
-            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. What the log held
-            # when this link first listed the conversation is history, however many pages it takes to read.
-            for e in new:
+            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. What was there
+            # before the person joined is history; with no join date, so is all of a first read (``have`` 0).
+            joined = json.loads(before.get("row") or "{}").get("joined_at")
+            for e in new if have or joined is not None else ():
                 by = e.get("by") if isinstance(e.get("by"), dict) else {}
-                if e["seq"] <= self._listed.get(conv, 0) or by.get("sub") == self.me.get("sub") or e.get("deleted"):
+                if (by.get("sub") == self.me.get("sub") or e.get("deleted")
+                        or (joined is not None and (e.get("at") or 0) < joined)):
                     continue
                 if e.get("t") == "thread" and e.get("here") is True and isinstance(e.get("thread_seq"), int):
                     self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"),
@@ -2211,6 +2207,13 @@ def active() -> ChatLink | None:
     """The daemon's running chat link, for the local chat routes (``daemon/routes_chat.py``): None
     until an account is signed in, and outside the daemon."""
     return _active
+
+
+def unchecked() -> bool:
+    """The daemon's monitor has not yet said who is signed in (it just started, or is switching): no link
+    then is not the same as signed out."""
+    monitor = _monitor
+    return monitor is not None and monitor._identity is _UNCHECKED
 
 
 def recheck_account() -> None:

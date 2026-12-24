@@ -60,7 +60,9 @@ def read_address(repo_root: str) -> str | None:
 
     try:
         proc = git.run(["remote", "get-url", "origin"], repo_root, check=False)
-    except OSError:
+    except git.GitBusy:         # no room to ask: the request is refused, not answered without it
+        raise
+    except (OSError, git.GitError):      # one checkout gone from disk must not fail a list of them
         return None
     if proc.returncode == 2:    # git's "No such remote"
         return ""

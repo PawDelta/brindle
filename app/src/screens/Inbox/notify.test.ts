@@ -138,9 +138,11 @@ it("a thread mention's notification opens the reply itself", () => {
 });
 
 it.each([
-  ["still unread", 3, 1],
-  ["read meanwhile", 4, 0],
-])("an @here that arrives during a pause is raised when it ends: %s", async (_case, read, times) => {
+  ["still unread", 3, 1, {}],
+  ["read meanwhile", 4, 0, {}],
+  // Reading the channel says nothing about a thread's replies, and there is no per-thread read state.
+  ["a thread reply, the channel read past it", 4, 1, { root: 7, reply: 2 }],
+])("an @here that arrives during a pause is raised when it ends: %s", async (_case, read, times, inThread) => {
   vi.useFakeTimers();
   try {
     const until = Date.now() / 1000 + 60;
@@ -149,7 +151,7 @@ it.each([
     const notify = vi.fn();
     const stop = watchInbox(store, { notify, count: () => {} }, READER);
     store.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
-    store.dispatch(heardHere(1, { seq: 4 }));
+    store.dispatch(heardHere(1, { seq: 4, ...inThread }));
     await vi.advanceTimersByTimeAsync(0);
     expect(notify).not.toHaveBeenCalled();
     store.dispatch({ type: "chat_state", state: signedIn({ pause_until: until }, { read_seq: read }) });

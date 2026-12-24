@@ -345,9 +345,11 @@ def _queue(db: DB, org: str, sub: str, link: Any, conv: str, live: Callable[[], 
 
 
 def chat_state(db: DB, params: Params, body: Body) -> dict:
+    from brindle.pro import chat_link
+
     link, me = _link(db)
     if link is None:
-        return ChatStateDTO(on=False, why_off="signed_out").to_json()
+        return ChatStateDTO(on=False, why_off=None if chat_link.unchecked() else "signed_out").to_json()
     org = link.org
     if link.off:
         return ChatStateDTO(on=False, why_off=link.off, org=org).to_json()
@@ -643,19 +645,8 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
     """This machine's checkouts, each with its chat address, None where it has none (UC-70): asked by the
     sidebar while chat is on, never by the project list, so no git runs on that path. One git can't read
     is left out: nothing is known of it."""
-    from brindle import git
-
     _expected_account(db, params)
-
-    def read(root: str) -> str | None:
-        try:
-            return chat_cache.read_address(root)
-        except git.GitBusy:
-            raise
-        except git.GitError:
-            return None
-
-    rows = [(root, read(root)) for root in db.repo_activity()]
+    rows = [(root, chat_cache.read_address(root)) for root in db.repo_activity()]
     return {"repos": [ChatRepoDTO(repo_root=root, address=address or None).to_json()
                       for root, address in rows if address is not None]}
 

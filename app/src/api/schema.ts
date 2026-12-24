@@ -1329,7 +1329,8 @@ export interface ChatSlackUrlDTO {
 }
 /**
  * ``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
- * ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat.
+ * ``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed
+ * in. ``link`` ``unavailable``: the server has no Team chat.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatStateDTO".

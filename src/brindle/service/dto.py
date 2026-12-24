@@ -1950,7 +1950,8 @@ class ChatConvDTO(_DTO):
 
 class ChatStateDTO(_DTO):
     """``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
-    ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat."""
+    ``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed
+    in. ``link`` ``unavailable``: the server has no Team chat."""
     on: bool
     why_off: str | None = None
     link: Literal["live", "connecting", "offline", "unavailable"] = "offline"

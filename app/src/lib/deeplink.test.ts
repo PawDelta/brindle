@@ -144,6 +144,27 @@ it.each<[string, ChatState, Route[]]>([
   expect(routes).toEqual(expected);
 });
 
+it("a chat link still waiting is dropped once the person goes somewhere else", async () => {
+  const connecting = { on: true, link: "connecting" as const, org: "o_acme" };
+  const daemon = new FakeDaemon({ chat: { state: connecting, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+  const { client, store, sync } = connectDaemon(daemon);
+  let arrived = () => {};
+  const queued: string[] = [];
+  const inbox = new DeepLinkInbox({ take: async () => queued.splice(0), subscribe: async (notify) => { arrived = notify; } });
+  localStorage.setItem(ONBOARDED_KEY, "1");
+  try {
+    renderApp(createElement(App, { client, store, refresh: sync.refresh, deepLinks: inbox, initialRoute: { screen: "inbox" }, openUrl: vi.fn(async () => {}) }));
+    await screen.findByRole("region", { name: "Inbox" });
+    await act(async () => { queued.push("brindle://chat/o_acme/c_general"); arrived(); });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /New session/ })));
+    await act(async () => store.dispatch({ type: "chat_state", state: { ...connecting, link: "live", me: { sub: "u_me", handle: "me" },
+      conversations: [{ conv: "c_general", type: "channel", name: "general", visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [] }] } }));
+    expect(screen.queryByTestId("channel-view")).toBeNull();
+  } finally {
+    localStorage.removeItem(ONBOARDED_KEY);
+  }
+});
+
 it("a link waiting at start opens once, though React runs the effect twice", async () => {
   const routes: Route[] = [];
   const { inbox, waiting } = shell([`brindle://plan/b/${TOKEN}`]);

@@ -8082,7 +8082,7 @@
           "type": "object"
         }
       },
-      "description": "``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's\n``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat.",
+      "description": "``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's\n``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed\nin. ``link`` ``unavailable``: the server has no Team chat.",
       "properties": {
         "conversations": {
           "default": [],

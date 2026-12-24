@@ -154,7 +154,9 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       const prefs = chatPrefs(state);
       return !stopped && !!row && chatAccountFresh(now, account) && !now.removed.get(org)?.has(conv)
         && now.rejoins.get(conv) === membership && event.at >= Math.max(startedAt, row.joined_at ?? 0)
-        && (!waited.has(event) || seq > (row.read_seq ?? 0)) && !chatPaused(prefs) && allowed(item, prefs);
+        // Held through a pause: dropped if read since. A thread reply has no read marker here (the channel's
+        // says nothing of it), so it is raised.
+        && (!waited.has(event) || !!root || seq > (row.read_seq ?? 0)) && !chatPaused(prefs) && allowed(item, prefs);
     };
     const key = toldKey(org, conv, membership, seq);
     if (told.has(key) || !current()) return;

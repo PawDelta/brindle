@@ -221,7 +221,8 @@ export class DeepLinkInbox {
 
 /* Open every link the app is given, now and as they come: one from a cold start or from before a
    sign-in waits until this runs. A chat link also waits until the account is verified (`changes` hears
-   the chat state change): the newest one, checked then as it would be now. */
+   the chat state change): the newest one, checked then as it would be now. Returns what drops a waiting
+   one, for the app to call when the person goes somewhere else. */
 export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null, chat: () => ChatState,
   changes: (changed: () => void) => () => void = () => () => {}) {
   const latest = useRef({ navigate, current, chat, changes });
@@ -252,4 +253,5 @@ export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Ro
     held.current = null;
     latest.current.navigate(deepLinkRoute(raw, latest.current.current()));
   }), [inbox, openHeld]);
+  return useCallback(() => { held.current = null; }, []);
 }
