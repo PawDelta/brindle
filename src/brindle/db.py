@@ -1644,6 +1644,8 @@ CREATE TABLE IF NOT EXISTS doc_questions (
     owner TEXT NOT NULL,
     agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
     state TEXT NOT NULL,
+    answer TEXT,
+    reply_after INTEGER,
     PRIMARY KEY (doc_id, thread_id, owner)
 );
 CREATE TABLE IF NOT EXISTS doc_visual_replies (
@@ -3210,6 +3212,12 @@ class DB:
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
         self._migrate_agent_waits()
+        question_columns = {"answer": "TEXT", "reply_after": "INTEGER"}
+        if question_columns.keys() - {r["name"] for r in self.conn.execute("PRAGMA table_info(doc_questions)")}:
+            with self.tx() as c:
+                existing = {r["name"] for r in c.execute("PRAGMA table_info(doc_questions)")}
+                for column in sorted(question_columns.keys() - existing):
+                    c.execute(f"ALTER TABLE doc_questions ADD COLUMN {column} {question_columns[column]}")
         job_columns = {"kill_claim_id", "wrapper_birth"}
         if not job_columns.issubset({row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}):
             with self.tx() as c:

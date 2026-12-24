@@ -1262,11 +1262,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     profile = _base_launch_profile(agent, ws)
     profile = guardrails.effective(profile)
     if agent.mode == "doc_question":
-        return replace(profile, provider=agent.provider, permission_mode="plan", headless=False,
+        return replace(profile, provider=agent.provider, permission_mode="dontAsk", headless=False,
                        strict_mcp=True, add_dirs=[], read_dirs=[], allowed_tools=[],
-                       prompt="Answer only the supplied design question using reply_doc_question. "
-                       "This session is read-only and scoped to that document. Do not build, "
-                       "edit, delegate, or request broader permissions.")
+                       prompt="When a design question arrives, post the answer using reply_doc_question. "
+                       "Do not answer in chat or use other tools. Do not request broader permissions.")
     # A native supervisor runs the route its session start resolved and
     # recorded (or, before its row exists, holds): no live routing step below
     # applies to it, nor the refusals tied to them; route_refusal judges it.
@@ -8456,6 +8455,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
     the agent runs brindle's waiter (brindle.wake), which this Stop has just
     started: queued messages stay queued for it."""
+    if agent.mode == "doc_question":
+        from brindle.pro import doc_questions
+
+        doc_questions.turn_ended(db, agent)
+        return None
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
                   if isinstance(t, dict) and t.get("status", "running") in ("running", "pending")]
@@ -9140,6 +9144,10 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             db.set_status(agent_id, "idle", only_if=agent.status)
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
+            if agent.mode == "doc_question":
+                from brindle.pro import doc_questions
+
+                doc_questions.turn_ended(db, agent)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
                 from brindle import autopilot as pilot, chat
 
@@ -9172,6 +9180,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop-failure":
         # The turn ended on an API error; no Stop hook follows.
         from brindle import quota
+
+        if agent.mode == "doc_question":
+            from brindle.pro import doc_questions
+
+            doc_questions.turn_ended(db, agent, failed=True)
 
         raw_err = " ".join(
             str(payload.get(k) or "") for k in (

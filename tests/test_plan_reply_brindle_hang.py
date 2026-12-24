@@ -4,10 +4,14 @@ from dataclasses import replace
 import pytest
 from starlette.testclient import TestClient
 
+from brindle import agents, tmux
 from brindle.daemon.app import build_app
-from brindle.pro import doc_questions
+from brindle.pro import doc_questions, shared_docs
+from brindle.pro.analysis_docs import Refused
+from brindle.pro.auth import TransportError
 from brindle.service.errors import ServiceError
 from test_plans import session  # noqa: F401
+from test_shared_question_replay import asker, Website  # noqa: F401
 from test_shared_reader import AUTH, DOC, ROUTE, SECTION, TOKEN, backend, lib, pro_env, signing_key  # noqa: F401
 
 
@@ -103,3 +107,103 @@ def test_library_plan_follow_up_finishes_in_the_same_thread(db, lib, session, mo
         assert reloaded["replies"][-1]["from_supervisor"] is answered
         if teammate:
             assert not reloaded["replies"][-2].get("question")
+
+
+@pytest.fixture
+def assigned_helper(db, lib, asker, monkeypatch):
+    db.update_agent(asker.id, mode="doc_question")
+    helper = db.get_agent(asker.id)
+    monkeypatch.setattr(doc_questions, "_start", lambda *_: helper)
+    lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
+    question = lib.threads[-1]
+    thread = question["id"]
+
+    assert doc_questions.dispatch(db, DOC, thread)["state"] == "sent"
+    assert db.pop_pending(helper.id)
+    return helper, question
+
+
+def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_helper):
+    helper, question = assigned_helper
+    thread = question["id"]
+    assert agents._stop_decision(db, helper, {"stop_hook_active": True}) is None
+    reminder = db.pop_pending(helper.id)
+    assert reminder and DOC in reminder.body and str(thread) in reminder.body
+    # The helper ended its turn with plain chat output. It gets one chance
+    # to post that answer, through the same tool that owns the assignment.
+    assert not question["replies"]
+    reminder = agents._stop_decision(db, helper, {"stop_hook_active": True})
+    assert reminder is None
+    shared_docs.sync_open(db)
+    assert len(question["replies"]) == 1
+    assert doc_questions.dispatch(db, DOC, thread)["state"] == "unavailable"
+    shared_docs.sync_open(db)
+    assert len(question["replies"]) == 1
+
+
+@pytest.mark.variant("the daemon must leave a live working helper alone and recover a missed Stop")
+def test_unposted_answer_with_a_missed_hook(db, lib, assigned_helper, monkeypatch):
+    helper, question = assigned_helper
+    db.update_agent(helper.id, headless=0, provider="opencode", status="processing")
+    screen = "ctrl+p commands    esc interrupt"
+    monkeypatch.setattr(agents, "owns_pane", lambda *_: True)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: screen)
+    shared_docs.sync_open(db)
+    assert not question["replies"] and not db.pending_count(helper.id)
+
+    screen = "ctrl+p commands"
+    shared_docs.sync_open(db)
+    assert db.pop_pending(helper.id)
+    # The second turn ends without a hook either.
+    shared_docs.sync_open(db)
+    assert len(question["replies"]) == 1
+    assert doc_questions.dispatch(db, DOC, question["id"])["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("keyed", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("an older Library confirms the lost write from its visible replies")),
+])
+def test_unposted_answer_recovers_a_lost_failure_response(db, lib, assigned_helper, monkeypatch, keyed):
+    helper, question = assigned_helper
+    website = Website(lib, keyed=keyed)
+    path = f"POST {shared_docs._path(DOC, '/comments')}"
+
+    def write(form, headers):
+        with pytest.raises(ServiceError):
+            doc_questions.reply(db, helper, DOC, question["id"], "A late answer.")
+        return website.comment(form, headers)
+
+    lib.calls.routes[path] = write
+    website.lose = 1
+    monkeypatch.setattr(agents, "is_alive", lambda *_: False)
+    shared_docs.sync_open(db)
+    assert len(question["replies"]) == 1
+    assert doc_questions.dispatch(db, DOC, question["id"])["state"] != "unavailable"
+    shared_docs.sync_open(db)
+    assert len(question["replies"]) == 1
+    assert doc_questions.dispatch(db, DOC, question["id"])["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("outage", [
+    pytest.param(True, marks=pytest.mark.variant("an answer claimed before an outage survives the helper's exit")),
+    pytest.param(False, marks=pytest.mark.variant("a rejected answer payload gives way to a short failure reply")),
+])
+def test_a_claimed_answer_is_settled_even_if_the_helper_dies(db, lib, assigned_helper, monkeypatch, outage):
+    helper, question = assigned_helper
+    website = Website(lib)
+    if outage:
+        website.lose, website.arrives = 1, False
+    else:
+        path = f"POST {shared_docs._path(DOC, '/comments')}"
+        lib.calls.routes[path] = lambda form, headers: (
+            (422, {"error": "invalid_request"}) if form["from_supervisor"] else website.comment(form, headers))
+    with pytest.raises(TransportError if outage else Refused):
+        doc_questions.reply(db, helper, DOC, question["id"], "The answer.")
+    assert not question["replies"]
+
+    monkeypatch.setattr(agents, "is_alive", lambda *_: False)
+    shared_docs.sync_open(db)
+    reply, = question["replies"]
+    assert reply["from_supervisor"] is outage
+    assert doc_questions.dispatch(db, DOC, question["id"])["state"] == ("answered" if outage else "unavailable")

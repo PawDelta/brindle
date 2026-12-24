@@ -2823,7 +2823,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     this pass, never on the caller's way. Library members can send their review changes. With Team, a plan whose Team
     plan had ended picks its document back up. An approval held for the
     Library is settled once it has answered. Returns how many synced."""
-    from brindle.pro import shared_reader
+    from brindle.pro import doc_questions, shared_reader
 
     client, store = ad._session(client, store)
     unavailable = None
@@ -2843,6 +2843,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
                                    " OR approve_wanted IS NOT NULL").fetchall():
             _note_unconfirmed(db, row["plan_id"], unavailable, store)
         return 0
+    doc_questions.sweep(db, ent.sub, client, store)
     _send_unshares(db, ent.sub, client, store)
     from brindle import plan_ownership
 
