@@ -138,7 +138,7 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
       {moved && preview && <MoveSummary preview={preview} />}
       <Field label="What it's about">
         <textarea className={`${FIELD} h-[76px] resize-none`} value={fields.about} onChange={(e) => set({ about: e.target.value })}
-          placeholder="A few lines Media writes from." />
+          placeholder="A few lines Encore writes from." />
       </Field>
       <div className="mt-s2">
         <span className="mb-1 block text-[13px] text-ink-2">Launch-day posts wait</span>

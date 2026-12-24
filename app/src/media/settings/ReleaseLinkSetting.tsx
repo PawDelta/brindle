@@ -20,10 +20,10 @@ export function ReleaseLinkSetting({ client }: { client: DaemonClient }) {
   return (
     <div className="space-y-s2 border-t border-line px-s2 py-s2">
       <div>
-        <div>Send releases to Media</div>
+        <div>Send releases to Encore</div>
         <p className="text-sm text-ink-3">{data?.available === false
           ? "Release linking is unavailable on this computer. It requires a supported OS keychain."
-          : "Paste your team key from the Media web app to send new public GitHub releases."}</p>
+          : "Paste your team key from the Encore web app to send new public GitHub releases."}</p>
       </div>
       {data?.available && (
         <form className="space-y-s2" onSubmit={(event) => {
@@ -35,12 +35,12 @@ export function ReleaseLinkSetting({ client }: { client: DaemonClient }) {
         }}>
           <fieldset disabled={busy} className="space-y-s2">
             <label className="block text-sm">
-              Media server URL
+              Encore server URL
               <input className={input} type="url" value={baseUrl ?? data.baseUrl}
                 onChange={(event) => setBaseUrl(event.target.value)} />
             </label>
             <label className="block text-sm">
-              Media team key
+              Encore team key
               <input className={input} type="password" autoComplete="off" value={key}
                 onChange={(event) => setKey(event.target.value)} />
             </label>
@@ -86,13 +86,13 @@ export function ReleaseLinkSetting({ client }: { client: DaemonClient }) {
       {failure && (
         <div className="flex flex-wrap items-center gap-s2">
           <p role="alert" className="text-sm">{data?.failureKind === "keychain"
-            ? "Could not read the Media team key from your OS keychain."
-            : "A release could not be sent to Media."}</p>
+            ? "Could not read the Encore team key from your OS keychain."
+            : "A release could not be sent to Encore."}</p>
           <button type="button" className={button} disabled={busy}
             onClick={() => void update((api) => api.dismissMediaReleaseLinkFailure(failure))}>Dismiss</button>
         </div>
       )}
-      {error && <p role="alert" className="text-sm">Could not update the Media release link. Check the repos, server URL and OS keychain.</p>}
+      {error && <p role="alert" className="text-sm">Could not update the Encore release link. Check the repos, server URL and OS keychain.</p>}
     </div>
   );
 }

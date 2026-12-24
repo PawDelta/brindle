@@ -107,7 +107,7 @@ function HoldCard({ launch, busy, act }: { launch: MadeLaunch; busy: boolean; ac
       {launch.state === "running" && launch.hold === "page" && (launch.pageLive
         ? <p className="mt-2 text-ink-2">{page} is live. Launch-day posts go at their times once you approve them.</p>
         : <>
-            <p className="mt-2 text-ink-2">Launch-day posts wait until {page} is live. Media checks every 10 minutes.</p>
+            <p className="mt-2 text-ink-2">Launch-day posts wait until {page} is live. Encore checks every 10 minutes.</p>
             {actions && <p className="mt-s2"><button type="button" className={button} disabled={busy} onClick={() => act(() => actions.live(launch))}>It's live, send them</button></p>}
           </>)}
       {launch.state === "running" && launch.hold === "time" && (
@@ -115,7 +115,7 @@ function HoldCard({ launch, busy, act }: { launch: MadeLaunch; busy: boolean; ac
       )}
       {launch.state === "running" && launch.hold === "none" && <p className="mt-2 text-ink-2">Each post goes at its time once you approve it.</p>}
       <p className="mt-s3 border-t border-line pt-s2 text-ink-2">
-        {launch.about || "Add a few lines about it and Media writes from them."}
+        {launch.about || "Add a few lines about it and Encore writes from them."}
       </p>
       {emails > 0 && <p className="mt-2 text-[13px] text-ink-3">{emails === 1 ? "1 email goes" : `${emails} emails go`} out with it.</p>}
     </aside>
@@ -176,9 +176,9 @@ function AskBox({ placeholder, onSend, busy }: { placeholder: string; onSend(sen
   return (
     <form className={`${CARD} flex items-center gap-3 p-3 pl-5`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
       <SparkleIcon size={16} className="shrink-0 text-ink-3" />
-      <input aria-label="Tell Media" className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3" value={text}
+      <input aria-label="Tell Encore" className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3" value={text}
         placeholder={placeholder} onChange={(e) => setText(e.target.value)} />
-      <button type="submit" className={main} disabled={busy || !text.trim()}>Tell Media</button>
+      <button type="submit" className={main} disabled={busy || !text.trim()}>Tell Encore</button>
     </form>
   );
 }
@@ -195,7 +195,7 @@ function ReadBackCard({ reply, busy, onForget, onChange, onStart }: {
   const { launch } = reply;
   const time = new Date(launch.launchAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   return (
-    <section aria-label="What Media understood">
+    <section aria-label="What Encore understood">
       <Said>{reply.sentence}</Said>
       <p className="mt-s3 text-[15px]">Here's what I understood. Change anything that's wrong.</p>
       <div className={`${CARD} mt-s2 p-5`}>
@@ -225,7 +225,7 @@ function ChangeCard({ reply, busy, onForget, onApply }: {
   const moving = !!preview;
   const changed = Object.keys(reply.changes).filter((key) => key !== "launchAt");
   return (
-    <section aria-label="What Media would change">
+    <section aria-label="What Encore would change">
       <Said>{reply.sentence}</Said>
       <div className={`${CARD} mt-s3 p-5 text-sm`}>
         <p className="text-[15px] font-medium">{moving ? `Move ${reply.name} to ${shortDay(reply.launch.launchAt)}?` : `Change ${reply.name}?`}</p>
@@ -235,7 +235,7 @@ function ChangeCard({ reply, busy, onForget, onApply }: {
           <div className="mt-s2 border-t border-line pt-s2">
             <p>{preview.posts} post{preview.posts === 1 ? "" : "s"}{preview.emails ? ` and ${preview.emails} email${preview.emails === 1 ? "" : "s"}` : ""} move {Math.abs(preview.days) === 1 ? "one day" : `${Math.abs(preview.days)} days`}.</p>
             {lines.map((line) => (
-              <p key={line} data-flagged className="mt-2 rounded-[var(--m-r-md)] bg-surface-2 p-3">“{line}”<span className="block text-[13px] text-ink-2">Does this move too? If so, Media sends the post back to you to check.</span></p>
+              <p key={line} data-flagged className="mt-2 rounded-[var(--m-r-md)] bg-surface-2 p-3">“{line}”<span className="block text-[13px] text-ink-2">Does this move too? If so, Encore sends the post back to you to check.</span></p>
             ))}
           </div>
         )}
@@ -337,7 +337,7 @@ function Launches({ launches, actions, onSaved, start, held }: {
     }
   };
 
-  const tell = (sentence: string) => act(async () => { setTold(await actions.tell(sentence)); }, "Media couldn't read that just now. Try saying it another way.");
+  const tell = (sentence: string) => act(async () => { setTold(await actions.tell(sentence)); }, "Encore couldn't read that just now. Try saying it another way.");
 
   const dialogs = <>
     {dialog?.kind === "new" && (
@@ -408,7 +408,7 @@ function Launches({ launches, actions, onSaved, start, held }: {
           })()}
           <div className={told ? "mt-s4" : ""}>
             <AskBox busy={busy} onSend={tell}
-              placeholder={told ? "Add or change something" : empty ? "We launch the Winter Blend Thursday at 9" : "Tell Media about a launch, or a change to one"} />
+              placeholder={told ? "Add or change something" : empty ? "We launch the Winter Blend Thursday at 9" : "Tell Encore about a launch, or a change to one"} />
           </div>
         </div>
         {running.length > 0 && (

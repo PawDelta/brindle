@@ -182,7 +182,7 @@ const LEDE: Record<SettingsTab, string> = {
   account: "Your brindle plan, sign-in and what brindle is spending.",
   usage: "Each provider's subscription windows: how much is used and when it resets.",
   general: "Your settings apply to every project; a project can override them.",
-  automation: "What Media may do without asking, each with its own switch.",
+  automation: "What Encore may do without asking, each with its own switch.",
   providers: "How brindle reaches each model and your repositories.",
   permissions: "How Claude's permission requests are handled, your rules, and your organization's limits.",
   format: "The templates plans start from, how they are named, and what an empty required section stops.",

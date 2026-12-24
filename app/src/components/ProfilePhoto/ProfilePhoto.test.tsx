@@ -64,7 +64,8 @@ describe("the profile photo", () => {
     expect(dev.querySelector<HTMLImageElement>("[data-avatar=photo]")?.src).toBe(SAVED);
 
     // the same photo is Media's avatar, and Remove from there puts the initials back
-    fireEvent.click(within(dev).getByTestId("media-link"));
+    fireEvent.click(within(dev).getByTestId("product-switch"));
+    fireEvent.click(within(dev).getByTestId("product-encore"));
     const media = await screen.findByRole("complementary", { name: "Media sidebar" });
     expect(within(media).getByTestId("media-profile").querySelector<HTMLImageElement>("[data-avatar=photo]")?.src).toBe(SAVED);
     fireEvent.click(within(media).getByRole("button", { name: "Profile photo" }));

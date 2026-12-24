@@ -151,11 +151,11 @@ const PAGES = [
     await sheet.getByLabel("Page that has to be live").fill("https://fernhill.coffee/spring-blend");
   }],
   ["launches-tell", "view=launches", async (p) => {
-    await p.getByRole("textbox", { name: "Tell Media" }).fill(
+    await p.getByRole("textbox", { name: "Tell Encore" }).fill(
       "Our February Blend launches February 6 at 9am. Hold the posts until fernhill.coffee/february-blend is live.",
     );
-    await p.getByRole("button", { name: "Tell Media" }).click();
-    await p.getByRole("region", { name: "What Media understood" }).waitFor();
+    await p.getByRole("button", { name: "Tell Encore" }).click();
+    await p.getByRole("region", { name: "What Encore understood" }).waitFor();
   }],
   ["launches-offer", "view=today&launchOffer=1", async (p) => {
     await p.getByRole("list", { name: "Launch offers" }).getByRole("button", { name: "Set up" }).waitFor();
@@ -189,13 +189,13 @@ const PAGES = [
   ["team", "view=team", undefined, 1200],
   ["team-loading", "view=team&data=loading"],
   ["team-error", "view=team&data=error"],
-  ["settings", "screen=settings", async (p) => p.getByText("Share anonymous results").scrollIntoViewIfNeeded().catch(async () => p.getByText(/^Media$/).first().scrollIntoViewIfNeeded())],
+  ["settings", "screen=settings", async (p) => p.getByText("Share anonymous results").scrollIntoViewIfNeeded().catch(async () => p.getByText(/^Encore$/).first().scrollIntoViewIfNeeded())],
   ["profile-photo", "view=today", async (p) => p.getByTestId("media-profile").click()],
   ["emoji", "view=calendar", async (p) => {
     await p.getByRole("button", { name: /Write a post/ }).click();
     await p.getByRole("button", { name: /emoji/i }).first().click();
   }],
-  ["not-found-search", "view=today", async (p) => p.getByRole("searchbox", { name: "Search Media" }).fill("zzzz")],
+  ["not-found-search", "view=today", async (p) => p.getByRole("searchbox", { name: "Search Encore" }).fill("zzzz")],
 ];
 
 const tab = async (p, name) => {
@@ -221,7 +221,7 @@ const COMPOSER = [
   ["composer-tweak", "tweak", async (p) => { await tab(p, /^X/); await p.getByRole("textbox", { name: "Post text for X" }).click(); }],
   ["composer-ask", "review", async (p) => {
     await tab(p, /^Bluesky/);
-    const ask = p.getByRole("textbox", { name: "Ask Media to change it" });
+    const ask = p.getByRole("textbox", { name: "Ask Encore to change it" });
     await ask.fill("Make it friendlier and mention the open day");
     await ask.press("Enter");
     await p.getByRole("button", { name: "Keep" }).waitFor();
