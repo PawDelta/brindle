@@ -16,7 +16,8 @@ import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAcco
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 import { AiBadge, useChatFeature } from "./people";
-import { PersonCard } from "./PersonCard";
+import { MessagePerson, PersonCard } from "./PersonCard";
+import { directMembersChanged } from "./sidebarPeople";
 import type { Route } from "../../routes";
 
 export interface MembersProps {
@@ -32,6 +33,8 @@ export interface MembersProps {
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const KNOWN = new Set(["person", "team"]);
+const sectionLabel = "text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3";
+const memberRow = "flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 text-sm text-ink";
 
 // Capture the account and sheet at request time. Only a still-open sheet can act on the reply.
 function useSourceRow(client: DaemonClient, conv: string) {
@@ -54,7 +57,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
   // The person card open from a name, and the name it sits under.
   const [card, setCard] = useState<{ sub: string; name: string; handle?: string; ai?: boolean; at: HTMLElement } | null>(null);
   const named = (who: Omit<NonNullable<typeof card>, "at">) => (
-    <button type="button" className="truncate text-left hover:underline" aria-haspopup="dialog" aria-expanded={card?.sub === who.sub}
+    <button type="button" className="truncate text-left font-semibold hover:underline" aria-haspopup="dialog" aria-expanded={card?.sub === who.sub}
       onClick={(e) => { const at = e.currentTarget; setCard((open) => (open?.sub === who.sub ? null : { ...who, at })); }}>{who.name}</button>
   );
   const chat = useAppState((s) => s.chat);
@@ -121,63 +124,78 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
     applyRoster(got.members);
     setAdding([]);
   });
-  const remove = (sub: string) => change((actor) => client.chatRemoveMember(conv.conv, sub, actor), (got) => applyRoster(got.members));
+  const remove = (sub: string) => change(async (actor) => {
+    const got = await client.chatRemoveMember(conv.conv, sub, actor);
+    if (conv.type === "dm" && chatAccountFresh(store.getState().chat, actor)) directMembersChanged(store, conv.conv);
+    return got;
+  }, (got) => applyRoster(got.members));
+  const openChat = (route: Route) => { onClose(); navigate?.(route); };
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
         {active && <section className="grid gap-2">
-          <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} />
+          <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} quietAvatars inline />
           {adding.length > 0 && (
             <div>{channel ? (
-              <button type="button" className={button} disabled={busy} onClick={add}>
+              <button type="button" className={`${button} px-2 text-xs`} disabled={busy} onClick={add}>
                 Add {adding.length === 1 ? "1" : adding.length} to the channel
               </button>
             ) : (
-              <button type="button" className={button} disabled={busy || members === null} data-action="start-group" onClick={group}>
+              <button type="button" className={`${button} px-2 text-xs`} disabled={busy || members === null} data-action="start-group" onClick={group}>
                 Start a group with {adding.length === 1 ? "them" : `these ${adding.length}`}
               </button>
             )}</div>
           )}
         </section>}
-        {active && channel && brindle && <p className="text-[12.5px] text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
-        {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-        {active && members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
+        {active && channel && brindle && <p className="text-xs text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
+        {active && error && <p role="alert" className="text-xs text-sap">{error}</p>}
+        {active && members === null && !error && <p role="status" data-state="loading" className="text-xs text-ink-3">Loading members…</p>}
+        {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
         {active && members !== null && (
-          <ul className="grid gap-1" aria-label="Members">
-            {current.map((m) => {
-              const name = principalName(m);
-              const kind = m.kind ?? "person";
-              if (m.ai) {
+          <section>
+            <h3 className={sectionLabel}>{current.length} members</h3>
+            <ul className="divide-y divide-line" aria-label="Members">
+              {current.map((m) => {
+                const name = principalName(m);
+                const kind = m.kind ?? "person";
+                if (m.ai) {
+                  return (
+                    <li key="brindle" data-kind="ai" className={memberRow}>
+                      <PersonAvatar name="brindle" sub="brindle" kind="brindle" quiet />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-baseline gap-x-1.5">{named({ sub: "brindle", name: "brindle", handle: "brindle", ai: true })} <span className="font-mono text-xs text-ink-3">@brindle</span> <AiBadge /></span>
+                        <small className="block text-xs text-ink-3">in every channel · answers from the Library board and passes questions and work requests to teammates · never accepts work for anyone</small>
+                      </span>
+                    </li>
+                  );
+                }
+                const you = m.sub === account.sub;
                 return (
-                  <li key="brindle" data-kind="ai" className="flex items-center gap-2.5 rounded-md px-1 py-1">
-                    <PersonAvatar name="brindle" sub="brindle" kind="brindle" />
-                    <span className="grid min-w-0 flex-1 gap-0.5">
-                      <span className="flex items-center gap-1.5 text-[13.5px] text-ink">{named({ sub: "brindle", name: "brindle", handle: "brindle", ai: true })} <AiBadge /> <span className="font-mono text-[12px] text-ink-3">@brindle</span></span>
-                      <small className="text-[12px] text-ink-3">in every channel · answers from the Library board and passes questions and work requests to teammates · never accepts work for anyone</small>
+                  <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className={memberRow}>
+                    <PersonAvatar name={m.name || m.handle || ""} sub={m.sub} quiet you={you} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-baseline gap-x-1.5">
+                        {kind === "person" && m.sub
+                          ? named({ sub: m.sub, name, handle: m.handle ?? undefined })
+                          : <span className="truncate font-semibold">{name}</span>}
+                        {m.name && m.handle && <span className="truncate font-mono text-xs text-ink-3">@{m.handle}</span>}
+                      </span>
+                      <small className="block text-xs text-ink-3">{you ? "you" : kind === "person" ? "member" : kind}</small>
                     </span>
+                    {m.sub && KNOWN.has(kind) && (
+                      <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
+                        onClick={() => remove(m.sub!)}>Remove</button>
+                    )}
+                    {kind === "person" && m.sub && navigate && <MessagePerson client={client} sub={m.sub}
+                      onOpen={(conv) => openChat({ screen: "chat", conv })} />}
                   </li>
                 );
-              }
-              return (
-                <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className="flex items-center gap-2.5 rounded-md px-1 py-1">
-                  <PersonAvatar name={name} sub={m.sub} kind="person" />
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13.5px] text-ink">{kind === "person" && m.sub
-                    ? named({ sub: m.sub, name, handle: m.handle ?? undefined })
-                    : <span className="truncate">{name}</span>}</span>
-                  {!KNOWN.has(kind) && <span className="text-xs text-ink-3">{kind}</span>}
-                  {kind === "team" && <span className="text-xs text-ink-3">team</span>}
-                  {m.sub && KNOWN.has(kind) && (
-                    <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
-                      onClick={() => remove(m.sub!)}>Remove</button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+              })}
+            </ul>
+          </section>
         )}
-        {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
       </div>
-      {active && card && <PersonCard key={card.sub} client={client} navigate={(route) => { onClose(); navigate?.(route); }}
+      {active && card && <PersonCard key={card.sub} client={client} navigate={openChat}
         sub={card.sub} name={card.name} handle={card.handle} ai={card.ai} anchor={card.at} onClose={() => setCard(null)}
         role={card.sub === account.sub ? "you" : channel && conv.name ? `member of # ${conv.name}` : undefined} />}
     </Sheet>
@@ -251,23 +269,28 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   };
   return (
     <section className="grid gap-2" aria-label="Linked repositories">
-      <h3 className="text-[13px] font-semibold text-ink">Linked repositories</h3>
-      {brindle && <p className="text-[12.5px] text-ink-3">Linking a repository puts its plans on the Library board, where @brindle looks for answers.</p>}
-      {others.length > 0 && <p className="text-[12.5px] text-ink-3">Also linked, not on this machine: {others.map((l) => l.address).join(", ")}</p>}
-      {repos.length === 0 && <p className="text-[12.5px] text-ink-3">No projects on this machine to link.</p>}
-      <ul className="grid gap-1">
+      <h3 className={sectionLabel}>Linked repositories</h3>
+      {brindle && <p className="text-xs text-ink-3">Linking a repository puts its plans on the Library board, where @brindle looks for answers.</p>}
+      {repos.length === 0 && <p className="text-xs text-ink-3">No projects on this machine to link.</p>}
+      <ul className="divide-y divide-line">
         {repos.map((r) => (
-          <li key={r.repo_root}>
-            <label className="flex items-center gap-2 text-[13px] text-ink">
+          <li key={r.repo_root} className="py-2.5">
+            <label className="flex items-center gap-2 font-mono text-sm text-ink">
               <input type="checkbox" checked={chosen.includes(r.repo_root)} disabled={!editable}
                 onChange={(e) => toggle(r.repo_root, e.target.checked)} />
               {r.name}
             </label>
           </li>
         ))}
+        {others.map((l) => (
+          <li key={l.address} className="py-2.5">
+            <span className="break-words font-mono text-sm text-ink">{l.address}</span>
+            <small className="block text-xs text-ink-3">Linked · not on this machine</small>
+          </li>
+        ))}
       </ul>
       {conflict && <ConflictNote was={conflict.was} now={conflict.now} />}
-      {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      {error && <p role="alert" className="text-xs text-sap">{error}</p>}
       {repos.length > 0 && <div><LoadingButton className={button} disabled={!draft || !editable} onClick={save}>Save links</LoadingButton></div>}
     </section>
   );

@@ -14,11 +14,11 @@ export interface SuggestedChannelProps {
 
 export function SuggestedChannel({ address, name, onCreate, onDismiss }: SuggestedChannelProps): ReactElement {
   return (
-    <div className="mx-2 my-1.5 rounded-card border border-line bg-surface-2 p-2.5 text-[12.5px]" data-testid="suggested-channel" data-address={address} title={address}>
-      <p className="text-ink-2">Work in <b className="font-medium text-ink">{address}</b> has no channel yet.</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        <button type="button" className={`${button} px-2 py-0.5 text-xs`} onClick={onCreate}>Create #{name}</button>
-        <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={onDismiss}>Not now</button>
+    <div className="mx-2 my-1 shrink-0 rounded-[10px] bg-surface-2 px-2 py-1.5 text-xs" data-testid="suggested-channel" data-address={address} title={address}>
+      <p className="break-words text-ink-2">Work in <b className="font-medium text-ink">{address}</b> has no channel yet.</p>
+      <div className="mt-1 flex flex-wrap gap-1">
+        <button type="button" className={`${button} max-w-full px-2 text-xs`} onClick={onCreate}><span className="truncate">Create #{name}</span></button>
+        <button type="button" className={`${quiet} px-2 text-xs`} onClick={onDismiss}>Not now</button>
       </div>
     </div>
   );
