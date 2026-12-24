@@ -2,6 +2,7 @@
   "settings": {
     "team_chat": true,
     "brindle_in_channels": true,
+    "git_locations": ["github.com/example-org"],
     "slack": false,
     "outside_agents": false,
     "agent_work_requests": false,
