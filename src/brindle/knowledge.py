@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 from brindle import bus, spawn
-from brindle.db import DB
+from brindle.db import Agent, DB, Workspace
 from brindle.pro.orgkey import GIT_TIMEOUT, normalize_remote
 
 # An intent event announces (or replaces) what a session will change and makes
@@ -165,7 +165,7 @@ def other_sessions(db: DB, repo_key: str, root_id: str) -> list[dict]:
     ``{session, goal, age, branch, paths, running}`` where ``running`` lists
     ``(files, branch)`` per running task and ``paths`` is the announced
     intent's paths."""
-    from brindle import autopilot, sessions, tasks
+    from brindle import agents, autopilot, paths, sessions, tasks, tmux
 
     root = db.get_agent(root_id)
     ws = db.get_workspace(root.workspace_id) if root else None
@@ -179,16 +179,29 @@ def other_sessions(db: DB, repo_key: str, root_id: str) -> list[dict]:
     # Running tasks already qualify, even when their session has no live pane.
     # Only an intent without a running task needs a tmux liveness check.
     needs_pane = live.keys() - running.keys() - {root_id}
-    shown = {s.root.id: s for s in sessions.live(db, ws.repo_root)} if needs_pane else {}
+    shown: dict[str, tuple[Agent, Workspace]] = {}
+    for candidate in db.get_agents(needs_pane).values():
+        if sessions.live_chat_candidate(candidate):
+            candidate_ws = db.get_workspace(candidate.workspace_id)
+            if candidate_ws and paths.same(candidate_ws.repo_root, ws.repo_root):
+                shown[candidate.id] = candidate, candidate_ws
+    if shown:
+        panes = tmux.list_panes()
+        shown = {sid: pair for sid, pair in shown.items() if agents.is_alive(pair[0], panes)}
+        owners = agents.pane_owners(db, panes, only={a.tmux_window for a, _ in shown.values() if a.tmux_window})
+        shown = {sid: pair for sid, pair in shown.items() if agents.owns_pane(db, pair[0], owners)}
     out = []
     for sid in dict.fromkeys([*shown, *running]):
-        if sid == root_id or (sid not in live and sid not in running):
+        if sid == root_id:
             continue
-        s, agent = shown.get(sid), db.get_agent(sid)
-        if agent is None:
-            continue
-        agent_ws = s.workspace if s else db.get_workspace(agent.workspace_id)
-        out.append({"session": sid, "goal": s.goal if s else sessions.goal_line(db, agent),
+        if sid in shown:
+            agent, agent_ws = shown[sid]
+        else:
+            agent = db.get_agent(sid)
+            if agent is None:
+                continue
+            agent_ws = db.get_workspace(agent.workspace_id)
+        out.append({"session": sid, "goal": sessions.goal_line(db, agent),
                     "age": time.time() - agent.created_at,
                     "branch": (agent_ws.branch or "") if agent_ws else "",
                     "paths": live[sid]["paths"] if sid in live else [],

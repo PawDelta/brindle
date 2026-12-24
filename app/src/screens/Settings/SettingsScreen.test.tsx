@@ -176,6 +176,14 @@ describe("settings screen", () => {
     expect(screen.getByRole("tab", { selected: true }).id).toBe(panel.getAttribute("aria-labelledby"));
   });
 
+  it("saves a change to paused-session retention", async () => {
+    const { daemon } = setup({ userSettings: { claude_permission_mode: "default", paused_session_retention: "7" } });
+    const retention = await screen.findByRole("combobox", { name: "Keep paused sessions" });
+    fireEvent.change(retention, { target: { value: "30" } });
+    await waitFor(() => expect(retention).toHaveProperty("value", "30"));
+    expect(daemon.data.userSettings.paused_session_retention).toBe("30");
+  });
+
   it("is one place in tabs: each tab shows its own sections and only those", async () => {
     setup();
     // Each tab and what it alone shows: the account's plan and usage live here too, as does the repo's own Project.
@@ -759,6 +767,9 @@ describe("settings screen", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
     expect(daemon.requests.filter((r) => r.method === "PUT" && r.path === "/debug").map((r) => r.body)).toEqual([{ enabled: true }]);
     expect(daemon.data.debug.enabled).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect(daemon.data.debug.enabled).toBe(false);
   });
 
   it("staff update: gives staff an Update button that installs the new build and offers a restart, across a look at another tab", async () => {

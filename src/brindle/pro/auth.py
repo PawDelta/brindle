@@ -1473,6 +1473,7 @@ def _buy(client: Client, store, cur: dict, now: float, adopt: bool, recovers: bo
                 if adopt:
                     return now_stored
                 raise AuthError("the stored sign-in changed", code="record_changed") from None
+            _invalidate_signin()
             store.delete()
             license.clear_cache()
         raise err

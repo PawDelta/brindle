@@ -112,8 +112,8 @@ OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK", airgap.ENV)
 _YES = frozenset({"1", "true", "yes", "on"})
 ENV_OPT_OUT = "environment_opt_out"     # active-ping.json: an opt-out kept from an environment
 # active-ping.json: the staff answer a command or the app's session kept for
-# the send, {"base": <backend>, "signin": <mark>, "value": <bool>}, so the
-# send itself never reads the credentials (learn_staff, note_staff). The mark
+# the send, with its backend, sign-in mark and key in the staff answer file.
+# The send itself never reads the credentials (learn_staff, note_staff). The mark
 # is the sign-in marker's content (auth.signin_marker), which every login,
 # logout and org switch replaces: an answer kept for an earlier sign-in counts
 # for nothing.
@@ -2102,17 +2102,20 @@ def _signin_mark() -> str | None:
         return None
 
 
-def note_staff(base: str, value: bool | None, mark: str | None, signed_in: bool | None = None) -> None:
+def note_staff(base: str, value: bool | None, mark: str | None, signed_in: bool | None = None,
+               *, key: str | None = None) -> None:
     """Keep whether the account signed in on ``base`` is staff (None: not
     known) where the send reads it, for the sign-in the marker said ``mark``
     before the answer was read, and apart from it whether a sign-in is
     stored at all (``signed_in``, for ping v2's field; None: not known).
+    ``key`` identifies the answer local debug recording reads.
     Called by a command or the app's session that learned it, never by the
     send. A state held by another trigger is left as it is: the next trigger
     learns it again."""
     try:
         path = _state_path()
-        kept = {STAFF: None if value is None or mark is None else {"base": base, "signin": mark, "value": value is True},
+        kept = {STAFF: None if value is None or mark is None else
+                {"base": base, "signin": mark, "value": value is True, "key": key},
                 SIGNED_IN: None if signed_in is None or mark is None else {"signin": mark, "value": signed_in}}
         state = config._read_json(path)
         if all(state.get(k) == v for k, v in kept.items()):
@@ -2130,7 +2133,7 @@ def note_staff(base: str, value: bool | None, mark: str | None, signed_in: bool 
 def learn_staff() -> None:
     """A trigger's own process (a command, the app's session) keeps the staff
     answer for the current sign-in, from what ``/me`` answered before
-    (debuglog.cached_staff: the credentials, no network), for the send. The
+    (debuglog.remember_staff), for the send and debug recording. The
     marker and the credentials are read under the refresh lock, which every
     sign-in change holds, so they are one sign-in's; waiting LEARN_WAIT at
     most, else nothing is learned (the send then finds no answer). They are
@@ -2143,8 +2146,14 @@ def learn_staff() -> None:
 
     try:
         with auth.refresh_lock(LEARN_WAIT):
-            learned = (auth.base_url(), debuglog.cached_staff(), _signin_mark(), _stored_sign_in())
-        note_staff(*learned)
+            store, _ = debuglog._account()
+            creds = store.load() or {}
+            base = auth.base_url(creds.get("base_url"))
+            signed_in = bool(creds.get("refresh_token"))
+            key = debuglog._signin_key(base, creds) if signed_in else None
+            value = debuglog._staff_answer(key)
+            learned = (base, value, _signin_mark(), signed_in)
+        note_staff(*learned, key=key)
     except Exception:  # noqa: BLE001 - nothing learned: the send finds no answer
         pass
 
@@ -2169,23 +2178,29 @@ def drop_staff() -> None:
         pass
 
 
-def _stored_sign_in() -> bool | None:
-    """Whether this machine holds a brindle account session (a stored refresh
-    token), whatever the plan; None when the store can't be read. Read by the
-    trigger, under the refresh lock, never by the send."""
+def debug_account() -> tuple[bool | None, bool | None]:
+    """Whether an account is signed in and its staff answer, read from disk."""
     from brindle import debuglog
 
     try:
-        store, _ = debuglog._account()
-        return bool((store.load() or {}).get("refresh_token"))
-    except Exception:  # noqa: BLE001 - unreadable: not known
-        return None
+        state = config._read_json(_state_path())
+    except (OSError, ValueError):
+        return None, None
+    signed_in = _kept_signed_in(state)
+    if signed_in is not True:
+        return signed_in, None
+    kept = state.get(STAFF)
+    if not isinstance(kept, dict) or kept.get("signin") != state[SIGNED_IN]["signin"]:
+        return signed_in, None
+    key = kept.get("key")
+    # The ping's copy may lag when its state lock is busy. The per-sign-in
+    # record has the latest staff decision, including revocations.
+    return signed_in, debuglog._staff_answer(key) if isinstance(key, str) else None
 
 
 def _kept_staff(state: dict) -> bool | None:
-    """The staff answer kept for the backend the ping goes to and the sign-in
-    the marker names now, or None: a login, logout or org switch since it was
-    kept (one made while a send waited included) leaves it unknown."""
+    """The staff answer for the sign-in the marker names now, or None after
+    a login, logout or org switch. The ping also requires a matching backend."""
     from brindle.pro import auth
 
     kept = state.get(STAFF)

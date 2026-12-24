@@ -300,6 +300,41 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
     assert asked == ["https://github.com/o/r/pull/0"]
 
 
+@pytest.mark.variant("The app must hear that recording changed even when no agent did")
+def test_liveness_reports_recording_changes_without_agent_changes(db, monkeypatch):
+    from brindle import debuglog
+    from brindle.daemon.events import Feed, LIVENESS_SECONDS
+
+    recording = False
+    monkeypatch.setattr(debuglog, "enabled", lambda: recording)
+    feed = Feed(db, panes=list)
+    assert feed.tick(0) == [{"type": "liveness", "agents": {}, "debug_enabled": False}]
+
+    recording = True
+    assert feed.tick(LIVENESS_SECONDS) == [
+        {"type": "liveness", "agents": {}, "gone": [], "debug_enabled": True},
+    ]
+    assert not feed.tick(2 * LIVENESS_SECONDS)
+
+
+def test_liveness_reports_recording_off_when_settings_are_malformed(db, monkeypatch):
+    from brindle import active_ping, config
+    from brindle.daemon.events import Feed, LIVENESS_SECONDS
+
+    monkeypatch.setattr(active_ping, "debug_account", lambda: (True, True))
+    feed = Feed(db, panes=list)
+    assert feed.tick(0)[0]["debug_enabled"] is True
+
+    settings = config.user_config_path()
+    settings.write_text("{", encoding="utf-8")
+    assert feed.tick(LIVENESS_SECONDS) == [
+        {"type": "liveness", "agents": {}, "gone": [], "debug_enabled": False},
+    ]
+
+    settings.write_text("{}", encoding="utf-8")
+    assert feed.tick(2 * LIVENESS_SECONDS)[0]["debug_enabled"] is True
+
+
 def _session_changed_tracks_head_and_index_without_status_changes(db, tmp_path, memory):
     from brindle import git
     from brindle.daemon.events import Feed

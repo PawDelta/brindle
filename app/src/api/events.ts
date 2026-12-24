@@ -33,6 +33,7 @@ export interface Liveness {
   type: "liveness";
   agents: Record<string, boolean>;
   gone?: string[];
+  debug_enabled?: boolean;
 }
 
 export interface GitStatus {

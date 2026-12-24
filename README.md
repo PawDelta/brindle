@@ -184,6 +184,16 @@ The app and the CLI run on the same engine, so you can use both on the same sess
 With no `WS` argument, commands act on the workspace you're in. The
 [guide](https://github.com/PawDelta/brindle/blob/main/docs/guide.md#commands) lists the rest.
 
+Paused sessions expire after 7 days by default. In Settings → General, use
+**Keep paused sessions** to choose 30 days or keep them until you remove them.
+Their branches stay. Closed sessions in your own checkout are eligible for
+the next hourly cleanup regardless of age. The worktree sweep saves
+uncommitted changes from closed sessions in their own worktrees before
+removing those worktrees. Closed paused sessions the worktree sweep leaves
+behind expire after 7 days. For CLI installations, set
+`paused_session_retention` to `"7"`, `"30"`, or `"forever"` in
+`~/.brindle/config.json`. `BRINDLE_SESSION_DAYS` overrides both age limits.
+
 ## Agents and models
 
 | Provider | Supervisor | Worker / reviewer | Signs in with |

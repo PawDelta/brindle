@@ -1923,10 +1923,15 @@ export class FakeDaemon {
     if (opencode !== undefined && opencode !== "ask" && opencode !== "auto" && opencode !== "autonomous") {
       return error("invalid", "opencode_permission_mode must be ask, auto or autonomous", 400);
     }
-    const unknown = Object.keys(body).filter((k) => k !== "claude_permission_mode" && k !== "opencode_permission_mode");
+    const retention = body.paused_session_retention;
+    if (retention !== undefined && retention !== "7" && retention !== "30" && retention !== "forever") {
+      return error("invalid", "invalid paused_session_retention", 400);
+    }
+    const unknown = Object.keys(body).filter((k) => !["claude_permission_mode", "opencode_permission_mode", "paused_session_retention"].includes(k));
     if (unknown.length > 0) return error("invalid", `unknown setting(s): ${unknown.sort().join(", ")}`, 400);
     if (mode !== undefined) this.data.userSettings = { ...this.data.userSettings, claude_permission_mode: mode };
     if (opencode !== undefined) this.data.userSettings = { ...this.data.userSettings, opencode_permission_mode: opencode };
+    if (retention !== undefined) this.data.userSettings = { ...this.data.userSettings, paused_session_retention: retention };
     return json(this.data.userSettings);
   }
 

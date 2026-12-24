@@ -4,6 +4,7 @@
    once it ends. */
 
 import type { DaemonClient } from "../api/client";
+import { debugRecording } from "../api/debug";
 import { EventStream, type EventStreamOptions } from "../api/events";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "./chatAccount";
 import { BusyReads, snapshotTicket, type AppStore } from "./store";
@@ -109,6 +110,9 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       if (state === "open") void refresh();
     },
     onMessage(message) {
+      if (message.type === "liveness" && typeof message.debug_enabled === "boolean") {
+        debugRecording(client, message.debug_enabled);
+      }
       store.dispatch({ type: "stream", message });
       if (message.type === "event") client.emitBus({ kind: message.kind, payload: message.payload });
       else if (message.type === "resnapshot") client.emitBus({ kind: "resnapshot", payload: { reason: message.reason } });

@@ -75,7 +75,7 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ClaudePermissionMode, Config, DaemonClient, DebugState, DoctorCheck, KeyInfo, Meta, OpenCodePermissionMode, ProviderConnection, ProviderInstalled, UserSettings } from "../../api/client";
 import { ProviderUpdatesSetting } from "./ProviderUpdatesSetting";
-import { debugState } from "../../api/debug";
+import { debugState, setDebugLogging } from "../../api/debug";
 import { connected, factsOf, settingsNote, turnedOff } from "../../api/providers";
 import { VisualsSetting } from "./VisualsSetting";
 import type { Install } from "../../api/providersInstall";
@@ -525,6 +525,50 @@ function QuotaSwitchSetting({ client }: { client: DaemonClient }) {
   </Row>;
 }
 
+function PausedSessionRetention({ client }: { client: DaemonClient }) {
+  const id = useId();
+  type Choice = NonNullable<UserSettings["paused_session_retention"]>;
+  const [choice, setChoice] = useState<Choice>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+  useEffect(() => {
+    const current = ++generation.current;
+    setChoice(undefined);
+    setSaving(false);
+    setError(null);
+    client.userSettings().then(
+      (settings) => { if (generation.current === current) setChoice(settings.paused_session_retention); },
+      (err: unknown) => { if (generation.current === current) setError(message(err)); },
+    );
+    return () => { ++generation.current; };
+  }, [client]);
+  const save = async (next: Choice) => {
+    if (!choice || next === choice || saving) return;
+    const current = generation.current;
+    setSaving(true);
+    setError(null);
+    try {
+      const settings = await client.patchUserSettings({ paused_session_retention: next });
+      if (generation.current === current) setChoice(settings.paused_session_retention);
+    } catch (err) {
+      if (generation.current === current) setError(message(err));
+    } finally {
+      if (generation.current === current) setSaving(false);
+    }
+  };
+  if (!choice && !error) return null;
+  return <Row label="Keep paused sessions" htmlFor={id} help="Paused sessions are removed after this long. Their branches stay.">
+    <select id={id} className={`${field} max-w-72`} value={choice ?? ""} disabled={!choice || saving}
+      onChange={(e) => void save(e.target.value as Choice)}>
+      <option value="7">7 days</option>
+      <option value="30">30 days</option>
+      <option value="forever">Until I remove them</option>
+    </select>
+    {error && <span role="alert">{error}</span>}
+  </Row>;
+}
+
 function PermissionMode({ client }: { client: DaemonClient }) {
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -596,9 +640,8 @@ function PermissionMode({ client }: { client: DaemonClient }) {
   );
 }
 
-/* Staff-only debug logging (owner decision): shown only when GET /debug
-   says this account is staff; anyone else, or an engine without the route,
-   sees nothing. One switch (PUT /debug), and what it does. */
+/* GET /debug shows the effective setting for confirmed staff accounts.
+   Logging starts on by default, and PUT /debug saves the person's choice. */
 function DebugLogging({ client }: { client: DaemonClient }) {
   const [state, setState] = useState<DebugState | null>(null);
   const [saving, setSaving] = useState(false);
@@ -622,9 +665,8 @@ function DebugLogging({ client }: { client: DaemonClient }) {
     setSaving(true);
     setError(null);
     try {
-      const s = await client.setDebug(on);
+      const s = await setDebugLogging(client, on);
       setState(s);
-      debugState(client, s);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -1421,7 +1463,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   const others = YOURS.filter((s) => !s.common);
   const shown = SETTINGS.map((s) => s.key);
   // What the person set for every repo that has no row here (permission_policy_default is brindle's, not theirs).
-  const yourLines = userLines(config?.user ?? {}).filter(([k]) => !shown.includes(k) && k !== "permission_policy_default");
+  const yourLines = userLines(config?.user ?? {}).filter(([k]) => !shown.includes(k) && k !== "permission_policy_default" && k !== "paused_session_retention");
   const yourRow = (s: Setting) => <SettingRow key={s.key} s={s} value={userDraft[s.key]} dirty={userDirty.includes(s.key)} disabled={saving} onChange={(v) => editUser(s.key, v)} />;
   /* What a tab needs a repo for (the config and doctor are read for it), when there is none yet. */
   const noRepo = repos && repos.length === 0 && <p className="text-ink-3">{NO_REPO}</p>;
@@ -1476,6 +1518,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         <Section id="your-settings" title="Your settings" blurb="Saved to ~/.brindle/config.json and applied to every project, unless a repo sets one itself." testId="your-settings">
           {common.map(yourRow)}
           <QuotaSwitchSetting client={client} />
+          <PausedSessionRetention client={client} />
           {more && others.map(yourRow)}
           <div className="flex flex-col gap-1 px-s2 py-1">
             <div className="flex flex-wrap items-center gap-s2">
