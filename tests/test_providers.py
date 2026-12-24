@@ -7,7 +7,33 @@ import json
 
 import pytest
 
-from brindle import provider_homes, providers
+from brindle import provider_homes, providers, workspaces
+from brindle.profiles import Profile
+
+
+def test_claude_launch_attribution_respects_repo_opt_out(tmp_path):
+    repo = tmp_path / "repo"
+    gitdir = repo / ".git" / "worktrees" / "worker"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    config = repo / ".brindle" / "config.json"
+    config.parent.mkdir()
+    work = tmp_path / "worker"
+    (work / ".brindle").mkdir(parents=True)
+    (work / ".git").write_text(f"gitdir: {gitdir}\n")
+    provider = providers.ClaudeCode()
+    ctx = providers.LaunchContext("agent", Profile("test", "", "claude", ""), None,
+                                  cwd=str(work), mode="assign", resolved_model="", chrome_chosen=False)
+
+    argv = provider.command(ctx)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["attribution"] == {"commit": "", "pr": f"{workspaces.PR_LOGO} {workspaces.PR_FOOTER}"}
+
+    config.write_text(json.dumps({"pr_footer": False}))
+    ctx.resume = "session"
+    argv = provider.command(ctx)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert "attribution" not in settings
 
 
 @pytest.mark.variant("seeding and onboarding must keep a theme the person chose (setdefault, never assignment)")

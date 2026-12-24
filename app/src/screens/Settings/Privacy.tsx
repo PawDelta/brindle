@@ -4,6 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { OpenUrl } from "../../api/open";
 import { button, card, h2 } from "../../components/ui";
+import { privacyPolicy } from "../../content/privacyPolicy";
 import { PrivacyPolicy } from "./PrivacyPolicy";
 
 const offReasons: Readonly<Record<string, string>> = {
@@ -62,7 +63,10 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     setSaving(true);
     setError("");
     try {
-      await saveActivePingSettings(client, update);
+      const notice = !status.notice_seen && status.policy_version === privacyPolicy.version
+        ? { policyVersion: status.policy_version }
+        : undefined;
+      await saveActivePingSettings(client, update, notice);
     } catch (cause) {
       if (generation.current === current) {
         setError(cause instanceof DaemonError

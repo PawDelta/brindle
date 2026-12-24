@@ -581,6 +581,8 @@ export interface PlanVerdict {
   rev: number;
   /* The frozen live version being built, when this is a live doc. */
   version?: number;
+  /* The plan version on screen (null: none yet): a 409 once an ask made or withdrawn has changed it. */
+  on_screen_version?: number | null;
   approved: boolean;
   picks: Record<string, string>;
   comments: PlanComment[];
@@ -867,6 +869,8 @@ interface WireMentions {
 interface WireListedDoc {
   doc_id: string;
   draft?: LocalPlanDraft;
+  local_plan_id?: string;
+  archived?: boolean;
   kept_plan_id?: string;
   plan_repo?: string;
   local_only?: boolean;
@@ -909,6 +913,9 @@ export interface LocalPlanDraft {
 export interface AnalysisDoc {
   id: string;
   draft?: LocalPlanDraft;
+  /* The plan this device can archive or restore from the Library. */
+  local_plan_id?: string;
+  archived?: boolean;
   /* The retained local plan this row can delete, including any approval record. */
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
@@ -1076,6 +1083,7 @@ export interface DesignVersion {
 
 /* GET /analysis-docs/{id}: the files as written and what the server read from them. */
 export interface AnalysisDocDetail extends AnalysisDoc {
+  plan_phase?: Plan["phase"];
   files: { name: string; md: string }[];
   /* The files, symbols and services it names, in that order. */
   mentions: string[];
@@ -1339,6 +1347,7 @@ export interface DocsQuery {
   kind?: string;
   session?: string;
   drafts?: boolean;
+  archived?: boolean;
 }
 
 /* GET /profiles/{name} (routes_read.get_profile): a profile as `brindle
@@ -2953,8 +2962,8 @@ export class DaemonClient {
 
   /* Plan drafts and versions (docs/design/plan-versions.md). Each action answers with the plan id and
      revision it answers (PlanVersionAction), so a reply for a plan or revision the reader has moved
-     on from can be dropped, and with the plan as it is now. Asking, approving and building are the
-     person's, from the app: a 409 names why not (stale, no_draft, not_latest, not_approved,
+     on from can be dropped, and with the plan as it is now. A 409 names the conflict
+     (stale, no_draft, not_latest, not_approved,
      draft_open, gate_closed). */
   /* One version read-only: its frozen text, state, who asked, who approved and when it built. */
   planVersion(id: string, version: number) {
@@ -2970,14 +2979,19 @@ export class DaemonClient {
     return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/approve`, {});
   }
 
+  withdrawPlanAsk(id: string, version: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/withdraw`, {});
+  }
+
   /* Build the latest version once it is approved and no draft is open; releases the plan's held work. */
   buildPlanVersion(id: string, version: number) {
     return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/build`, {});
   }
 
-  /* Open a new draft from the latest version; a building version pauses. */
-  startPlanDraft(id: string) {
-    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, {});
+  /* Open a new draft from the latest version; a building version pauses. `onScreen`: what the
+     caller's window shows, so one that is out of date is refused (409). */
+  startPlanDraft(id: string, onScreen: Partial<Pick<PlanVerdict, "rev" | "on_screen_version">> = {}) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, onScreen);
   }
 
   /* Discard the open draft: the plan goes back to its latest version, a paused one resumes. */
@@ -3359,8 +3373,8 @@ export class DaemonClient {
   }
 
   /* The Library's saved plans, with local session drafts when requested. */
-  async docs({ drafts, ...query }: DocsQuery = {}): Promise<{ docs: AnalysisDoc[] }> {
-    const got = await this.get<{ docs?: WireListedDoc[] }>("/analysis-docs", { ...query, drafts: drafts ? "true" : undefined });
+  async docs({ drafts, archived, ...query }: DocsQuery = {}): Promise<{ docs: AnalysisDoc[] }> {
+    const got = await this.get<{ docs?: WireListedDoc[] }>("/analysis-docs", { ...query, drafts: drafts ? "true" : undefined, archived: archived ? "1" : undefined });
     return { docs: (got.docs ?? []).map(listedDoc) };
   }
 
@@ -3434,6 +3448,14 @@ export class DaemonClient {
 
   deleteKeptPlan(id: string) {
     return this.delete<{ deleted: string }>(`/plans/${encodeURIComponent(id)}`, {});
+  }
+
+  archivePlan(id: string) {
+    return this.post(`/plans/${encodeURIComponent(id)}/archive`, {});
+  }
+
+  unarchivePlan(id: string) {
+    return this.post(`/plans/${encodeURIComponent(id)}/unarchive`, {});
   }
 
   async bulkDocs(request: BulkDocsRequest) {

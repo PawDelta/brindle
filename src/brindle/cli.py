@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Optional, TextIO
+from typing import Annotated, Callable, Optional, TextIO
 
 import typer
 
@@ -844,7 +844,8 @@ def clean(
     Removes the worktrees brindle made whose branch is merged (squash merges
     too), with their local branch, keeping each tip under
     refs/brindle-archive/<branch>; database backups beyond the newest few;
-    archived transcripts past `retention`; and rotates brindle's logs. Abandoned
+    archived transcripts past `retention`; and old temp folders from dead pytest
+    runs (not on Windows). It also rotates brindle's logs. Abandoned
     worktrees (unmerged, untouched for `stale_branch_days`) are only listed,
     with their size: --abandoned or --worktree removes them after asking. A
     worktree with uncommitted changes or a live session is never removed, and
@@ -870,6 +871,8 @@ def clean(
         for it in disk.retain(dry_run=True):
             typer.echo(f"would {_RETAIN_VERB.get(it.why, 'remove')} {it.path} "
                        f"({disk.human(it.size)}, {it.why})")
+        for folder in disk.clean_pytest_leftovers(dry_run=True):
+            typer.echo(f"would remove {folder} (pytest leftovers, unless in use)")
         return
 
     def removed(r: dict) -> None:
@@ -896,6 +899,8 @@ def clean(
                 typer.echo(str(e))
     for it in disk.retain():
         typer.echo(f"{_RETAIN_DONE.get(it.why, 'removed')} {it.path} ({disk.human(it.size)})")
+    for folder in disk.clean_pytest_leftovers():
+        typer.echo(f"removed {folder} (pytest leftovers)")
     left = disk.storage_report(db, here)
     for t in left["worktrees"]:
         if t["state"] == disk.ABANDONED or t["dirty"]:
@@ -1071,23 +1076,151 @@ def _stdout_is_terminal() -> bool:
     return _is_terminal(sys.stdout)
 
 
+def _stdin_is_terminal() -> bool:
+    return _is_terminal(sys.stdin)
+
+
 def _in_ci() -> bool:
     from brindle.active_ping import in_ci
 
     return in_ci()
 
 
-def _show_privacy_notice(notice: str) -> bool:
-    # Both output streams must be terminals to acknowledge the notice.
-    # Pagers, redirections and setup probes leave the first send waiting. Nor can
-    # a CI job, whose log may well be a terminal, or a coding agent or
-    # terminal wrapper that runs the command in a terminal of its own.
+def _in_foreground(fd: int) -> bool:
+    # Whether this command is the foreground job of ``fd``'s terminal: only
+    # that one can read from it (POSIX), and only its output is surely the
+    # person's to see.
+    if os.name != "posix":
+        return True
+    try:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def _person_can_see() -> bool:
+    # Both output streams must be terminals to acknowledge the notice, and
+    # the command their foreground job. Pagers, redirections, setup probes and
+    # background jobs leave the first send waiting. Nor can a CI job, whose
+    # log may well be a terminal, or a coding agent or terminal wrapper that
+    # runs the command in a terminal of its own.
     from brindle.active_ping import agent_terminal
 
-    if _in_ci() or not (_stdout_is_terminal() and _stderr_is_terminal()) or agent_terminal():
+    return (not _in_ci() and _stdout_is_terminal() and _stderr_is_terminal() and _in_foreground(2)
+            and not agent_terminal())
+
+
+def _show_privacy_notice(notice: str) -> bool:
+    if not _person_can_see():
         return False
     typer.echo(notice, err=True)
     return True
+
+
+def _terminal_line() -> str:
+    # The next line typed, as the terminal hands it over: with no newline when
+    # Ctrl-D ended it, which readline would go on to read past. A read alone
+    # can miss Ctrl-C until the next key: one that lands just before the read
+    # blocks doesn't wake it. Here the signal also writes a byte to a pipe this
+    # waits on, whenever it lands, and Python then raises its KeyboardInterrupt.
+    if os.name != "posix":
+        return sys.stdin.readline()
+    import select
+    import signal
+
+    keyboard = sys.stdin.fileno()
+    woken, wake = os.pipe()
+    try:
+        os.set_blocking(wake, False)
+        signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        while True:
+            # Blocks nothing: it raises for a signal from before the pipe was
+            # set (or this wait's), which Python may not have noticed yet.
+            signal.pthread_sigmask(signal.SIG_BLOCK, ())
+            ready = select.select([keyboard, woken], [], [])[0]
+            if keyboard in ready:
+                break
+            os.read(woken, 1)
+        return os.read(keyboard, 65536).decode(errors="replace")     # one line at most, longer than any can be
+    finally:
+        signal.set_wakeup_fd(-1)    # no command has one of its own here; clearing it can't fail
+        os.close(woken)
+        os.close(wake)
+
+
+def _read_answer() -> str:
+    """Read a terminal line, returning "\\n" for Enter or "" at EOF."""
+    try:
+        return _terminal_line()
+    except (EOFError, OSError, ValueError):
+        return ""
+
+
+def _person_at_keyboard() -> bool:
+    return _stdin_is_terminal() and _in_foreground(0)
+
+
+def _drop_typeahead() -> bool:
+    # What was typed before a prompt is no answer to it. False: the terminal went away.
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():  # type: ignore[attr-defined]
+            msvcrt.getwch()  # type: ignore[attr-defined]
+        return True
+    import termios
+
+    try:
+        termios.tcflush(0, termios.TCIFLUSH)
+    except termios.error:
+        return False
+    return True
+
+
+def _prompt_line(prompt: str) -> str | None:
+    # The line the person types after ``prompt``, in the terminal's normal
+    # mode; None at EOF. Ctrl-C aborts the command.
+    if not _drop_typeahead():
+        return None
+    try:
+        typer.echo(prompt, err=True, nl=False)
+        line = _read_answer()
+    except KeyboardInterrupt:
+        typer.echo("", err=True)
+        raise
+    if line.endswith("\n"):
+        return line
+    typer.echo("", err=True)    # Finish the prompt line at EOF.
+    return None
+
+
+def _ask_privacy_opt_in(notice: str, keep: Callable[[bool], bool]) -> None:
+    # Where the region requires an opt-in: any command asks for it, and only
+    # where the person can answer (never an agent that `brindle privacy on`
+    # would refuse). Unasked or unanswered, a later command asks.
+    from brindle.active_ping import OPT_IN_QUESTION
+
+    if not (_person_at_keyboard() and _person_can_see()) or _run_by_an_agent():
+        return
+    typer.echo(notice, err=True)
+    # Only a whole line that says so is an answer: ordinary typing never is.
+    while (line := _prompt_line(f"{OPT_IN_QUESTION} ")) is not None:
+        yes = {"y": True, "yes": True, "n": False, "no": False}.get(line.strip().lower())
+        if yes is None:
+            continue
+        if not keep(yes):
+            typer.echo(f"Your answer couldn't be saved. To save it, run: brindle privacy {'on' if yes else 'off'}",
+                       err=True)
+        return
+
+
+def _show_privacy_notice_and_wait(notice: str) -> bool:
+    # A command about to take the screen over (tmux attaching, a dashboard)
+    # would hide the notice the moment it's written: it is shown only where
+    # the person can answer at the keyboard, and seen only once they press
+    # Enter.
+    return (_person_at_keyboard() and _show_privacy_notice(notice)
+            and _prompt_line("Press Enter to continue.") is not None)
 
 
 def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,
@@ -1131,10 +1264,12 @@ def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = F
     from brindle.active_ping import cli_trigger
 
     # A command that takes the screen over at once (tmux attaching, a live
-    # dashboard) would hide the notice the moment it's written: it isn't
-    # shown or recorded then, and a later command's output shows it.
-    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice,
-                _launch_active_ping, count_activity=count_activity)
+    # dashboard) shows the notice before it does and waits for Enter
+    # (_show_privacy_notice_and_wait). Where the region requires an opt-in, any
+    # command asks for it and waits (_ask_privacy_opt_in). The state isn't
+    # locked while either waits.
+    cli_trigger(_show_privacy_notice_and_wait if takes_screen else _show_privacy_notice, _ask_privacy_opt_in,
+                _launch_active_ping, count_activity=count_activity, waits=takes_screen)
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not
@@ -2731,6 +2866,181 @@ docs_app = typer.Typer(no_args_is_help=True,
 app.add_typer(docs_app, name="docs")
 
 
+plans_app = typer.Typer(no_args_is_help=True,
+                        help="Plans written by your sessions' supervisors: find, build, archive, withdraw an approval request.")
+app.add_typer(plans_app, name="plans")
+
+# -- plans: finding (list, show) ---------------------------------------------------------
+
+
+def _plans_repo() -> str:
+    try:
+        return git.main_repo_root(os.getcwd())
+    except git.GitError:
+        _fail("not in a git repo")
+        raise
+
+
+@plans_app.command("list")
+def plans_list() -> None:
+    """List this repository's plans."""
+    from brindle import plan_find
+
+    for plan in plan_find.listed(_helper_db(), repo_root=_plans_repo()):
+        typer.echo(plan_find.line(plan))
+
+
+@plans_app.command("show")
+def plans_show(plan_id: str = typer.Argument(..., metavar="ID")) -> None:
+    """Show a plan in this repository, including its Markdown."""
+    from brindle import plan_find
+
+    found = plan_find.shown(_helper_db(), _plans_repo(), plan_id)
+    if found is None:
+        _fail(f"no plan {plan_id} in this repo")
+        return
+    plan, markdown = found
+    typer.echo(f"{plan_find.line(plan)}\n\n{markdown}")
+
+
+# -- plans: approval requests (withdraw) -------------------------------------------------
+
+
+@plans_app.command("withdraw")
+def plans_withdraw(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Withdraw the latest pending approval request on a plan."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    if os.environ.get("BRINDLE_AGENT_ID"):
+        _fail("brindle plans withdraw is for the person. Supervisors can use withdraw_plan_ask on their own plan.")
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_asking", "This plan has no pending approval request.", 409)
+        got = plans.withdraw_ask(db, p["id"], latest["version"], by=plan_docs.PERSON)
+    except ServiceError as e:
+        _fail(e.message)
+        return
+    typer.echo(f"Withdrew the approval request for plan {plan_id}, Version {got['version']}.")
+
+
+# -- plans: archive (archive, unarchive) -------------------------------------------------
+
+@plans_app.command("archive")
+def plans_archive(plan_id: str) -> None:
+    """Move a plan to Archived in the local Library."""
+    from brindle import plans
+
+    _run(plans.archive, DB(), plan_id)
+    typer.echo(f"Archived {plan_id}")
+
+
+@plans_app.command("unarchive")
+def plans_unarchive(plan_id: str) -> None:
+    """Restore an archived plan to the local Library."""
+    from brindle import plans
+
+    _run(plans.unarchive, DB(), plan_id)
+    typer.echo(f"Restored {plan_id}")
+
+
+# -- plans: progress (status) ------------------------------------------------------------
+
+
+@plans_app.command("status")
+def plans_status(plan_id: str) -> None:
+    """Show the plan phase and the state of each card."""
+    from brindle import plans, visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        visuals._unlocked(p["root_id"])
+        progress = plans.library_progress(db, p)
+        typer.echo(f"{plan_id}  {progress['plan_phase']}")
+        for card in progress["tasks"]:
+            typer.echo(f"  {card['id']}  {card['state']}  {card['title']}")
+    except ServiceError as exc:
+        _fail(str(exc))
+
+
+# -- plans: build ------------------------------------------------------------------------
+
+# How long `plans build` waits for the daemon, which asks the Library about a shared plan first.
+BUILD_SECONDS = 120
+
+
+def _daemon_person_post(path: str, body: dict, unanswered: str) -> None:
+    """POST to one of the daemon's routes for the person, with its token. The daemon's guard
+    judges this process: it refuses an agent's, and one it can't read."""
+    import http.client
+
+    from brindle.daemon import holds, lifecycle
+
+    token = (lifecycle.read_info() or {}).get("token")
+    conn = holds.daemon_connection(BUILD_SECONDS)
+    try:
+        conn.request("POST", path, json.dumps(body),
+                     {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        status, raw = resp.status, resp.read()
+    except (OSError, http.client.HTTPException):
+        _fail(f"brindle: no answer from brindle's daemon (open the brindle app, or run `brindle daemon`); "
+              f"{unanswered}")
+    finally:
+        conn.close()
+    if status != 200:
+        try:
+            message = json.loads(raw)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            message = f"brindle's daemon answered {status}"
+        _fail(message)
+
+
+@plans_app.command("build")
+def plans_build(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Approve and build a plan nobody else has to approve. For the person only; needs brindle's daemon."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    if why := _run_by_an_agent() or (None if _is_terminal(sys.stdin) else "this isn't a terminal"):
+        _fail(f"brindle: {why}, so the plan was not approved; the person runs `brindle plans build` "
+              "from their own terminal")
+    _docs_arm()    # "airgap": true applies before anything is sent
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        if plans.sharing(db, p)["needs_approvers"]:
+            raise ServiceError("needs_approvers", "Others have to approve this plan: build it in the app.", 409)
+        # As in the app, each decision starts at the supervisor's recommendation.
+        picks = {d["id"]: d["mine"] for d in p["decisions"] if d.get("mine")} | plan_docs.confirmed(db, p)
+        if any(d["id"] not in picks for d in p["decisions"]):
+            raise ServiceError("unpicked", "Some decisions have no pick yet: pick them in the app.", 409)
+        # The app's one Approve press. Never decided in this process: the checks above can miss an
+        # agent, and the daemon refuses a caller it can't read.
+        _daemon_person_post(f"/v1/plans/{p['id']}/decide", {"rev": p["rev"], "approved": True, "picks": picks},
+                            f"check `brindle plans status {plan_id}` before trying again")
+        phase = plans.phase(db, p["id"])
+        # A reviewer the Library named since it was last read: the approval is held, to build once signed.
+        held = (plans.gate(db, plans.get(db, p["id"])) or {}).get("approval_held")
+    except ServiceError as e:
+        _fail(e.message)
+        return
+    for d in p["decisions"]:
+        label = next((o["label"] for o in d["options"] if o["id"] == picks[d["id"]]), picks[d["id"]])
+        typer.echo(f"{d['title']}: {label}")
+    if held:
+        _fail(f"Plan {plan_id} isn't approved yet: it waits on {', '.join(held['waiting_on'])} to sign off, "
+              "and builds once they have.")
+    if phase not in ("building", "shipped"):
+        _fail(f"Plan {plan_id} is not building yet ({phase}).")
+    typer.echo(f"Building plan {plan_id}.")
+
+
 def _docs_arm() -> None:
     """Load this repo's config first, so ``"airgap": true`` in it is in force before any request."""
     from brindle.config import load_repo_config
@@ -4269,6 +4579,7 @@ def session_sync_checks_cmd(workspace_id: str, new_sha: str, claim: str) -> None
 def check_milestones_cmd(root_id: str, workspace_id: str,
                          position: Optional[int] = typer.Option(None, "--position"),
                          claim: Annotated[Optional[float], typer.Option("--claim")] = None,
+                         automatic: Annotated[bool, typer.Option("--automatic")] = False,
                          merge_diff: Annotated[Optional[str], typer.Option("--merge-diff")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
@@ -4282,7 +4593,9 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
         return
     before = {m.id: m.status for m in db.milestones(root_id)}
     try:
-        if merge_diff is None:
+        if automatic:
+            text = autopilot.check_milestones(db, root_id, ws, position, automatic=True)
+        elif merge_diff is None:
             text = autopilot.check_milestones(db, root_id, ws, position)
         else:
             text = autopilot.check_milestones(db, root_id, ws, merge=json.loads(merge_diff))
@@ -4294,7 +4607,6 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
     try:
         autopilot.start_audit(db, root_id, ws)
     except Exception as e:  # noqa: BLE001
-        db.update_autopilot(root_id, state="running")
         text += (f"\n\nThe completion audit couldn't start: {e}. Fix that and call check_milestone "
                  "again, or ask the user whether to turn it off (\"goal_audit\": false in "
                  ".brindle/config.json).")

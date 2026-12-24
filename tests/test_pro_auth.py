@@ -271,7 +271,7 @@ def test_token_rotation_backs_off_with_the_fetch(store, backend, failing):
         return status, {**body, "expires_in": 10}      # expired again before each wait ends
 
     if failing == "POST /token/refresh":
-        backend.routes[failing] = [TransportError("down", network=auth.NETWORK_OFFLINE)]
+        backend.routes[failing] = [TransportError("down", network=auth.NETWORK_OFFLINE, unsent=True)]
         step = (1, 0)
     elif failing == "POST /token/refresh malformed":
         # A server that answers but sends no usable token pair is failing too, as a garbled

@@ -338,7 +338,7 @@ isolated() {
   local home="$1"
   shift
   env -i HOME="$home" BRINDLE_HOME="$home/brindle" TMUX_TMPDIR="$home" \
-    BRINDLE_PRO_CREDENTIAL_STORE=file "$@"
+    BRINDLE_NO_ACTIVE_PING=1 BRINDLE_PRO_CREDENTIAL_STORE=file "$@"
 }
 
 # On exit: stop every daemon (and tmux server) a check started, remove its home.

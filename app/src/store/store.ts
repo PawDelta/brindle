@@ -405,6 +405,7 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
     case "event": {
       const changesLibrary = m.payload.library_refresh_deferred !== true && (m.kind === "visual.plan_changed"
         || m.kind === "visual.published" || m.kind === "library.plan_filed"
+        || m.kind === "library.plan_archive_changed"
         || (m.kind === "visual.answered" && m.payload.option === "approved"));
       const doc = m.payload.doc_id;
       const libraryDocChanges = changesLibrary && typeof doc === "string"

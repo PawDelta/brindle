@@ -880,7 +880,7 @@ class PlanVersionSummaryDTO(_DTO):
 
     version: int | None = None
     rev: int
-    state: Literal["draft", "asking", "approved", "building", "paused", "archived"]
+    state: Literal["draft", "asking", "approved", "building", "paused", "shipped", "archived"]
     draft: bool = False
     latest: bool = False
     asked_by: str | None = None
@@ -950,6 +950,9 @@ class PlanDTO(_DTO):
     gate: PlanGateDTO | None = None
     # The Team plan it was shared under has ended: a personal doc, with no gate, until it comes back.
     team_ended: bool = False
+    # Someone besides the person must approve (a required reviewer or an org rule): the reader
+    # then keeps Ask for approval, Approve and Build as their own presses.
+    needs_approvers: bool = False
     # "Running alongside this plan": tasks assigned outside it while it was open, oldest first.
     alongside: list[PlanAlongsideDTO] = []
     # Set while a new draft pauses the version that was building: the reader's banner.
@@ -957,7 +960,7 @@ class PlanDTO(_DTO):
     # Where the plan is (plans.phase): draft, or its latest version's state. ``version``: that
     # latest version (None before the first ask); ``versions``: all of them, newest first, the
     # open draft first (plan_docs._version_summaries). A version's text is read with GET .../versions/{n}.
-    phase: Literal["draft", "asking", "approved", "building", "paused"] = "draft"
+    phase: Literal["draft", "asking", "approved", "building", "paused", "shipped"] = "draft"
     version: PlanVersionSummaryDTO | None = None
     versions: list[PlanVersionSummaryDTO] = []
 
@@ -973,7 +976,7 @@ class PlanVersionActionDTO(_DTO):
     plan_id: str
     rev: int
     version: int | None = None
-    phase: Literal["draft", "asking", "approved", "building", "paused"]
+    phase: Literal["draft", "asking", "approved", "building", "paused", "shipped"]
     # approve: this call approved it; build: this call started the build (False: already building);
     # start: it opened the draft (False: one was open already).
     changed: bool = True
@@ -1708,8 +1711,8 @@ class ActivePingStatusDTO(_DTO):
     ("login_profile_unread") or is turned off ("login_profile_off"), so
     the person runs `brindle privacy forget` in a terminal; else None.
     ``notice_due``: the app
-    shows the notice (unseen, and only the region's opt-in, if anything,
-    holds the sends). ``consent_required``:
+    shows the notice (unseen, or seen without the opt-in this region needs,
+    and only that opt-in, if anything, holds the sends). ``consent_required``:
     this machine's region sends nothing without an explicit opt-in (then
     ``active_ping`` is on only once given); ``consent``: "granted" once the
     person turned it on (``consent_at``, the local day), else None.
@@ -1735,6 +1738,7 @@ class ActivePingStatusDTO(_DTO):
     forget_blocked: str | None = None
     policy_url: str
     policy_version: str
+    supports_legacy_decline: bool = False
 
 
 # -- Team chat (docs/design/team-chat/spec.md, 5.6) ------------------------------------------------

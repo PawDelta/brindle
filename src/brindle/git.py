@@ -1649,7 +1649,8 @@ def _identity_hint(proc: subprocess.CompletedProcess) -> str:
     return ""
 
 
-def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool) -> None:
+def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool, *,
+               branch_label: str | None = None) -> None:
     """Merge ``branch`` into whatever is checked out at ``target_path``.
 
     Only tracked changes block this: stray untracked files (build output,
@@ -1660,14 +1661,14 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
         install_attribution_hook(target_path)
         if dirty_files(target_path, tracked_only=True):
             raise GitError(f"{target_path} has uncommitted changes; commit or stash them first")
-        if squash:
-            proc = _retry_transient(["merge", "--squash", branch], target_path)
-            if proc.returncode == 0:
-                proc = _retry_transient(
-                    ["commit", "--no-edit", "-m", f"Squash merge {branch}"], target_path
-                )
-        else:
-            proc = _retry_transient(["merge", "--no-ff", "--no-edit", branch], target_path)
+        args = ["merge", "--squash"] if squash else ["merge", "--no-ff", "--no-edit"]
+        if branch_label and not squash:
+            args.extend(["-m", f"Merge branch '{branch_label}'"])
+        proc = _run_merge_step([*args, branch], target_path)
+        if squash and proc.returncode == 0:
+            proc = _run_merge_step(
+                ["commit", "--no-edit", "-m", f"Squash merge {branch_label or branch}"], target_path
+            )
         if proc.returncode != 0:
             run(["merge", "--abort"], target_path, check=False)
             raise GitError(
@@ -1687,7 +1688,7 @@ def _is_transient(proc: subprocess.CompletedProcess) -> bool:
     return any(m in text for m in TRANSIENT_MARKERS)
 
 
-def _retry_transient(args: list[str], cwd: str | Path) -> subprocess.CompletedProcess:
+def _run_merge_step(args: list[str], cwd: str | Path) -> subprocess.CompletedProcess:
     """Run a git command, retrying with backoff while it fails on the index
     lock. A merge that failed that way never started, so a retry can't touch
     the checkout's uncommitted changes; any other failure returns at once."""

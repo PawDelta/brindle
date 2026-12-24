@@ -2249,6 +2249,12 @@ class ClaudeCode(Provider):
         storage = chat_storage.denied_paths()
         settings["sandbox"] = {"filesystem": {"denyRead": storage, "denyWrite": storage}}
         denies = _credential_file_denies(interactive=ctx.mode == "interactive")
+        # Use the same repo config as PR creation, including in linked worktrees.
+        # An unreadable config must not prevent a Claude launch.
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            cwd = ctx.cwd or os.getcwd()
+            if user_config.load_repo_config(linked_main(cwd) or cwd).pr_footer:
+                settings["attribution"] = {"commit": "", "pr": f"{user_config.PR_LOGO} {user_config.PR_FOOTER}"}
         if ctx.mode != "interactive":
             # A worker's file tools may not touch the credential stores its
             # shell commands are denied (permissions.prints_credentials):

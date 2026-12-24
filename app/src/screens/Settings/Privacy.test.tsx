@@ -185,6 +185,7 @@ it("saves and withdraws usage sharing while the background service is paused", a
       return Response.json({
         ...activePingStatus, enabled: false, active_ping: activePing,
         off_reason: "repo_unreachable", usage_stats: false, usage_stats_setting: usageStats,
+        supports_legacy_decline: false,
       });
     },
   });
@@ -195,8 +196,14 @@ it("saves and withdraws usage sharing while the background service is paused", a
   view.unmount();
 
   render(<Privacy client={client} />);
-  fireEvent.click(await screen.findByRole("switch", { name, checked: true }));
-  await screen.findByRole("switch", { name, checked: false });
-  expect(usageStats).toBe(false);
-  expect(screen.getByRole("switch", { name: "Active-install count", checked: true })).toBeTruthy();
+  const usage = await screen.findByRole("switch", { name, checked: true });
+  localStorage.setItem("brindle.privacy.declinedPolicy", activePingStatus.policy_version);
+  try {
+    fireEvent.click(usage);
+    await screen.findByRole("switch", { name, checked: false });
+    expect(usageStats).toBe(false);
+    expect(screen.getByRole("switch", { name: "Active-install count", checked: true })).toBeTruthy();
+  } finally {
+    localStorage.removeItem("brindle.privacy.declinedPolicy");
+  }
 });

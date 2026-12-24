@@ -54,6 +54,7 @@ export interface KnowledgeScreenProps {
   /* The Stage row picked in the sidebar: picking one shows the docs list again (a doc open in
      the reader closes). The repo picked here stays: the screen isn't remounted for it. */
   stage?: LibraryStage;
+  archived?: boolean;
   /* The folder (libraryStages.folderKey) or repo (its root) picked in the sidebar: the designs in it. */
   folder?: string;
   inRepo?: string;
@@ -443,7 +444,7 @@ function TeamRulesView({ client }: { client: DaemonClient }) {
   return <section className="flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
 }
 
-export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard, navigate }: KnowledgeScreenProps) {
+export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard, navigate }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
   const [tab, setTab] = useState<KnowledgeView>(view ?? (typeof doc === "number" ? "imported" : "docs"));
@@ -617,7 +618,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRep
   if (tab === "docs") {
     return (
       <section className="flex min-h-0 flex-1 flex-col" aria-label="Library">
-        <DocsView key={stage ?? ""} stage={stage} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
+        <DocsView key={stage ?? ""} stage={stage} archived={archived} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
           conv={conv} card={focusCard} navigate={navigate}
           design={design} designReader={(id, title, back, place, options) => (
             // The reader fills the Library's page, its bottom bar in view. Its project (where a

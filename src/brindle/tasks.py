@@ -1470,6 +1470,7 @@ def enqueue(
     pipeline: str | None = None, unanswered: bool = False, milestone: str | None = None,
     regions_from: str | None = None, fast_path: bool = False, agent: str | None = None,
     alongside: tuple[str, str] | None = None,
+    explicit_plan_worker: bool = False,
     replaces: Task | None = None,
 ) -> Task:
     """Record a task that can't start yet: no worker, no workspace, just what
@@ -1518,6 +1519,10 @@ def enqueue(
         db.update_task(t.id, plan_first=int(plan_first))
     if milestone:
         db.set_task_milestone(t.id, milestone)
+        if caller and not alongside and not explicit_plan_worker:
+            from brindle import plans
+
+            plans.link_milestone_task(db, caller.id, milestone, t.id)
     if pipeline:
         db.update_task(t.id, pipeline=pipeline)
     bus.publish(db, "task.queued", repo_root=t.repo_root, task_id=t.id, caller_id=t.caller_id,
@@ -2270,7 +2275,7 @@ def _finish_small_fix(db: DB, worker_id: str, ws: Workspace) -> None:
         return
     row = next((m for m in db.milestones(autopilot.root_of(db, worker_id))
                 if m.title == title and m.kind == SMALL_FIX), None)
-    if row and row.status != "passed":
+    if row and row.status != "passed" and not autopilot.push_target(db, row):
         db.record_check(row.id, True, f"merged {ws.branch}", None, state="passed")
 
 

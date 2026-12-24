@@ -268,7 +268,8 @@ def handover_prompt(db: DB, old_root: Agent, note: str | None) -> str:
     )
 
 
-def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
+def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = None,
+                repo_root: str | None = None) -> list[tuple[str, str]]:
     """Move session ``old_root_id``'s live plans to ``new_root_id``, in the
     caller's transaction: the plan rows and their visuals (what revising and
     withdrawing check), the grant a draft or a Redirect left for its next
@@ -278,17 +279,26 @@ def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
     new session's offer to plan it first is settled too, as a proposal
     settles it. Moves nothing if both sessions have an unapproved plan: one
     session never holds two. Returns each moved plan's (id, repo_root),
-    whose pages the caller moves with :func:`_move_pages`."""
+    whose pages the caller moves with :func:`_move_pages`. Finding a specific
+    ``plan_id`` moves just that plan and reopens it if it closed with its session."""
     from brindle import plans
 
     unapproved = (_states(UNAPPROVED_PLAN_STATES), UNAPPROVED_PLAN_STATES)
-    if c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}", (old_root_id, *unapproved[1])) \
-            .fetchone() and c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}",
-                                      (new_root_id, *unapproved[1])).fetchone():
+    moving_draft = f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}"
+    moving_args = (old_root_id, *unapproved[1])
+    if plan_id is not None:
+        moving_draft = f"SELECT 1 FROM plans WHERE root_id=? AND id=? AND ({unapproved[0]} OR state='closed')"
+        moving_args = (old_root_id, plan_id, *unapproved[1])
+    moves_draft = c.execute(moving_draft, moving_args).fetchone() is not None
+    if moves_draft and c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}",
+                                 (new_root_id, *unapproved[1])).fetchone():
         return []
-    moved = [(r["id"], r["repo_root"]) for r in c.execute(
-        f"SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=? "
-        f"AND p.{_states(LIVE_PLAN_STATES)}", (old_root_id, *LIVE_PLAN_STATES))]
+    select = "SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=?"
+    if plan_id is None:
+        rows = c.execute(select + f" AND p.{_states(LIVE_PLAN_STATES)}", (old_root_id, *LIVE_PLAN_STATES))
+    else:
+        rows = c.execute(select + " AND p.id=?", (old_root_id, plan_id))
+    moved = [(r["id"], r["repo_root"]) for r in rows]
     if not moved:
         return []
     # The person already answered the carried goal's plan-first offer there (planned it, said no
@@ -297,44 +307,51 @@ def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
     # after the approval. Its answer comes across instead, never over a settled one.
     answered = (plans.OFFER_PLANNED, plans.OFFER_DISMISSED, plans.OFFER_ACCEPTED)
     old_offer = c.execute("SELECT offer FROM goal_doc_requests WHERE root_id=?", (old_root_id,)).fetchone()
-    if old_offer and old_offer["offer"] in answered:
+    if (plan_id is None or moves_draft) and old_offer and old_offer["offer"] in answered:
         c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
                   "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (new_root_id,))
         c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? "
                   "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
-    for plan_id, _repo in moved:
-        c.execute("UPDATE plans SET root_id=? WHERE id=?", (new_root_id, plan_id))
-        c.execute("UPDATE visuals SET root_id=? WHERE id=?", (new_root_id, plan_id))
+    for moved_id, _repo in moved:
+        c.execute("UPDATE plans SET root_id=?, state=CASE WHEN state!='closed' THEN state "
+                  "WHEN rev=0 THEN 'writing' WHEN json_extract(decision, '$.approved')=0 THEN 'redirected' "
+                  "ELSE 'open' END WHERE id=?", (new_root_id, moved_id))
+        c.execute("UPDATE visuals SET root_id=?, repo_root=COALESCE(?, repo_root) WHERE id=?",
+                  (new_root_id, repo_root, moved_id))
         # A plan's verdicts and notices queued for the old supervisor would reach nobody.
         c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
-                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, plan_id))
+                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, moved_id))
     # The one revision a draft or a Redirect allows: the new supervisor writes it now.
-    if c.execute("UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
-                 (new_root_id, old_root_id)).rowcount:
+    if (plan_id is None or moves_draft) and c.execute(
+            "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
+            (new_root_id, old_root_id)).rowcount:
         c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
                   (new_root_id, old_root_id))
     return moved
 
 
 def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]],
-                done: list[tuple[Path, Path]]) -> None:
+                done: list[tuple[Path, Path]], *, target_repo: str | None = None) -> None:
     """Move the moved plans' revision pages to the new session's visuals,
     noting each move in ``done`` so a failed commit can put them back. A page
     folder that can't be moved (a file held open on Windows, say) doesn't stop
     the handover: the plan moves all the same, and only its earlier pages are
-    missing from the reader."""
+    missing from the reader. Finding a plan supplies ``target_repo`` and
+    lets a failed move abort the adoption."""
     from brindle import visuals
 
     for plan_id, repo_root in moved:
         src = visuals.page_path(repo_root, old_root_id, plan_id, 1).parent
         if not src.is_dir():
             continue
-        dst = visuals.page_path(repo_root, new_root_id, plan_id, 1).parent
+        dst = visuals.page_path(target_repo or repo_root, new_root_id, plan_id, 1).parent
         try:
-            visuals._private_dir(visuals.store_root(repo_root))
+            visuals._private_dir(visuals.store_root(target_repo or repo_root))
             dst.parent.mkdir(parents=True, exist_ok=True)
             src.rename(dst)
         except OSError as e:
+            if target_repo is not None:
+                raise
             log.warning("brindle: plan %s's pages couldn't move from %s to %s: %s", plan_id, src, dst, e)
             continue
         done.append((src, dst))
@@ -419,6 +436,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     recorded successor before the launch and transfer can release work."""
     from brindle import autopilot as pilot
     from brindle import identity_lock, provider_switch, session_switch
+    from brindle.milestone_gate import landing_owner_lock
 
     revision = db.mark(old_root_id, OWNERSHIP_REVISION)
     claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
@@ -485,7 +503,8 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         pilot._adopt_legacy(db, new.id)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
+        with landing_owner_lock(old_root_id):
+            moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
@@ -539,6 +558,8 @@ def _finish_goal_transfer(db: DB, old_id: str, new_id: str, *, replay: bool = Fa
 
 def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
     """Copy the goal and its results in the transaction that moves its workers."""
+    from brindle.milestone_carry import AFTER_PUSH_KINDS, after_push_marks, carry_after_push
+
     ap = db.get_autopilot(old_id)
     if ap is None:
         return
@@ -549,16 +570,22 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
                             auditor_id=None, audit_history=ap.audit_history,
                             audit_sha=ap.audit_sha if done else None, audit_ok=ap.audit_ok if done else None)
         milestones = db.milestones(old_id)
+        carried = [(m, after_push_marks(db, m)) for m in milestones]
+        for m in db.milestones(new_id):   # the rows set_milestones replaces lose their marks
+            db.conn.execute(f"DELETE FROM agent_marks WHERE agent_id=? AND kind IN ({','.join('?' * len(AFTER_PUSH_KINDS))})",
+                            (new_id, *(f"{kind}:{m.id}" for kind in AFTER_PUSH_KINDS)))
         db.set_milestones(new_id, [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
                                    for m in milestones])
-        for prev, m in zip(milestones, db.milestones(new_id)):
+        # After-push marks and their complete result are bound to the new rows here.
+        carry_after_push(db, carried, new_id)
+        for (prev, marks), m in zip(carried, db.milestones(new_id)):
             if prev.kind != m.kind:
                 if prev.kind is None:
                     db.conn.execute("DELETE FROM milestone_kinds WHERE milestone_id=?", (m.id,))
                 else:
                     db.conn.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) VALUES (?, ?)",
                                     (m.id, prev.kind))
-            if prev.status != "pending":
+            if prev.status != "pending" and not marks:
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
                                 ever_passed=prev.ever_passed)

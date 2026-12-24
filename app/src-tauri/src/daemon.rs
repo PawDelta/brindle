@@ -95,6 +95,15 @@ const PAUSE_GRACE: Duration = Duration::from_secs(20);
 /// The file in brindle's home that names the daemon (its pid) while it
 /// pauses on its way out (lifecycle.PAUSING_FILE).
 const PAUSING_FILE: &str = "daemon-pausing";
+/// How long in all a daemon being replaced has once it said it is renewing the
+/// Pro sign-in: PAUSE_GRACE, and the longest a renewal takes
+/// (brindle.pro.auth.ROTATION_LIMIT, 100 s). Killed between the server's answer and
+/// its save, it would sign the person out. A renewal normally ends in a moment.
+#[cfg(not(windows))]
+const SAVE_GRACE: Duration = Duration::from_secs(120);
+/// The file in brindle's home that names the daemon (its pid) while it renews
+/// the sign-in, stopping or not (lifecycle.SAVING_FILE).
+const SAVING_FILE: &str = "daemon-saving-sign-in";
 /// How long a killed daemon has to be gone.
 #[cfg(not(windows))]
 const KILL_GRACE: Duration = Duration::from_secs(2);
@@ -241,20 +250,23 @@ fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
 /// is already pausing, and wait until it's gone. Still there after `grace`,
 /// SIGKILL it (the next daemon takes over the files it left). While
 /// it says it is pausing its sessions (`pausing`), the wait goes on, up to
-/// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
+/// PAUSE_GRACE in all, and ends `grace` after it stops saying so. Once it says
+/// it is renewing the sign-in (`saving`), the same holds with SAVE_GRACE in all.
 #[cfg(not(windows))]
 fn stop_daemon(home: &Path, pid: u32, grace: Duration) -> Result<(), String> {
-    stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid))
+    stop_daemon_while(pid, grace, Instant::now, || is_daemon(pid), || pausing(home, pid), || saving(home, pid))
 }
 
-/// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
-/// `says_pausing` whether it still says it is pausing.
+/// `stop_daemon`, told by `now` the time, by `running` whether `pid` is still the
+/// daemon, and by `says_pausing` and `says_saving` whether it still says so.
 #[cfg(not(windows))]
 fn stop_daemon_while(
     pid: u32,
     grace: Duration,
+    now: impl Fn() -> Instant,
     mut running: impl FnMut() -> bool,
     mut says_pausing: impl FnMut() -> bool,
+    mut says_saving: impl FnMut() -> bool,
 ) -> Result<(), String> {
     let pid_t = libc::pid_t::try_from(pid).map_err(|_| format!("bad daemon pid {pid}"))?;
     let already_pausing = says_pausing();
@@ -264,28 +276,32 @@ fn stop_daemon_while(
     }
     // A second SIGTERM during the daemon's pause cleanup can interrupt it.
     // One already pausing gets the same budget without another signal.
-    let stopped = Instant::now();
+    let stopped = now();
     let mut deadline = stopped + grace;
-    let (mut killed, mut said_pausing) = (false, already_pausing);
+    let (mut killed, mut said, mut most) = (false, already_pausing, PAUSE_GRACE);
     while running() {
         if !killed {
-            let says = says_pausing();
-            if says {
-                deadline = stopped + PAUSE_GRACE;
-            } else if said_pausing {
-                // Its pause is over: what it still does on its way out gets the short wait.
-                deadline = (Instant::now() + grace).min(stopped + PAUSE_GRACE);
+            let saves = says_saving();
+            if saves {
+                most = SAVE_GRACE;
             }
-            said_pausing = says;
+            let says = saves || says_pausing();
+            if says {
+                deadline = stopped + most;
+            } else if said {
+                // That is over: what it still does on its way out gets the short wait.
+                deadline = (now() + grace).min(stopped + most);
+            }
+            said = says;
         }
-        if Instant::now() >= deadline {
+        if now() >= deadline {
             if killed {
                 return Err(format!("the previous brindle daemon (pid {pid}) didn't stop, even killed"));
             }
             // SAFETY: as above; is_daemon has just said it's still the daemon.
             unsafe { libc::kill(pid_t, libc::SIGKILL) };
             killed = true;
-            deadline = Instant::now() + KILL_GRACE;
+            deadline = now() + KILL_GRACE;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -295,7 +311,16 @@ fn stop_daemon_while(
 /// Whether the daemon `pid` says it is pausing the sessions it runs on its
 /// way out: PAUSING_FILE in brindle's home `home` names it.
 pub(crate) fn pausing(home: &Path, pid: u32) -> bool {
-    read_info_text(&home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
+    names(home, PAUSING_FILE, pid)
+}
+
+/// Whether the daemon `pid` says it is renewing the Pro sign-in now (SAVING_FILE).
+pub(crate) fn saving(home: &Path, pid: u32) -> bool {
+    names(home, SAVING_FILE, pid)
+}
+
+fn names(home: &Path, file: &str, pid: u32) -> bool {
+    read_info_text(&home.join(file)).is_ok_and(|text| text.trim() == pid.to_string())
 }
 
 /// Whether a daemon answers an authenticated `GET /v1/meta` on 127.0.0.1:`port`
@@ -2530,9 +2555,33 @@ mod tests {
             }
             is_daemon(pid)
         };
-        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid)).unwrap();
+        stop_daemon_while(pid, Duration::ZERO, Instant::now, running, || pausing(&home, pid), || false).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert_eq!(looks.get(), 4, "killed while it said it was pausing, or not once it stopped");
+
+        // One renewing the sign-in keeps its time past PAUSE_GRACE, the pause it goes on to
+        // included, on virtual time: each look at whether it runs takes 30 s.
+        let mut busy = busy_daemon();
+        let pid = busy.id();
+        std::fs::write(home.join(SAVING_FILE), format!("{pid}\n")).unwrap();
+        let (began, looks, asked) = (Instant::now(), std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let running = || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 3 {
+                std::fs::remove_file(home.join(SAVING_FILE)).unwrap();   // it is saved
+            }
+            is_daemon(pid)
+        };
+        // Time stands still from the 4th look, where it is killed: its end takes real time.
+        let now = || began + Duration::from_secs(30) * looks.get().min(4);
+        let pauses = || {
+            asked.set(asked.get() + 1);
+            looks.get() == 3
+        };
+        stop_daemon_while(pid, Duration::ZERO, now, running, pauses, || saving(&home, pid)).unwrap();
+        assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
+        // Asked before the signal, then at the looks after the save (3 and 4), and no more after the kill.
+        assert_eq!(asked.get(), 3, "killed while it was saving or pausing after it, or not once that was over");
         let _ = std::fs::remove_dir_all(&home);
     }
 

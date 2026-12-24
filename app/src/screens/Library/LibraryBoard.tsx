@@ -14,7 +14,7 @@ import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, builderRoute, buildersOf, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type Builder, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
-import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
+import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
@@ -334,6 +334,8 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
   channel?: BoardChannelProps | null;
   /* UC-84: outside agents' proposals, Drafting cards marked with the agent's name (absent while Team chat is off). */
   proposals?: BoardProposalsProps | null;
+  /* Archive or restore a local plan from its card. */
+  archiveClient?: PlanArchiveClient;
   /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
   ownership?: Ownership | null;
   /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
@@ -354,7 +356,7 @@ export function LibraryBoard(props: LibraryBoardProps) {
     chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -365,7 +367,8 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownersh
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
-    if (!means || !ownership) return {};
+    const archive = d.local_plan_id && archiveClient?.archivePlan ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);
     const approved = showsOwner(stage);
@@ -373,7 +376,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownersh
       owner: approved ? <OwnerLine ownership={ownership} viewer={means.viewer} /> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} /> : undefined,
+        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
     };
   };
   const parts = (d: AnalysisDoc) => {
@@ -382,7 +385,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownersh
     const asking = <AskTeammate key={`ask-${d.id}-${ask.account.gen}`} {...ask} docId={d.id} title={d.title || "Untitled"} />;
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
-  const sorted = newestFirst(latestRows(docs, records));
+  const sorted = newestFirst(latestRows(docs.filter((d) => !d.archived), records));
   const local = localCardIds(docs);
   localIds?.forEach((id) => local.add(id));
   const move = (column: OrderColumn, shown: string[], id: string, index: number) => {

@@ -70,7 +70,7 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
 
     saved = {"doc_id": "shared", "source": {"kind": "goal", "ref": p["id"], "session": boss.id}}
     remote.routes[MINE] = [(200, {"docs": [saved]})]
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [saved]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(saved, local_plan_id=p["id"])]
     remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES (?, ?, ?, ?)",
@@ -87,7 +87,9 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     # and its reader model's kind) as a design, which the app opens in the author's reader.
     linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design", plan_repo=repo)]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [
+        dict(linked_doc, kind="design", plan_repo=repo, local_plan_id=p["id"]),
+    ]
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design")]

@@ -19,6 +19,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
+from typing_extensions import Required, TypedDict
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle import supervisor_recovery
@@ -126,7 +127,7 @@ class _Server(MCPServer):
 
 CHECK_TOOLS = ("set_goal", "add_checks", "assign", "handoff")   # each takes a check or a done_when
 VISUAL_TOOLS = ("publish_visual", "list_visuals", "offer_visual", "propose_plan",
-                "reply_plan_thread", "read_plan")   # hidden while the capability is off
+                "reply_plan_thread", "read_plan", "find_plan")   # hidden while the capability is off
 
 
 mcp = _Server(
@@ -430,8 +431,26 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
     return (f"Proposed plan {p['id']} r{p['rev']} (brindle://visual/{p['id']}). Assign calls queue behind it "
             "until the person approves; their decision arrives as a message. "
             f"For each split card, pass plan_worker=\"{p['id']}:<split-id>\" to assign or handoff; "
-            "use the exact proving check command as its test." + kept_text
+            "use the exact proving check command as its test. If you build a card yourself, "
+            "record it with complete_plan_card." + kept_text
             + doc_templates.brief(db, p["id"], p["markdown"]))
+
+
+@mcp.tool()
+def find_plan(query: str) -> str:
+    """Supervisors: find a plan by title, plan id or Library document id.
+    Searches this session, other sessions on this machine, and the person's
+    Library. Recovers a plan into this session if its prior supervisor is
+    gone. Use the returned id with read_plan or propose_plan."""
+    from brindle import plan_find
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        return json.dumps(plan_find.find(db, caller, query))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
 
 
 @mcp.tool()
@@ -549,7 +568,7 @@ def _plan_state(db: DB, p: dict) -> dict:
                    "access_refused": share["access_refused"],
                    "unconfirmed": share["unconfirmed"],
                    "refused_sends": sum(i["state"] == "refused" for i in shared_docs.author_delivery(db, p["id"]))}
-    return {"plan_id": p["id"], "rev": p["rev"], "state": p["state"], "phase": plans.phase(db, p["id"]),
+    return {"plan_id": p["id"], "rev": p["rev"], "state": p["state"], "phase": plans.phase_of(p, versions),
             "label": "Draft" if plans.is_quiet(db, p["id"]) else f"Version {latest['version']}",
             "versions": [{"version": v["version"], "rev": v["rev"], "state": v["state"]} for v in versions],
             "gate": None if gate is None else {k: gate.get(k) for k in ("state", "reason", "required", "signed",
@@ -561,7 +580,7 @@ def _plan_state(db: DB, p: dict) -> dict:
 @mcp.tool()
 def read_plan_state(plan_id: str) -> str:
     """Supervisors: where your plan stands, as JSON: `label` (Draft, or Version N once
-    the person was asked), its `phase` (draft, asking, approved, building or paused),
+    the person was asked), its `phase` (draft, asking, approved, building, paused or shipped),
     every version and its state, the build `gate` (waiting, refused, ready ...), `paused`
     (Building paused: a new draft holds version N's queued work) and `library` (its
     Library copy, if shared: `behind` the plan's text, `text_refused`, `access_refused`).
@@ -593,6 +612,24 @@ def ask_plan_approval(plan_id: str) -> str:
         raise ToolError(e.message) from e
     return (f"Asked for approval: plan {plan_id} r{got['rev']} is now Version {got['version']}. "
             "The person approves and builds it in the app; their decision arrives as a message.")
+
+@mcp.tool()
+def withdraw_plan_ask(plan_id: str) -> str:
+    """Supervisors: withdraw the latest pending approval request on your plan and return its text to draft."""
+    from brindle import plan_docs, plans
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_asking", "This plan has no pending approval request.", 409)
+        got = plans.withdraw_ask(db, p["id"], latest["version"], by=plan_docs.SUPERVISOR)
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
+
 
 @mcp.tool()
 def resend_plan_sync(plan_id: str) -> str:
@@ -985,14 +1022,14 @@ class _Request:
             return f"Not started: {e}"
         if plans.assignment_already_completed(db, *self.plan_worker):
             return "Already completed directly by the supervisor."
-        row = db.conn.execute("SELECT task_id FROM plan_tasks p JOIN tasks t ON t.id=p.task_id "
-                              "WHERE plan_id=? AND worker_id=? AND t.state!='cancelled'",
-                              self.plan_worker).fetchone()
-        return f"Already linked to task {row['task_id']}; left it in place." if row else None
+        existing = plans.assigned_task_id(db, *self.plan_worker)
+        return f"Already linked to task {existing}; left it in place." if existing else None
 
     def enqueue(self, db: DB, *args, start: bool = False, **kwargs) -> Task:
         """``tasks.enqueue``, unanswered; ``start``: started (detached) as
         soon as the request replies, having nothing to wait on."""
+        if self.plan_worker:
+            kwargs["explicit_plan_worker"] = True
         t = tasks.enqueue(db, *args, unanswered=True, alongside=self.alongside, **kwargs)
         if self.plan_worker:
             from brindle import plans
@@ -1000,17 +1037,16 @@ class _Request:
             with db.tx() as c:
                 # A completion could have won since link_plan checked the card.
                 completed = plans.assignment_already_completed(db, *self.plan_worker)
-                linked = not completed and c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
-                                   "ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id "
-                                   "WHERE EXISTS (SELECT 1 FROM tasks WHERE id=plan_tasks.task_id AND state='cancelled')",
-                                   (*self.plan_worker, t.id)).rowcount
-                existing = c.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
-                                     self.plan_worker).fetchone()
-            if not linked:
+                existing = plans.assigned_task_id(db, *self.plan_worker)
+                if not completed and existing is None:
+                    c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
+                              "ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id",
+                              (*self.plan_worker, t.id))
+            if completed or existing is not None:
                 tasks.drop_unanswered(db, [t.id])
                 if completed:
                     raise ToolError("Already completed directly by the supervisor.")
-                return db.get_task(existing["task_id"])
+                return db.get_task(existing)
         with self._lock:
             self._queued.append(t.id)
             if start:
@@ -1436,6 +1472,9 @@ async def assign(
     Ignored when the setting is off.
 
     plan_worker: plan-id:split-id from propose_plan, linking this task to its live board card.
+
+    When you build a plan card, pass plan_worker for delegated work or use
+    complete_plan_card to record work you completed yourself.
 
     outside_plan: while your planning doc (propose_plan) is open, every
     assign says how it relates to it. The plan's own work names it with
@@ -2429,8 +2468,19 @@ def _session(db: DB) -> tuple[str, Workspace] | str:
     return root_id, ws
 
 
+class _GoalMilestone(TypedDict, total=False):
+    title: Required[str]
+    check: str
+    detail: str
+    profile: str
+    repo: str
+    phase: str
+    after_push: str
+    follows: list[str]
+
+
 @mcp.tool()
-def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = None,
+def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = None,
              summary: str | None = None, new_goal: bool = False,
              drop: list[str] | None = None, asked: str | None = None) -> str:
     """Autopilot: record what we're building. Rewording the goal or adding
@@ -2447,6 +2497,14 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
     alias as "repo", or write the check as "@<alias>: <command>". The optional
     "phase" names the phase a milestone belongs to; the app folds consecutive
     milestones of one phase together.
+    A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
+    a push: give "after_push" (a PR number or remote/branch) and add a separate
+    local regression milestone for the merge gate. Link workers to the local
+    milestone. By default, merges for every local milestone arm the CI check.
+    Set "follows" to a list of milestone titles to narrow that scope. A task
+    linked directly to the CI milestone also arms it. CI must pass on a pushed
+    head that has, on the lines each armed merge changed, what the session
+    branch has now. The pushed head is exported as BRINDLE_PUSHED_SHA.
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to
@@ -2587,17 +2645,26 @@ def handover(to: str, note: str | None = None) -> str:
 
 @mcp.tool()
 def get_progress() -> str:
-    """Autopilot: the goal, each milestone with its check and last result."""
+    """The session's plans and Autopilot progress, including milestone checks and results."""
+    from brindle import learned_rules, plan_find
+
     db = DB()
     found = _session(db)
+    notes = []
     if isinstance(found, str):
-        return found
-    from brindle import learned_rules
-
-    text = autopilot.progress(db, found[0])
-    repo_root = found[1].repo_root
-    notes = [*quota.notes(repo_root), *learned_rules.notes(db, repo_root), *_learning_notes(db, repo_root)]
-    return "\n".join([text, *(f"Note: {n}." for n in notes)])
+        caller, _ = _caller(db)
+        root_id = _root_id(db, caller)
+        if root_id is None:
+            return found
+        text = found
+    else:
+        root_id, ws = found
+        text = autopilot.progress(db, root_id)
+        repo_root = ws.repo_root
+        notes = [*quota.notes(repo_root), *learned_rules.notes(db, repo_root), *_learning_notes(db, repo_root)]
+    owned = plan_find.listed(db, root_id=root_id)
+    plan_lines = ["Plans:", *(f"  {plan_find.line(p)}" for p in owned)] if owned else []
+    return "\n".join([text, *plan_lines, *(f"Note: {n}." for n in notes)])
 
 
 def _learning_notes(db: DB, repo_root: str) -> list[str]:

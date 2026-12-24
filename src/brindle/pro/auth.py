@@ -10,7 +10,9 @@ Bearer) and a refresh token that is rotated on every use. ``GET /entitlement`` (
 the signed entitlement that :mod:`brindle.pro.license` verifies. Presenting a
 refresh token twice is treated by the backend as theft and revokes the
 whole session, so rotation is serialized across processes with a file lock
-and the rotated tokens are saved before anything else is attempted.
+and the rotated tokens are saved before anything else is attempted. The one
+exception is the server's grace of about 30 seconds after a rotation, for a
+client that never got the reply: see :func:`_spend`.
 
 Transport rules (``UrllibTransport``):
 
@@ -27,8 +29,8 @@ Transport rules (``UrllibTransport``):
   scheme, host and port, so a Library call doesn't pay a TLS handshake each
   time. A connection is dropped after any error, a partial read or
   ``Connection: close``. A GET/HEAD/OPTIONS that fails because a reused
-  connection had gone stale is sent once more on a fresh one; nothing else is
-  ever sent twice.
+  connection had gone stale is sent once more on a fresh one; the transport
+  sends nothing else twice.
 * In air-gap mode (:mod:`brindle.airgap`) nothing is sent at all:
   ``Client.call`` raises :class:`AirGapped` before the transport sees the
   request.
@@ -40,6 +42,7 @@ logged, and server error text is sanitized before it is shown.
 from __future__ import annotations
 
 import errno
+import hashlib
 import http.client
 import io
 import json
@@ -47,8 +50,10 @@ import logging
 import os
 import re
 import selectors
+import signal
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -80,6 +85,13 @@ ACCESS_SLACK = 60          # treat an access token this close to expiry as expir
 MAX_ACCESS_TTL = 3600      # never trust a server-claimed access lifetime beyond this
 LOCK_TIMEOUT = 60.0
 RESTARTED = "restarted"    # a browser sign-in ended because a new one replaced it
+NOT_SAVED = "not_saved"    # the credential store refused a write
+SPEND_SENDS = 3            # times one rotation may be sent while its outcome is unknown (_spend)
+SPEND_WITHIN = 20.0        # ... and only this soon after the first: the server's grace is 30 s
+SAVE_TRIES = 3             # times a sign-in just issued is offered to a store that refuses it
+# The longest a rotation takes: its first send may connect for TIMEOUT, and its last send and its
+# last save each start within SPEND_WITHIN.
+ROTATION_LIMIT = TIMEOUT + SPEND_WITHIN + TIMEOUT + SPEND_WITHIN + keystore.STORE_WRITE_LIMIT
 
 
 class AuthError(Exception):
@@ -95,11 +107,14 @@ class AuthError(Exception):
 class TransportError(AuthError):
     """The backend couldn't be reached (network, TLS, timeout, bad response).
     ``network``: :data:`NETWORK_SLOW` (a timeout, a handshake included) or
-    :data:`NETWORK_OFFLINE` (no route, refused, reset, DNS), else None."""
+    :data:`NETWORK_OFFLINE` (no route, refused, reset, DNS), else None.
+    ``unsent``: no connection was made (in time), so the backend can't have acted
+    on the request; otherwise it may have, and only the reply was lost."""
 
-    def __init__(self, message: str, code: str = "transport", network: str | None = None) -> None:
+    def __init__(self, message: str, code: str = "transport", network: str | None = None,
+                 unsent: bool = False) -> None:
         super().__init__(message, code=code)
-        self.network = network
+        self.network, self.unsent = network, unsent
 
 
 class AirGapped(TransportError):
@@ -254,6 +269,16 @@ class _ConnectionPool:
 _POOL = _ConnectionPool()
 
 
+class _NotSent(urllib.error.URLError):
+    """No connection was made (the TLS handshake included), or not in time (_first_sent): no
+    part of the request was sent."""
+
+
+# For a request that may be sent again only within SPEND_WITHIN of the first time, however long
+# its connection takes: when (time.monotonic) that was, put in here as it is about to be written.
+_first_sent: ContextVar[list[float] | None] = ContextVar("pro_first_sent", default=None)
+
+
 class _KeepAlive:
     """``do_open`` for urllib's HTTP(S) handlers: send on a pooled connection
     (urllib's own sends ``Connection: close`` and opens a new one each time),
@@ -278,9 +303,24 @@ class _KeepAlive:
         while True:
             if conn is None:
                 conn = http_class(host, timeout=req.timeout, **kw)
+                try:
+                    conn.connect()
+                except BaseException as e:
+                    conn.close()
+                    if isinstance(e, OSError):
+                        raise _NotSent(e) from None
+                    raise
             elif isinstance(req.timeout, (int, float)):
                 conn.timeout = req.timeout
                 conn.sock.settimeout(req.timeout)
+            first = _first_sent.get()
+            if first is not None:
+                at = time.monotonic()
+                if not first:
+                    first.append(at)
+                elif at - first[0] > SPEND_WITHIN:
+                    conn.close()
+                    raise _NotSent(TimeoutError("connected too late to send the request"))
             try:
                 try:
                     conn.request(method, req.selector, req.data, headers,
@@ -295,6 +335,8 @@ class _KeepAlive:
                     conn, reused = None, False
                     continue
                 body = r.read() if self.max_bytes is None else r.read(self.max_bytes + 1)
+                if r.length and len(body) <= (self.max_bytes or 0):   # a bounded read ends quietly when cut short
+                    raise http.client.IncompleteRead(body, r.length)
             except (OSError, http.client.HTTPException) as e:
                 conn.close()
                 raise urllib.error.URLError(e) from None
@@ -446,9 +488,10 @@ class UrllibTransport:
             raise
         except (urllib.error.URLError, OSError, ValueError) as e:
             reason = getattr(e, "reason", e)
+            unsent = isinstance(e, _NotSent)
             if network := _network(reason):
-                raise TransportError(NETWORK_MESSAGES[network], network=network) from None
-            raise TransportError(f"cannot reach brindle Pro backend: {_sanitize(reason)}") from None
+                raise TransportError(NETWORK_MESSAGES[network], network=network, unsent=unsent) from None
+            raise TransportError(f"cannot reach brindle Pro backend: {_sanitize(reason)}", unsent=unsent) from None
         # The connection stays checked out until the response is accepted: one
         # that can't be decoded is dropped, never handed to the next caller.
         with resp:
@@ -838,8 +881,8 @@ def exchange_code(client: Client, code: str, verifier: str, redirect_uri: str, *
 class SignInWatch(Protocol):
     """Who started a sign-in and may replace it (the daemon's one sign-in in
     flight). :func:`login` asks ``cancelled`` before each step that would
-    show instructions, ask the backend for tokens or save them, so a replaced
-    sign-in stops there and stores nothing."""
+    show instructions or ask the backend for tokens, and ``commit`` once it
+    has them, so a replaced sign-in stops there and stores nothing."""
 
     def listening(self, server: loopback.CallbackServer) -> None:
         """The browser flow's callback server: ``finish`` it to stop its wait."""
@@ -849,6 +892,10 @@ class SignInWatch(Protocol):
 
     def cancelled(self) -> bool:
         """A newer sign-in replaced this one."""
+
+    def commit(self) -> bool:
+        """The person did their part and the tokens are here: from now on nothing may
+        replace this sign-in. False: a newer one already did."""
 
 
 # The watch of the login whose device code is being polled (poll_device_token's callers
@@ -916,8 +963,11 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
     the loopback+PKCE flow is tried first (see :func:`browser_login`) and
     the device flow is the fallback; otherwise the device flow is used.
     A sign-in ``watch`` says was replaced stops at its next step (code
-    ``restarted``), and never saves: checked under the refresh lock, so it
-    can't overwrite the sign-in that replaced it; tokens it already got are revoked."""
+    ``restarted``), and never saves: once it has tokens it commits, which a
+    replacement rules out and which rules out a replacement; tokens a replaced
+    one already got are revoked. So are those the store refuses. Once they are
+    stored the person is signed in: an entitlement the store then refuses is
+    held for this process, and the next refresh fetches and stores it."""
     clock = clock or time.time
     creds = None
     if browser:
@@ -937,26 +987,28 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
     # This sign-in's own id: refreshes and org switches keep it, a new sign-in gets another
     # (brindle.pro.team_seat switches only the sign-in it decided for).
     creds["signin"] = os.urandom(8).hex()
-    with refresh_lock():
-        try:
-            _check(watch)
+    signed_in = False
+    try:
+        # Before the lock, which another brindle may hold for a while.
+        if watch is not None and not watch.commit():
+            raise AuthError("a new sign-in was started in its place", code=RESTARTED)
+        with refresh_lock():
             _invalidate_signin()
-        except AuthError:
+            _save(store, creds)     # keep the refresh token before anything else can fail
+            _forget_replaced(creds["refresh_token"])
+            try:
+                got = _fetch_entitlement(client, creds["access_token"], clock(), explicit=True)
+                if got == 401:
+                    raise AuthError("backend refused its own access token", code="invalid_token")
+            except Exception:
+                store.delete()
+                raise
+            signed_in = True        # whatever fails from here on undoes nothing
+            _save_entitled(store, {**creds, "entitlement": got[0]}, got[1], clock(), changed=True, login=True)
+    except Exception:
+        if not signed_in:
             _revoke_quietly(client, creds.get("refresh_token"))
-            raise
-        store.save(creds)     # keep the refresh token before anything else can fail
-        try:
-            got = _fetch_entitlement(client, creds["access_token"], clock(), explicit=True)
-            if got == 401:
-                raise AuthError("backend refused its own access token", code="invalid_token")
-        except Exception:
-            _revoke_quietly(client, creds.get("refresh_token"))
-            store.delete()
-            raise
-        creds["entitlement"] = got[0]
-        store.save(creds)
-        _note_signin()
-    license.clear_cache()
+        raise
     return got[1]
 
 
@@ -1032,10 +1084,309 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
         os.close(fd)
 
 
+# Held from the moment a refresh token is spent until the pair it bought is saved, or kept
+# in _unsaved: a process that ends between the two leaves only the spent token behind.
+_rotating = threading.RLock()
+# (backend, spent refresh token) -> the pair it bought, which the store refused. In memory
+# only: nowhere else is as private as the store.
+_unsaved: dict[tuple[str, str], dict] = {}
+# (backend, refresh token) -> the descriptor holding this process's claim on it (_claim).
+_claims: dict[tuple[str, str], int] = {}
+# (backend, refresh token) -> when (time.monotonic) it was first sent without an answer.
+_unanswered: dict[tuple[str, str], float] = {}
+# Told when a rotation starts (True) and is over (False), for whoever may end this process
+# meanwhile (the daemon: lifecycle.say_saving). OSError when they can't be told it starts.
+on_rotation: Callable[[bool], None] = lambda under_way: None
+
+
+@contextmanager
+def _announced(*, spends: bool):
+    """Around a rotation that ``spends`` a token, or only saves a pair already bought: the
+    first doesn't start unless whoever may end this process knows, the second always does."""
+    try:
+        on_rotation(True)
+    except OSError as e:
+        if spends:
+            raise AuthError("the brindle Pro sign-in wasn't refreshed, as brindle's home can't be written: "
+                            f"{_sanitize(e.strerror)}", code=NOT_SAVED) from e
+    try:
+        yield
+    finally:
+        on_rotation(False)
+
+
+# The process is ending with pairs in _unsaved, which finish_rotation saves: nothing else rotates.
+_leaving = threading.Event()
+
+
+def finish_rotation(limit: float) -> bool:
+    """The process is about to end: wait, at most ``limit`` seconds, for a rotation under way
+    on another thread to be saved, and let none start after it. A pair the store refused is
+    offered to it once more, as it ends with the process: one write, begun within ``limit``.
+    False: something isn't saved."""
+    from brindle.pro import credentials
+
+    by = time.monotonic() + limit
+    if not _rotating.acquire(timeout=limit):
+        return False
+    if not _unsaved:
+        return True
+    # A thread that waits to rotate has the refresh lock, needed here: it must give up, not wait.
+    _leaving.set()
+    _rotating.release()
+    try:
+        # Said while it waits for the lock, and again under it: that one is over before the lock is
+        # free, so what a daemon that took over says next is never cleared here.
+        with (_announced(spends=False), refresh_lock(max(0.0, by - time.monotonic())),
+              _announced(spends=False)):
+            store = credentials.default_store()
+            with spawn.deadline(by - time.monotonic()):
+                cur = store.load() or {}
+            _forget_replaced(cur.get("refresh_token") or "")
+            for key, pair in list(_unsaved.items()):
+                if time.monotonic() >= by:
+                    return False
+                _keep(key[0], store, cur, pair, tries=1)
+                _unclaim(key)
+    except Exception as e:  # noqa: BLE001 - the process ends all the same
+        log.warning("couldn't save the renewed brindle Pro sign-in before leaving (%s)", _sanitize(e))
+        return False
+    return True
+
+
+def _claim_path(key: tuple[str, str]) -> Path:
+    """Named by a digest, which says nothing of the token; the file stays empty."""
+    return lock_path().parent / f"spent-{hashlib.sha256(chr(10).join(key).encode()).hexdigest()[:32]}.lock"
+
+
+# What flock says of a folder where it can't lock one (EBADF: NFS wants it open for writing).
+_NO_FOLDER_LOCKS = {errno.EBADF, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+def _claim(key: tuple[str, str], recovers: bool = False) -> bool:
+    """Take the refresh token in ``key`` for this process, before it is spent. The claim
+    outlives the refresh lock when the pair it buys can't be saved: every other brindle
+    still reads the spent token then, and sending it would end the session, this process's
+    pair included. It is a file lock, so it ends with the process that held the pair.
+    AuthError ``not_saved`` when another process has it, or none can be made: nothing is
+    spent without one.
+
+    A process that may make no file there claims an existing one, or else locks the folder
+    itself, and the answer is False. That state lasts, and says nothing of a store kept
+    elsewhere (the keychain): refusing would end every refresh for good. So every process
+    looks at the folder's lock first, also one that may write there. Windows has no such lock.
+    One that ``recovers`` a lost reply makes do with it whatever kept the file from being made."""
+    path, folder = _claim_path(key), None
+    try:
+        if not private_file.WINDOWS:
+            try:
+                folder = _lock_now(path.parent.resolve(), os.O_RDONLY)
+            except OSError as e:
+                # Only a file system that locks no folder, for anyone, rules a holder out. A
+                # folder this process can't open may well be another's claim.
+                if e.errno not in _NO_FOLDER_LOCKS:
+                    raise
+        try:
+            _claims[key] = _lock_now(path, os.O_RDWR | os.O_CREAT)
+            return True
+        except OSError as e:
+            if isinstance(e, BlockingIOError) or not (
+                    recovers or e.errno in (errno.EACCES, errno.EPERM, errno.EROFS)):
+                raise
+            try:
+                _claims[key] = _lock_now(path, os.O_RDONLY)
+            except FileNotFoundError:
+                if folder is None:
+                    raise e from None
+                _claims[key], folder = folder, None
+            return False
+    except BlockingIOError:
+        raise AuthError("another brindle process has renewed the brindle Pro sign-in but couldn't save it yet",
+                        code=NOT_SAVED) from None
+    except OSError as e:
+        raise AuthError(f"the brindle Pro sign-in wasn't refreshed, as it couldn't be saved: {_sanitize(e.strerror)}",
+                        code=NOT_SAVED) from e
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
+def _forget_replaced(token: str) -> None:
+    """Let go of pairs kept for sign-ins the store no longer holds (it holds ``token``, "" for
+    none): nobody reads the tokens they replace. Call with the refresh lock held."""
+    for key in [k for k in _unsaved if k[1] != token]:
+        del _unsaved[key]
+        _unclaim(key)
+
+
+def _lock_now(path: Path, flags: int) -> int:
+    """A descriptor that holds ``path``'s lock; BlockingIOError when another one does."""
+    fd = private_file.open_no_link(path, flags, 0o600)  # mode-ok: always empty, named by a digest, no secret
+    try:
+        filelock.acquire(fd, blocking=False)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _unclaim(key: tuple[str, str]) -> None:
+    """The refresh token in ``key`` is settled. Call with the refresh lock held."""
+    fd = _claims.pop(key, None)
+    if fd is None:
+        return
+    os.close(fd)        # first: Windows removes no file that is open
+    try:
+        _claim_path(key).unlink()
+    except OSError:     # an empty file nobody holds: no claim
+        pass
+
+
+@contextmanager
+def _uninterrupted():
+    """Ctrl-C and a request to end (SIGTERM, SIGHUP) wait until this block is done; for
+    `security` too, which inherits it. The mask is this thread's: a process with others
+    can still be ended through them. Windows has no such mask."""
+    if sys.platform == "win32":
+        yield
+        return
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def _save(store, record: dict, tries: int = SAVE_TRIES) -> bool:
+    """Store a sign-in the server just changed, with the refresh lock held. A store that
+    refuses is asked again at once, ``tries`` times in all, then AuthError ``not_saved``.
+    The deadline of the request this runs for doesn't apply: what the server did can't be
+    undone, so a keychain write that never starts would lose it.
+
+    A record too long for the store, which couldn't keep the entitlement in a file either
+    (credentials.KeychainStore), is saved without it: it can be fetched again, where the
+    tokens can't; the answer is False then."""
+    whole, began = True, time.monotonic()
+    for left in reversed(range(tries)):
+        try:
+            with spawn.after_response():
+                try:
+                    store.save(record)
+                except keystore.TooLong as e:
+                    if "entitlement" not in record:
+                        raise
+                    log.warning("the entitlement isn't stored with the brindle Pro sign-in (%s)", _sanitize(e))
+                    whole, record = False, {k: v for k, v in record.items() if k != "entitlement"}
+                    store.save(record)
+            return whole
+        except (keystore.CredentialError, OSError, spawn.Busy) as e:
+            if not left or time.monotonic() - began > SPEND_WITHIN:
+                raise AuthError(f"couldn't save the brindle Pro sign-in: {_sanitize(e)}", code=NOT_SAVED) from e
+
+
+def _save_entitled(store, record: dict, ent: license.Entitlement, now: float, *,
+                   changed: bool = False, login: bool = False) -> None:
+    """:func:`_save` a ``record`` with the entitlement ``ent`` just fetched for it, and drop what
+    was cached of the one before; the marker too, when who is signed in, or their org, ``changed``.
+    An entitlement the store has no room for is held for this process, where a read of the store
+    wouldn't find it. All under the refresh lock: a logout or switch comes after it, and clears it.
+    A ``login`` has its tokens stored already: a step that fails is logged, and undoes nothing."""
+    whole = False
+
+    def save() -> None:
+        nonlocal whole
+        whole = _save(store, record)
+
+    for step in (save, *((_note_signin,) if changed else ()), license.clear_cache):
+        try:
+            step()
+        except Exception as e:  # noqa: BLE001 - see above
+            if not login:
+                raise
+            log.warning("signed in, but not all of it is stored or told yet (%s)", _sanitize(e))
+    if not whole:
+        license.hold(ent, now, record["refresh_token"])
+
+
+def _check_room(store, writable: bool) -> None:
+    """AuthError ``not_saved`` when a new pair plainly couldn't be saved now (a full disk).
+    The keychain and the Secret Service have no harmless write to try: they are on the
+    user's own disk, as the refresh lock is, so its folder answers for them, if files can
+    be made there (``writable``)."""
+    folder = getattr(store, "dir", None) or (lock_path().parent if writable else None)
+    if folder is None:
+        return
+    try:
+        keystore.check_room(folder)
+    except keystore.CredentialError as e:
+        raise AuthError(f"the brindle Pro sign-in wasn't refreshed, as it couldn't be saved: {_sanitize(e)}",
+                        code=NOT_SAVED) from e
+
+
+def _lately_unanswered(key: tuple[str, str]) -> bool:
+    first = _unanswered.get(key)
+    return first is not None and time.monotonic() - first <= SPEND_WITHIN
+
+
+def _spend(client: Client, old: str, recovers: bool) -> tuple[int, dict]:
+    """Send the rotation of ``old`` and return the answer. When a reply is lost (the
+    connection dropped, a gateway gave up), the server may have rotated already. It takes
+    the spent token again only within its grace, so the same token is sent again at once,
+    SPEND_SENDS times in all and only within SPEND_WITHIN of the first, counted from when that
+    one was connected and about to be written: the server's grace can't have begun before.
+
+    A token still unanswered after that is sent by a later refresh as any other: if the
+    server never got it, it still works, and nothing else would. If the server did rotate,
+    no brindle has the pair (one that got it saved it, or holds the claim), so the refusal
+    ends a session that was lost already. Not by the refresh that ``recovers`` it, though,
+    when this process was held up until the time had passed: that one skipped the checks
+    before a first send."""
+    key = (client.base, old)
+    if not _lately_unanswered(key):
+        _unanswered.pop(key, None)
+        if recovers:
+            raise TransportError("the brindle Pro server didn't answer in time; brindle asks it again shortly",
+                                 unsent=True)
+    first = [_unanswered[key]] if key in _unanswered else []
+    for left in reversed(range(SPEND_SENDS)):
+        asked, before = time.monotonic(), _first_sent.set(first)
+        try:
+            status, body = client.post("/token/refresh", {
+                "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
+        except AirGapped:
+            raise
+        except TransportError as e:
+            if not e.unsent and not first:
+                first.append(asked)     # by a transport that doesn't say when
+            if first:
+                _unanswered[key] = first[0]
+            again = left > 0 and _lately_unanswered(key)
+            if not again:
+                raise
+            continue
+        finally:
+            _first_sent.reset(before)
+        if status not in (502, 504):
+            _unanswered.pop(key, None)
+            return status, body
+        if not first:
+            first.append(asked)
+        _unanswered[key] = first[0]
+        if not left or not _lately_unanswered(key):
+            break
+    return status, body
+
+
 def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False,
             explicit: bool = False) -> dict:
     """Spend the refresh token once and save the new pair immediately. Call
     with the refresh lock held.
+
+    Nothing is spent while the store plainly can't be written (:func:`_check_room`). When
+    the save fails all the same, the new pair is kept in this process's memory and
+    ``not_saved`` raised: the next rotation of the token it replaces saves that pair
+    instead of sending the spent token. Meanwhile no other process sends it either
+    (:func:`_claim`). A pair kept so is lost if the process ends first.
 
     A refusal (``invalid_grant``) signs out only if the store still holds the
     token that was refused. If another brindle saved a newer pair meanwhile
@@ -1048,18 +1399,57 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     rotations as :func:`_fetch_entitlement` does for its fetches: until it passes, a
     rotation that isn't ``explicit`` sends nothing and raises a ``backoff`` error. A
     new token pair, or an answer that the session is gone, ends that wait (and only
-    that one)."""
-    client = _capped(client)
+    that one). It holds nothing back for a token whose reply was lost moments ago: the
+    server's grace for it would be over first."""
+    with _rotating:
+        if _leaving.is_set():
+            raise AuthError("the brindle Pro sign-in wasn't refreshed, as brindle is stopping", code=NOT_SAVED)
+        return _rotate_now(_capped(client), store, cur, now, adopt, explicit)
+
+
+def _rotate_now(client: Client, store, cur: dict, now: float, adopt: bool, explicit: bool) -> dict:
     old = cur.get("refresh_token")
     if not old:
         raise AuthError("not logged in", code="invalid_grant", revoked=True)
-    if not explicit:
+    key = (client.base, old)
+    _forget_replaced(old)
+    if key in _unsaved:
+        with _announced(spends=False):
+            new = _keep(client.base, store, cur, _unsaved[key])
+            _unclaim(key)
+        if new["access_expires_at"] > now + ACCESS_SLACK:
+            return new
+        return _rotate_now(client, store, new, now, adopt, explicit)      # kept past its access token's life
+    # Sent moments ago without an answer (not: no connection was made): it may be spent already,
+    # and the server gives the pair again only now. What would keep a token from being spent
+    # must not hold that back: waiting loses a pair the server made for sure, and sending loses
+    # one only if this process ends before the store takes it.
+    recovers = _lately_unanswered(key)
+    if not explicit and not recovers:
         held = _backoff_wait(client.base, now, (ROTATION,))
         if held is not None:
             raise held
+    with _announced(spends=not recovers):
+        own_file = _claim(key, recovers)
+        try:
+            if not recovers:
+                _check_room(store, own_file)
+            # From the first send: once the server has rotated, only this process can have the
+            # pair. On this thread, a Ctrl-C waits as long as the answer and its save take, a second
+            # or so, at worst ROTATION_LIMIT (a server and a store that both hang); a process with
+            # other threads can still be ended through them.
+            with _uninterrupted():
+                return _buy(client, store, cur, now, adopt, recovers)
+        finally:
+            if key not in _unsaved:
+                _unclaim(key)
+
+
+def _buy(client: Client, store, cur: dict, now: float, adopt: bool, recovers: bool) -> dict:
+    """Send ``cur``'s refresh token, claimed for this process, and keep the pair it buys."""
+    old = cur["refresh_token"]
     try:
-        status, body = client.post("/token/refresh", {
-            "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
+        status, body = _spend(client, old, recovers)
     except AirGapped:
         raise
     except TransportError as e:
@@ -1091,10 +1481,19 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     except AuthError as e:      # an answer with no usable token pair: the server is failing
         _backoff_failed(client.base, now, e, ROTATION)
         raise
-    new = {**cur, **pair, "base_url": client.base}
-    store.save(new)
+    return _keep(client.base, store, cur, pair)
+
+
+def _keep(base: str, store, cur: dict, pair: dict, tries: int = SAVE_TRIES) -> dict:
+    """Save the ``pair`` that ``cur``'s refresh token bought; in _unsaved until that worked."""
+    key = (base, cur["refresh_token"])
+    new = {**cur, **pair, "base_url": base}
+    with _uninterrupted():
+        _unsaved[key] = pair
+        _save(store, new, tries)
+        del _unsaved[key]
     # Ends only the rotations' wait: an entitlement fetch that keeps failing keeps doubling its own.
-    _backoff_answered(client.base, ROTATION)
+    _backoff_answered(base, ROTATION)
     return new
 
 
@@ -1128,22 +1527,21 @@ def refresh(client: Client, store, seen: dict | None = None, *, now: float | Non
             if ent is not None:
                 license.clear_cache()
                 return ent
-        ent = _refresh_locked(client, store, cur, now, force=force and not elsewhere, adopt=True,
-                              explicit=explicit)
-    license.clear_cache()
-    return ent
+        return _refresh_locked(client, store, cur, now, force=force and not elsewhere, adopt=True,
+                               explicit=explicit)
 
 
 def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
                     force: bool = False, adopt: bool = False,
                     explicit: bool = False) -> license.Entitlement:
-    """Fetch and save an entitlement for the credentials selected under the refresh lock."""
+    """Fetch and save an entitlement for the credentials selected under the refresh lock,
+    and clear what was cached of the one before."""
     t = time.time() if now is None else now
     fresh_access = bool(cur.get("access_token")) and \
         float(cur.get("access_expires_at") or 0) > t + ACCESS_SLACK
     rotated = force or not fresh_access
     if rotated:
-        if not explicit:
+        if not explicit and not _lately_unanswered((client.base, cur["refresh_token"])):
             # The fetch this token is for would be held back: don't spend a rotation on it.
             held = _entitlement_wait(client.base, t)
             if held is not None:
@@ -1160,7 +1558,7 @@ def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
     if license.paid(cur.get("entitlement")) and not license.paid(got[0]):
         cur["subscription_ended"] = True     # told once, by license.take_ended_notice
     cur["entitlement"] = got[0]
-    store.save(cur)
+    _save_entitled(store, cur, got[1], t)
     return got[1]
 
 
@@ -1181,8 +1579,7 @@ def refresh_captured(store, record: dict, transport: Transport | None = None, *,
         if got == 401:
             raise AuthError("backend refused a fresh access token", code="invalid_token")
         new = {**new, "entitlement": got[0]}
-        store.save(new)
-    license.clear_cache()
+        _save_entitled(store, new, got[1], time.time() if now is None else now)
     return new
 
 
@@ -1201,7 +1598,6 @@ def refresh_after_provider_update() -> None:
             client = Client(record.get("base_url"))
             # Keep the fetch bound to this issuer if an older client writes outside the lock.
             _refresh_locked(client, store, record, None)
-        license.clear_cache()
     except Exception:  # noqa: BLE001 - an optional report must not fail an install
         log.debug("couldn't refresh the entitlement after the provider update")
 
@@ -1240,9 +1636,7 @@ def switch_org(client: Client, store, org_id: str | None, *,
         else:
             cur["org_id"] = org_id
         _invalidate_signin()
-        store.save(cur)
-        _note_signin()
-    license.clear_cache()
+        _save_entitled(store, cur, got[1], t, changed=True)
     return got[1]
 
 
@@ -1492,8 +1886,14 @@ def logout(client: Client | None, store) -> None:
             creds = store.load() or {}
         except Exception:  # noqa: BLE001 - still delete below
             creds = {}
-        _revoke_quietly(client, creds.get("refresh_token"))
+        token = creds.get("refresh_token")
+        if client is not None and token:       # the live one, if the store refused to take it
+            key = (client.base, token)
+            token = _unsaved.pop(key, creds)["refresh_token"]
+            _unclaim(key)
+        _revoke_quietly(client, token)
         store.delete()
+        _forget_replaced("")
         _note_signin()
     license.clear_cache()
 

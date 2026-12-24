@@ -64,7 +64,7 @@ export type Route =
      repo picked there (its root), its folders' designs; `design`: `doc` is a design, opened in
      the design reader (PlanReader's) before the list loads; `designRepo`: the project it opens
      on (a review card's: a question to the supervisor stays there). */
-  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string
+  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string; archived?: boolean
       /* Team chat r2: `conv`, the channel whose board order the board shows and saves (opened from its
          header or Active work); `card`, a board card to bring into view (a plan an Active work row builds). */
       conv?: string; card?: string }

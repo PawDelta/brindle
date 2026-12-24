@@ -282,6 +282,7 @@ class Daemon:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("BRINDLE_", "TMUX", "CLAUDE", "LIVE_RELAY_GATE"))}
         env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": self.server.base,
+                    "BRINDLE_NO_ACTIVE_PING": "1",
                     "BRINDLE_PRO_CREDENTIAL_STORE": "file", "BRINDLE_PRO_DEV": "1", "BRINDLE_VISUALS": "1",
                     "PYTHONPATH": str(ROOT / "src")})
         if self.gate is not None:

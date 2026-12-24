@@ -77,6 +77,7 @@ export interface DocsViewProps {
   navigate?(route: Route): void;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
+  archived?: boolean;
   folder?: string;
   inRepo?: string;
   /* What the person's own queue says of each design (libraryStages.docQueue). */
@@ -501,12 +502,13 @@ const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 export function DocsView(props: DocsViewProps) {
   const signIn = useLibrarySignIn();
   // Drop the old listing, learned scopes, reader and pending effects together.
-  return <SignedInDocs key={signIn.key} {...props} signIn={signIn} />;
+  return <SignedInDocs key={JSON.stringify([signIn.key, !!props.archived])} {...props} signIn={signIn} />;
 }
 
-function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
+function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
   // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
-  const [layout, setLayout] = useState<Layout>(() => (conv || focusCard ? "board" : readLayout()));
+  // Archived plans are a list only.
+  const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : conv || focusCard ? "board" : readLayout()));
   // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
   // Only channels that link the repository this Library is for: the one picked in the sidebar, else the one it
   // opened on (the session's, else the first); an order written here is that repository's channel's.
@@ -579,8 +581,8 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   /* The changes the reads below were asked at: the Library's rail reads the same at the same one, and
      they share each read (api/libraryReads). */
   const changes = useLibraryChanges();
-  const planChanges = useLibraryPlanChanges(includeDrafts);
-  const readRecords = useLibraryRecords(client, includeDrafts, repo);
+  const planChanges = useLibraryPlanChanges(includeDrafts || !!archived);
+  const readRecords = useLibraryRecords(client, includeDrafts || !!archived, repo);
   const generation = useRef("");
   generation.current = signIn.generation(changes, planChanges);
   /* The records of a listing, read as soon as it is answered: with the rail's own, as the rail reads
@@ -589,7 +591,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const load = useCallback(() => {
     let live = true;
     const asked = generation.current;
-    sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined }, asked).then(
+    sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined, archived }, asked).then(
       (got) => {
         if (!live || !signIn.current()) return;
         if (got.docs.length) recordReads.current.set(got.docs, { asked, read: readRecords(got.docs, asked) });
@@ -601,7 +603,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
     return () => {
       live = false;
     };
-  }, [client, repo, listingScope, session, includeDrafts, readRecords, signIn]);
+  }, [client, repo, listingScope, session, includeDrafts, archived, readRecords, signIn]);
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
@@ -687,7 +689,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
-  const narrowed = !!(scope || session || stage || folder || inRepo);
+  const narrowed = !!(scope || session || stage || folder || inRepo || archived);
   // The Sources are searched only for a query, over the whole Library.
   const search = useLibrarySearch(client, scopedDocs, repo, q, !narrowed && !!q);
   const authors = [...new Set(scopedDocs.flatMap((d) => d.created_by ? [d.created_by] : []))];
@@ -697,7 +699,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const inPlace = (d: AnalysisDoc) => (!folder || (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder)
     && (!inRepo || docRepo(d) === inRepo);
   const matches = new Map(scopedDocs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
-  const shown = scopedDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d.id, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
+  const shown = scopedDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
   // Decisions, imported passages and kept visuals show only for a search, over the whole Library.
   const sourceHits = q ? search.hits.filter((d) => !reviewer && (!author || author === d.author) && recent(d.changed)) : [];
   const groups = groupDocs(shown, groupBy, queue, records, placed, repos);
@@ -706,7 +708,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const clear = () => { setQuery(""); setScope(""); setAuthor(""); setReviewer(""); setChanged(""); setSession(undefined); };
 
   const picked = folder ? placed.find((f) => f.key === folder) : undefined;
-  const heading = picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
+  const heading = archived ? "Archived plans" : picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
   const repoCount = new Set(shown.flatMap((d) => docRepo(d) ?? [])).size;
   const counted = `${shown.length}${repoCount > 1 ? ` in ${repoCount} repos` : ""}`;
   const openListed = (id: string, initialShare = false, version?: ArchivedVersion) => setOpened({ id, draft: drafts.get(id), initialShare, version });
@@ -791,7 +793,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         {listing.state === "loaded" && !loadingBoardScope && <span className="text-xs text-ink-3" data-testid="library-count">{counted}</span>}
         {picked?.private && <span className="text-xs text-ink-3">only you see this folder</span>}
         <span className="flex-1" />
-        <Seg<Layout> name="View" value={layout} options={[["list", "List"], ["board", "Board"]]} onChange={pickLayout} />
+        {!archived && <Seg<Layout> name="View" value={layout} options={[["list", "List"], ["board", "Board"]]} onChange={pickLayout} />}
       </div>
       <label className="mx-8 mt-3.5 flex items-center gap-2.5 border-b border-line-strong px-0.5 py-1.5 text-ink-3">
         <SearchIcon size={14} />
@@ -808,7 +810,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         {layout === "list" ? (
           <>
             <span className="text-xs text-ink-3">Newest first · group by</span>
-            <Seg<GroupBy> name="Group by" value={groupBy} options={[["folder", "Folder"], ["stage", "Stage"], ["none", "None"]]} onChange={setGroupBy} />
+            <Seg<GroupBy> name="Group by" value={groupBy} options={archived ? [["folder", "Folder"], ["none", "None"]] : [["folder", "Folder"], ["stage", "Stage"], ["none", "None"]]} onChange={setGroupBy} />
           </>
         ) : (
           <span className="text-xs text-ink-3">Newest first in each column</span>
@@ -834,13 +836,13 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       {/* A channel's empty board stands in for the empty Library's text. */}
       {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && !boardShown && (
         <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
-          <h2 className={h2}>No plans saved yet</h2>
-          <p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
+          <h2 className={h2}>{archived ? "No archived plans" : "No plans saved yet"}</h2>
+          {!archived && <><p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
           <ol className="list-decimal pl-s2 text-sm text-ink-2">
             <li>Ask for a plan in a session.</li>
             <li>Open it and press Share to get comments and approvals.</li>
             <li>Press Build when it's ready.</li>
-          </ol>
+          </ol></>}
         </div>
       )}
       {listing.state === "loaded" && !loadingBoardScope && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
@@ -860,7 +862,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         />
       )}
       {boardShown && (
-        <LibraryBoard docs={shown} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
+        <LibraryBoard docs={shown} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={"chatOrder" in client ? boardChannelOf : null}
           proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}

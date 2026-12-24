@@ -35,6 +35,8 @@ from brindle import build_caches, disk, git, history, paths, rewind, services, s
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
+    PR_FOOTER as PR_FOOTER,
+    PR_LOGO as PR_LOGO,
     RepoConfig,
     brindle_home,
     load_repo_config,
@@ -1118,11 +1120,10 @@ def sync_with_base(ws: Workspace) -> SyncResult:
     return SyncResult("synced", new_sha=new_sha, old_sha=before)
 
 
-PR_FOOTER = "Built with [brindle](https://getbrindle.io/)"
 _PR_FOOTER_LINK = re.compile(r"Built with \[brindle\]\(https://(?:getbrindle\.io/|pawdelta\.com/brindle)\)")
-PR_LOGO = ('<img src="https://github.com/PawDelta/brindle/raw/main/docs/assets/brindle-mark.png" '
-           'width="18" height="13" alt="">')
 _LOGO_TAG = re.compile(r'<img src="[^"]*brindle-mark\.png"[^>]*>')   # any size brindle ever wrote
+_PR_FOOTER_LINE = re.compile(rf"(?:{_LOGO_TAG.pattern} )?{_PR_FOOTER_LINK.pattern}(?: · .*)?")   # nothing else on the line
+_CLAUDE_PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 
 
 def _plural(n: int, noun: str) -> str:
@@ -1164,32 +1165,39 @@ def footer_summary(db: DB, ws: Workspace, sha: str) -> list[str]:
     return parts
 
 
-def _has_full_footer(body: str) -> bool:
-    """Whether a line of ``body`` is brindle's own footer: the logo and the text."""
-    return any(PR_LOGO in line and _PR_FOOTER_LINK.search(line) for line in body.split("\n"))
-
-
 def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str | None = None) -> str:
-    """``body`` ending with brindle's footer (logo, "Built with brindle" and,
-    given ``ws``, what its DB records say), added once (a body that already
-    has the old or new one is left alone), unless the repo turned it off
-    (``"pr_footer": false``)."""
-    if not load_repo_config(repo_root).pr_footer or _has_full_footer(body):
+    """``body`` ending with one brindle footer: logo, "Built with brindle" and,
+    given ``ws``, what its DB records say. It takes the place of every closing
+    attribution line, Claude Code's included, in any order; the same words above
+    those are the person's. When the footer is off for the repo, the body is left alone."""
+    if not load_repo_config(repo_root).pr_footer:
         return body
-    lines = body.rstrip().split("\n")
-    if any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines):
-        # brindle's footer with an older logo size: resize it, don't add a second.
-        return "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines)
-    if lines and _PR_FOOTER_LINK.fullmatch(lines[-1].strip()):
-        body = "\n".join(lines[:-1])   # a bare text-only footer at the end: the full one replaces it
-    parts = []
-    if ws is not None:
-        try:
-            parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
-        except Exception:
-            parts = []  # unknown: say nothing rather than guess
-    footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
-    return f"{body.rstrip()}\n\n{footer}" if body.strip() else footer
+    lines = body.split("\n")
+    end = len(lines)
+    # Only the end is stripped: an indented line is a Markdown code block, so the person's own example.
+    while end and (not (line := lines[end - 1].rstrip()) or line == _CLAUDE_PR_FOOTER or _PR_FOOTER_LINE.fullmatch(line)):
+        end -= 1
+    text = "\n".join(lines[:end]).rstrip()
+    closing = [line.rstrip() for line in lines[end:] if line.strip()]
+    ours = [line for line in closing if line != _CLAUDE_PR_FOOTER]
+    if not ours and any(_LOGO_TAG.search(line) and _PR_FOOTER_LINK.search(line) for line in lines[:end]):
+        # The person wrote below brindle's footer: leave it there, at today's logo size.
+        text = "\n".join(_LOGO_TAG.sub(PR_LOGO, line) if _PR_FOOTER_LINK.search(line) else line for line in lines[:end])
+        return text.rstrip() if closing else "\n".join([text, *lines[end:]])
+    counted = next((line for line in reversed(ours) if " · " in line), None)
+    if counted:
+        footer = f"{PR_LOGO} {counted[counted.index('Built with'):]}"
+    else:
+        parts = []
+        if ws is not None:
+            try:
+                parts = footer_summary(DB(), ws, sha or git.out(["rev-parse", ws.branch], ws.path))
+            except Exception:
+                parts = []  # unknown: say nothing rather than guess
+        footer = " · ".join([f"{PR_LOGO} {PR_FOOTER}", *parts])
+    if closing == [footer]:
+        return body
+    return f"{text}\n\n{footer}" if text else footer
 
 
 def pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
@@ -1366,8 +1374,9 @@ def ensure_pr_footer(pr: dict, sha: str, cwd: str) -> None:
     if not isinstance(info, dict) or info.get("state") != "OPEN" or not isinstance(info.get("body"), str):
         return
     body = info["body"]
-    if not _has_full_footer(body):
-        edit = spawn.action(["gh", "pr", "edit", url, "--body", with_footer(body, ws.repo_root, ws, sha)], cwd=cwd)
+    wanted = with_footer(body, ws.repo_root, ws, sha)
+    if wanted != body:
+        edit = spawn.action(["gh", "pr", "edit", url, "--body", wanted], cwd=cwd)
         if edit.returncode != 0:
             return
     with db.conn:
@@ -1558,7 +1567,7 @@ def delete_branches_on_merge(repo_root: str) -> bool:
     return proc.returncode == 0
 
 
-def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
+def merge_back(db: DB, ws: Workspace, squash: bool = False, *, commit: str | None = None) -> str:
     """Merge the workspace branch into its base, in whichever checkout has the
     base branch checked out (usually the main one)."""
     base = require_base(ws)
@@ -1572,7 +1581,7 @@ def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
     # already approved this tree.
     if git.dirty_files(ws.path, tracked_only=True):
         raise WorkspaceError(f"{ws.name} has uncommitted changes; commit them first")
-    git.merge_into(ws.repo_root, target, ws.branch, squash)
+    git.merge_into(ws.repo_root, target, commit or ws.branch, squash, branch_label=ws.branch if commit else None)
     from brindle import plan_ownership
 
     try:

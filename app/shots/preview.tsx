@@ -279,14 +279,15 @@ if (scene.startsWith("sidebar-foot-")) {
   daemon.data.providers = freshProviders({ claude: { path: "/bin/claude", version: "2" } });
 }
 if (scene === "plan-versions") {
-  // Not shared, so it has no gate: asked for approval, approved, built, then a new draft holds it.
+  // Others must approve it, so each step is its own press (a draft has no gate): asked for
+  // approval, approved, built, then a new draft holds it.
   const at = Math.floor(Date.now() / 1000);
   const summary = "Presets per org, read at login.";
   daemon.visualRows.push({ id: "v_versions", session: "sup-42", title: "Org presets", by: "supervisor", kind: "plan", rev: 1, kept: false, unread: false, created_at: at });
   daemon.seedLive("v_versions", { summary }, { me: "person", author: "person", plan: {
     id: "v_versions", session: "sup-42", title: "Org presets", rev: 1, state: "open", markdown: "", lede: "", queued: 1, created_at: at, split: [], decisions: [], threads: [],
     sections: [{ id: "summary", title: "Summary", markdown: summary }],
-    phase: "draft", version: null, versions: [{ version: null, rev: 1, state: "draft", draft: true }],
+    phase: "draft", version: null, versions: [{ version: null, rev: 1, state: "draft", draft: true }], needs_approvers: true,
   } });
 }
 if (scene === "library-kept") {

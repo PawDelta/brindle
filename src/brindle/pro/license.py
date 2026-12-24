@@ -578,6 +578,22 @@ def clear_cache() -> None:
         hook()
 
 
+def hold(ent: Entitlement, now: float, refresh_token: str) -> None:
+    """Answer with ``ent``, just fetched for the sign-in ``refresh_token`` belongs to, though the
+    store refused it: in this process, until the cache runs out or is cleared, as any entitlement
+    read. Only if that is the default store's sign-in, which the cache answers for: the caller may
+    have used another store. Call with the refresh lock held."""
+    global _cache
+    from brindle.pro import credentials
+
+    try:
+        if (credentials.default_store().load() or {}).get("refresh_token") != refresh_token:
+            return
+    except Exception:  # noqa: BLE001 - unreadable: whose sign-in it holds can't be told
+        return
+    _cache = (min(now + CACHE_SECONDS, ent.grace_until or ent.exp), ent)
+
+
 @request_cached
 def current(*, refresh: bool = True, now: float | None = None, store=None, client=None,
             max_age: float | None = None, _first_read: bool = True) -> Entitlement:

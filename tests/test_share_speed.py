@@ -220,7 +220,7 @@ def _library_wave(backend, *paths):
     def track(path, serve):
         def reply(form, headers):
             try:
-                together.wait(0.5)
+                together.wait(5)   # a loaded Windows runner can take over half a second to start a thread
             except BrokenBarrierError:
                 # The guard also lets the original sequential implementation finish.
                 spans[path] = len(spans) * 150
