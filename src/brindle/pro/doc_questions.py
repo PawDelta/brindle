@@ -343,12 +343,14 @@ def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> s
                 db.conn.execute("UPDATE doc_questions SET state='unavailable', answer=NULL, reply_after=NULL"
                                 " WHERE doc_id=? AND thread_id=? AND owner=?", key)
                 return "unavailable"
-            if answered and (e.status in (400, 413, 422)
-                             or (e.firewall_message is not None and e.request_bytes is not None)):
+            firewall = e.firewall_message if e.request_bytes is not None else None
+            if answered and (e.status in (400, 413, 422) or firewall is not None):
                 # A definite payload rejection saved nothing. The same
                 # supervisor can correct its answer before this turn ends.
                 db.conn.execute("UPDATE doc_questions SET state='reminded', answer=NULL, reply_after=NULL"
                                 " WHERE doc_id=? AND thread_id=? AND owner=?", key)
+                if firewall is not None:
+                    raise ad.Refused(firewall, 422, request_bytes=e.request_bytes) from e
             raise
         state = "answered" if answered else "unavailable"
         db.conn.execute("UPDATE doc_questions SET state=?, answer=NULL, reply_after=?"

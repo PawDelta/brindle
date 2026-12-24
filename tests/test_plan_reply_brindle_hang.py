@@ -356,9 +356,9 @@ def test_a_deleted_question_is_removed_from_the_posting_queue(db, lib, assigned_
     assert doc_questions._assignment(db, DOC, question["id"], "user_1")["state"] == "unavailable"
 
 
-@pytest.mark.variant("a refused answer must hand the question back so a shorter one can post")
 @pytest.mark.parametrize("status,response,replaceable", [
-    pytest.param(413, {"error": "too_large"}, True, id="size"),
+    pytest.param(413, {"error": "too_large"}, True, id="size",
+                 marks=pytest.mark.variant("a refused answer must hand the question back so a shorter one can post")),
     pytest.param(403, {}, True, id="firewall",
                  marks=pytest.mark.variant("a markup refusal lets the supervisor replace its answer")),
     pytest.param(403, {"error": "policy_denied"}, False, id="library",
@@ -374,7 +374,10 @@ def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper, st
     with pytest.raises(Refused) as refused:
         doc_questions.reply(db, helper, DOC, question["id"], original)
     if status == 403 and not response:
+        assert refused.value.status == 422
         assert "markup" in str(refused.value)
+    else:
+        assert refused.value.status == status
     if not replaceable:
         with pytest.raises(ServiceError):
             doc_questions.reply(db, helper, DOC, question["id"], "Short answer.")
