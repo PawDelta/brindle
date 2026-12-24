@@ -12,6 +12,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import ExitStack
 from uuid import NAMESPACE_URL, uuid5
 
 from brindle import agents, filelock, identity_lock, paths, plan_docs, plans, prompt_answer, spawn, tmux
@@ -275,12 +276,8 @@ def _matching_replies(replies: list[dict], owner: str, text: str, supervisor: bo
             and bool(r.get("from_supervisor")) == supervisor}
 
 
-def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor: bool, client, store) -> int | None:
-    # Check the signed-in identity again immediately before writing. An account
-    # switch while a supervisor was answering must never post as the new person.
-    if sd._require_team(store).sub != owner:
-        raise ServiceError("forbidden", "sign in as the person who asked this question", 403)
-    view = _view(doc_id, client, store)
+def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor: bool,
+          view: dict, client, store) -> int | None:
     try:
         thread, _ = _question_item(view, thread_id, owner)
     except ServiceError:
@@ -310,6 +307,7 @@ def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor
             matches = _matching_replies(replies, owner, text, supervisor) - claimed
             if confirmed := min((i for i in matches if i > after), default=None):
                 return confirmed
+    # An account switch while a supervisor was answering must never post as the new person.
     if sd._require_team(store).sub != owner:
         raise ServiceError("forbidden", "sign in as the person who asked this question", 403)
     body = {"rev": view["rev"], "parent": thread["id"], "text": text, "from_supervisor": supervisor}
@@ -324,20 +322,30 @@ def _post(db: DB, doc_id: str, thread_id: int, owner: str, text: str, supervisor
     return None
 
 
+def _posting_lock(key):
+    name = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+    return filelock.locked(brindle_home() / "locks" / f"doc-question-{name}", blocking=False)
+
+
 def _finish(db: DB, doc_id: str, thread_id: int, owner: str, client, store) -> str:
     key = (doc_id, thread_id, owner)
-    name = hashlib.sha256(json.dumps((doc_id, owner)).encode()).hexdigest()
     # MCP and the daemon can both finish the durable claim. A process that
     # dies releases the lock, and no SQLite write lock spans Library I/O.
-    # Serialize sibling posts so a visible reply can only settle one question.
-    with filelock.locked(brindle_home() / "locks" / f"doc-question-{name}", blocking=False):
+    with _posting_lock(key), ExitStack() as legacy:
         row = db.conn.execute("SELECT state, answer FROM doc_questions WHERE doc_id=? AND thread_id=? AND owner=?",
                               key).fetchone()
         if row["state"] not in ("answering", "closing"):
             return row["state"]
         answered = row["state"] == "answering"
         try:
-            reply_id = _post(db, *key, row["answer"] if answered else UNAVAILABLE, answered, client, store)
+            if sd._require_team(store).sub != owner:
+                raise ServiceError("forbidden", "sign in as the person who asked this question", 403)
+            view = _view(doc_id, client, store)
+            if "comment_idempotency" not in (view.get("features") or ()):
+                # Hold this through settlement and use only evidence read under the lock.
+                legacy.enter_context(_posting_lock((doc_id, owner)))
+                view = _view(doc_id, client, store)
+            reply_id = _post(db, *key, row["answer"] if answered else UNAVAILABLE, answered, view, client, store)
         except ad.Refused as e:
             if e.status in (404, 410) and e.code in ("not_found", "gone"):
                 db.conn.execute("UPDATE doc_questions SET state='unavailable', answer=NULL, reply_after=NULL"
@@ -514,18 +522,18 @@ def _check_idle(db: DB, agent: Agent, owner: str) -> None:
     # another observation after its own delivery.
     db.clear_mark_if(agent.id, PANE_OBSERVATION, seen)
     if db.get_agent(agent.id) == agent and not db.deliveries_in_flight(agent.id):
-        if digest is None and agent.mode == "doc_question":
-            # The pane belongs to someone else, so queued mail cannot reach this helper either.
+        if failed and agent.mode == "doc_question":
+            # A reassigned or blocked pane cannot take queued mail either.
             _close_assigned(db, agent.id, owner)
         else:
             turn_ended(db, agent, failed=failed, ended_at=ended_at)
 
 
-def _observe_pane(db: DB, agent: Agent) -> tuple[bool, float | None, str | None] | None:
+def _observe_pane(db: DB, agent: Agent) -> tuple[bool, float | None, str] | None:
     if db.deliveries_in_flight(agent.id) or db.mark(agent.id, BACKGROUND_WORK) == _background_session(agent):
         return None
     if not agents.owns_pane(db, agent):
-        return True, None, None
+        return True, None, "pane changed owner"
     provider = agents.get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=40, escapes=provider.styled_input_ready,
                           server=agents.server_of(agent))

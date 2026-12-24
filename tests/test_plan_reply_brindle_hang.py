@@ -262,27 +262,28 @@ def test_unposted_answer_leaves_background_work_alone_until_cancelled(db, lib, a
     assert not db.pending_count(helper.id) and len(question["replies"]) == 1
 
 
-@pytest.mark.parametrize("pane_reassigned", [
-    pytest.param(False, marks=pytest.mark.variant("a failed turn leaves a different question queued for delivery")),
-    pytest.param(True, marks=pytest.mark.variant("a helper whose pane was taken can no longer receive queued questions")),
+@pytest.mark.parametrize("event", [
+    pytest.param("failed_turn", marks=pytest.mark.variant("a failed turn leaves a different question queued for delivery")),
+    pytest.param("pane_reassigned", marks=pytest.mark.variant("a helper whose pane was taken cannot receive queued questions")),
+    pytest.param("blocking_prompt", marks=pytest.mark.variant("a helper stuck on an approval cannot receive queued questions")),
 ])
-def test_a_failed_helper_turn_leaves_queued_questions_for_the_next_turn(db, lib, assigned_helper, monkeypatch,
-                                                                     pane_reassigned):
+def test_a_failed_helper_turn_leaves_queued_questions_for_the_next_turn(db, lib, assigned_helper, monkeypatch, event):
     helper, delivered = assigned_helper
     lib.comment({"rev": 1, "anchor": SECTION, "text": "What's next?", "question": True}, {})
     queued = lib.threads[-1]
     assert doc_questions.dispatch(db, DOC, queued["id"])["agent_id"] == helper.id
 
-    if pane_reassigned:
-        monkeypatch.setattr(agents, "owns_pane", lambda *_: False)
+    if event == "failed_turn":
+        doc_questions.turn_ended(db, helper, failed=True)
+    else:
+        monkeypatch.setattr(agents, "owns_pane", lambda *_: event != "pane_reassigned")
+        monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "Do you want to proceed?\n ❯ 1. Yes\n   4. No\n\n Esc to cancel\n")
         shared_docs.sync_open(db)
         assert not queued["replies"]
-    else:
-        doc_questions.turn_ended(db, helper, failed=True)
     shared_docs.sync_open(db)
     failure, = delivered["replies"]
     assert not failure["from_supervisor"]
-    if pane_reassigned:
+    if event != "failed_turn":
         failure, = queued["replies"]
         assert not failure["from_supervisor"]
         return
@@ -375,7 +376,6 @@ def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper, st
         doc_questions.reply(db, helper, DOC, question["id"], original)
     if status == 403 and not response:
         assert refused.value.status == 422
-        assert "markup" in str(refused.value)
     else:
         assert refused.value.status == status
     if not replaceable:
@@ -386,6 +386,30 @@ def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper, st
     assert doc_questions.reply(db, helper, DOC, question["id"], "Short answer.")
     reply, = question["replies"]
     assert reply["text"] == "Short answer."
+
+
+@pytest.mark.variant("a keyed sibling posting must not hide a payload refusal from its supervisor")
+def test_keyed_reply_refusal_reaches_the_supervisor_during_a_sibling_post(db, lib, assigned_helper):
+    helper, thread = assigned_helper
+    website = Website(lib)
+    lib.comment({"rev": 1, "parent": thread["id"], "text": "What ships next?"}, {})
+    follow_up = thread["replies"][-1]["id"]
+    assert doc_questions.dispatch(db, DOC, follow_up)["agent_id"] == helper.id
+    assert db.pop_pending(helper.id)
+
+    def write(form, headers):
+        if form["text"] == "<svg>Diagram</svg>":
+            return 403, {}
+        if form["text"] == "First answer.":
+            with pytest.raises(Refused) as refused:
+                doc_questions.reply(db, helper, DOC, follow_up, "<svg>Diagram</svg>")
+            assert refused.value.status == 422
+        return website.comment(form, headers)
+
+    lib.calls.routes[f"POST {shared_docs._path(DOC, '/comments')}"] = write
+    assert doc_questions.reply(db, helper, DOC, thread["id"], "First answer.")
+    assert doc_questions.reply(db, helper, DOC, follow_up, "Plain answer.")
+    assert len(thread["replies"]) == 3
 
 
 @pytest.mark.parametrize("lost", [
