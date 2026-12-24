@@ -810,11 +810,15 @@ _NESTED = ["x=$({c})", 'echo "$({c})"', "echo `{c}`", "if {c}; then :; fi", "if 
 def test_a_command_answers_at_any_depth_as_it_does_alone(tmp_path, monkeypatch, preset):
     """A compound gets no more power than its parts run one by one, and no special stricter
     standard. A command allowed alone may ask only where standard asks for its neighbours' reads."""
-    from brindle import permissions
+    from brindle import git, permissions
+
+    def not_a_checkout(folder):
+        raise git.GitError("not a git repository")
 
     # The temporary directory is not a checkout; no host Git probes are needed.
     monkeypatch.setattr(permissions, "_push_git", lambda *args: None)
     monkeypatch.setattr(permissions, "default_branch", lambda root: None)
+    monkeypatch.setattr(git, "main_repo_root", not_a_checkout)     # what git answers for a push's folder
     monkeypatch.setenv("HOME", str(tmp_path))
     for folder in ("wt", ".ssh", ".brindle"):
         (tmp_path / folder).mkdir()

@@ -1235,6 +1235,19 @@ def db(brindle_home):
 
 
 @pytest.fixture
+def pane_env_without_probes(monkeypatch):
+    """An agent's pane environment built without asking git or tmux, for a test
+    that builds it for many candidates (a process each). The answers are the
+    ones they give here: brindle_home sets GIT_AUTHOR_* and GIT_COMMITTER_*, so
+    no identity is missing, and with no server a pane inherits this process's
+    environment."""
+    from brindle import git, tmux
+
+    monkeypatch.setattr(git, "identity_env", lambda path, env=None: {})
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: dict(os.environ))
+
+
+@pytest.fixture
 def distinct_clock(monkeypatch):
     """A fine wall clock, later at every call: for a test that takes, in an instant, steps a
     person or a reviewer takes far apart. Python before 3.13 reads a Windows clock that moves in
