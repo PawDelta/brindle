@@ -186,6 +186,8 @@ def test_hourly_cleanup_waits_for_a_closed_checkout_chats_worker(db, repo, monke
     root = workspaces.adopt_root(db, str(repo))
     worker = workspaces.create(db, str(repo), "working").workspace
     _agent(db, root.id, id="chat", mode="interactive", status="paused", result=None)
+    db.add_autopilot("chat")
+    db.update_autopilot("chat", goal="Finish the worker's task")
     _agent(db, worker.id, id="worker", status="processing", result=None)
     db.update_agent("worker", parent_id="chat", tmux_window="")
     panes = tmux.PaneSnapshot(tmux.current_server())
@@ -215,6 +217,8 @@ def test_hourly_cleanup_waits_for_a_closed_checkout_chats_worker(db, repo, monke
     assert not killed
     assert db.get_agent("chat") is not None and db.get_agent("worker") is not None
     assert Path(worker.path).is_dir()
+    if pane_opens == "before-close":
+        assert db.conn.execute("SELECT 1 FROM goal_archives WHERE root_id = 'chat'").fetchone() is None
 
     panes.clear()
     panes.tags.clear()
@@ -224,6 +228,19 @@ def test_hourly_cleanup_waits_for_a_closed_checkout_chats_worker(db, repo, monke
 
     assert db.get_agent("chat") is None and db.get_agent("worker") is None
     assert not killed
+
+
+@pytest.mark.variant("An unreported processless subagent cannot run independently or keep its closed chat")
+def test_hourly_cleanup_clears_a_closed_checkout_chat_with_a_processless_subagent(db, repo):
+    root = workspaces.adopt_root(db, str(repo))
+    _agent(db, root.id, id="chat", mode="interactive", status="paused", result=None)
+    db.add_agent(Agent("worker", root.id, "subagent", "subagent", "chat", "assign",
+                       "processing", "", None, time.time()))
+    agents.close(db, "chat")
+
+    worktree_cleanup.sweep(db, time.time() + disk.FRESH)
+
+    assert db.get_agent("chat") is None and db.get_agent("worker") is None
 
 
 @pytest.mark.parametrize("sweep", [

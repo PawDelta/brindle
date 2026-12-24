@@ -122,6 +122,8 @@ class Session:
 
 
 def _owned_pane_running(db: DB, agent: Agent, panes: tmux.PaneSnapshot, owners: dict[str, str]) -> bool:
+    if not agent.tmux_window or not agents.runs_process(agent):
+        return False
     # On another server, its own panes say whose its pane is.
     mine = owners if agents.same_server(agent, panes) else None
     return agents.is_alive(agent, panes) and agents.owns_pane(db, agent, mine)
