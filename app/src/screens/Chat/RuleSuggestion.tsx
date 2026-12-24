@@ -72,7 +72,7 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
       ) : proposal ? (
         <blockquote className="whitespace-pre-wrap break-words text-sm text-ink" data-remote="proposal-text">{rule.text ?? message.text ?? ""}</blockquote>
       ) : (
-        <textarea className="block w-full resize-y border-b border-transparent bg-transparent text-sm text-ink [field-sizing:content] focus:border-branch focus:outline-none"
+        <textarea className="block min-h-12 w-full resize-y border-b border-transparent bg-transparent text-sm text-ink [field-sizing:content] supports-[field-sizing:content]:min-h-0 focus:border-branch focus:outline-none"
           rows={1} aria-label="Rule text"
           maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
       )}
@@ -81,8 +81,8 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
         {rule.repo && <> · <span className="font-mono">{rule.repo}</span></>}
         {seen.length > 0 && <> · seen on {seen.join(" by ")}</>}
         {proposal && !resolved && <>
-          {rule.why && <> · <span className="whitespace-pre-wrap" data-remote="proposal-why">Why: {rule.why}</span></>}
           <span data-field="scope"> · Applies to: {proposedLabel}</span>
+          {rule.why && <> · <span className="whitespace-pre-wrap" data-remote="proposal-why">Why: {rule.why}</span></>}
         </>}
       </p>
       {state.kind === "failed" && <p role="alert" className="mt-0.5 text-xs text-sap">{state.error}</p>}

@@ -73,13 +73,14 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
     }
   };
   const fileSize = size(file.size);
+  const fileName = file.name || "file";
   return (
     <li data-testid="chat-file" data-file={file.file}>
-      <AttachmentCard kind="File" title={file.name || "file"} mono
+      <AttachmentCard kind="File" title={fileName} mono
         facts={(fileSize || file.masked) && <>{fileSize}{fileSize && file.masked && " · "}
           {file.masked && <span data-field="masked">secrets masked</span>}</>}
         action={<button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
-          className={`${quiet} px-[9px] text-xs`} onClick={download}>Download</button>} />
+          aria-label={`Download ${fileName}`} className={`${quiet} px-[9px] text-xs`} onClick={download}>Download</button>} />
       {error && <p role="alert" className="text-xs text-sap">{error}</p>}
     </li>
   );
