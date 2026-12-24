@@ -441,7 +441,7 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     if db is not None:
         pending = {row["thread_id"] for row in db.conn.execute(
             "SELECT thread_id FROM doc_questions WHERE doc_id=? AND owner=?"
-            " AND state IN ('starting','sent','reminded','answering','closing')",
+            " AND state IN ('starting','waiting','sent','reminded','answering','closing')",
             (doc_id, me))}
         if pending:
             mark_reply_questions(design, pending)
