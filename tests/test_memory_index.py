@@ -33,6 +33,7 @@ def _start(db, workspace, config, agent_id, *, cwd=None, parent=None, headless=N
     return json.loads(reply or "{}").get("hookSpecificOutput", {})
 
 
+@pytest.mark.variant("checkouts share one index, and starting together must ask only once")
 def test_session_start_asks_once_across_worktrees(db, repo, tmp_path, monkeypatch):
     checkout = tmp_path / "linked.checkout"
     git.add_worktree(repo, checkout, "linked", "main")
