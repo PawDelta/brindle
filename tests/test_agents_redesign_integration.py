@@ -26,6 +26,10 @@ from brindle.pro import audit_chain
 from brindle.quota import Window
 from test_agents_fixture_contract import FIXTURES, load_scenario
 
+# Each journey is one of the person's end-to-end tests: 20-odd requests through the real daemon.
+# 1-3s here, but coverage and slower CI runners put several of them at the 10s limit.
+pytestmark = pytest.mark.slow("an end-to-end journey through the real daemon")
+
 SIZES = ("light", "medium", "heavy", "advanced")
 ROUTING = "/v1/routing?repo=demo&scope=user"
 DOCTOR = "/v1/agents/doctor?repo=demo&scope=user"
