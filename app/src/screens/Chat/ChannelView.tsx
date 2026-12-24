@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
+import { chatAccountFresh } from "../../store/chatAccount";
 import { saveLastConv } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
@@ -21,7 +22,7 @@ import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
 import { PlansPanel } from "./PlansPanel";
-import { ReplyBox, threadTitle } from "./ReplyBox";
+import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
 import { ChatScope, useChatWindow, useScrollTarget } from "./useChat";
@@ -45,6 +46,7 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
   const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const { folded } = useRailWidth(960, "window");
+  const { fresh: stillViewing } = useAccountGuard();
 
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
 
@@ -58,7 +60,8 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   }
   return (
     <div className="flex min-h-0 min-w-0 flex-1" data-testid="channel-view" data-state="open">
-      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
+      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded}
+        onLeft={() => { if (stillViewing()) navigate({ screen: "channels" }); }} />
     </div>
   );
 }
@@ -99,10 +102,12 @@ export function LinkNotice({ conv, thread = false }: { conv: string; thread?: bo
 function Replies({ conv, message, count, onOpen }: { conv: string; message: ChatPostDTO; count: number; onOpen(trigger: HTMLButtonElement): void }) {
   const newest = useAppState((s) => chatWindow(s.chat, conv, message.seq)?.messages.at(-1));
   const knownAt = newest && newest.seq >= count && !newest.deleted ? newest.at : undefined;
-  return <ReplyBox title={threadTitle(message)} count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
+  return <ReplyBox count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
 }
 
-function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
+function Open({ client, row, thread, at, navigate, folded, onLeft }: {
+  client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean; onLeft(): void;
+}) {
   const store = useStore();
   const conv = row.conv;
   const brindle = useChatFeature("brindle");
@@ -179,7 +184,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
     navigate({ screen: "chat", conv });
   };
   const closePlans = () => setPlans({ folded, open: false });
-  const applyRename = (next: ChatConvDTO) => {
+  const applyEdit = (next: ChatConvDTO) => {
     const latest = current();
     if (!latest || next.conv !== conv || (latest.version ?? 0) > (next.version ?? row.version ?? 0)) return false;
     // The server can return a whole conversation. Keep fields changed locally while the request was out.
@@ -191,21 +196,30 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
     store.dispatch({ type: "chat_conv", conv, row: merged });
     return true;
   };
-  const rename = async (name: string, version: number) => {
+  const editChannel = async (change: { name: string } | { topic: string }, version: number) => {
     try {
-      const next = await client.chatPatch(conv, { name, if_version: version }, requireAccount());
-      applyRename(next);
+      const next = await client.chatPatch(conv, { ...change, if_version: version }, requireAccount());
+      applyEdit(next);
       return null;
     } catch (e) {
       const now = conflictOf(e);
       if (now?.conv === conv) {
         if (now.version == null) return now;
-        if (applyRename(now)) return now;
+        if (applyEdit(now)) return now;
         const latest = current();
         if (latest) return latest;
       }
       throw e;
     }
+  };
+  const leave = async () => {
+    const account = requireAccount();
+    const membership = store.getState().chat.rejoins.get(conv);
+    await client.chatRemoveMember(conv, account.sub, account);
+    const chat = store.getState().chat;
+    if (!chatAccountFresh(chat, account) || chat.rejoins.get(conv) !== membership) return;
+    if (chat.convs[conv]) store.dispatch({ type: "chat_conv", conv, row: null });
+    onLeft();
   };
   const openHit = (hit: ChatHitDTO, trigger: HTMLButtonElement) => {
     if (!hit.conv || hit.conv !== conv) {
@@ -222,6 +236,8 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
     } else setTarget(picked(hit.seq));
   };
   const title = convTitle(row);
+  const channel = row.type === "channel";
+  const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
   const mute = async (muted: boolean) => {
@@ -236,11 +252,11 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
   };
 
   return (
-    <ChatPeopleProvider client={client} conv={conv} channel={row.type === "channel" ? title : undefined}>
+    <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
-          onRename={row.type === "channel" ? rename : undefined}
+          onEdit={channel ? editChannel : undefined} onLeave={channel && me ? leave : undefined}
           onMute={mute} plansOpen={plansVisible} onPlans={(e) => {
             if (folded) plansTrigger.current = e.currentTarget;
             else e.currentTarget.focus();
@@ -266,17 +282,21 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           onEnd={markRead}
           watermark={w?.watermark}
           at={scrollTarget}
-          renderRow={(m) => (
-            <MessageRow message={m} me={me} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
+          renderRow={(m, continued) => (
+            <MessageRow message={m} me={me} continued={continued} threadOpen={root === m.seq} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
               onReply={(trigger) => openThread(m.seq, trigger)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
               onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
               footer={m.replies ? <Replies conv={conv} message={m} count={m.replies} onOpen={(trigger) => openThread(m.seq, trigger)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
-          empty={w && !w.stale && !row.behind && <p className="py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
+          empty={hold.failed ? null : loading
+            ? <p role="status" className="py-6 pl-10 text-sm text-ink-3" data-state="loading">Loading messages…</p>
+            : <p className="py-6 pl-10 text-sm text-ink-3" data-state="empty">{channel
+              ? <button type="button" className="text-ink underline underline-offset-[3px]" onClick={() => setMembers(true)}>Add people or link a repository.</button>
+              : "No messages yet. Say hello."}</p>}
         />
-        <div className="w-full max-w-[816px] shrink-0 px-7 pb-5 pt-2">
+        <div className="w-full max-w-[824px] shrink-0 px-8 pb-5 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}${brindle && row.type === "channel" ? " · type @ for a person or @brindle" : ""}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}

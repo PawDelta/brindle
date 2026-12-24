@@ -2,12 +2,12 @@
    the root address and linked repositories (or its topic), and the conversation's controls. A channel's
    name can be changed in place. */
 
-import { useState, type MouseEventHandler, type ReactElement } from "react";
-import { BellIcon, BellOffIcon } from "../../components/icons";
+import { useRef, useState, type MouseEventHandler, type ReactElement } from "react";
+import { ChevronDownIcon } from "../../components/icons";
 import { field, main, panel, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
 import { ConflictNote } from "./conflict";
-import { useChatFeature } from "./people";
+import { useChatFeature, useChatPeople } from "./people";
 
 export interface ChannelHeaderProps {
   conv: ChatConvDTO;
@@ -17,7 +17,8 @@ export interface ChannelHeaderProps {
   plansOpen?: boolean;
   onMute?(muted: boolean): Promise<unknown>;
   /* A conflict returns the current conversation for the person to review before submitting again. */
-  onRename?(name: string, version: number): Promise<ChatConvDTO | null>;
+  onEdit?(change: { name: string } | { topic: string }, version: number): Promise<ChatConvDTO | null>;
+  onLeave?(): Promise<void>;
 }
 
 /* "github.com/acme-search · search, search-ui": the owner once, then each repository's name. */
@@ -30,7 +31,7 @@ export function linksLine(conv: ChatConvDTO): string {
   return addresses.join(", ");
 }
 
-const action = "inline-flex items-center gap-1 whitespace-nowrap text-xs text-ink-2 hover:text-ink hover:underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-branch";
+const action = "inline-flex items-center whitespace-nowrap text-xs text-ink-2 hover:text-ink hover:underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ink";
 
 /* Mute (c2, UC-61): a muted conversation keeps only a mention of the person in the
    sidebar and the Inbox, and raises no notification for anything else. `onMute` resolves once the daemon
@@ -41,13 +42,13 @@ function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: boolean
   const muted = !!conv.muted;
   return (
     <span className="relative inline-flex">
-      <button type="button" className={action} aria-pressed={muted} data-testid="mute-toggle" data-state={muted ? "muted" : "on"} disabled={busy}
+      <button type="button" className={`${action} rounded-sm px-2 -mx-2 aria-pressed:bg-[var(--here,var(--surface-2))] aria-pressed:text-ink`} aria-pressed={muted} data-testid="mute-toggle" data-state={muted ? "muted" : "on"} disabled={busy}
         title={muted ? "Muted: only a mention of you shows" : "Mute: only a mention of you will show"}
         onClick={() => {
           setBusy(true);
           setError(null);
           onMute(!muted).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
-        }}>{muted ? <BellOffIcon size={14} /> : <BellIcon size={14} />}{muted ? "Unmute" : "Mute"}</button>
+        }}>Mute</button>
       {error && <span role="alert" className={`${panel} absolute right-0 top-full z-10 mt-1 w-56 p-2 text-xs text-sap`}>{error}</span>}
     </span>
   );
@@ -78,57 +79,104 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
 
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
-export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, onMute, onRename }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, onMute, onEdit, onLeave }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
-  const [naming, setNaming] = useState<{ name: string; base: ChatConvDTO; was?: ChatConvDTO } | null>(null);
+  const people = useChatPeople();
+  const count = channel ? people?.memberCount : undefined;
+  const [menu, setMenu] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [edit, setEdit] = useState<{ key: "name" | "topic"; value: string; base: ChatConvDTO; was?: ChatConvDTO } | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sub = linksLine(conv) || conv.topic || "";
-  const title = <>{channel && <span className="mr-2 font-mono text-ink-3">#</span>}{convTitle(conv)}</>;
+  const sub = [conv.topic, linksLine(conv)].filter(Boolean).join(" · ");
+  const title = <>{channel && <span className="mr-1 font-mono text-ink-3">#</span>}{convTitle(conv)}</>;
+  const closeEditor = () => {
+    setEdit(null);
+    setLeaving(false);
+    setError(null);
+    trigger.current?.focus();
+  };
+  const startEdit = (key: "name" | "topic") => {
+    setMenu(false);
+    setError(null);
+    setEdit({ key, value: conv[key] ?? "", base: conv });
+  };
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const save = () => {
-    if (busy || !naming || naming.base.version == null) return;
-    const name = naming.name.trim().replace(/^#/, "");
-    if (!name || !onRename || name === conv.name) { setNaming(null); return; }
+    if (busy || !edit || edit.base.version == null || !onEdit) return;
+    const value = edit.key === "name" ? edit.value.trim().replace(/^#/, "") : edit.value.trim();
+    if ((edit.key === "name" && !value) || value === (conv[edit.key] ?? "")) { closeEditor(); return; }
     setBusy(true);
     setError(null);
-    onRename(name, naming.base.version).then((now) => {
-      setNaming(now ? { name: naming.name, was: naming.base, base: now } : null);
-    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false));
+    onEdit(edit.key === "name" ? { name: value } : { topic: value }, edit.base.version).then((now) => {
+      if (now) setEdit({ ...edit, was: edit.base, base: now });
+      else closeEditor();
+    }, fail).finally(() => setBusy(false));
   };
   return (
-    <header className="shrink-0 border-b border-line px-7" data-testid="channel-header" data-state={conv.state ?? "active"}>
-      <div className={`flex min-h-[51px] items-center gap-x-4 gap-y-1 ${naming ? "flex-wrap py-2" : ""}`}>
-        {naming !== null ? (
-          <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); save(); }}>
-            <input className={`${field} w-56 min-w-0`} aria-label="Channel name" value={naming.name} autoFocus disabled={busy}
-              onChange={(e) => setNaming({ ...naming, name: e.target.value })} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} />
-            <button type="submit" className={main} disabled={busy || !naming.name.trim() || naming.base.version == null}>Rename</button>
-            <button type="button" className={quiet} disabled={busy} onClick={() => setNaming(null)}>Cancel</button>
-          </form>
-        ) : (
-          <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink" aria-label={channel && onRename ? `#${convTitle(conv)}` : undefined}
-            title={conv.visibility === "private" ? "Only its members can read this channel" : "Everyone here can read everything in this channel"}>
-            {channel && onRename ? <button type="button" className="min-w-0 truncate text-left hover:underline disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-branch"
-              aria-label="Rename" disabled={conv.version == null}
-              onClick={() => { setError(null); setNaming({ name: conv.name ?? "", base: conv }); }}>{title}</button>
-              : <span className="min-w-0 truncate">{title}</span>}
-            {conv.visibility === "private" && <span className="ml-2 align-middle text-xs font-normal text-ink-3" data-visibility="private">private</span>}
-            {conv.state === "archived" && <span className="ml-2 align-middle text-xs font-normal text-ink-3">archived</span>}
+    <header className="shrink-0 border-b border-line px-4 min-[420px]:px-8" data-testid="channel-header" data-state={conv.state ?? "active"}>
+      <div className="flex min-h-[51px] items-center gap-3">
+        <div className="relative flex min-w-0 items-center gap-3"
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false); }}
+          onKeyDown={(e) => {
+            if (menu && e.key === "Escape") { e.stopPropagation(); setMenu(false); trigger.current?.focus(); }
+          }}>
+          <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink">
+            {channel && (onEdit || onLeave) ? (
+              <button ref={trigger} type="button" className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink"
+                aria-expanded={menu} title={convTitle(conv)}
+                onClick={() => { if (!busy) { closeEditor(); setMenu(!menu); } }}>
+                <span className="min-w-0 truncate">{title}</span><ChevronDownIcon size={12} className="shrink-0 text-ink-3" />
+              </button>
+            ) : <span className="min-w-0 truncate">{title}</span>}
+            {conv.visibility === "private" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3" data-visibility="private" title="Only its members can read this channel">private</span>}
+            {conv.state === "archived" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3">archived</span>}
           </h1>
-        )}
-        {sub && naming === null && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={sub}>{sub}</p>}
-        <nav className="ml-auto flex shrink-0 items-center gap-3.5" aria-label="Conversation">
+          {menu && <div className={`${panel} absolute left-0 top-full z-20 mt-2 grid w-max p-1 shadow-lg`}>
+            {onEdit && <>
+              <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("name")}>Rename</button>
+              <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("topic")}>Edit description</button>
+            </>}
+            {onLeave && <button type="button" className={`${quiet} justify-start`} onClick={() => {
+              setMenu(false);
+              setEdit(null);
+              setError(null);
+              setLeaving(true);
+            }}>Leave channel</button>}
+          </div>}
+        </div>
+        {sub && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={sub}>{sub}</p>}
+        <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-5" aria-label="Conversation">
+          <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : `${count} ${count === 1 ? "member" : "members"}`}</button>
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
-          {channel && onPlans && <button type="button" className="whitespace-nowrap text-xs text-ink-2 hover:text-ink hover:underline"
-            aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
-          <button type="button" className={action} onClick={onMembers}>Members</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
+          {channel && onPlans && <button type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
           {channel && conv.slack && <SlackMark conv={conv} />}
         </nav>
       </div>
-      {error && <p role="alert" className="mt-1 text-[12.5px] text-sap">{error}</p>}
-      {naming?.was && <div className="mt-1"><ConflictNote was={naming.was} now={naming.base} /></div>}
+      {edit && (
+        <form className="flex items-center gap-2 pb-2" onSubmit={(e) => { e.preventDefault(); save(); }}>
+          <input className={`${field} w-56 min-w-0`} aria-label={edit.key === "name" ? "Channel name" : "Description"} value={edit.value}
+            autoFocus disabled={busy} onChange={(e) => setEdit({ ...edit, value: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeEditor(); } }} />
+          <button type="submit" className={main} disabled={busy || (edit.key === "name" && !edit.value.trim()) || edit.base.version == null}>
+            {edit.key === "name" ? "Rename" : "Save description"}
+          </button>
+          <button type="button" className={quiet} disabled={busy} onClick={closeEditor}>Cancel</button>
+        </form>
+      )}
+      {leaving && onLeave && <div className="flex flex-wrap items-center gap-2 pb-2 text-xs text-ink-2">
+        Leave this channel?
+        <button type="button" className={main} disabled={busy} onClick={() => {
+          setBusy(true);
+          setError(null);
+          onLeave().then(closeEditor, fail).finally(() => setBusy(false));
+        }}>Leave</button>
+        <button type="button" className={quiet} autoFocus disabled={busy} onClick={closeEditor}>Cancel</button>
+      </div>}
+      {error && <p role="alert" className="pb-2 text-[12.5px] text-fail">{error}</p>}
+      {edit?.was && <div className="pb-2"><ConflictNote was={edit.was} now={edit.base} /></div>}
     </header>
   );
 }

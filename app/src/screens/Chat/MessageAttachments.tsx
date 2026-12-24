@@ -7,13 +7,11 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
-import { quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
-import { AttachmentCard } from "./AttachmentCard";
 import { LibraryCard } from "./LibraryCard";
 
 export interface MessageAttachmentsProps {
@@ -75,13 +73,13 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
   const fileSize = size(file.size);
   const fileName = file.name || "file";
   return (
-    <li data-testid="chat-file" data-file={file.file}>
-      <AttachmentCard kind="File" title={fileName} mono
-        facts={(fileSize || file.masked) && <>{fileSize}{fileSize && file.masked && " · "}
-          {file.masked && <span data-field="masked">secrets masked</span>}</>}
-        action={<button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
-          aria-label={`Download ${fileName}`} className={`${quiet} px-[9px] text-xs`} onClick={download}>Download</button>} />
-      {error && <p role="alert" className="text-xs text-sap">{error}</p>}
+    <li className="mt-0.5 text-xs leading-5 text-ink-3 [overflow-wrap:anywhere]" data-testid="chat-file" data-file={file.file}>
+      <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
+        aria-label={`Download ${fileName}`} className="mr-2 max-w-full text-left text-ink underline underline-offset-[3px] disabled:opacity-50"
+        onClick={download}>{fileName}</button>
+      {fileSize && <span className="whitespace-nowrap">{fileSize}</span>}
+      {file.masked && <span data-field="masked">{fileSize && " · "}secrets masked</span>}
+      {error && <p role="alert" className="text-fail">{error}</p>}
     </li>
   );
 }
@@ -93,33 +91,17 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<ChatLibraryLinkDTO>();
   const link = { ...shown, ...details };
-  const [asked, setAsked] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    setDetails(undefined);
+    setDetails((previous) => previous?.access === false ? previous : undefined);
     if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
-      if (live && chatAccountFresh(store.getState().chat, account)) setDetails(got.links.find((l) => l.doc === doc));
+      if (live && chatAccountFresh(store.getState().chat, account)) setDetails(got.links.find((l) => l.doc === doc) ?? { doc, access: false });
     }, () => undefined);
     return () => { live = false; };
   }, [client, doc, generation, store, account]);
-  const ask = () => {
-    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
-    setAsked(true);
-    setError(null);
-    client.writeSharedDesign(link.doc, "access-requests", { role: "comment" }, account).catch((e: unknown) => {
-      if (!chatAccountFresh(store.getState().chat, account)) return;
-      setAsked(false);
-      setError(e instanceof Error ? e.message : String(e));
-    });
-  };
   return (
-    <>
-      <LibraryCard link={link} asked={asked} onAsk={ask}
-        onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
-      {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-    </>
+    <LibraryCard link={link} onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }
 

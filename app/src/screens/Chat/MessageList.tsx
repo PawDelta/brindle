@@ -5,7 +5,7 @@
 
 import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
-import type { ChatPendingDTO, ChatPostDTO } from "../../store/chat";
+import type { ChatBy, ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
 
 export interface MessageListProps {
@@ -17,7 +17,7 @@ export interface MessageListProps {
   /* After each of these seqs, rows are missing up to the next row (the window's gaps): "Show newer" there reads on. */
   gaps?: number[];
   onNewer?(after: number): void;
-  renderRow(message: ChatPostDTO): ReactNode;
+  renderRow(message: ChatPostDTO, continued: boolean): ReactNode;
   readSeq: number;
   onEnd(seq: number | null): void; // null withdraws a deferred read when the end is no longer visible
   /* The newest event (an edit or a delete as well as a message) read from the server's cache: the foot is read
@@ -30,6 +30,7 @@ export interface MessageListProps {
   at?: Chosen;
   /* Shown when there are no messages yet. */
   empty?: ReactNode;
+  intro?: ReactNode;
   label: string;
   thread?: boolean;
 }
@@ -39,10 +40,22 @@ export interface Chosen { seq: number }
 
 const dayOf =(at?: number) => (at ? new Date(at * 1000).toDateString() : "");
 
+function sameSender(a?: ChatBy, b?: ChatBy) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "brindle": return true;
+    case "person":
+    case "slack": return !!a.sub && a.sub === b.sub;
+    case "agent":
+    case "supervisor": return !!a.session && a.session === b.session && a.sub === b.sub;
+    default: return false;
+  }
+}
+
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label, thread = false, visible = true }: MessageListProps): ReactElement {
+export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
@@ -68,7 +81,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     const el = host.current;
     if (!el) return;
     if (at && shownAt.current !== at) {
-      const row = el.querySelector(`[data-seq="${at.seq}"]`);
+      const row = el.querySelector(`[data-message-entry] [data-seq="${at.seq}"]`);
       if (!row) return onEnd(null);
       shownAt.current = at;
       row.scrollIntoView?.({ block: "center" });
@@ -83,13 +96,14 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
 
   let lastDay = "";
   let gapAt = 0;                                     // the next of `gaps` to show
-  const spacing = thread ? "gap-4" : "gap-5";
+  const spacing = thread ? "mt-3.5" : "mt-4";
   return (
     <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
-      className={`flex min-h-0 flex-1 flex-col overflow-y-auto pb-3 [&>*]:w-full [&>*]:max-w-[760px] [&>*]:shrink-0 ${spacing} ${thread ? "px-5 pt-4" : "px-7 pt-5"}`}>
+      className={`flex min-h-0 flex-1 flex-col overflow-y-auto pb-3 [&>*]:w-full [&>*]:max-w-[760px] [&>*]:shrink-0 ${thread ? "px-6 pt-4" : "px-8 pt-0.5"}`}>
+      {intro}
       {more && <div className="flex justify-center py-2"><button type="button" className={`${quiet} text-xs`} onClick={onOlder}>Show older messages</button></div>}
       {messages.length === 0 && pending.length === 0 && empty}
-      {messages.map((m) => {
+      {messages.map((m, i) => {
         const day = dayOf(m.at);
         const divider = !thread && day && day !== lastDay ? (
           <div className="flex items-center gap-3 text-[11px] font-semibold uppercase leading-none tracking-[0.08em] text-ink-3" role="separator">
@@ -99,13 +113,15 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
         if (day) lastDay = day;
         let gap: number | undefined;
         while (gapAt < gaps.length && m.seq > gaps[gapAt]) gap = gaps[gapAt++];
-        return <div key={m.seq} className={`flex flex-col ${spacing}`}>
+        const previous = messages[i - 1];
+        const continued = gap === undefined && !divider && sameSender(previous?.by, m.by);
+        return <div key={m.seq} data-message-entry className={`flex flex-col ${continued ? "mt-1" : spacing}`}>
           {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
-          {divider}{renderRow(m)}
+          {divider && <div className="mb-3">{divider}</div>}{renderRow(m, continued)}
         </div>;
       })}
       {pending.map((p) => (
-        <div key={p.client_id} data-testid="pending-row" data-state={p.state ?? "waiting"}>
+        <div key={p.client_id} className={spacing} data-testid="pending-row" data-state={p.state ?? "waiting"}>
           {renderPending ? renderPending(p) : <p className="text-sm text-ink-2">{p.text}</p>}
         </div>
       ))}

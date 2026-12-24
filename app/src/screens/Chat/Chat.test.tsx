@@ -64,6 +64,22 @@ describe("Chat", () => {
     expect(reads.at(-1)).toBe("c_general:1");                         // read after the newest, not reloaded
   });
 
+  it("shows the sender once per consecutive run, even when two senders share a name", async () => {
+    const maya = { kind: "person", sub: "u_maya", name: "Maya" } as const;
+    const other = { ...maya, sub: "u_other" };
+    const { client } = fakeChat([
+      message(1, "first", { by: maya }),
+      message(2, "continuation", { by: { ...maya, device: "another-device" } }),
+      message(3, "same name, different person", { by: other }),
+      message(4, "Maya again", { by: maya }),
+    ]);
+    render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+    await screen.findByText("Maya again");
+    const rows = screen.getAllByTestId("message-row");
+    expect(rows.map((row) => row.querySelector("[data-avatar]") !== null)).toEqual([true, false, true, true]);
+    expect(rows.map((row) => within(row).queryByRole("button", { name: "Maya" }) !== null)).toEqual([true, false, true, true]);
+  });
+
   it("c1 a reply opens in the thread panel", async () => {
     const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
@@ -80,9 +96,10 @@ describe("Chat", () => {
     expect(panel.textContent).toContain("the answer");
     expect(panel.querySelector('[data-notice="not_member"]')).toBeTruthy();
     expect(within(panel).queryByTestId("notice-add")).toBeNull();
-    expect(within(panel).getByRole("heading", { name: "the question is about cached" })).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: "Thread" })).toBeTruthy();
+    expect(opener.closest("[data-thread-open]")).toBeTruthy();
+    expect(screen.getAllByTestId("message-row").filter((row) => row.hasAttribute("data-thread-open"))).toHaveLength(1);
     const summary = screen.getByTestId("reply-box");
-    expect(summary.textContent).toContain("the question is about cached");
     const replyTime = summary.querySelector("time");
     expect(replyTime?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
     expect(replyTime?.textContent).toMatch(/.+ \d{2}:\d{2}$/);
@@ -93,6 +110,7 @@ describe("Chat", () => {
     expect(screen.queryByTestId("thread-panel")).toBeNull();
     expect(screen.getByTestId("plans-panel")).toBeTruthy();
     expect(document.activeElement).toBe(opener);
+    expect(opener.closest("[data-thread-open]")).toBeNull();
 
     const reply = screen.getByRole("button", { name: "Reply" });
     fireEvent.click(reply);
@@ -138,6 +156,8 @@ describe("Chat", () => {
 
   it("says why a channel's messages may be missing, and does not call it empty while it is unfilled", async () => {
     const { client } = fakeChat([]);
+    let have = 0;
+    client.chatMessages = async () => ({ messages: [], have, head: 1 });
     const store = createAppStore();
     const as = (link: ChatStateDTO["link"], behind = false): ChatStateDTO => ({ on: true, link, org: "org_a",
       me: { sub: "usr_me", handle: "me" }, conversations: [{ conv: "c_general", type: "channel", name: "general", behind }] });
@@ -145,6 +165,15 @@ describe("Chat", () => {
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const empty = () => document.querySelector('[data-state="empty"]');
     const notice = () => screen.queryByTestId("link-notice")?.dataset.state;
+    await waitFor(() => expect(store.getState().chat.open.c_general?.loaded).toBe(true));
+    expect(empty()).toBeNull();
+    expect(document.querySelector('[data-state="loading"]')).toBeTruthy();
+    have = 1;
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id: 1, ts: 1, kind: "chat.changed",
+      payload: { org: "org_a", what: "message", conv: "c_general", seq: 1 },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
     await waitFor(() => expect(empty()).toBeTruthy());
 
     vi.useFakeTimers();
@@ -218,7 +247,9 @@ describe("Chat draft_isolation", () => {
     const { client } = fakeChat([]);
     client.chatPrefs = () => prefs.promise;
     const view = render(<StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>);
-    fireEvent.click(screen.getByTestId("mute-toggle"));
+    const toggle = screen.getByTestId("mute-toggle");
+    const label = toggle.textContent;
+    fireEvent.click(toggle);
     if (change === "unmounted") view.unmount();
     if (change === "switch") act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
     if (change === "removed") act(() => store.dispatch({ type: "chat_conv", conv, row: null }));
@@ -226,6 +257,10 @@ describe("Chat draft_isolation", () => {
     const latest = store.getState().chat.convs[conv];
     await act(async () => prefs.done({ ...before, muted: true }));
     expect(store.getState().chat.convs[conv]).toEqual(change === "updated" ? { ...latest, muted: true } : latest);
+    if (change === "updated") {
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(toggle.textContent).toBe(label);
+    }
   });
 
   it("stale_channel starting a group cannot reopen a destination removed while the direct conversation stays open", async () => {
@@ -933,6 +968,7 @@ describe("Chat screens", () => {
     const { daemon, store } = chatApp([channelRow(conv)]);
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
+    fireEvent.click(header.getByRole("button", { name: /#.*search/ }));
     fireEvent.click(header.getByRole("button", { name: "Rename" }));
     const input = header.getByRole("textbox") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "mine" } });
@@ -948,6 +984,14 @@ describe("Chat screens", () => {
     await act(async () => { fireEvent.click(header.getByText("Rename")); });
     expect(other.name).toBe("mine");
     expect(header.queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(header.getByRole("button", { name: /#.*mine/ }));
+    fireEvent.click(header.getByRole("button", { name: "Edit description" }));
+    const topic = "Search indexing and queries";
+    fireEvent.change(header.getByRole("textbox"), { target: { value: topic } });
+    await act(async () => { fireEvent.click(header.getByRole("button", { name: "Save description" })); });
+    expect(other.topic).toBe(topic);
+    expect(header.getByTitle(topic)).toBeTruthy();
   });
 
   it("rename cannot start without a version", async () => {
@@ -956,6 +1000,7 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
     act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { version: undefined }) }));
+    fireEvent.click(header.getByRole("button", { name: /#/ }));
     fireEvent.click(header.getByRole("button", { name: "Rename" }));
     expect(header.queryByRole("textbox")).toBeNull();
   });
@@ -1128,8 +1173,8 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
-  it("c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it", async () => {
-    const { daemon, created } = chatApp();
+  it("creates a channel, adds members and lets the signed-in person leave", async () => {
+    const { daemon, created, store } = chatApp();
     fireEvent.click(await screen.findByRole("button", { name: "Create a channel" }));
     const form = await screen.findByTestId("create-channel");
     fireEvent.change(within(form).getByPlaceholderText("e.g. search"), { target: { value: "Search Infra" } });
@@ -1140,7 +1185,8 @@ describe("Chat screens", () => {
     expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private", members: [{ kind: "person", id: "u_maya" }] }]);
 
     // Any member adds a person from Members in the header; the list shows them.
-    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Members" }));
+    const header = within(screen.getByTestId("channel-header"));
+    fireEvent.click(await header.findByRole("button", { name: /^2\b.*members$/i }));
     const sheet = await screen.findByTestId("members");
     await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
     fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
@@ -1152,6 +1198,13 @@ describe("Chat screens", () => {
     await waitFor(() => expect(within(within(sheet).getByRole("list", { name: "Members" })).getByText("Ana")).toBeTruthy());
     expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_search-infra/members").map((r) => r.body))
       .toEqual([{ add: [{ kind: "person", id: "u_jon" }] }, { add: [{ kind: "team", id: "t_search" }] }]);
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close sheet" }));
+    fireEvent.click(header.getByRole("button", { name: /#.*search-infra/ }));
+    fireEvent.click(header.getByRole("button", { name: "Leave channel" }));
+    await act(async () => { fireEvent.click(header.getByRole("button", { name: "Leave" })); });
+    expect(store.getState().chat.convs["c_search-infra"]).toBeUndefined();
+    expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
   it("c1 a direct conversation becomes a group conversation when a third person is added from Members", async () => {

@@ -105,25 +105,17 @@ describe("l2 Library in chat", () => {
     expect(stages()).toEqual(["approved", "approved", "drafting"]);
   });
 
-  it("l2 a member without access sees the title and kind, no Open, and asks for access", async () => {
-    const requests: string[] = [];
-    const client = new DaemonClient({ baseUrl: "http://localhost", token: "t", fetch: async (url) => {
-      const { pathname, searchParams } = new URL(String(url));
-      if (pathname.endsWith("/links")) return Response.json({ links: [{ doc: "doc_plan", access: false }] });
-      if (pathname.endsWith("/access-requests") && searchParams.get("expected_org") === "team"
-        && searchParams.get("expected_sub") === ME) requests.push(ME);
-      return Response.json({ access_request: { role: "comment" } });
-    } });
+  it("l2 a member without access sees only the linked document's title", async () => {
+    const client = {
+      chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, stage: "approved" }] }),
+    } as unknown as DaemonClient;
     render(<StoreContext.Provider value={chatStore()}>
       <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
     </StoreContext.Provider>);
     const card = await screen.findByTestId("chat-library-card");
     await waitFor(() => expect(card.dataset.access).toBe("closed"));
-    expect(card.textContent).toContain("Billing plan");
-    expect(card.querySelector("[data-action=library-open]")).toBeNull();
-    await act(async () => fireEvent.click(card.querySelector<HTMLElement>("[data-action=library-ask]")!));
-    expect(requests).toEqual([ME]);
-    await waitFor(() => expect(card.querySelector<HTMLElement>("[data-action=library-ask]")!.dataset.state).toBe("asked"));
+    expect(card.textContent).toBe(message.library![0].title);
+    expect(card.querySelector("button, a, [data-stage]")).toBeNull();
   });
 
   it("resubmits a lost teammate request once per recipient and clears it on account change", async () => {
