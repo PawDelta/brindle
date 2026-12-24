@@ -1775,6 +1775,7 @@ def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in
     assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
 
 
+@pytest.mark.variant("a drop that publishes nothing leaves the app showing the link as live")
 def test_a_live_link_that_drops_tells_the_app_it_is_not_live():
     """The app reads the link's state again only on this event: without it, old messages look current."""
     from brindle import bus
