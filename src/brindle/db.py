@@ -5324,9 +5324,13 @@ class DB:
                                  (agent_id,)).fetchone() is not None
 
     def unused_launch(self, agent_id: str) -> bool:
-        """Whether this is a supervisor a quota switch launched and gave no
-        work, still in the pane it was launched in (or in none): brindle's to
-        stop. In another pane, the person has resumed it: it's theirs."""
+        """Whether this is a supervisor a quota switch or a handover launched
+        and gave no work, or the old one a handover has yet to stop: brindle's
+        to stop. One the person has resumed since is theirs: a switch's is
+        then in another pane than it was launched in, a handover's has lost
+        its mark (sessions.STOP_OWED)."""
+        if self.mark(agent_id, "handover-stop") is not None:
+            return True
         return self.conn.execute(
             "SELECT 1 FROM provider_switches s JOIN agents a ON a.id=s.new_root_id WHERE a.id=? "
             f"AND s.state IN ('switching', 'failed') AND (COALESCE(a.tmux_window, '')='' OR s.pause_pending={self.PANE})",

@@ -409,6 +409,72 @@ def test_branch_handover_rechecks_destination_goal(db, setup, monkeypatch):
     assert (db.get_agent("w1").parent_id, db.get_agent("dest-worker").parent_id) == (source.id, "dest")
 
 
+@pytest.mark.parametrize("failure, left", [
+    ("transfer", "root"),
+    pytest.param("unused_stop", "root", marks=pytest.mark.variant(
+        "When the unused supervisor can't be stopped at once, the sweep must")),
+    pytest.param("resumed", "both", marks=pytest.mark.variant(
+        "A supervisor the person has resumed is theirs: the sweep must not stop it")),
+    pytest.param("after_commit", "new", marks=pytest.mark.variant(
+        "Once the work has moved, a later step's failure must not leave the old supervisor at it")),
+    pytest.param("old_stop", "new", marks=pytest.mark.variant(
+        "When the old supervisor can't be stopped at once, the sweep must")),
+    pytest.param("own_turn", "both", marks=pytest.mark.variant(
+        "A supervisor handing over its own session ends its turn itself: no sweep may stop it")),
+])
+def test_branch_handover_that_fails_partway_leaves_one_supervisor(db, repo, world, monkeypatch, failure, left):
+    from brindle import workspaces
+
+    _session(db, repo)
+    db.add_agent(replace(db.get_agent("root"), id="worker", mode="assign", parent_id="root", tmux_window="@worker"))
+    dest = workspaces.checkout_for(db, str(repo), branch="integration")
+    monkeypatch.setattr(agents, "_launch", open_pane)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    real = {name: getattr(agents, name) for name in ("kill", "pause")}
+    refused = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    def refuse_once(name):
+        def stop(*args, **kwargs):
+            if not refused:
+                refused.append(name)
+                raise agents.AgentError("tmux didn't answer")
+            return real[name](*args, **kwargs)
+        monkeypatch.setattr(agents, name, stop)
+
+    if failure in ("transfer", "unused_stop", "resumed"):
+        monkeypatch.setattr(sessions, "_hand_over_rows", fail)
+    elif failure == "after_commit":
+        monkeypatch.setattr(sessions, "_finish_goal_transfer", fail)
+    if failure in ("unused_stop", "resumed", "old_stop"):
+        refuse_once("pause" if failure == "old_stop" else "kill")
+
+    def supervisors():
+        return {a.id for a in db.list_agents() if a.parent_id is None and a.status not in ("paused", "done")}
+
+    if failure in ("after_commit", "old_stop", "own_turn"):
+        new = sessions.handover(db, "root", dest, pause_old=failure != "own_turn").id
+        assert db.get_agent("worker").parent_id == new
+    else:
+        with pytest.raises((RuntimeError, agents.AgentError)):
+            sessions.handover(db, "root", dest)
+        assert db.get_agent("worker").parent_id == "root"
+    if failure == "old_stop":
+        db.set_status("root", "idle")       # its own Stop hook: it is still running
+    elif failure == "resumed":
+        [unused] = supervisors() - {"root"}
+        agents.resume(db, unused)
+    if failure in ("unused_stop", "resumed", "old_stop"):
+        assert refused
+    if failure not in ("transfer", "after_commit"):
+        provider_switch.sweep(db, NOW + 1)
+    assert len(supervisors()) == (2 if left == "both" else 1)
+    assert left == "both" or ("root" in supervisors()) == (left == "root")
+
+
 @pytest.mark.variant("The automatic quota sweep must not move a session pinned to the limited provider")
 def test_automatic_quota_switch_respects_pin(db, repo, world, spawned):
     _session(db, repo)

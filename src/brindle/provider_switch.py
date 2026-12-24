@@ -683,9 +683,10 @@ def sweep(db: DB, now: float) -> list[Offer]:
     Offers whose limit isn't confirmed (any more) are withdrawn first, so the
     first sweep after a start clears what an earlier build offered wrongly.
     What an earlier switch left half done is finished before anything else."""
-    from brindle import provider_health, signin_pause
+    from brindle import provider_health, sessions, signin_pause
 
     _recover(db, now)
+    sessions.recover_handovers(db)
 
     # Read only the fields that affect route selection, without hydrating
     # Agent rows for workers or sessions that cannot switch.

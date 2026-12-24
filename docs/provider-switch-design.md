@@ -74,6 +74,9 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    the queue of the supervisor that has the session now (`DB._requeue_tx`).
    A session never joins a supervisor that another session's switch has launched and not
    yet given its work: if that switch fails, it stops that supervisor.
+   A handover to another branch keeps the same rule with a mark (`sessions.STOP_OWED`) on
+   the supervisor it still has to stop: the new one until the work moves, then the old one.
+   The sweep finishes one that was interrupted. Resuming that supervisor clears its mark.
 6. **The handoff note comes from brindle's records only.** It contains the goal,
    each milestone with its last result, the workers (id, profile, status and branch),
    queued tasks, the last 10 inbox messages to or from the root, and the text of the

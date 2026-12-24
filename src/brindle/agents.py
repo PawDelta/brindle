@@ -4253,6 +4253,7 @@ def resume(db: DB, root_id: str, *, watch_pane: bool = True,
     size = _resume_window_size.set(window_size)
     try:
         with resume_lock(root_id), debuglog.recovery_timings(_launch_gate.get() is not None):
+            db.set_mark(root_id, "handover-stop", None)     # wanted again: no handover stops it now
             return _resume(db, root_id, watch_pane=watch_pane, only=only, recovery_env=recovery_env,
                            settle=settle, unstarted=unstarted, prompts=prompts, on_chat_up=on_chat_up)
     finally:
