@@ -2652,15 +2652,16 @@ def test_quick_return_after_a_logout_sends_nothing_queued_while_signed_out(monke
         task = asyncio.create_task(acct.run())
         await first
         old = acct.link
-        db.update_agent("root_1", task="before")
+        db.add_autopilot("root_1")
+        db.update_autopilot("root_1", goal="before")
         old.uploader.tick(1)                # offered in #general
         await old.deliver_session("root_1")
         assert sent == [("start", "before")]
         plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "not sent yet"}))
 
         auth.logout(None, store)            # authoritative: the sign-in marker moves and the credentials go
-        db.update_agent("root_1", task="signed out")
-        old.uploader.tick(100)              # the old link's uploader still runs: it queues a renewal
+        db.update_autopilot("root_1", goal="signed out")
+        old.uploader.tick(100)             # the old link's uploader still runs: it queues a renewal
         assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE tail='/status' AND state='waiting'"
                                ).fetchone()[0] == 1
         sign_in()                           # the same owner is back before the next 300s check
@@ -2675,7 +2676,7 @@ def test_quick_return_after_a_logout_sends_nothing_queued_while_signed_out(monke
         assert old._stopping and new is not old and new is not None
         assert plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "draft")["state"] == "refused"
 
-        db.update_agent("root_1", task="fresh")
+        db.update_autopilot("root_1", goal="fresh")
         new.uploader.tick(101)              # offered again: a new start
         await new.deliver_session("root_1")
         assert sent == [("start", "before"), ("start", "fresh")]

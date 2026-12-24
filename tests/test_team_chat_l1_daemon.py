@@ -127,7 +127,7 @@ def test_l1_no_log_or_permission_text_leaves_the_machine(db, tmp_path, monkeypat
     uploader.tick(1)
     EventLog(transcript).record("assistant", text="said in the transcript")
     holder = holds.LocalHolder("boss", "req_1", "digest")
-    holder.about = {"tool": "bash", "question": "asked for permission"}     # as agents.py still sets it
+    holder.about = {"tool": "bash", "question": "asked for permission"}     # where an earlier version put it
     assert holder.register(time.time() + 60, time.time() + 60)
     uploader.tick(2)
     doc = session_log.doc(ORG, "boss")
@@ -142,6 +142,16 @@ def test_l1_no_log_or_permission_text_leaves_the_machine(db, tmp_path, monkeypat
     sent = json.dumps(server.got)
     assert "said in the transcript" not in sent and "asked for permission" not in sent
     assert plan_outbox.chat_rows(db, "usr_me", doc) == []
+
+
+def test_l1_a_status_says_an_autopilot_goal_only_never_the_first_prompt_or_a_question(db, tmp_path, monkeypatch):
+    lead(db, tmp_path, monkeypatch, task="fix the login for acme")
+    db.add_autopilot("boss")
+    db.update_autopilot("boss", question="which key should I use?")
+    body = session_log.status_body(db, "boss", "state")
+    assert (body["goal"], body["state"], "blocked_on" in body) == ("", "waiting_owner", False)
+    db.update_autopilot("boss", goal="Cache the search index")
+    assert session_log.status_body(db, "boss", "state")["goal"] == "Cache the search index"
 
 
 class PresenceApi(FakeApi):

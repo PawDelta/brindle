@@ -392,12 +392,13 @@ def test_private_finish_before_first_delivery_publishes_nothing_the_server_never
 @pytest.mark.parametrize("closure", ["active", "finished", "reopened"])
 def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_path, monkeypatch, closure):
     db = _offered_session(tmp_path, monkeypatch)
-    db.update_agent("root_1", task="ship the search index")
+    db.add_autopilot("root_1")
+    db.update_autopilot("root_1", goal="ship the search index")
     assert session_log.queue_status(db, "root_1", "start")
     server = Deleting()
     server.up = True
     deliver(db, server)
-    db.update_agent("root_1", task="rename the billing tables")     # never reaches the server
+    db.update_autopilot("root_1", goal="rename the billing tables")     # never reaches the server
     assert session_log.queue_status(db, "root_1", "state")           # still waiting at the switch: dropped
     if closure != "active":
         assert session_log.queue_status(db, "root_1", "finish")

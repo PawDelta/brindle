@@ -962,19 +962,6 @@ def tell(db: DB, to_id: str, text: str, sender_id: str | None = None, *,
             db.enqueue(to_id, text, sender_id)
 
 
-def tell_remote(db: DB, to_id: str, text: str, *, kind: str, handle: str, tag: str | None = None,
-                channel: str | None = None, ref: str | None = None,
-                receipt: Callable[[str], None] | None = None,
-                dispatch: Callable[[], AbstractContextManager] | None = None) -> None:
-    """A teammate's message (Team chat) to a session's lead, through ``tell``: its sender is the remote id
-    ``remote:<kind>:<handle>[.<tag>]`` (wake.remote_sender), never the person's, so every delivery names it
-    as a remote teammate's, information only (docs/design/team-chat/spec.md, 5.11). ``receipt``: ``tell``'s."""
-    from brindle import wake
-
-    tell(db, to_id, wake.remote_body(text, channel, ref), sender_id=wake.remote_sender(kind, handle, tag),
-         receipt=receipt, **({"dispatch": dispatch} if dispatch is not None else {}))
-
-
 def _check_key(repo_root: str, tree: str, cmd: str) -> str:
     return hashlib.sha1(f"{repo_root}\0{tree}\0{cmd}".encode()).hexdigest()[:16]
 

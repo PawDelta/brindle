@@ -8427,7 +8427,6 @@ def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | No
     now = time.time()
     hold_until = now + hold
     supervise_until = min(hold_until, now + supervise) if supervisor is not None and supervise > 0 else None
-    holder.about = {"tool": req.tool, "question": req.summary()}   # what an offered session's chat log shows
     held = (holder.register(hold_until, supervise_until, permission_routing.join_key(digest, tool_input))
             if supervise_until else holder.register(hold_until))
     if not held:

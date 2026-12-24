@@ -766,7 +766,7 @@ def test_shell_provider_never_submits_remote_mail(db, ws, monkeypatch, route):
     monkeypatch.setattr(tmux, "paste", lambda *a, **kw: pytest.fail("unexpected shell paste"))
     monkeypatch.setattr(tmux, "send_keys", lambda *a, **kw: pytest.fail("unexpected shell input"))
     if route == "direct":
-        gates.tell_remote(db, agent.id, "teammate note", kind="person", handle="jon")
+        gates.tell(db, agent.id, "teammate note", sender_id="remote:person:jon")
     else:
         mid = db.enqueue(agent.id, "teammate note", "remote:person:jon")
         if route == "resume":
