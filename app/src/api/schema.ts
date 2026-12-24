@@ -37,6 +37,7 @@ export interface ApiSchema {
   ChatExchangeDTO: ChatExchangeDTO;
   ChatFileDTO: ChatFileDTO;
   ChatFollowDTO: ChatFollowDTO;
+  ChatFollowedThreadDTO: ChatFollowedThreadDTO;
   ChatGrantsDTO: ChatGrantsDTO;
   ChatHitDTO: ChatHitDTO;
   ChatInboxDTO: ChatInboxDTO;
@@ -78,6 +79,7 @@ export interface ApiSchema {
   ChatStateDTO: ChatStateDTO;
   ChatTeamRuleDTO: ChatTeamRuleDTO;
   ChatTeamRulesDTO: ChatTeamRulesDTO;
+  ChatThreadsDTO: ChatThreadsDTO;
   ChatWhoDTO: ChatWhoDTO;
   CloudLoginDTO: CloudLoginDTO;
   CloudOptionsDTO: CloudOptionsDTO;
@@ -858,6 +860,18 @@ export interface ChatFollowDTO {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatFollowedThreadDTO".
+ */
+export interface ChatFollowedThreadDTO {
+  conv: string;
+  conv_name?: string;
+  excerpt?: string;
+  last_reply_at?: number | null;
+  replies?: number;
+  root: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatHitDTO".
  */
 export interface ChatHitDTO {
@@ -1375,6 +1389,15 @@ export interface ChatTeamRulesDTO {
   updated_at?: number | null;
   updated_by?: string | null;
   version?: number;
+}
+/**
+ * ``GET /v1/chat/threads``: the threads the person follows, newest reply first.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatThreadsDTO".
+ */
+export interface ChatThreadsDTO {
+  threads?: ChatFollowedThreadDTO[];
 }
 /**
  * A cloud login's state (brindle.cloud_login.status): ``valid`` now,

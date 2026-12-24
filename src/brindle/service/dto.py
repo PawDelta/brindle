@@ -2267,6 +2267,20 @@ class ChatRequestDTO(_DTO):
         return self.model_dump(mode="json", by_alias=True)
 
 
+class ChatFollowedThreadDTO(_DTO):
+    conv: str
+    conv_name: str = ""                     # "" for a direct conversation
+    root: int
+    excerpt: str = ""
+    replies: int = 0
+    last_reply_at: float | None = None      # None with no replies yet
+
+
+class ChatThreadsDTO(_DTO):
+    """``GET /v1/chat/threads``: the threads the person follows, newest reply first."""
+    threads: list[ChatFollowedThreadDTO] = []
+
+
 class ChatRequestsDTO(_DTO):
     """``GET /v1/chat/requests``: the work requests sent to the person (``role`` assignee) or by them."""
     requests: list[ChatRequestDTO] = []

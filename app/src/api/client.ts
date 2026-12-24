@@ -26,6 +26,7 @@ import type {
   ChatActedDTO,
   ChatAgentDTO,
   ChatConvDTO,
+  ChatFollowedThread,
   ChatGrantsDTO,
   ChatHitDTO,
   ChatMeDTO,
@@ -2494,6 +2495,10 @@ export class DaemonClient {
   /* The open channels the person is not in, and joining one. */
   chatOpenChannels(account?: ChatAccount) {
     return this.get<{ conversations: ChatConvDTO[] }>("/chat/open-channels", expectedAccount(account));
+  }
+
+  chatThreads(account?: ChatAccount) {
+    return this.get<{ threads: ChatFollowedThread[] }>("/chat/threads", expectedAccount(account));
   }
 
   chatJoin(conv: string, account?: ChatAccount) {

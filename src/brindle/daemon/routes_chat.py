@@ -58,6 +58,7 @@ from brindle.service.dto import (  # s2
     ChatLogDTO,
     ChatPrivateDTO,
     ChatSessionDTO,
+    ChatThreadsDTO,
 )
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
@@ -536,6 +537,12 @@ def chat_open_channels(db: DB, params: Params, body: Body) -> dict:
     _org, _sub, link = _expected_account(db, params)
     got = _server(link.api.open_convs)
     return {"conversations": [_conv_dto(None, c) for c in got.get("conversations") or []]}
+
+
+def chat_threads(db: DB, params: Params, body: Body) -> dict:
+    """Every thread the person follows, quiet ones too. A server without the list answers 404."""
+    _org, _sub, link = _expected_account(db, params)
+    return ChatThreadsDTO.model_validate(_server(link.api.threads)).to_json()
 
 
 def chat_join(db: DB, params: Params, body: Body) -> dict:
@@ -2267,6 +2274,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE"),
     _r("/conversations", chat_create_conv, "POST"),
     _r("/open-channels", chat_open_channels, "GET"),
+    _r("/threads", chat_threads, "GET"),
     _r(f"{CONV}/join", chat_join, "POST"),
     _r(CONV, chat_patch_conv, "PATCH"),
     _r(f"{CONV}/members", chat_members, "GET"),

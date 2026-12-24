@@ -6,11 +6,10 @@
    holds notifications and sounds (the Inbox number and the sidebar's marks still update) and raises what
    arrived when it ends. */
 
-import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
-import type { InboxItemDTO } from "../../api/schema";
 import { h2, quiet } from "../../components/ui";
-import { chatConvs, type ChatMeDTO, type ChatState } from "../../store/chat";
+import { chatConvs, type ChatFollowedThread, type ChatMeDTO, type ChatState } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { convTitle } from "../Chat/ChannelHeader";
@@ -113,17 +112,30 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
     if (!row || next.conv !== conv || next.muted == null || row.muted !== chat.convs[conv]?.muted) return;
     store.dispatch({ type: "chat_conv", conv, row: { ...row, muted: next.muted } });
   });
-  const unfollow = (item: InboxItemDTO) => {
-    const c = item.chat!;
-    return act(`follow:${item.item_key}`, () => client.chatPrefs(c.conv, { follow: { root: c.root!, on: false } }, account), () => {
-      setUnfollowed((now) => [...now, item.item_key ?? ""]);
+  /* Every followed thread, quiet ones too. Null until read, and on a server without the list (404): the
+     threads with a reply in the Inbox are shown instead. */
+  const [followed, setFollowed] = useState<ChatFollowedThread[] | null>(null);
+  useEffect(() => {
+    client.chatThreads(account).then((got) => { if (currentAccount()) setFollowed(got.threads); }, () => undefined);
+  }, [client]);
+  const unfollow = (key: string, conv: string, root: number) =>
+    act(`follow:${key}`, () => client.chatPrefs(conv, { follow: { root, on: false } }, account), () => {
+      setUnfollowed((now) => [...now, key]);
     });
-  };
 
   const level: Level = me?.notify ?? "all";
   const pausedUntil = me?.pause_until && me.pause_until * 1000 > Date.now() ? me.pause_until : null;
   const convs = chatConvs(chat).filter((c) => c.type !== "session");
-  const threads = inbox.filter((i) => i.kind === "chat_thread_reply" && i.chat?.org === account.org && i.chat.root && !unfollowed.includes(i.item_key ?? ""));
+  const where = (conv: string, name?: string) => {
+    if (name) return `#${name}`;
+    return chat.convs[conv] ? convTitle(chat.convs[conv]) : "A conversation";
+  };
+  const threads = (followed
+    ? followed.map((t) => ({ key: `${t.conv}:${t.root}`, conv: t.conv, root: t.root, where: where(t.conv, t.conv_name), excerpt: t.excerpt }))
+    : inbox.flatMap((i) => (i.kind === "chat_thread_reply" && i.chat?.org === account.org && i.chat.root
+      ? [{ key: i.item_key ?? "", conv: i.chat.conv, root: i.chat.root, where: where(i.chat.conv, i.chat.conv_name ?? undefined), excerpt: i.excerpt }]
+      : []))
+  ).filter((t) => !unfollowed.includes(t.key));
 
   return (
     <div className="flex flex-col gap-s3" data-testid="notifications" data-state="on">
@@ -181,12 +193,12 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
         )}
       </Part>
       <Part id="notify-threads" title="Threads you follow" blurb="You follow a thread you posted in or were mentioned in.">
-        {threads.length === 0 ? <p className="py-1 text-sm text-ink-3">No followed thread has new replies.</p> : (
+        {threads.length === 0 ? <p className="py-1 text-sm text-ink-3">{followed ? "You follow no threads." : "No followed thread has new replies."}</p> : (
           <ul className="grid gap-0.5 py-1">
-            {threads.map((i) => (
-              <li key={i.item_key} className="flex items-center gap-2 text-sm" data-key={i.item_key}>
-                <span className="min-w-0 flex-1 truncate text-ink">{i.chat?.conv_name ? `#${i.chat.conv_name}` : "A conversation"}: {i.excerpt}</span>
-                <button type="button" className={quiet} disabled={busy !== null} onClick={() => unfollow(i)}>Unfollow</button>
+            {threads.map((t) => (
+              <li key={t.key} className="flex items-center gap-2 text-sm" data-key={t.key}>
+                <span className="min-w-0 flex-1 truncate text-ink">{t.where}: {t.excerpt}</span>
+                <button type="button" className={quiet} disabled={busy !== null} onClick={() => unfollow(t.key, t.conv, t.root)}>Unfollow</button>
               </li>
             ))}
           </ul>

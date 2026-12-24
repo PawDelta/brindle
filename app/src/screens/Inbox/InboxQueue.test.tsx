@@ -5,13 +5,15 @@ import { DaemonClient } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
-import type { AppStore } from "../../store/store";
+import { createAppStore, type AppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, question, root, worker } from "../../test/fixtures";
 import { routeOf } from "./ChatRows";
 import { InboxScreen } from "./InboxScreen";
 import { watchInbox } from "./notify";
+import { QuietThreads } from "./QuietThreads";
 import { resetTriage } from "./queue";
 
 afterEach(() => {
@@ -673,6 +675,26 @@ describe("the Inbox queue", () => {
     expect(clipboard).toBe("kept words");
     fireEvent.click(await within(unsent).findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(daemon.data.chat!.pending).toHaveLength(0));
+  });
+
+  it("lists a followed thread with no reply waiting, to open or unfollow", async () => {
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const account = { org: "o_acme", sub: "u_me", gen: 0 };
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state });
+    const chatPrefs = vi.fn(async () => ({ conv: "c_general" }));
+    const client = { chatPrefs, chatThreads: async () => ({ threads: [2, 9].map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "quiet", replies: 0 })) }) };
+    const open = vi.fn();
+    render(<StoreContext.Provider value={store}>
+      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading open={open} />
+    </StoreContext.Provider>);
+    const group = await screen.findByTestId("inbox-quiet-threads");
+    expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
+    fireEvent.click(within(group).getByRole("button", { name: "Open" }));
+    expect(open).toHaveBeenCalledWith("c_general", 9);
+    await act(async () => { fireEvent.click(within(group).getByRole("button", { name: "Unfollow" })); });
+    expect(chatPrefs).toHaveBeenCalledWith("c_general", { follow: { root: 9, on: false } }, expect.anything());
+    expect(screen.queryByTestId("inbox-quiet-threads")).toBeNull();
   });
 
   async function mountThread() {

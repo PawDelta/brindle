@@ -3700,6 +3700,51 @@
       "title": "ChatFollowDTO",
       "type": "object"
     },
+    "ChatFollowedThreadDTO": {
+      "properties": {
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "conv_name": {
+          "default": "",
+          "title": "Conv Name",
+          "type": "string"
+        },
+        "excerpt": {
+          "default": "",
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "last_reply_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Reply At"
+        },
+        "replies": {
+          "default": 0,
+          "title": "Replies",
+          "type": "integer"
+        },
+        "root": {
+          "title": "Root",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conv",
+        "root"
+      ],
+      "title": "ChatFollowedThreadDTO",
+      "type": "object"
+    },
     "ChatGrantsDTO": {
       "properties": {
         "channels": {
@@ -8282,6 +8327,68 @@
         }
       },
       "title": "ChatTeamRulesDTO",
+      "type": "object"
+    },
+    "ChatThreadsDTO": {
+      "$defs": {
+        "ChatFollowedThreadDTO": {
+          "properties": {
+            "conv": {
+              "title": "Conv",
+              "type": "string"
+            },
+            "conv_name": {
+              "default": "",
+              "title": "Conv Name",
+              "type": "string"
+            },
+            "excerpt": {
+              "default": "",
+              "title": "Excerpt",
+              "type": "string"
+            },
+            "last_reply_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Reply At"
+            },
+            "replies": {
+              "default": 0,
+              "title": "Replies",
+              "type": "integer"
+            },
+            "root": {
+              "title": "Root",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "conv",
+            "root"
+          ],
+          "title": "ChatFollowedThreadDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/threads``: the threads the person follows, newest reply first.",
+      "properties": {
+        "threads": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatFollowedThreadDTO"
+          },
+          "title": "Threads",
+          "type": "array"
+        }
+      },
+      "title": "ChatThreadsDTO",
       "type": "object"
     },
     "ChatWhoDTO": {
@@ -30088,6 +30195,10 @@
     {
       "method": "POST",
       "path": "/v1/chat/suggestions/{suggestion}/decide"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/threads"
     },
     {
       "method": "GET",

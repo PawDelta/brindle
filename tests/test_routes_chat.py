@@ -900,12 +900,17 @@ class OpenApi(FakeApi):
     def conversation(self, conv: str) -> dict:
         return {"conversation": {"conv": conv, "type": "channel", "name": "lunch", "version": 1}, "members": 2}
 
+    def threads(self) -> dict:
+        return {"threads": [{"conv": "c_general", "conv_name": "general", "root": 4, "excerpt": "quiet", "replies": 0,
+                             "last_reply_at": None}]}
+
 
 def test_an_open_channel_is_listed_and_joined_and_is_there_at_once(monkeypatch):
     api = OpenApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
+    assert [t["root"] for t in client.get("/v1/chat/threads").json()["threads"]] == [4]     # followed, quiet ones too
     assert [c["conv"] for c in client.get("/v1/chat/open-channels").json()["conversations"]] == ["c_open"]
     joined = client.post("/v1/chat/conversations/c_open/join")
 

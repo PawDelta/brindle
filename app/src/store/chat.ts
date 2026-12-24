@@ -276,6 +276,16 @@ export interface ChatOrderDTO {
   changed_at?: number;
 }
 
+/* A thread the person follows (GET /v1/chat/threads): `conv_name` is "" for a direct conversation. */
+export interface ChatFollowedThread {
+  conv: string;
+  conv_name: string;
+  root: number;
+  excerpt: string;
+  replies: number;
+  last_reply_at?: number | null;
+}
+
 export interface ChatRequestDTO {
   request: string;
   kind?: "work" | "proposal";
