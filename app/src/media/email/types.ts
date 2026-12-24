@@ -111,7 +111,8 @@ export interface EmailDraft {
 }
 
 export type EmailDecision =
-  | { action: "approve" | "skip" }
+  | { action: "approve"; expectedLive?: boolean }
+  | { action: "skip" }
   | { action: "edit"; subject?: string; previewText?: string; blocks?: EmailBlock[] }
   | { action: "plan"; at?: string | null; audienceId?: string | null; audienceName?: string; segmentId?: string | null; segmentName?: string };
 

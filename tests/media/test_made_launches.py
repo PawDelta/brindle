@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from brindle.daemon import routes_media, routes_media_email, routes_media_launch, routes_media_support
-from brindle.media import made_launches, metering
+from brindle.media import made_launches, metering, queue
+from brindle.media.adapters.x import XAdapter
 from brindle.media.batch import DraftConflict
 from brindle.media.email import accounts, delivery
 from brindle.media.email.model import get as get_email
@@ -48,6 +49,42 @@ def make(api, **fields):
 
 def calendar_ids(api):
     return {post["id"] for post in api("GET", "/v1/media/calendar").json()["posts"]}
+
+
+def test_discard_ends_a_partly_sent_launch_without_publishing_its_remaining_slot(api, media):
+    with closing(MediaStore()) as store:
+        add_account(store, Platform.BLUESKY)
+    launch = make(api, networks=["x", "bluesky"])
+    day = next(post for post in launch["posts"] if post["phase"] == "day")
+    path = f"/v1/media/launches/{launch['id']}"
+    assert_media_ok(api("POST", f"{path}/posts/{day['id']}/approve"))
+    with closing(MediaStore()) as store:
+        assert len(queue.send_due(store, At(LAUNCH_AT), {"x": XAdapter()})) == 1
+
+    ended = api("POST", f"{path}/end", json={"revision": launch["revision"], "choice": "discard"})
+    assert_media_ok(ended)
+    with closing(MediaStore()) as store:
+        assert not queue.due(store, At(LAUNCH_AT))
+        assert [tuple(row) for row in store.conn.execute(
+            "SELECT account_id, state FROM media_deliveries WHERE state = 'sent'"
+        )] == [("x", "sent")]
+
+
+@pytest.mark.parametrize("action", [
+    "approve",
+    pytest.param("send-now", marks=pytest.mark.variant("Sending now must also check the displayed revision.")),
+])
+def test_launch_post_action_refuses_a_revision_changed_in_calendar(api, media, action):
+    launch = make(api)
+    day = next(post for post in launch["posts"] if post["phase"] == "day")
+    updated = api("PUT", f"/v1/media/calendar/drafts/{day['id']}", json={
+        "revision": day["revision"], "status": "draft", "date": LAUNCH_AT.date().isoformat(),
+        "text": "New words for the launch.", "slots": [{"accountId": "x", "dueAt": day["at"]}],
+    })
+    assert_media_ok(updated)
+    path = f"/v1/media/launches/{launch['id']}/posts/{day['id']}/{action}"
+    assert api("POST", path, json={"revision": day["revision"]}).status_code == 409
+    assert_media_ok(api("POST", path, json={"revision": updated.json()["revision"]}))
 
 
 @pytest.mark.parametrize("choice", [
@@ -585,6 +622,14 @@ def test_independent_launch_email_approval_leaves_social_slots_in_draft(mailchim
     shown = made_launches.approve(store, launch["id"], version["postId"], clock)
     post = next(post for post in shown["posts"] if post["id"] == version["postId"])
     assert (post["status"], post["locked"]) == ("scheduled", False)
+
+    store.conn.execute(
+        "UPDATE media_deliveries SET state = 'sent', dry_run = 1 WHERE draft_id IN "
+        "(SELECT draft_id FROM media_calendar_slots WHERE post_id = ?)", (post["id"],),
+    )
+    shown = made_launches.get(store, launch["id"], clock)
+    post = next(post for post in shown["posts"] if post["id"] == version["postId"])
+    assert post["status"] == "sent"
 
 
 @pytest.mark.variant("Selecting an unavailable email destination must not invalidate an existing social approval.")

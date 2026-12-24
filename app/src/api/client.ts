@@ -38,6 +38,7 @@ import type {
   LibraryFolderDTO,
   MediaCustomerInsightsDTO,
   MediaDraftDTO,
+  MediaLaunchPostActionDTO,
   MediaTopicDecisionDTO,
   MediaTopicsDTO,
   OrgApprovalPolicyDTO,
@@ -3730,8 +3731,9 @@ export class DaemonClient {
     return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/live`);
   }
 
-  mediaLaunchPost(id: string, post: string, action: "approve" | "send-now") {
-    return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/posts/${encodeURIComponent(post)}/${action}`);
+  mediaLaunchPost(id: string, post: string, action: "approve" | "send-now", revision: number) {
+    const body: MediaLaunchPostActionDTO = { revision };
+    return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/posts/${encodeURIComponent(post)}/${action}`, body);
   }
 
   moveMediaLaunchPost(id: string, post: string, at: string) {

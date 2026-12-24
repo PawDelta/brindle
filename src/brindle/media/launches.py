@@ -1,6 +1,5 @@
 """Project stored embargoes and move manually released drafts into the queue."""
 
-from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import json
 from sqlite3 import Row
@@ -115,6 +114,8 @@ def _post(row: Row, name: str) -> dict:
     status = {
         DraftState.EMBARGOED: "held", DraftState.SCHEDULED: "scheduled", DraftState.SENT: "sent",
     }.get(draft.state, "draft")
+    if status == "sent" and row["dry_run"]:
+        status = "previewed"
     when = datetime.fromisoformat(row["due_at"]).astimezone().strftime("%H:%M") if row["due_at"] else ""
     url = post_url(row["permalink"], row["dry_run"]) if row["delivery_state"] == "sent" else None
     return {
@@ -130,6 +131,9 @@ def _post(row: Row, name: str) -> dict:
 
 def _composition_post(row: Row, slots: list[Row], name: str) -> dict:
     post = calendar._composition(row, slots)
+    status = post["status"]
+    if status == "sent" and calendar.previewed_only(slot.get("state") for slot in post["slots"]):
+        status = "previewed"
     details = json.loads(row["details_json"])
     previews = []
     summaries = []
@@ -143,7 +147,7 @@ def _composition_post(row: Row, slots: list[Row], name: str) -> dict:
     return {
         "id": post["id"], "title": post["title"], "body": post["text"], "kind": post["kind"],
         **({"parts": post["parts"]} if "parts" in post else {}),
-        "status": "draft" if post["status"] == "held" else post["status"],
+        "status": "draft" if status == "held" else status,
         "from": name, "slots": summaries, "previews": previews,
         "time": next((slot["time"] for slot in post["slots"] if slot["time"]), ""),
     }
@@ -192,16 +196,12 @@ def update(store: MediaStore, source_id: str, clock: Clock, *, release: bool = F
         )
         if release and rule is not None:
             current_voice = voice.load(store)
+            released_rule = (source_id, source["rule_json"])
             for row in rows:
                 draft = drafts.from_row(row)
                 if draft.state is not DraftState.EMBARGOED:
                     continue
-                evidence = tuple(
-                    replace(source, decision=rules.decide(replace(rule, mode=rules.QuoteMode.QUOTE_FREELY),
-                                                         source.item, events=[], now=now))
-                    if source.item.source_id == source_id else source
-                    for source in drafts.draft_evidence(store, draft, now)
-                )
+                evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
                 if len(evidence) != len(draft.source_item_ids) or any(
                     source.decision.outcome is not rules.Outcome.QUOTE for source in evidence
                 ) or drafts.review(draft.text, draft.platform, current_voice, evidence, media=draft.media, title=draft.title,
@@ -209,7 +209,7 @@ def update(store: MediaStore, source_id: str, clock: Clock, *, release: bool = F
                     continue
                 queue._set_draft_state(conn, draft.id, draft.revision, DraftState.APPROVED, now,
                                        expected=DraftState.EMBARGOED)
-                drafts.record_approval(store, draft.id, draft.revision, draft.text)
+                drafts.record_approval(store, draft.id, draft.revision, draft.text, released_rule=released_rule)
                 queue.enqueue(store, draft.id, clock.now())
             rows = _posts(store, source_id, None)
         return _launch(store, source, rows, compositions, rule, dated, now, drafts._events(store))

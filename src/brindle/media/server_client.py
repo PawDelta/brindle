@@ -47,7 +47,16 @@ def _require_empty_local_queue(store: MediaStore) -> None:
                     OR q.state = 'reconcile_required' AND q.pending_json IS NOT NULL)
            ))) + (SELECT count(*) FROM media_email_drafts
                    WHERE state IN ('approved', 'scheduled')
-                   AND delivery_state IN ('queued', 'sending', 'unconfirmed', 'scheduled'))"""
+                   AND delivery_state IN ('queued', 'sending', 'unconfirmed', 'scheduled'))
+               + (SELECT count(*) FROM media_launch_posts p JOIN media_launches l ON l.id = p.launch_id
+                  WHERE l.state = 'running' AND p.approved_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM media_calendar_slots s
+                                    WHERE s.post_id = p.post_id AND s.draft_id IS NOT NULL)
+                    AND (EXISTS (SELECT 1 FROM media_calendar_slots s WHERE s.post_id = p.post_id)
+                         OR EXISTS (SELECT 1 FROM media_email_drafts e
+                                    WHERE e.post_id = p.post_id AND e.state = 'awaiting_approval'))
+                    AND NOT EXISTS (SELECT 1 FROM media_email_drafts e WHERE e.post_id = p.post_id
+                                    AND e.state = 'scheduled' AND e.delivery_state = 'queued'))"""
     ).fetchone()[0]
     if count:
         raise ServiceError("conflict", f"{count} posts are still scheduled on this Mac. Send or cancel them first.", 409)

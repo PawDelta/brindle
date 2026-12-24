@@ -39,7 +39,7 @@ from brindle.daemon.routes_media_review import ROUTES as REVIEW_ROUTES
 from brindle.daemon.routes_media_support import publish_drafts_changed, with_media_server
 from brindle.db import DB
 from brindle.media import (
-    drafts, entry, made_launches, onboarding, queue, release_link, rules, server_client, settings,
+    calendar, drafts, entry, made_launches, onboarding, queue, release_link, rules, server_client, settings,
 )
 from brindle.media.clock import SystemClock
 from brindle.media.results import post_url
@@ -186,14 +186,17 @@ def get_today(db: DB, params: dict, body: dict) -> Any:
             if held:
                 post["held"] = True
             elif draft.state is DraftState.SENT:
-                post["sent"] = True
+                outcomes = (calendar.send_outcome(d["state"], d["dry_run"]) for d in deliveries.get(draft.id, []))
+                projection = "previewed" if calendar.previewed_only(outcomes) else "sent"
+                post[projection] = True
                 if url := next((u for d in deliveries.get(draft.id, []) if (u := live(d))), None):
                     post["url"] = url
             elif draft.state is DraftState.SCHEDULED:
                 post["scheduled"] = True
             out["posts"].append(post)
         for row in delivery_rows:
-            done = row["state"] == "sent"
+            previewed = row["state"] == "sent" and row["dry_run"]
+            done = row["state"] == "sent" and not previewed
             out["sentToday"] += int(done and is_today(row["sent_at"]))
             line = (row["text"] or row["draft_text"] or "").strip().splitlines()
             title = line[0][:80] if line else "Post"
@@ -207,6 +210,7 @@ def get_today(db: DB, params: dict, body: dict) -> Any:
             events.append({"id": row["id"], "time": _hhmm(at),
                            "title": title, "slots": [{"platform": row["platform"], "time": ""}],
                            **({"done": True} if done else {}),
+                           **({"previewed": True} if previewed else {}),
                            **({"url": url} if (url := live(row)) else {})})
         out["events"] = events
         out["launchOffers"] = made_launches.offers(store, now)

@@ -1875,6 +1875,7 @@ def test_profile_photo_route_rejects_what_is_not_a_whole_small_image(image, stat
     assert _photo_request(app, "GET") == (200, kept)
 
 
+@pytest.mark.variant("an oversized body that is not even an object: refused by its size as it streams in, before it is parsed")
 def test_profile_photo_is_refused_before_it_is_buffered_when_the_body_is_too_big():
     # a body past the route's limit that isn't even an object: refused by size as it streams in, not parsed first
     code, reply = asyncio.run(_read_request(build_app(TOKEN), "/v1/profile/photo", AUTH, method="PUT",

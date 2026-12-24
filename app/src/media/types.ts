@@ -37,6 +37,7 @@ export interface TodayPost {
   scheduled?: boolean;
   /* It has gone out. */
   sent?: boolean;
+  previewed?: boolean;
   /* The live post, where the network gave its address. */
   url?: string;
   /* The picture the post goes out with, if it has one. */
@@ -60,6 +61,7 @@ export interface TodayEvent {
   title: string;
   /* Past events show a tick; the stat is what it did ("1.4k views"). */
   done?: boolean;
+  previewed?: boolean;
   stat?: string;
   slots: PostSlot[];
   extra?: string;

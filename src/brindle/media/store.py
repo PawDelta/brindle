@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS media_post_approvals (
     id TEXT PRIMARY KEY,
     draft_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    text_sha256 TEXT NOT NULL
+    text_sha256 TEXT NOT NULL,
+    released_rule_json TEXT               -- source and exact rule explicitly released for this approval
 );
 CREATE INDEX IF NOT EXISTS media_post_approvals_revision ON media_post_approvals (draft_id, revision);
 CREATE TABLE IF NOT EXISTS media_deliveries (
@@ -501,6 +502,7 @@ class MediaStore:
                         "person_hash": "TEXT", "post_id": "TEXT", "story_id": "TEXT", "post_context_json": "TEXT",
                     }),
                     ("media_digests", {"delivered_at": "TEXT"}),
+                    ("media_post_approvals", {"released_rule_json": "TEXT"}),
                     ("media_launch_checks", {"released_rule_json": "TEXT"}),
                     ("media_calendar_posts", {"details_json": "TEXT NOT NULL DEFAULT '{}'",
                                               "launch_id": "TEXT REFERENCES media_sources(id) ON DELETE SET NULL"}),

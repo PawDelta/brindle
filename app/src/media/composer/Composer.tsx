@@ -8,7 +8,7 @@ import { emailLocalTime } from "../email/EmailEditor";
 import { EmailPreview } from "../email/EmailPreview";
 import { canCancelEmail, type EmailAccount, type EmailAudiences, type EmailDecision, type EmailDraft } from "../email/types";
 import { ImageIcon } from "../icons";
-import { button } from "../parts";
+import { button, PREVIEWED } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { AskBox, ChangeBar, ChangePanel, LeavePrompt, MediaPicker, MoreMenu, StatusLine, TOOL, Toolbar, WhenBar, measure, whenLabel, whenSummary, type MenuActions } from "./chrome";
 import { NetworkSwitcher, type Width } from "./NetworkSwitcher";
@@ -135,7 +135,7 @@ function ThreadWords({ value, label, onChange, overAt, readOnly, count }: {
 }
 
 /* Said of a network's send that is not on record as gone out. */
-const outcomeOf = (t: Target) => t.state === "failed" ? "Failed" : t.state === "unsure" ? "Not confirmed" : "Not sent";
+const outcomeOf = (t: Target) => t.state === "previewed" ? PREVIEWED : t.state === "failed" ? "Failed" : t.state === "unsure" ? "Not confirmed" : "Not sent";
 
 type EmailWords = Pick<EmailDraft, "subject" | "previewText" | "blocks">;
 const emailWords = ({ subject, previewText, blocks }: EmailDraft): EmailWords => ({ subject, previewText, blocks });
@@ -265,7 +265,8 @@ export function Composer(props: ComposerProps) {
   /* Whether this post can be sent to the network on screen; where it cannot (the morning review holds only what was
      drafted) it is a preview only, and nothing typed there would go anywhere. */
   const sendable = !!here || accounts.some((a) => a.platform === platform);
-  const locked = readOnly || (emailBusy && !emailWaiting) || (!sendable && !!doc.own);
+  const unavailable = readOnly || (emailBusy && !emailWaiting) || (!sendable && !!doc.own);
+  const locked = unavailable || busy;
   /* Where each network keeps its own picture and title (the morning review), one is added only to a network that takes
      it, and a post is not threaded: the network's version is the one that was drafted. */
   const perNetwork = !!doc.own?.[platform];
@@ -629,7 +630,7 @@ export function Composer(props: ComposerProps) {
     (rules.need === "none" || rules.need === "optional") && mine.length === 0 ? doc.wants : undefined;
   const noun = wanted === "image" ? "a picture" : wanted === "video" || (rules.kinds.length === 1 && rules.kinds[0] === "video") ? "a video" : "a picture or video";
 
-  const missed = props.sent ? still.filter((t) => t.state !== "sent") : [];
+  const missed = props.sent ? still.filter((t) => t.state !== "sent" && t.state !== "previewed") : [];
   const tabs = networks.map((p) => ({
     platform: p,
     on: still.some((t) => t.platform === p),
@@ -642,6 +643,7 @@ export function Composer(props: ComposerProps) {
   const sends = doc.targets.filter((t) => t.on && t.state === "sent");
   const sentSummary = [
     sends.length ? `Sent ${whenSummary({ ...doc, targets: sends })}` : "",
+    ...still.filter((t) => t.state === "previewed").map((t) => `${PREVIEWED} on ${PLATFORM_NAMES[t.platform]}`),
     ...missed.map((t) => `${outcomeOf(t)} on ${PLATFORM_NAMES[t.platform]}`),
   ].filter(Boolean).join(" · ");
   const pick = (p: Platform) => { setLookingAtEmail(false); if (p !== looking) setLooking(null); setActive(p); void save(); };
@@ -780,7 +782,7 @@ export function Composer(props: ComposerProps) {
                           label={`Post ${i + 2} of the thread`}
                           onChange={(value) => edit((d) => ({ ...d, thread: d.thread.map((p, j) => j === i ? value : p) }))}
                           overAt={cap ? overflowFrom(platform, part, "", cap) : -1}
-                          readOnly={readOnly || !threads}
+                          readOnly={readOnly || busy || !threads}
                           count={cap > 0 ? <p data-count={used} className={`text-xs ${used > cap ? "text-fail" : "text-ink-3"}`}>{used} of {cap}</p> : undefined}
                         />
                       </div>
@@ -810,6 +812,7 @@ export function Composer(props: ComposerProps) {
                     {pictures.length === 1 ? "Describe the picture" : `Describe picture ${picture + 1}`}
                     <input
                       autoFocus={picture === 0}
+                      readOnly={busy}
                       value={item.alt ?? ""}
                       onChange={(e) => setAlt(index, e.target.value)}
                       onBlur={() => void save()}
@@ -825,7 +828,7 @@ export function Composer(props: ComposerProps) {
             {linkOpen && (
               <label ref={linkBox} className="mt-3 block text-sm text-ink-2">
                 Link
-                <input autoFocus value={linkOf(doc, platform)} onChange={(e) => { const on = platform; const link = e.target.value; edit((d) => (d.own?.[on] ? withAssets(d, on, (a) => ({ ...a, link })) : { ...d, link })); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void save(); setLinkOpen(false); textRef.current?.focus(); } }} placeholder="https://" className="mt-1.5 w-full rounded-lg border border-line-strong bg-transparent px-2.5 py-1.5 text-sm text-ink outline-none focus-visible:border-ink-3" />
+                <input autoFocus readOnly={busy} value={linkOf(doc, platform)} onChange={(e) => { const on = platform; const link = e.target.value; edit((d) => (d.own?.[on] ? withAssets(d, on, (a) => ({ ...a, link })) : { ...d, link })); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void save(); setLinkOpen(false); textRef.current?.focus(); } }} placeholder="https://" className="mt-1.5 w-full rounded-lg border border-line-strong bg-transparent px-2.5 py-1.5 text-sm text-ink outline-none focus-visible:border-ink-3" />
               </label>
             )}
             {(blank || wanted) && canAttach && (
@@ -900,7 +903,7 @@ export function Composer(props: ComposerProps) {
           {!props.sent && (!email || email.state === "skipped") && checks.length === 0 && <StatusLine id={statusId} ok={false} headline="Choose where this post goes." detail="" />}
           {checks.length === 0 && emailProblem && <StatusLine id={statusId} ok={false} headline={emailProblem} detail="" />}
 
-          {!locked && !blank && <AskBox onAsk={onAsk} busy={asking} error={askError} disabled={!askEngine || text.trim() === "" || !!pending} />}
+          {!unavailable && !blank && <AskBox onAsk={onAsk} busy={asking} error={askError} disabled={busy || !askEngine || text.trim() === "" || !!pending} />}
           {pending && askError && <p role="alert" className="mt-2 px-1 text-sm text-fail">{askError}</p>}
 
           {props.below}

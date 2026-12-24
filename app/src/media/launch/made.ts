@@ -4,7 +4,7 @@ import type { MarkKind } from "../parts";
 
 export type HoldMode = "page" | "time" | "none";
 export type EndChoice = "drafts" | "discard";
-export type MadePostStatus = "draft" | "waiting" | "approved" | "scheduled" | "sent";
+export type MadePostStatus = "draft" | "waiting" | "approved" | "scheduled" | "sent" | "previewed";
 export type Phase = "before" | "day" | "after";
 
 export interface MadePost {

@@ -23,6 +23,7 @@ async function open(initial?: "digest") {
         { ...receipt, id: "s1", draftId: "d1", platform: "x", state: "sent", stats: { views: 1400 } },
         { ...receipt, id: "s4", draftId: "d4", platform: "linkedin", state: "unclear" },
         { ...receipt, id: "s6", draftId: "d6", platform: "bluesky", day: "Mon", state: "sent", stats: platforms[1] },
+        { ...receipt, id: "s7", draftId: "d7", platform: "x", state: "sent", dryRun: true, detail: "Dry run" },
       ],
     },
     digest: {
@@ -42,6 +43,7 @@ it("shows Bluesky's impressions as missing, never 0, in the receipts, its detail
   const { container } = await open();
   // today: X reports views, and they are drawn short
   expect(row("s1").querySelector("[data-views]")!.textContent).toBe("1.4k views");
+  expect(row("s7").querySelector("[data-state]")?.getAttribute("data-state")).toBe("previewed");
   fireEvent.click(screen.getByRole("button", { name: "This week" }));
   // the week has a sent Bluesky post: its views are missing, and that is not a 0
   const views = row("s6").querySelector("[data-views]")!;

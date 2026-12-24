@@ -22,7 +22,7 @@ export interface CalSlot {
   handle?: string;
 }
 
-export type SendOutcome = "sent" | "failed" | "unsure";
+export type SendOutcome = "sent" | "previewed" | "failed" | "unsure";
 
 /* A fact the post states, and where brindle found it; a claim left out is shown struck. */
 export interface CalClaim {

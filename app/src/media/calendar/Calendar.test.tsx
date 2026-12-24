@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { demoMediaReview } from "../../../demo/mediaEmail";
 import type { DaemonClient } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { MediaSidebar } from "../MediaSidebar";
-import { CalendarComposer } from "../composer/CalendarComposer";
+import { CalendarComposer, docOf } from "../composer/CalendarComposer";
 import { CalendarArea } from "./CalendarArea";
 import { CalendarView } from "./CalendarView";
 import { useCalendar } from "./state";
@@ -26,6 +27,22 @@ it("keeps a post still waiting for an OK below the now line, though its time has
   const { container } = render(<CalendarView data={CALENDAR} posts={[waiting, ...day]} onOpen={() => {}} onWrite={() => {}} />);
   const rows = [...container.querySelector("[data-day='2026-12-14']")!.querySelectorAll("li")];
   expect(rows.map((r) => r.querySelector("[data-status]")?.getAttribute("data-status") ?? "now")).toEqual(["sent", "now", "held"]);
+});
+
+it("shows live results for a post that was also previewed on another account", () => {
+  const mixed = { ...gone([
+    { platform: "x", time: "09:00", state: "sent" },
+    { platform: "bluesky", time: "09:01", state: "previewed" },
+  ]), stat: "137 views" };
+  const view = (post: CalPost) => <CalendarView data={CALENDAR} posts={[post]} onOpen={() => {}} onWrite={() => {}} />;
+  const { rerender } = render(view(mixed));
+  const row = screen.getByRole("button", { name: new RegExp(mixed.title) });
+  expect(row.getAttribute("data-status")).toBe("sent");
+  expect(within(row).getByText(mixed.stat)).toBeTruthy();
+
+  const email = demoMediaReview().stories.find((story) => story.email)!.email!;
+  rerender(view({ ...mixed, slots: [mixed.slots[1]], email: { ...email, state: "sent" } }));
+  expect(row.getAttribute("data-status")).toBe("sent");
 });
 
 it("opens as a feed of days, switches to a month and back, and a post opens from either", () => {
@@ -165,6 +182,23 @@ it("counts only the recorded sends of a post, and marks the one that failed", ()
   expect(failed.querySelector("[data-dot]")!.getAttribute("data-dot")).toBe("over");
   fireEvent.click(failed);
   expect(container.querySelector("[data-card]")!.textContent).not.toContain("11:30");
+});
+
+it("keeps the actual time of a previewed slot while another slot is scheduled", () => {
+  const accounts = [
+    { id: "x", platform: "x", handle: "@fern" },
+    { id: "sky", platform: "bluesky", handle: "@fern.bsky.social" },
+  ] as const;
+  const date = "2026-12-14";
+  const post = {
+    ...gone([
+      { platform: "x", date, time: "09:04", state: "previewed" },
+      { platform: "bluesky", date, time: "10:00" },
+    ]),
+    status: "scheduled" as const,
+    accountSlots: [{ accountId: "x", dueAt: `${date}T08:30:00` }, { accountId: "sky", dueAt: `${date}T10:00:00` }],
+  };
+  expect(docOf(post, [...accounts], date).targets[0]).toMatchObject({ date, time: "09:04" });
 });
 
 it("does nothing on the schedule shortcut for a post that has gone out", () => {

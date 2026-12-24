@@ -45,9 +45,9 @@ def read_topics(store: MediaStore, team_id: str, *, clock: Clock) -> MediaTopics
         rows = conn.execute(
             """SELECT s.id, s.topic_id, s.reason, s.choices_json, s.score, s.decision, t.title, t.kind
                FROM media_topic_suggestions s JOIN media_topics t ON t.team_id = s.team_id AND t.id = s.topic_id
-               WHERE s.team_id = ? AND s.batch_id = ? AND (s.decision IS NULL OR s.decision = 'accepted')
+               WHERE s.team_id = ? AND ((s.batch_id = ? AND s.decision IS NULL) OR s.decision = 'accepted')
                  AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))
-               ORDER BY s.position""", (team_id, batch, now.isoformat()),
+               ORDER BY s.batch_id != ?, s.suggested_at DESC, s.position""", (team_id, batch, now.isoformat(), batch),
         )
         suggestions = []
         for row in rows:

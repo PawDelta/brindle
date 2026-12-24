@@ -411,12 +411,16 @@ def _upload(store: MediaStore, client: HostedClient, row, clock: Clock) -> None:
         with store.transaction() as conn:
             prefs = settings.load(store)
             current = conn.execute(
-                """SELECT q.hosted_payload FROM media_deliveries q JOIN media_accounts a ON a.id = q.account_id
+                """SELECT q.* FROM media_deliveries q JOIN media_accounts a ON a.id = q.account_id
                    WHERE q.id = ? AND q.state = 'hosted_pending' AND (q.hosted_scope IS NULL OR q.hosted_scope = ?)
                      AND a.paused = 0 AND a.dry_run = 0""",
                 (row["id"], client.scope),
             ).fetchone()
             if not prefs.hosted_posting or prefs.dry_run or current is None:
+                return
+            if current["hosted_scope"] is None and queue._hold_if_source_changed(
+                store, current, queue._draft(conn, current["draft_id"]), clock.now(),
+            ):
                 return
             previous = current["hosted_payload"]
             payload = json.loads(previous) if previous else prepared

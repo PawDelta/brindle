@@ -3,6 +3,8 @@ from contextlib import closing
 from datetime import timedelta
 
 from brindle.daemon import routes_media, routes_media_support
+from brindle.media import queue
+from brindle.media.adapters.x import XAdapter
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
 
@@ -80,6 +82,7 @@ def test_release_now_queues_the_launch_only_once(api, monkeypatch):
     assert launches["launch"]["release"]["state"] == "out"
     with closing(MediaStore()) as store:
         assert [row["draft_id"] for row in store.conn.execute("SELECT draft_id FROM media_deliveries")] == ["launch"]
+        assert [receipt.draft_id for receipt in queue.send_due(store, Clock(), {account.id: XAdapter()})] == ["launch"]
         store.conn.execute(
             "INSERT INTO media_events (id, kind, source_id, ref, happened_at) VALUES (?, ?, ?, ?, ?)",
             ("release-event", "release_published", "other", "2.0", stamp),

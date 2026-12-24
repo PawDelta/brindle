@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import { INITIAL_REVIEW, reviewReducer, reviewSteps, startStep } from "../review/state";
 import type { ReviewData } from "../review/types";
 import { EmailEditor } from "./EmailEditor";
@@ -44,7 +45,7 @@ it("shows the email as it will sit in an inbox, and approving sends the revision
   expect(screen.getByLabelText("Heading 1")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(onDecided).toHaveBeenCalledWith("approved"));
-  expect(client.decideMediaEmail).toHaveBeenCalledWith("email-1", 1, { action: "approve" });
+  expect(client.decideMediaEmail).toHaveBeenCalledWith("email-1", 1, { action: "approve", expectedLive: false });
 });
 
 it("will not approve until it is clear who it goes to and who it is from", () => {
@@ -74,7 +75,7 @@ it.each([["Subject", "subject"], ["Preview text", "previewText"]])("Enter in %s 
 });
 
 it("puts back what the engine holds when it refuses a change, and approves nothing the person no longer sees", async () => {
-  const { client, onDecided } = setup(DRAFT, async () => { throw new Error("A claim could not be verified against quotable sources."); });
+  const { client, onDecided } = setup(DRAFT, async () => { throw new DaemonError("conflict", "A claim could not be verified against quotable sources.", 409); });
   const subject = screen.getByLabelText("Subject") as HTMLInputElement;
   fireEvent.change(subject, { target: { value: "Something we made up" } });
   fireEvent.blur(subject);
@@ -85,6 +86,28 @@ it("puts back what the engine holds when it refuses a change, and approves nothi
   await act(async () => {});
   expect(client.decideMediaEmail).toHaveBeenCalledTimes(1);
   expect(onDecided).not.toHaveBeenCalled();
+});
+
+it("keeps the edited email when saving cannot reach the engine", async () => {
+  let offline = true;
+  const { onDecided } = setup(DRAFT, async (_id, revision, decision) => {
+    if (offline) throw new DaemonError("unreachable", "Offline", 0);
+    return { ...DRAFT, subject: "My revised newsletter", revision: revision + 1,
+      state: decision.action === "approve" ? "scheduled" : "awaiting_approval" };
+  });
+  const subject = screen.getByLabelText("Subject") as HTMLInputElement;
+  fireEvent.change(subject, { target: { value: "My revised newsletter" } });
+  fireEvent.blur(subject);
+  await screen.findByRole("alert");
+  expect(subject.value).toBe("My revised newsletter");
+  const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+  expect(approve.disabled).toBe(true);
+  expect(onDecided).not.toHaveBeenCalled();
+  offline = false;
+  await act(async () => fireEvent.blur(subject));
+  expect(approve.disabled).toBe(false);
+  await act(async () => fireEvent.click(approve));
+  expect(onDecided).toHaveBeenCalledWith("approved");
 });
 
 it("keeps the step open and shows the reason when the engine answers a refusal as an ordinary answer", async () => {

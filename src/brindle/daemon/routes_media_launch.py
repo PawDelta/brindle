@@ -7,7 +7,8 @@ the launch; GET/PUT /launches/{id} read or change it (PUT takes revision and
 any fields, plus keepLines to move without flagging). POST
 /launches/{id}/move-preview {launchAt} says what a move would move and flag;
 /end {revision, choice: drafts|discard}; /live (the page is up);
-/posts/{post}/approve, /send-now and /move {at}. POST /launches/tell
+/posts/{post}/approve and /send-now take an optional revision, and /move takes
+{at}. POST /launches/tell
 {sentence} reads a sentence back (a metered model action) without changing
 anything. POST /launch-offers/{id} {decision: dismissed} answers Today's offer.
 
@@ -39,6 +40,7 @@ from brindle.daemon.routes_media_support import media_endpoint
 from brindle.media import calendar, made_launches
 from brindle.media.clock import Clock
 from brindle.media.store import MediaStore
+from brindle.service.dto import MediaLaunchPostActionDTO
 from brindle.service.errors import ServiceError
 
 
@@ -97,11 +99,13 @@ def post_page_live(store: MediaStore, clock: Clock, params: dict, body: dict) ->
 
 
 def post_approve(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:
-    return made_launches.approve(store, params["id"], params["post"], clock)
+    action = MediaLaunchPostActionDTO.model_validate(body)
+    return made_launches.approve(store, params["id"], params["post"], clock, revision=action.revision)
 
 
 def post_send_now(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:
-    return made_launches.send_now(store, params["id"], params["post"], clock)
+    action = MediaLaunchPostActionDTO.model_validate(body)
+    return made_launches.send_now(store, params["id"], params["post"], clock, revision=action.revision)
 
 
 def post_move_post(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:

@@ -4,7 +4,7 @@ import { CheckIcon, ChevronRightIcon } from "../components/icons";
 import { ImageIcon, LinkGlyph, MoonIcon, ReturnIcon, TextIcon, ThreadIcon } from "./icons";
 import { MarkLink } from "./PostLinks";
 import { PLATFORM_NAMES, type PostKind, type TodayData, type TodayIssue, type TodayPost } from "./types";
-import { button, CARD, EMPTY, FlaggedMark, main, MarkSlots, PAGE_HEAD, PlatformMark, quiet, SectionHead } from "./parts";
+import { button, CARD, EMPTY, FlaggedMark, main, MarkSlots, PAGE_HEAD, PlatformMark, PREVIEWED, quiet, SectionHead } from "./parts";
 import { LaunchNavIcon } from "./launch/icons";
 import type { LaunchOffer } from "./launch/made";
 
@@ -75,7 +75,7 @@ function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: bool
           ) : (
             <span className="flex items-center gap-1.5 font-mono text-sm text-ink">
               {first}
-              {(scheduled || sent) && <span className="text-pass"><CheckIcon size={14} /></span>}
+              {(scheduled || sent || post.previewed) && <span className="text-pass"><CheckIcon size={14} /></span>}
             </span>
           )}
           <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-ink-3">
@@ -93,7 +93,7 @@ function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: bool
         </span>
         {/* linked marks are drawn over these, which then only keep their room */}
         <span aria-hidden={linked || undefined} className={linked ? "invisible" : undefined}><MarkSlots slots={post.slots} /></span>
-        <span className="hidden whitespace-nowrap text-right text-[13px] text-ink-2 min-[1280px]:block">{sent ? "Sent" : scheduled ? "Scheduled" : post.note}</span>
+        <span className="hidden whitespace-nowrap text-right text-[13px] text-ink-2 min-[1280px]:block">{post.previewed ? PREVIEWED : sent ? "Sent" : scheduled ? "Scheduled" : post.note}</span>
       </button>
       {/* a link cannot sit in a button: the linked marks are laid over the row's own, on the same columns */}
       {linked && (
@@ -121,18 +121,18 @@ function ComingUp({ data }: { data: TodayData }) {
         aria-hidden
         className={`mt-[3px] grid size-3.5 place-items-center rounded-full border ${e.done ? "border-pass bg-pass-soft text-pass" : "border-line-strong bg-canvas"}`}
       >
-        {e.done && <CheckIcon size={9} />}
+        {(e.done || e.previewed) && <CheckIcon size={9} />}
       </span>
       <div className="min-w-0">
         <p className="truncate text-[13px] font-medium leading-5" title={e.title}>{e.title}</p>
         <p className="mt-1 flex items-center gap-x-3 whitespace-nowrap text-[11px] text-ink-3">
-          {e.done && (
+          {(e.done || e.previewed) && (
             <span className="flex items-center gap-2">
               <MarkLink platform={e.slots[0].platform} url={e.url}><PlatformMark platform={e.slots[0].platform} size={14} /></MarkLink>
-              {e.stat}
+              {e.previewed ? PREVIEWED : e.stat}
             </span>
           )}
-          {!e.done &&
+          {!e.done && !e.previewed &&
             e.slots.map((s) => (
               <span key={s.platform} className="flex items-center gap-1.5">
                 <FlaggedMark slot={s} size={14} />

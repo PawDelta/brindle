@@ -213,6 +213,22 @@ it("Ask Media changes the words and shows what changed; Undo puts them back and 
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
 
+it("keeps an unsent Ask Media request when scheduling fails", async () => {
+  let refuse!: (error: Error) => void;
+  setup(SHORT, {
+    mode: "schedule",
+    ask: async (text) => text,
+    onPrimary: () => new Promise<void>((_, reject) => { refuse = reject; }),
+  });
+  const ask = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Ask Media to change it" });
+  fireEvent.change(ask(), { target: { value: "Mention the new roast" } });
+  await act(async () => fireEvent.keyDown(words(), { key: "Enter", metaKey: true }));
+  expect(ask().disabled).toBe(true);
+  await act(async () => refuse(new Error("Offline")));
+  expect(ask().disabled).toBe(false);
+  expect(ask().value).toBe("Mention the new roast");
+});
+
 it("Undo puts back only the words Media changed, not a time or network changed while the diff was open", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
@@ -368,7 +384,8 @@ it("saves in turn: Schedule pressed while the first save is still out waits for 
   fireEvent.change(words(), { target: { value: "Winter Blend is back this weekend." } });
   fireEvent.blur(words());
   await waitFor(() => expect(document.querySelector("[data-save-state=saving]")).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: /^Schedule/ }));
+  fireEvent.keyDown(words(), { key: "Enter", metaKey: true });
+  expect(words().readOnly).toBe(true);
   release();
 
   await waitFor(() => expect(daemon.mediaCalendarWrites.some((w) => w.input.status === "scheduled")).toBe(true));

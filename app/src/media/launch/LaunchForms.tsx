@@ -83,9 +83,11 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
 }) {
   const [fields, setFields] = useState(initial);
   const [preview, setPreview] = useState<MovePreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const asked = useRef("");
+  const saving = useRef(false);
+  const asked = useRef(0);
   const set = (patch: Partial<LaunchFields>) => setFields((f) => ({ ...f, ...patch }));
   const moved = !!launch && fields.launchAt !== launch.launchAt;
 
@@ -93,19 +95,26 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
     if (!value) return;
     const launchAt = fromInput(value);
     set({ launchAt });
+    const request = ++asked.current;
+    setPreview(null);
     if (!launch || !onPreview || launchAt === launch.launchAt) {
-      asked.current = "";
-      setPreview(null);
+      setPreviewing(false);
       return;
     }
-    // only the answer for the day still in the field is shown
-    asked.current = launchAt;
-    onPreview(launchAt).then((p) => { if (asked.current === launchAt) setPreview(p); }, () => { if (asked.current === launchAt) setPreview(null); });
+    setPreviewing(true);
+    const finish = (result: MovePreview | null) => {
+      if (asked.current !== request) return;
+      setPreview(result);
+      setPreviewing(false);
+    };
+    void onPreview(launchAt).then(finish, () => finish(null));
   };
 
-  const ready = fields.name.trim() && fields.launchAt && (fields.hold !== "page" || fields.pageUrl.trim()) && (fields.hold !== "time" || fields.holdUntil);
+  const ready = !previewing && fields.name.trim() && fields.launchAt && (fields.hold !== "page" || fields.pageUrl.trim()) && (fields.hold !== "time" || fields.holdUntil);
+  const cancel = () => { if (!saving.current) onCancel(); };
   const submit = async () => {
-    if (busy || !ready) return;
+    if (saving.current || !ready) return;
+    saving.current = true;
     setBusy(true);
     setFailed(false);
     try {
@@ -113,12 +122,13 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
     } catch {
       setFailed(true);
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
 
   return (
-    <Dialog title={launch ? "Edit launch" : "New launch"} width={560} onClose={onCancel}>
+    <Dialog title={launch ? "Edit launch" : "New launch"} width={560} onClose={cancel}>
       <Field label="Name">
         <input className={FIELD} value={fields.name} onChange={(e) => set({ name: e.target.value })} placeholder="Winter Blend" />
       </Field>
@@ -155,7 +165,7 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
       </div>
       <Actions>
         <span className="flex-1 text-[13px] text-ink-3">{failed ? <span role="alert" className="text-fail">Couldn't save. Try again.</span> : "Nothing goes out until you approve it."}</span>
-        <button type="button" className={quiet} onClick={onCancel}>Cancel</button>
+        <button type="button" className={quiet} disabled={busy} onClick={cancel}>Cancel</button>
         <button type="button" className={main} disabled={busy || !ready} onClick={() => void submit()}>{launch ? "Save" : "Create launch"}</button>
       </Actions>
     </Dialog>

@@ -119,7 +119,8 @@ def _rule(raw: str | None, visibility: Visibility) -> rules.QuoteRule:
     )
 
 
-def _evidence(row: sqlite3.Row, events: list[rules.Happened], now: datetime) -> Evidence:
+def _evidence(row: sqlite3.Row, events: list[rules.Happened], now: datetime, *,
+              released_rule: tuple[str, str] | None = None) -> Evidence:
     visibility = (
         Visibility.PUBLIC if row["visibility"] == row["source_visibility"] == Visibility.PUBLIC.value
         else Visibility.PRIVATE
@@ -133,6 +134,8 @@ def _evidence(row: sqlite3.Row, events: list[rules.Happened], now: datetime) -> 
         rule = _rule(row["rule_json"], visibility)
     except (ValueError, KeyError, TypeError):
         rule = rules.QuoteRule("", rules.QuoteMode.BACKGROUND_ONLY)
+    if rule.mode is rules.QuoteMode.AFTER_EVENT and released_rule == (item.source_id, row["rule_json"]):
+        rule = replace(rule, mode=rules.QuoteMode.QUOTE_FREELY)
     decision = rules.decide(rule, item, events=events, now=now)
     return Evidence(row["id"], item, decision)
 
@@ -157,7 +160,8 @@ def composition_evidence(post_id: str, text: str, link: str | None, now: datetim
     return Evidence(post_id, item, rules.decide(rule, item, events=[], now=now))
 
 
-def draft_evidence(store: MediaStore, draft: Draft, now: datetime) -> tuple[Evidence, ...]:
+def draft_evidence(store: MediaStore, draft: Draft, now: datetime, *,
+                   released_rule: tuple[str, str] | None = None) -> tuple[Evidence, ...]:
     if not draft.source_item_ids and draft.kind is DraftKind.POST:
         # Catch-up drafts from Calendar use the person's saved composition as their evidence.
         from brindle.media.calendar import _platform_text
@@ -170,13 +174,14 @@ def draft_evidence(store: MediaStore, draft: Draft, now: datetime) -> tuple[Evid
             text = _platform_text(composition["text"], json.loads(composition["details_json"]),
                                   composition["opening"], draft.platform.value)
             return (composition_evidence(composition["id"], text, composition["link"], now),)
-    return source_evidence(store, draft.source_item_ids, now)
+    return source_evidence(store, draft.source_item_ids, now, released_rule=released_rule)
 
 
-def source_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime) -> tuple[Evidence, ...]:
+def source_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
+                    released_rule: tuple[str, str] | None = None) -> tuple[Evidence, ...]:
     events = _events(store)
     return tuple(
-        _evidence(row, events, now)
+        _evidence(row, events, now, released_rule=released_rule)
         for key in ids
         if (row := store.conn.execute(_SOURCE_ITEMS + " AND i.id = ?", (key,)).fetchone()) is not None
     )
@@ -494,13 +499,14 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def record_approval(store: MediaStore, draft_id: str, revision: int, text: str) -> None:
+def record_approval(store: MediaStore, draft_id: str, revision: int, text: str, *,
+                    released_rule: tuple[str, str] | None = None) -> None:
     """Save the identity and exact text hash of this approval in the caller's transaction."""
     from uuid import uuid4
 
     store.conn.execute(
-        "INSERT INTO media_post_approvals (id, draft_id, revision, text_sha256) VALUES (?, ?, ?, ?)",
-        (uuid4().hex, draft_id, revision, content_hash(text)),
+        "INSERT INTO media_post_approvals (id, draft_id, revision, text_sha256, released_rule_json) VALUES (?, ?, ?, ?, ?)",
+        (uuid4().hex, draft_id, revision, content_hash(text), json.dumps(released_rule) if released_rule else None),
     )
 
 

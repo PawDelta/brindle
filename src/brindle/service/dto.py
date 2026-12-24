@@ -306,6 +306,10 @@ class SignoffDTO(_DTO):
     waiting: list[PersonDTO] = []
 
 
+class MediaLaunchPostActionDTO(_DTO):
+    revision: StrictInt | None = None
+
+
 class MediaDraftDTO(_DTO):
     id: str
     platform: str

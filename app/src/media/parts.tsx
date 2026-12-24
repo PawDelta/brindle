@@ -11,6 +11,7 @@ const BLUESKY_PATH = "M5.202 2.857C7.954 4.922 10.913 9.11 12 11.358c1.087-2.247
 
 /* An email goes out through the customer's own email tool, not a network, but it sits in the same slots. */
 export type MarkKind = Platform | "email";
+export const PREVIEWED = "Previewed";
 
 export function PlatformMark({ platform, size = 16 }: { platform: MarkKind; size?: number }) {
   return (

@@ -18,7 +18,7 @@ export function launchActions(client: DaemonClient): LaunchActions {
     preview: (launch, launchAt) => client.previewMediaLaunchMove(launch.id, launchAt),
     end: (launch, choice) => client.endMediaLaunch(launch.id, launch.revision, choice),
     live: (launch) => client.mediaLaunchPageLive(launch.id),
-    post: (launch, post, action) => client.mediaLaunchPost(launch.id, post.id, action),
+    post: (launch, post, action) => client.mediaLaunchPost(launch.id, post.id, action, post.revision),
     move: (launch, post, at) => client.moveMediaLaunchPost(launch.id, post.id, at),
     tell: (sentence) => client.tellMediaLaunch(sentence),
   };

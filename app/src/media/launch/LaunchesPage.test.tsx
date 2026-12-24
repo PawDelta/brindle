@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { ConnectedLaunches } from "./ConnectedViews";
 import { LaunchesView, type LaunchActions } from "./LaunchesPage";
@@ -11,9 +11,10 @@ afterEach(cleanup);
 async function connected() {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
-  render(<ConnectedLaunches client={daemon.client()} />);
+  const client = daemon.client();
+  render(<ConnectedLaunches client={client} />);
   await act(async () => {});
-  return { daemon };
+  return { daemon, client };
 }
 
 it("makes a launch from New launch and opens its plan", async () => {
@@ -55,6 +56,27 @@ it("reads a sentence back before making anything, and makes it only on Start the
   expect(daemon.mediaLaunches).toHaveLength(1);
 });
 
+it("keeps one launch creation in flight when leaving the form", async () => {
+  const { client, daemon } = await connected();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const create = client.createMediaLaunch.bind(client);
+  vi.spyOn(client, "createMediaLaunch").mockImplementation(async (fields) => { await held; return create(fields); });
+  const start = () => {
+    fireEvent.click(screen.getByRole("button", { name: /New launch/ }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByPlaceholderText("Winter Blend"), { target: { value: "Spring Blend" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create launch" }));
+    return dialog;
+  };
+  const dialog = start();
+  fireEvent.keyDown(within(dialog).getByPlaceholderText("Winter Blend"), { key: "Escape" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  if (!screen.queryByRole("dialog")) start();
+  await act(async () => release());
+  expect(daemon.mediaLaunches.map((launch) => launch.name)).toEqual(["Spring Blend"]);
+});
+
 function Demo({ preview }: { preview: LaunchActions["preview"] }) {
   const fixture = useFixtureMadeLaunches([WINTER]);
   return <LaunchesView launches={fixture.launches} actions={{ ...fixture.actions, preview }} onSaved={fixture.saved} start={{ open: WINTER.id, dialog: { kind: "edit" } }} />;
@@ -73,4 +95,10 @@ it("shows what moving the day would move for the day still in the field, not an 
   const summary = document.querySelector("[data-move-preview]")!;
   expect(summary.textContent).toContain("4 unsent posts");
   expect(summary.textContent).toContain(MOVE.flagged[0].line);
+  const save = within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+  fireEvent.change(day, { target: { value: localInput(new Date(new Date(MOVE.to).getTime() + 172_800_000).toISOString()) } });
+  expect(document.querySelector("[data-move-preview]")).toBeNull();
+  expect(save.disabled).toBe(true);
+  await act(async () => { Object.values(answers).at(-1)!({ ...MOVE, posts: 2 }); });
+  expect(save.disabled).toBe(false);
 });

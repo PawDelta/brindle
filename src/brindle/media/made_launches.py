@@ -219,7 +219,12 @@ def _email_locked(email: Row | None) -> bool:
 
 def _post(launch: Row, link: Row, slots: list[Row], now: datetime, email: Row | None) -> dict:
     shown = calendar._composition(link, slots)
-    if shown["status"] in ("sent", "scheduled"):
+    outcomes = {slot.get("state") for slot in shown["slots"]}
+    if email and email["state"] == "sent":
+        outcomes.add("sent")
+    if shown["status"] == "sent" and calendar.previewed_only(outcomes):
+        status = "previewed"
+    elif shown["status"] in ("sent", "scheduled"):
         status = shown["status"]
     elif not slots and email and email["state"] == "sent":
         status = "sent"
@@ -630,12 +635,15 @@ def end(store: MediaStore, launch_id: str, body: dict, clock: Clock) -> dict:
             raise ServiceError("conflict", "the launch has already ended", 409)
         conn.execute("UPDATE media_launches SET state = 'ended', ended_at = ?, revision = revision + 1, updated_at = ? "
                      "WHERE id = ?", (now.isoformat(), now.isoformat(), launch_id))
-        for link, _slots_ in _unsent(conn, launch_id):
-            if choice == "discard":
-                calendar.delete(store, link["post_id"], link["revision"], clock)
-                continue
-            _resave(store, link["post_id"], "draft", clock)
-            conn.execute("DELETE FROM media_launch_posts WHERE post_id = ?", (link["post_id"],))
+        if choice == "discard":
+            for link in _links(conn, launch_id):
+                post_id = link["post_id"]
+                if _slots(conn, post_id) or not _email_locked(_linked_email(conn, post_id)):
+                    calendar.delete(store, post_id, link["revision"], clock, preserve_started=True)
+        else:
+            for link, _ in _unsent(conn, launch_id):
+                _resave(store, link["post_id"], "draft", clock)
+                conn.execute("DELETE FROM media_launch_posts WHERE post_id = ?", (link["post_id"],))
     return get(store, launch_id, clock)
 
 
@@ -703,31 +711,35 @@ def release_due(store: MediaStore, clock: Clock, *, launch_id: str | None = None
     return released
 
 
-def _link(conn: Connection, launch_id: str, post_id: str) -> Row:
-    link = conn.execute("SELECT * FROM media_launch_posts WHERE post_id = ? AND launch_id = ?",
-                        (post_id, launch_id)).fetchone()
+def _link(conn: Connection, launch_id: str, post_id: str, *, revision: int | None = None) -> Row:
+    link = conn.execute(
+        """SELECT l.*, p.revision FROM media_launch_posts l JOIN media_calendar_posts p ON p.id = l.post_id
+           WHERE l.post_id = ? AND l.launch_id = ?""", (post_id, launch_id),
+    ).fetchone()
     if link is None:
         raise LookupError("No such post in this launch")
+    if revision is not None and (type(revision) is not int or revision != link["revision"]):
+        raise ServiceError("conflict", "the post changed since it was read", 409)
     return link
 
 
-def approve(store: MediaStore, launch_id: str, post_id: str, clock: Clock) -> dict:
+def approve(store: MediaStore, launch_id: str, post_id: str, clock: Clock, *, revision: int | None = None) -> dict:
     """The person approved a launch post: it goes out at its time, once the hold lets it."""
     _media_on(store)
     with hosted.withdrawal_transaction(store, clock) as (conn, _):
-        link = _link(conn, launch_id, post_id)
+        link = _link(conn, launch_id, post_id, revision=revision)
         if not link["approved_at"] or _due(conn, post_id, clock.now()):
             _resave(store, post_id, "scheduled", clock, require_destination=True)
     return get(store, launch_id, clock)
 
 
-def send_now(store: MediaStore, launch_id: str, post_id: str, clock: Clock) -> dict:
+def send_now(store: MediaStore, launch_id: str, post_id: str, clock: Clock, *, revision: int | None = None) -> dict:
     """Release one post early, past the hold, and send it now. The person's explicit override: it stays released
     whatever the hold does later."""
     _media_on(store)
     now = clock.now()
     with hosted.withdrawal_transaction(store, clock) as (conn, _):
-        _link(conn, launch_id, post_id)
+        _link(conn, launch_id, post_id, revision=revision)
         conn.execute("UPDATE media_launch_posts SET released_at = COALESCE(released_at, ?) WHERE post_id = ?",
                      (now.isoformat(), post_id))
         _retime_email(conn, post_id, now, at=now + timedelta(minutes=1))

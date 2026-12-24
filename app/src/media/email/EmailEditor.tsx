@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import { ArrowLeftIcon, CheckIcon } from "../../components/icons";
 import { StatusLine } from "../composer/chrome";
 import { SparkleIcon } from "../icons";
-import { button, main, PlatformMark } from "../parts";
+import { button, main, PlatformMark, PREVIEWED } from "../parts";
 import { EmailPreview, formatEmailDate as when } from "./EmailPreview";
 import { canCancelEmail, type EmailAudiences, type EmailBlock, type EmailDecision, type EmailDraft } from "./types";
 
@@ -41,6 +42,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
   const [preview, setPreview] = useState(first.previewText);
   const [blocks, setBlocks] = useState(first.blocks);
   const [error, setError] = useState("");
+  const [unconfirmedEdit, setUnconfirmedEdit] = useState(false);
   const [audiences, setAudiences] = useState<EmailAudiences | null>(null);
   const [timing, setTiming] = useState(false);
   /* Decisions go to the engine one at a time, each for the revision the one before it left: a second one made while
@@ -78,12 +80,14 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
       try {
         const next = await client.decideMediaEmail(at.id, at.revision, decision);
         adopt(next, sent ? { subject: sent.subject ?? at.subject, previewText: sent.previewText ?? at.previewText, blocks: sent.blocks ?? at.blocks } : at);
+        if (sent) setUnconfirmedEdit(false);
         return next;
       } catch (e) {
         refused.current += 1;
-        setError(sent ? `That change cannot go in. ${failure(e)}` : failure(e));
-        if (sent) {
-          // what is shown goes back to what the engine holds
+        const rejected = e instanceof DaemonError && (e.code === "invalid" || e.code === "conflict");
+        setError(failure(e));
+        if (sent) setUnconfirmedEdit(!rejected);
+        if (sent && rejected) {
           setSubject((now) => now === (sent.subject ?? at.subject) ? at.subject : now);
           setPreview((now) => now === (sent.previewText ?? at.previewText) ? at.previewText : now);
           setBlocks((now) => sameBlocks(now, sent.blocks ?? at.blocks) ? at.blocks : now);
@@ -95,22 +99,23 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
     return run;
   };
 
+  const edited = subject !== draft.subject || preview !== draft.previewText || !sameBlocks(blocks, draft.blocks);
   const saveWords = () => {
-    if (readOnly) return;
-    if (subject === draft.subject && preview === draft.previewText && sameBlocks(blocks, draft.blocks)) return;
+    if (readOnly || !edited) return;
     void decide({ action: "edit", subject, previewText: preview, blocks });
   };
 
   const audience = audiences?.audiences.find((a) => a.id === draft.audienceId);
   const needsSender = !draft.sender.name || !draft.sender.email;
-  const ready = draft.state === "awaiting_approval" && !draft.sourceChanged && !!draft.audienceId && !needsSender && (!draft.linked || !!draft.at);
+  const ready = draft.state === "awaiting_approval" && !draft.sourceChanged && !!draft.audienceId && !needsSender
+    && (!draft.linked || !!draft.at) && !(unconfirmedEdit && edited);
   const where = draft.audienceName ?? "your list";
 
   const status = (() => {
     if (draft.sourceChanged) return { ok: false, headline: "The post changed after this email was drafted.", detail: "Skip the email and add it again to use the new words." };
     if (draft.state === "embargoed") return { ok: false, headline: "Media is holding this back.", detail: draft.reasons.join(" ") };
     if (draft.state === "sent") return { ok: true, headline: "Sent.", detail: draft.note ?? `It went to ${where}.` };
-    if (draft.state === "scheduled" && draft.delivery === "previewed") return { ok: true, headline: "Previewed.", detail: draft.note ?? "" };
+    if (draft.state === "scheduled" && draft.delivery === "previewed") return { ok: true, headline: `${PREVIEWED}.`, detail: draft.note ?? "" };
     if (draft.state === "scheduled") return { ok: true, headline: draft.dueAt ? `Scheduled for ${when(draft.dueAt)}.` : "Scheduled.", detail: draft.note ?? "" };
     if (draft.state === "approved") return draft.delivery === "unconfirmed"
       ? { ok: false, headline: "Not sure this went out.", detail: `${draft.note ?? ""} Look in ${draft.providerName} before sending again.`.trim() }
@@ -128,7 +133,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
     if (approving.current) return;
     approving.current = true;
     try {
-      const next = await decide({ action: "approve" });
+      const next = await decide({ action: "approve", expectedLive: draft.live });
       if (!next) return;
       // The engine answers a refusal from the email tool as an ordinary answer: the email is back in review with the
       // reason. The step stays open, the reason is on screen, and anything already waiting behind it is dropped.

@@ -122,7 +122,8 @@ def _edit(store: MediaStore, draft: EmailDraft, body: dict, now: datetime) -> No
         raise DraftConflict("This email has changed. Open the latest version.")
 
 
-def _approval_target(store: MediaStore, draft: EmailDraft, now: datetime) -> tuple[EmailProvider, dict, str]:
+def _approval_target(store: MediaStore, draft: EmailDraft, now: datetime,
+                     expected_live: bool | None = None) -> tuple[EmailProvider, dict, str]:
     if draft.state is DraftState.EMBARGOED:
         raise DraftConflict(" ".join(draft.reasons) or "This email is held back.")
     if drafting.post_changed(store, draft):
@@ -131,6 +132,8 @@ def _approval_target(store: MediaStore, draft: EmailDraft, now: datetime) -> tup
     if found is None or found[1]["paused"]:
         raise DraftConflict("Connect your email tool before approving.")
     row = found[1]
+    if expected_live is not None and expected_live != (not row["dry_run"]):
+        raise DraftConflict("The email account's sending mode changed. Open the latest draft and approve it again.")
     audience = draft.audience_id or row["audience_id"]
     if not audience:
         raise DraftConflict("Choose who this email goes to.")
@@ -150,8 +153,9 @@ def _approval_target(store: MediaStore, draft: EmailDraft, now: datetime) -> tup
     return found[0], row, audience
 
 
-def _begin_approval(store: MediaStore, draft: EmailDraft, now: datetime) -> tuple[dict, str, str | None]:
-    provider, row, audience = _approval_target(store, draft, now)
+def _begin_approval(store: MediaStore, draft: EmailDraft, now: datetime,
+                    expected_live: bool | None = None) -> tuple[dict, str, str | None]:
+    provider, row, audience = _approval_target(store, draft, now, expected_live)
     if draft.delivery_state == "queued":
         plan = json.loads(store.conn.execute("SELECT plan_json FROM media_email_drafts WHERE id = ?",
                                             (draft.id,)).fetchone()["plan_json"])
@@ -170,7 +174,7 @@ def _begin_approval(store: MediaStore, draft: EmailDraft, now: datetime) -> tupl
     return row, audience, draft.segment_id
 
 
-def queue_version(store: MediaStore, draft: EmailDraft, now: datetime) -> None:
+def queue_version(store: MediaStore, draft: EmailDraft, now: datetime, *, expected_live: bool | None = None) -> None:
     """Record an approved version within the caller's transaction. The Media pass sends it when due."""
     if draft.state in _DECIDED:
         return
@@ -183,7 +187,7 @@ def queue_version(store: MediaStore, draft: EmailDraft, now: datetime) -> None:
 
         if made_launches.holds(store.conn, draft.post_id, now):
             raise DraftConflict("This email goes out with its launch. Approve the launch post and it follows.")
-    provider, row, audience = _approval_target(store, draft, now)
+    provider, row, audience = _approval_target(store, draft, now, expected_live)
     plan = {"at": draft.at, "binding": _binding(draft, row, provider, audience, draft.segment_id)}
     store.conn.execute(
         "UPDATE media_email_drafts SET state = ?, delivery_state = 'queued', delivery_note = NULL, "
@@ -459,10 +463,13 @@ def decide(store: MediaStore, draft_id: str, body: dict, clock: Clock) -> dict:
             skip_version(store, draft, now)
             return view(store, draft_id, clock)
         elif action == "approve":
+            expected_live = body.get("expectedLive")
+            if "expectedLive" in body and type(expected_live) is not bool:
+                raise ValueError("expectedLive must be true or false")
             if draft.post_id or draft.story_id:
-                queue_version(store, draft, now)
+                queue_version(store, draft, now, expected_live=expected_live)
                 return view(store, draft_id, clock)
-            row, audience, segment = _begin_approval(store, draft, now)
+            row, audience, segment = _begin_approval(store, draft, now, expected_live)
         else:
             raise ValueError("Unknown review action")
     if action == "approve":

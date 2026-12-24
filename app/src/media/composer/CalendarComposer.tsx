@@ -28,8 +28,9 @@ function targetsOf(post: CalPost | undefined, accounts: CalendarAccount[], today
       const account = accounts.find((a) => a.id === slot.accountId);
       if (!account) return [];
       const shown = post.slots[i];
-      // a slot that has gone out says when it went, not when it was due
-      const when = slot.dueAt && shown?.state !== "sent" ? localParts(slot.dueAt) : { date: shown?.date ?? day, time: shown?.time || DEFAULT_SLOTS.find((s) => s.platform === account.platform)?.time || "09:00" };
+      // Completed slots keep the actual time, including dry runs.
+      const completed = shown?.state === "sent" || shown?.state === "previewed";
+      const when = slot.dueAt && !completed ? localParts(slot.dueAt) : { date: shown?.date ?? day, time: shown?.time || DEFAULT_SLOTS.find((s) => s.platform === account.platform)?.time || "09:00" };
       return [{ platform: account.platform, on: true, accountId: account.id, handle: account.handle, name: account.name, followers: account.followers, ...when }];
     });
   }

@@ -6,6 +6,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date, datetime, time, timezone
 from sqlite3 import Connection, Row
 from urllib.parse import urlsplit
@@ -69,12 +70,21 @@ def _calendar_slot(slot: Row, day: str) -> dict:
     stamp = slot["sent_at"] or slot["due_at"] or slot["requested_at"]
     at = _local(stamp) if stamp else None
     url = post_url(slot["permalink"], slot["dry_run"]) if slot["state"] == "sent" else None
-    state = _OUTCOMES.get(slot["state"])
+    state = send_outcome(slot["state"], slot["dry_run"])
     return {"platform": slot["platform"], "time": at.strftime("%H:%M") if at else "",
             "date": at.date().isoformat() if at else day, **({"url": url} if url else {}),
             # the handle stays with the send, for an account since disconnected
             **({"state": state, "handle": slot["handle"]} if state else {}),
             **({"flagged": True} if state == "failed" else {})}
+
+
+def send_outcome(state: str | None, dry_run: int | None) -> str | None:
+    return "previewed" if state == "sent" and dry_run else _OUTCOMES.get(state)
+
+
+def previewed_only(outcomes: Iterable[str | None]) -> bool:
+    states = set(outcomes)
+    return "previewed" in states and "sent" not in states
 
 
 def _composition(row: Row, slots: list[Row]) -> dict:
@@ -153,7 +163,7 @@ def read(store: MediaStore, clock: Clock) -> dict:
             status = ("sent" if state == "sent" or row["state"] == "sent"
                       else "scheduled" if state in _PENDING | {"sending", "pending"} else "held")
             url = post_url(row["permalink"], row["dry_run"]) if state == "sent" else None
-            outcome = "sent" if status == "sent" else _OUTCOMES.get(state)
+            outcome = send_outcome("sent" if status == "sent" else state, row["dry_run"])
             posts.append({
                 **_display(row["text"]), "id": row["id"], "text": row["text"], "status": status,
                 "date": when.date().isoformat(), "kind": "thread" if row["kind"] == "thread" else "text",
@@ -261,7 +271,8 @@ def _requested_slots(conn: Connection, raw: object) -> list[tuple[str, str, date
     return slots
 
 
-def _clear_slots(conn: Connection, post_id: str, revision: object) -> tuple[int, list[Row]]:
+def _clear_slots(conn: Connection, post_id: str, revision: object, *,
+                 preserve_started: bool = False) -> tuple[int, list[Row], bool]:
     if type(revision) is not int:
         raise ValueError("revision is required")
     row = conn.execute("SELECT revision FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
@@ -270,20 +281,24 @@ def _clear_slots(conn: Connection, post_id: str, revision: object) -> tuple[int,
     if row["revision"] != revision:
         raise ServiceError("conflict", "the composition changed since it was read", 409)
     slots = conn.execute(_SLOT_ROWS + " WHERE s.post_id = ?", (post_id,)).fetchall()
-    if any(s["state"] in _LOCKED or s["draft_state"] == "sent" for s in slots):
+    started = {s["account_id"] for s in slots if s["state"] in _LOCKED or s["draft_state"] == "sent"}
+    if started and not preserve_started:
         raise ServiceError("conflict", "a delivery has already started or gone out", 409)
+    removable = [s for s in slots if s["account_id"] not in started]
+    draft_ids = {s["draft_id"] for s in removable}
     deliveries = conn.execute(
         """SELECT q.* FROM media_deliveries q
            JOIN media_calendar_slots s ON s.draft_id = q.draft_id
            WHERE s.post_id = ? ORDER BY s.rowid, q.revision""",
         (post_id,),
     ).fetchall()
+    deliveries = [row for row in deliveries if row["draft_id"] in draft_ids]
     for row in deliveries:
         if hosted.can_withdraw(row):
             # Hide the old reservation from enqueue while this edit is staged.
             conn.execute("UPDATE media_deliveries SET state = 'cancelled' WHERE id = ?", (row["id"],))
-    conn.execute("DELETE FROM media_calendar_slots WHERE post_id = ?", (post_id,))
-    for slot in slots:
+    for slot in removable:
+        conn.execute("DELETE FROM media_calendar_slots WHERE post_id = ? AND account_id = ?", (post_id, slot["account_id"]))
         draft_id = slot["draft_id"]
         if draft_id is None:
             continue
@@ -293,7 +308,7 @@ def _clear_slots(conn: Connection, post_id: str, revision: object) -> tuple[int,
             conn.execute("UPDATE media_drafts SET state = 'skipped' WHERE id = ?", (draft_id,))
         else:
             conn.execute("DELETE FROM media_drafts WHERE id = ?", (draft_id,))
-    return revision + 1, deliveries
+    return revision + 1, deliveries, bool(started)
 
 
 def _outgoing_text(platform: Platform, text: str, link: str | None) -> str:
@@ -352,7 +367,7 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
         if post_id is None:
             post_id, revision = uuid4().hex, 1
         else:
-            revision, withdrawing = _clear_slots(conn, post_id, body.get("revision"))
+            revision, withdrawing, _ = _clear_slots(conn, post_id, body.get("revision"))
         conn.execute(
             """INSERT INTO media_calendar_posts (id, revision, day, text, link, opening, details_json, updated_at, launch_id)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -446,12 +461,13 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
         return result
 
 
-def delete(store: MediaStore, post_id: str, revision: object, clock: Clock | None = None) -> dict:
+def delete(store: MediaStore, post_id: str, revision: object, clock: Clock | None = None, *,
+           preserve_started: bool = False) -> dict:
     if not store.switched_on():
         raise ServiceError("conflict", "Media is off", 409)
     clock = clock or SystemClock()
     with hosted.withdrawal_transaction(store, clock) as (conn, withdrawn):
-        _, withdrawing = _clear_slots(conn, post_id, revision)
+        next_revision, withdrawing, kept = _clear_slots(conn, post_id, revision, preserve_started=preserve_started)
         conn.execute(
             "UPDATE media_email_drafts SET state = ?, delivery_state = NULL, delivery_note = NULL, due_at = NULL, "
             "revision = revision + 1, updated_at = ? WHERE post_id = ? "
@@ -459,6 +475,10 @@ def delete(store: MediaStore, post_id: str, revision: object, clock: Clock | Non
             (DraftState.SKIPPED.value, clock.now().isoformat(), post_id,
              DraftState.AWAITING_APPROVAL.value, DraftState.EMBARGOED.value, DraftState.SCHEDULED.value),
         )
-        conn.execute("DELETE FROM media_calendar_posts WHERE id = ?", (post_id,))
+        if kept:
+            conn.execute("UPDATE media_calendar_posts SET revision = ?, updated_at = ? WHERE id = ?",
+                         (next_revision, clock.now().isoformat(), post_id))
+        else:
+            conn.execute("DELETE FROM media_calendar_posts WHERE id = ?", (post_id,))
         hosted.cancel_deliveries(store, withdrawing, clock, withdrawn=withdrawn)
-    return {"removed": post_id}
+    return {"kept" if kept else "removed": post_id}

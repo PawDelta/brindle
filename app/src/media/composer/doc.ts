@@ -1,5 +1,5 @@
 import { normalizeLink, outgoingText } from "../calendar/compose";
-import type { Wants } from "../calendar/types";
+import type { SendOutcome, Wants } from "../calendar/types";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { countFor } from "./counting";
 import { linkFor, mediaFor, problemsFor, rulesOf, type Attached, type RulesTable } from "./rules";
@@ -19,7 +19,7 @@ export interface Target {
   date: string;
   time: string;
   /* On a post that has gone out: what became of this network's send. */
-  state?: "sent" | "failed" | "unsure";
+  state?: SendOutcome;
 }
 
 export interface PostDoc {

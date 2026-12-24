@@ -5,7 +5,7 @@ import type { Platform, PostKind } from "../types";
 /* ---- Launches: an embargoed launch ---- */
 
 /* held: ready, and waiting for the release. scheduled: the release is out, so it has its time. draft: still to read. */
-export type LaunchStatus = "held" | "scheduled" | "draft" | "sent";
+export type LaunchStatus = "held" | "scheduled" | "draft" | "sent" | "previewed";
 
 export interface LaunchSlot {
   platform: Platform;
@@ -143,6 +143,7 @@ export interface Send {
   /* The line under the title: what the platform said. */
   detail: string;
   state: SendState;
+  dryRun?: boolean;
   /* Where it went live, for a sent post. */
   url?: string;
   stats?: SendStats;

@@ -342,7 +342,8 @@ def _release(conn, account_id: str, mode: str, ask_again: bool, now: datetime) -
     overdue = 0
     for row in rows:
         if ask_again and datetime.fromisoformat(row["approved_at"]) < now - timedelta(days=1):
-            conn.execute("UPDATE media_drafts SET state = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'scheduled'",
+            conn.execute("UPDATE media_drafts SET state = ?, revision = revision + 1, updated_at = ? "
+                         "WHERE id = ? AND revision = ? AND state = 'scheduled'",
                          (DraftState.AWAITING_APPROVAL.value, now.isoformat(), row["draft_id"], row["revision"]))
             conn.execute("DELETE FROM media_deliveries WHERE id = ?", (row["id"],))
         elif datetime.fromisoformat(row["due_at"]) <= now:

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { CheckIcon, ChevronRightIcon } from "../../components/icons";
 import { ImageIcon, LinkGlyph, MailIcon, MoonIcon, PenIcon, TextIcon, ThreadIcon } from "../icons";
-import { CARD, FlaggedMark, main, PAGE_HEAD, segment, SEGMENTS } from "../parts";
+import { CARD, FlaggedMark, main, PAGE_HEAD, PREVIEWED, segment, SEGMENTS } from "../parts";
 import { MarkLink } from "../PostLinks";
 import type { PostKind } from "../types";
 import { addDays, dayLabel, dayOfMonth, monthOf, monthTitle, monthWeeks, shiftMonth, weekday } from "./dates";
@@ -47,9 +47,11 @@ const ROW = "grid w-full grid-cols-[104px_minmax(0,1fr)_auto_132px] items-center
 
 function FeedRow({ post, onOpen }: { post: CalPost; onOpen(): void }) {
   const linked = post.slots.some((s) => s.url);
+  const sent = post.email?.state === "sent" || post.slots.some((s) => s.state === "sent");
+  const previewed = post.status === "sent" && !sent && post.slots.some((s) => s.state === "previewed");
   return (
     <li className="relative">
-      <button type="button" onClick={onOpen} data-status={post.status} className={`${ROW} hover:bg-[var(--m-hover)]`}>
+      <button type="button" onClick={onOpen} data-status={previewed ? "previewed" : post.status} className={`${ROW} hover:bg-[var(--m-hover)]`}>
         <span className="flex flex-col gap-0.5">
           {post.status === "held" ? (
             <span className="flex items-center gap-2 text-[13px] text-ink">
@@ -75,7 +77,7 @@ function FeedRow({ post, onOpen }: { post: CalPost; onOpen(): void }) {
           {post.status === "sent" && (
             <>
               <CheckIcon size={14} className="text-pass" />
-              {post.stat}
+              {previewed ? PREVIEWED : post.stat}
             </>
           )}
           {post.status === "draft" && "Draft"}

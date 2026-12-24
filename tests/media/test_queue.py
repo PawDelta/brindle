@@ -1,11 +1,15 @@
+import json
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
-from brindle.media import queue, settings
+from brindle.media import drafts, queue, review, settings
 from brindle.media.adapters.x import XAdapter
 from brindle.media.store import MediaStore
+from brindle.media.types import Platform, Receipt
+
+from .media_fixtures import add_story
 
 
 @dataclass
@@ -124,3 +128,66 @@ def test_queue_hands_off_cold_outreach_and_skips_duplicate_text(tmp_path):
     assert dict(store.conn.execute("SELECT id, state FROM media_drafts").fetchall()) == {
         "post": "sent", "duplicate": "skipped", "cold": "you_send",
     }
+
+
+def test_dispatch_holds_a_post_when_the_source_no_longer_allows_quoting(tmp_path):
+    store = MediaStore(tmp_path / "media.db")
+    settings.set_enabled(store, True)
+    add_account(store, "team")
+    text = "The update is ready."
+    add_story(store, "release", text)
+    approve(store, "post", "team", text)
+    store.conn.execute(
+        "UPDATE media_drafts SET state = 'awaiting_approval', content_hash = ?, source_item_ids_json = ?",
+        (drafts.content_hash(text), json.dumps(["release"])),
+    )
+    clock = FakeClock(datetime(2026, 12, 15, 12, tzinfo=timezone.utc))
+    assert review.decide(store, "post", {"action": "approve", "revision": 1}, clock)["deliveryId"]
+    store.conn.execute(
+        "UPDATE media_sources SET rule_json = ?",
+        (json.dumps({"text": "Background only", "mode": "background_only"}),),
+    )
+    assert queue.send_due(store, clock, {"team": XAdapter()}) == []
+    assert drafts.list_drafts(store)[0].state.value == "embargoed"
+
+
+def test_successful_send_is_recorded_if_media_is_switched_off_in_flight(tmp_path):
+    store = MediaStore(tmp_path / "media.db")
+    settings.set_enabled(store, True)
+    add_account(store, "team")
+    store.write_setting("dry_run", "0")
+    store.conn.execute("UPDATE media_accounts SET dry_run = 0")
+    approve(store, "post", "team", "Release")
+    clock = FakeClock(datetime(2026, 12, 15, 12, tzinfo=timezone.utc))
+    delivery = queue.schedule(store, "post", clock)
+
+    class SwitchOffAdapter(XAdapter):
+        def send(self, account, draft, clock):
+            settings.set_enabled(store, False)
+            return Receipt(account.platform, draft.id, draft.revision, False, remote_id="published")
+
+    queue.send_due(store, clock, {"team": SwitchOffAdapter()})
+    assert not store.switched_on()
+    settings.set_enabled(store, True)
+    queue.recover_interrupted(store)
+    assert tuple(store.conn.execute("SELECT state, remote_id FROM media_deliveries WHERE id = ?",
+                                    (delivery.id,)).fetchone()) == ("sent", "published")
+
+
+def test_delivery_with_the_same_caption_and_a_different_image_is_not_a_duplicate(tmp_path):
+    store = MediaStore(tmp_path / "media.db")
+    settings.set_enabled(store, True)
+    add_account(store, "team")
+    clock = FakeClock(datetime(2026, 12, 15, 12, tzinfo=timezone.utc))
+    for draft_id, image in (("first", "a"), ("second", "b"), ("duplicate", "b")):
+        approve(store, draft_id, "team", "Release")
+        store.conn.execute("UPDATE media_drafts SET media_json = ? WHERE id = ?",
+                           (json.dumps([["image", f"https://example.com/{image}.jpg", 0, 0, 0]]), draft_id))
+    first = queue.schedule(store, "first", clock)
+    assert first
+    assert queue.schedule(store, "second", clock)
+    assert queue.schedule(store, "duplicate", clock) is None
+    assert [delivery.draft_id for delivery in queue.due(store, clock)] == ["first"]
+    queue.record(store, first.id, Receipt(Platform.X, "first", 1, True), clock)
+    clock.advance(days=1)
+    assert [delivery.draft_id for delivery in queue.due(store, clock)] == ["second"]

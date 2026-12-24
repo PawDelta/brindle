@@ -2,7 +2,7 @@ import { createContext, useContext, useRef, useState, type ReactNode } from "rea
 import { PageHeader } from "../../components/PageHeader";
 import { ChevronRightIcon } from "../../components/icons";
 import { PenIcon, SparkleIcon } from "../icons";
-import { button, CARD, main, PAGE_HEAD, quiet, SectionHead } from "../parts";
+import { button, CARD, main, PAGE_HEAD, PREVIEWED, quiet, SectionHead } from "../parts";
 import { LaunchNavIcon } from "./icons";
 import { EndLaunch, FIELD, LaunchForm, Marks, Pill } from "./LaunchForms";
 import {
@@ -50,6 +50,7 @@ function waitsFor(launch: MadeLaunch) {
 
 function State({ post, launch }: { post: MadePost; launch: MadeLaunch }) {
   if (post.status === "sent") return <Pill dot="pass">Sent</Pill>;
+  if (post.status === "previewed") return <Pill dot="pass">{PREVIEWED}</Pill>;
   if (post.status === "scheduled") return <Pill dot="pass">Scheduled</Pill>;
   if (post.status === "approved") return <Pill dot="pass">Approved</Pill>;
   if (post.status === "waiting") return <Pill dot="sap">{waitsFor(launch)}</Pill>;

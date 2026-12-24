@@ -154,6 +154,7 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     pytest.param("email", marks=pytest.mark.variant("Queued email is stored outside the social delivery queue")),
     pytest.param("email sending", marks=pytest.mark.variant("An email on its way to its provider may need the local pass to settle it")),
     pytest.param("email accepted", marks=pytest.mark.variant("An email its provider scheduled still needs its local receipt")),
+    pytest.param("launch hold", marks=pytest.mark.variant("An approved launch post awaiting its hold still needs the local runner.")),
     pytest.param("busy", marks=pytest.mark.variant("An active local pass must block connection before the code is redeemed")),
 ])
 def test_media_server_client_refuses_to_connect_with_scheduled_local_posts(api, monkeypatch, work):
@@ -177,6 +178,18 @@ def test_media_server_client_refuses_to_connect_with_scheduled_local_posts(api, 
             )
             if work == "email sending":
                 store.conn.execute("UPDATE media_email_drafts SET state = 'approved'")
+        elif work == "launch hold":
+            from brindle.media import made_launches
+            from .media_fixtures import add_account
+
+            clock = SystemClock()
+            add_account(store, Platform.X)
+            launch = made_launches.create(store, {
+                "name": "Winter Blend", "launchAt": stamp, "hold": "page",
+                "pageUrl": "https://example.org/winter-blend", "networks": ["x"],
+            }, clock)
+            day = next(post for post in launch["posts"] if post["phase"] == "day")
+            made_launches.approve(store, launch["id"], day["id"], clock)
         elif work != "busy":
             add_delivery(store, Platform.INSTAGRAM, "waiting", stamp, state="scheduled")
             if work == "hosted":
@@ -287,6 +300,7 @@ def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api, mon
         add_delivery(store, Platform.X, "late", due, state="sent")
         store.conn.execute("UPDATE media_deliveries SET sent_at = ? WHERE id = 'late'", (sent_at,))
         add_delivery(store, Platform.BLUESKY, "pending", now.isoformat(), state="scheduled")
+        add_delivery(store, Platform.X, "simulation", now.isoformat(), dry_run=True)
         store.conn.execute(
             "INSERT INTO media_sources (id, kind, name, visibility, created_at) "
             "VALUES ('s1', 'github', 'r', 'public', '2026-12-01T00:00:00+00:00')")
@@ -296,6 +310,8 @@ def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api, mon
     [sent] = [post for post in today["posts"] if post.get("sent")]
     assert sent["slots"][0]["time"] == "00:05"
     assert [event["time"] for event in today["events"] if event.get("done")] == ["00:05"]
+    assert next(post for post in today["posts"] if post["id"] == "simulation")["previewed"]
+    assert next(event for event in today["events"] if event["id"] == "simulation")["previewed"]
     # no address is known, so none is made up; once one is, every screen's read carries it
     assert "url" not in sent
     link = "https://x.com/fern/status/1"
@@ -305,7 +321,8 @@ def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api, mon
     assert [post.get("url") for post in today["posts"] if post.get("sent")] == [link]
     assert [event.get("url") for event in today["events"] if event.get("done")] == [link]
     calendar = api("GET", "/v1/media/calendar").json()["posts"]
-    assert [slot.get("url") for post in calendar if post["status"] == "sent" for slot in post["slots"]] == [link]
+    assert [slot["url"] for post in calendar for slot in post["slots"] if "url" in slot] == [link]
+    assert next(post for post in calendar if post["id"] == "simulation")["slots"][0]["state"] == "previewed"
 
     # another window already changed the rule: a write based on the old one is refused, and the new one stands
     assert api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Background only", "was": "Quote freely"}).status_code == 200
@@ -325,9 +342,12 @@ def test_calendar_says_what_became_of_each_send(eastern):
     post = _composition(row, [
         {**slot, "platform": "x", "state": "sent", "sent_at": "2026-12-14T09:00:00+00:00"},
         {**slot, "platform": "bluesky", "state": "blocked"},
+        {**slot, "platform": "linkedin", "state": "sent", "dry_run": 1, "sent_at": "2026-12-14T09:00:00+00:00"},
     ])
     assert post["status"] == "sent"
-    assert [(s["state"], s.get("flagged", False)) for s in post["slots"]] == [("sent", False), ("failed", True)]
+    assert [(s["state"], s.get("flagged", False)) for s in post["slots"]] == [
+        ("sent", False), ("failed", True), ("previewed", False),
+    ]
     # the send shows when it left, not when it was due
     assert (post["slots"][0]["date"], post["slots"][0]["time"]) == ("2026-12-14", "04:00")
 
@@ -685,23 +705,28 @@ def test_a_paused_account_is_skipped_by_the_queue_until_it_is_resumed(api):
 def test_resume_asks_again_by_when_it_was_approved_not_when_the_runner_queued_it(api):
     from datetime import datetime, timedelta, timezone
 
-    from brindle.media import queue
+    from brindle.media import drafts, queue
     from brindle.media.clock import SystemClock
 
-    from .media_fixtures import add_account
+    from .media_fixtures import add_account, add_story
 
     api("PUT", "/v1/media/switch", json={"enabled": True})
     now = datetime.now(timezone.utc)
     with closing(MediaStore()) as store:
         account = add_account(store, Platform.X)
         for ref, approved in (("old", now - timedelta(days=3)), ("new", now - timedelta(hours=1))):
+            add_story(store, ref, ref)
             store.conn.execute(
                 "INSERT INTO media_drafts (id, account_id, platform, kind, text, stakes, state, content_hash, created_at, updated_at) "
-                "VALUES (?, ?, 'x', 'post', ?, 'low', 'approved', ?, ?, ?)", (ref, account.id, ref, ref, approved.isoformat(), approved.isoformat()))
+                "VALUES (?, ?, 'x', 'post', ?, 'low', 'approved', ?, ?, ?)",
+                (ref, account.id, ref, drafts.content_hash(ref), approved.isoformat(), approved.isoformat()),
+            )
+            store.conn.execute("UPDATE media_drafts SET source_item_ids_json = json_array(?) WHERE id = ?", (ref, ref))
             queue.schedule(store, ref, SystemClock())      # the runner queues both just now, the old one after an outage
 
     api("PUT", f"/v1/media/accounts/{account.id}/pause", json={"paused": True})
     api("PUT", f"/v1/media/accounts/{account.id}/pause", json={"paused": False, "mode": "all", "askAgain": True})
+    assert api("POST", "/v1/media/review/drafts/old/decision", json={"action": "approve", "revision": 1}).status_code == 409
     with closing(MediaStore()) as store:
         states = dict(store.conn.execute("SELECT id, state FROM media_drafts").fetchall())
         assert states == {"old": "awaiting_approval", "new": "scheduled"}

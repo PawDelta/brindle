@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ReturnIcon } from "../icons";
-import { button, CARD, EMPTY, main,PlatformMark, SectionHead } from "../parts";
+import { button, CARD, EMPTY, main,PlatformMark, PREVIEWED, SectionHead } from "../parts";
 import { PostLink } from "../PostLinks";
 import { normalizePostUrl, shortCount, type Answer, type ReceiptsData, type Send, type SendOutcome, type SendState } from "./model";
 
@@ -36,6 +36,7 @@ function Views({ send }: { send: Send }) {
 
 function SendRow({ send, state, week, selected, onSelect }: { send: Send; state: SendState; week: boolean; selected: boolean; onSelect: () => void }) {
   const s = STATE[state];
+  const previewed = state === "sent" && send.dryRun;
   return (
     <li>
       <div className={`${ROW} ${selected ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}>
@@ -43,7 +44,7 @@ function SendRow({ send, state, week, selected, onSelect }: { send: Send; state:
           <span className="whitespace-nowrap font-mono text-sm text-ink">{week && <span className="text-ink-3">{send.day} </span>}{send.time}</span>
           <PlatformMark platform={send.platform} size={14} />
         </span>
-        <button type="button" onClick={onSelect} aria-current={selected || undefined} data-send={send.id} data-state={state} className="min-w-0 text-left">
+        <button type="button" onClick={onSelect} aria-current={selected || undefined} data-send={send.id} data-state={previewed ? "previewed" : state} className="min-w-0 text-left">
           <span className="block truncate text-sm font-medium leading-5">{send.title}</span>
           <span className="block truncate text-[13px] leading-[19px] text-ink-2">{send.detail}</span>
         </button>
@@ -53,7 +54,7 @@ function SendRow({ send, state, week, selected, onSelect }: { send: Send; state:
         </span>
         <span className="flex items-center justify-end gap-2 whitespace-nowrap text-[13px] text-ink">
           <span aria-hidden className={`size-1.5 rounded-full ${s.dot}`} />
-          {s.label}
+          {previewed ? PREVIEWED : s.label}
         </span>
       </div>
     </li>

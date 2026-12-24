@@ -49,6 +49,7 @@ export interface ApiSchema {
   MediaInsightIdeaDTO: MediaInsightIdeaDTO;
   MediaInsightPostDTO: MediaInsightPostDTO;
   MediaInsightWeekDTO: MediaInsightWeekDTO;
+  MediaLaunchPostActionDTO: MediaLaunchPostActionDTO;
   MediaNetworkInsightDTO: MediaNetworkInsightDTO;
   MediaOfferDTO: MediaOfferDTO;
   MediaOfferExampleDTO: MediaOfferExampleDTO;
@@ -1100,6 +1101,13 @@ export interface MediaInsightWeekDTO {
   posts: number;
   ratio: number | null;
   start: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaLaunchPostActionDTO".
+ */
+export interface MediaLaunchPostActionDTO {
+  revision?: number | null;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

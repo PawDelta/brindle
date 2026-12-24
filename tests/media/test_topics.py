@@ -86,7 +86,7 @@ def test_gdelt_corroborates_hacker_news_by_canonical_url(media_store):
     choice = PostingChoices(topic.kind, Platform.X, 1, 9, PostFormat.TEXT, 100, 0, 0, None)
     [ranked] = rank_topics(media_store, LOCAL_TEAM_ID, [TopicOption(topic, choice)],
                            company=CompanyContext(industry_terms=("sqlite",)), clock=clock)
-    assert "https://www.gdeltproject.org/" in ranked.reason
+    assert ranked.reason.count("https://www.gdeltproject.org/") == 1
     clock.elapsed += timedelta(days=1)
     [remaining] = discover_topics(media_store, LOCAL_TEAM_ID, sources=[], http_get=get, clock=clock)
     assert remaining.id == topic.id
@@ -355,6 +355,7 @@ def test_local_pass_ranks_topic_and_can_draft_it_after_acceptance(media_store, m
     first_decision = clock.now()
     clock.elapsed += timedelta(minutes=1)
     assert record_decision(media_store, LOCAL_TEAM_ID, decision, clock=clock) == decision
+    agent.run_once(media_store, clock=clock, connectors=[connector], writer=Writer(), topic_get=get)
     assert [(s.id, s.decision) for s in read_topics(media_store, LOCAL_TEAM_ID, clock=clock).suggestions] == [
         (shown.id, "accepted")]
     with pytest.raises(ServiceError) as conflict:

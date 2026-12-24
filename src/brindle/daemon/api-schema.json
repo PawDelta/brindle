@@ -5532,6 +5532,24 @@
       "title": "MediaInsightWeekDTO",
       "type": "object"
     },
+    "MediaLaunchPostActionDTO": {
+      "properties": {
+        "revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "title": "MediaLaunchPostActionDTO",
+      "type": "object"
+    },
     "MediaNetworkInsightDTO": {
       "$defs": {
         "MediaFindingDTO": {

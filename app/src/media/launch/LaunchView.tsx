@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ImageIcon, GithubMark, LinkGlyph, TextIcon, ThreadIcon } from "../icons";
-import { brandCardStyle, button, CARD, MarkSlots, PhotoBackdrop, PAGE_HEAD, PersonFace, PlatformMark, SectionHead, segment, SEGMENTS, WorkspaceLogo } from "../parts";
+import { brandCardStyle, button, CARD, MarkSlots, PhotoBackdrop, PAGE_HEAD, PersonFace, PlatformMark, PREVIEWED, SectionHead, segment, SEGMENTS, WorkspaceLogo } from "../parts";
 import { MarkLink } from "../PostLinks";
 import type { Platform, PostKind } from "../types";
 import { PLATFORM_NAMES } from "../types";
@@ -26,6 +26,7 @@ const STATUS: Record<LaunchStatus, { label: string; ready: boolean }> = {
   held: { label: "Ready", ready: true },
   scheduled: { label: "Scheduled", ready: true },
   sent: { label: "Sent", ready: true },
+  previewed: { label: PREVIEWED, ready: true },
   draft: { label: "To check", ready: false },
 };
 

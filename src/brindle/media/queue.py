@@ -17,7 +17,7 @@ from sqlite3 import Connection, Row
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from brindle.media import settings
+from brindle.media import drafts, settings, voice
 from brindle.media.adapters import SIGN_IN_REQUIRED, Adapter, handoff
 from brindle.media.clock import Clock
 from brindle.media.drafts import media_from_json
@@ -188,7 +188,8 @@ def due(store: MediaStore, clock: Clock) -> list[Delivery]:
 
 def record(store: MediaStore, delivery_id: str, receipt: Receipt, clock: Clock) -> None:
     """Record the result of a claim, including simulated sends and uncertain writes."""
-    if not store.switched_on() or not store.exists():
+    # The switch stops new sends. A send already in flight still needs its receipt.
+    if not store.exists():
         return
     with store.transaction() as conn:
         row = conn.execute(
@@ -347,10 +348,7 @@ def _draft(conn: Connection, draft_id: str) -> Draft:
     row = conn.execute("SELECT * FROM media_drafts WHERE id = ?", (draft_id,)).fetchone()
     if row is None:
         raise ValueError("Unknown draft")
-    return Draft(row["id"], row["account_id"], Platform(row["platform"]), DraftKind(row["kind"]),
-                 row["text"], state=DraftState(row["state"]), revision=row["revision"],
-                 target=row["target"], warm=bool(row["warm"]),
-                 media=media_from_json(row["media_json"]), title=row["title"], privacy=row["privacy"])
+    return drafts.from_row(row)
 
 
 def _account(conn: Connection, draft: Draft) -> tuple[Account, ZoneInfo | None]:
@@ -393,16 +391,17 @@ def _decode_pacing(value: str | None, platform: Platform) -> Pacing:
 
 
 def _duplicate(conn: Connection, draft: Draft, dry_run: bool, *, claimed: bool = False) -> bool:
-    return conn.execute(
-        """SELECT 1 FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id
+    matches = conn.execute(
+        """SELECT d.media_json FROM media_deliveries q JOIN media_drafts d ON d.id = q.draft_id
            WHERE q.account_id = ? AND q.dry_run = ? AND COALESCE(q.text, d.text) = ?
              AND (q.draft_id != ? OR q.revision != ?)
              AND (q.state IN ('sending', 'pending', 'hosted_pending', 'hosted', 'sent', 'reconcile_required')
                   OR (? AND q.state IN ('scheduled', 'deferred')
-                      AND d.revision = q.revision AND d.state = 'scheduled'))
-           LIMIT 1""",
+                      AND d.revision = q.revision AND d.state = 'scheduled'))""",
         (draft.account_id, dry_run, draft.text, draft.id, draft.revision, not claimed),
-    ).fetchone() is not None
+    )
+    attached = [(m.kind, m.url, m.alt) for m in draft.media]
+    return any(attached == [(m.kind, m.url, m.alt) for m in media_from_json(row["media_json"])] for row in matches)
 
 
 def _outside_quiet(value: datetime, policy: Pacing) -> datetime:
@@ -477,7 +476,7 @@ def _claim_due(store: MediaStore, clock: Clock, accounts: set[str] | None = None
         for row in rows:
             if row["account_id"] in seen or (accounts is not None and row["account_id"] not in accounts):
                 continue
-            delivery = _claim(conn, row, now, global_dry_run)
+            delivery = _claim(store, row, now, global_dry_run)
             if delivery is not None:
                 claimed.append(delivery)
                 seen.add(delivery.account_id)
@@ -486,7 +485,31 @@ def _claim_due(store: MediaStore, clock: Clock, accounts: set[str] | None = None
     return claimed
 
 
-def _claim(conn: Connection, row: Row, now: datetime, global_dry_run: bool) -> Delivery | None:
+def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: datetime) -> bool:
+    if not draft.source_item_ids:
+        return False
+    conn = store.conn
+    approval = conn.execute("SELECT released_rule_json FROM media_post_approvals WHERE id = ?",
+                            (row["approval_id"],)).fetchone()
+    released_rule = tuple(json.loads(approval[0])) if approval and approval[0] else None
+    evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
+    problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
+                             title=draft.title, own=draft.own)
+    if len(evidence) != len(draft.source_item_ids):
+        problems += ("A source is no longer available to quote.",)
+    if not problems:
+        return False
+    conn.execute("UPDATE media_deliveries SET state = 'cancelled' WHERE id = ?", (row["id"],))
+    conn.execute(
+        """UPDATE media_drafts SET state = 'embargoed', revision = revision + 1, batch_id = NULL,
+                  reasons_json = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'scheduled'""",
+        (json.dumps(problems), _stamp(now), draft.id, draft.revision),
+    )
+    return True
+
+
+def _claim(store: MediaStore, row: Row, now: datetime, global_dry_run: bool) -> Delivery | None:
+    conn = store.conn
     draft = _draft(conn, row["draft_id"])
     account, zone = _account(conn, draft)
     dry_run = bool(row["dry_run"]) or account.dry_run or global_dry_run
@@ -507,6 +530,8 @@ def _claim(conn: Connection, row: Row, now: datetime, global_dry_run: bool) -> D
     if due_at is None or due_at > now.astimezone(timezone.utc):
         conn.execute("UPDATE media_deliveries SET state = 'deferred', due_at = ? WHERE id = ?",
                      (_stamp(due_at or now), row["id"]))
+        return None
+    if _hold_if_source_changed(store, row, draft, now):
         return None
     conn.execute("UPDATE media_deliveries SET state = 'sending', dry_run = ?, text = ? WHERE id = ?",
                  (dry_run, draft.text, row["id"]))

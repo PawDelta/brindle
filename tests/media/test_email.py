@@ -346,6 +346,22 @@ def test_an_account_changed_after_approval_sends_nothing(mailchimp, monkeypatch,
     assert not transport.calls("POST", "/campaigns$") and not transport.calls("POST", "/actions")
 
 
+@pytest.mark.variant("A preview opened before the account went live must still require preview approval.")
+def test_a_preview_cannot_approve_an_account_that_has_gone_live(mailchimp):
+    store, transport = mailchimp
+    draft = make_draft(store)
+    shown = delivery.view(store, draft.id, Clock())
+    accounts.update(store, "mailchimp", {"live": True}, Clock())
+
+    with pytest.raises(DraftConflict):
+        delivery.decide(store, draft.id, {
+            "action": "approve", "revision": shown["revision"], "expectedLive": shown["live"],
+        }, Clock())
+
+    assert get(store, draft.id).state is DraftState.AWAITING_APPROVAL
+    assert not transport.calls("POST", "/campaigns$")
+
+
 @pytest.mark.variant("a pause while the campaign is being made must stop it before the tool is asked to send")
 def test_an_account_paused_while_the_campaign_is_made_sends_nothing(mailchimp):
     store, transport = mailchimp
@@ -909,6 +925,11 @@ def test_skipping_a_queued_story_email_cancels_its_send(mailchimp, monkeypatch):
     email = routes_media_email.post_version(store, clock, {}, {
         "kind": "story", "accountId": "mailchimp", "parentId": post.id, "revision": post.revision,
     })
+    with pytest.raises(DraftConflict):
+        delivery.decide(store, email["id"], {
+            "action": "approve", "revision": email["revision"], "expectedLive": False,
+        }, clock)
+    assert get(store, email["id"]).state is DraftState.AWAITING_APPROVAL
     review.decide_story(store, [{"id": post.id, "revision": post.revision, "action": "approve"}],
                         {"id": email["id"], "revision": email["revision"]}, clock)
     scheduled = get(store, email["id"])
