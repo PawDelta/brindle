@@ -3180,12 +3180,14 @@ def unshare_doc(db: DB, params: dict, body: Body) -> Any:
     if kept is None or not kept.get("server_id"):
         return docs_api("DELETE", _doc_path(params, "share", kind, scope_id), repo=repo)
     server = {"id": kept["server_id"]}
-    got = docs_api("DELETE", _doc_path(server, "share", kind, scope_id), repo=repo)
     shared = [s for s in kept.get("shared") or [] if s != {"kind": kind, "id": scope_id}]
-    local_library.update(params["id"], shared=shared)
-    if not shared and library_on_this_mac(repo):
+    copy_goes = not shared and library_on_this_mac(repo)
+    if copy_goes:           # read first: when this fails, nothing has changed
         mine = docs_api("GET", "/analysis-docs", repo=repo, scope="user", query={"archived": "1"}).get("docs") or []
         archived_at = next((d.get("archived_at") for d in mine if d.get("doc_id") == server["id"]), None)
+    got = docs_api("DELETE", _doc_path(server, "share", kind, scope_id), repo=repo)
+    local_library.update(params["id"], shared=shared)
+    if copy_goes:
         docs_api("DELETE", _doc_path(server), repo=repo)
         local_library.update(params["id"], server_id=None,      # its archive went with the server copy
                              archived_at=archived_at or kept.get("archived_at"))

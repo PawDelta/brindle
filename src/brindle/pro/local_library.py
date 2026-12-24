@@ -467,15 +467,15 @@ def server_copy(doc_id: str, client=None, store=None) -> str:
     record = get(doc_id, store)
     if record is None:
         raise KeyError(doc_id)
-    if record.get("server_id"):
-        return record["server_id"]
-    server_id = _upload(record, client, store)
+    server_id = record.get("server_id")
     if not server_id:
-        raise RuntimeError("the plan couldn't be put on brindle's servers to share it")
-    update(doc_id, store, server_id=server_id)
+        server_id = _upload(record, client, store)
+        if not server_id:
+            raise RuntimeError("the plan couldn't be put on brindle's servers to share it")
+        update(doc_id, store, server_id=server_id)
     try:
         _hand_over_archive(record, server_id, client, store)
-    except Exception:  # noqa: BLE001 - the record still holds it; the share goes on
+    except Exception:  # noqa: BLE001 - the record still holds it, for the next share or move
         log.info("archive of plan %s not handed to the server", doc_id, exc_info=True)
     return server_id
 

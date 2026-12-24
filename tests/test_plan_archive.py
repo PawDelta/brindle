@@ -80,6 +80,7 @@ def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, s
         assert set(listed(app)) == {doc} and listed(app, archived="1") == {}
 
 
+@pytest.mark.variant("A doc moved here shares its server copy's id and one shared from here doesn't: either must follow it")
 def test_library_doc_kept_on_this_mac_follows_its_server_copy(db, archiving):
     # A doc moved here keeps the server's id; one shared from here has an id of its own.
     for kept_id, server_id in (("moved", "moved"), ("local-1", "uploaded")):
@@ -92,7 +93,8 @@ def test_library_doc_kept_on_this_mac_follows_its_server_copy(db, archiving):
         assert listed(app) == {} == listed(app, scope="team:t_1")
         assert set(listed(app, archived="1")) == {"moved", "local-1"}
         assert app.post("/v1/analysis-docs/moved/unarchive").status_code == 200
-        assert app.post("/v1/analysis-docs/local-1/unarchive").status_code == 200
+        local_library.update("local-1", archived_at=5)      # not handed over yet: the team view's id clears it too
+        assert app.post("/v1/analysis-docs/uploaded/unarchive").status_code == 200
         assert set(listed(app)) == {"moved", "local-1"} and listed(app, archived="1") == {}
 
 
@@ -104,6 +106,9 @@ def test_library_doc_keeps_its_archive_when_shared_and_unshared(db, archiving, m
     team = {"scope": "team:t_1"}
     with reader() as app:
         assert app.post(f"/v1/analysis-docs/{kept}/archive").status_code == 200
+        archiving.archive_answer = (500, {"error": "boom"})     # the share stands, and the next one hands it over
+        assert app.post(f"/v1/analysis-docs/{kept}/share", json=team).status_code == 200
+        archiving.archive_answer = None
         assert app.post(f"/v1/analysis-docs/{kept}/share", json=team).status_code == 200
         assert listed(app) == {} == listed(app, **team)
         archiving.docs["uploaded"]["archived_at"] = None        # unarchived on the website

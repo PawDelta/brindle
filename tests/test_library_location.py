@@ -727,11 +727,16 @@ def test_an_archived_library_doc_stays_archived_across_moves(remote):
 
     archive = "POST /analysis-docs/uploaded/archive"
     remote.routes[archive] = [(500, {"error": "boom"})]
-    remote.routes["GET /analysis-docs/uploaded"] = [(200, {"id": "uploaded"})]
-    assert local_library.set_location("server")["left"] == 1        # not archived there yet: it stays here
+    remote.routes["GET /analysis-docs/uploaded"] = [(200, {"id": "uploaded", "files": [], "scopes": SHARED[:1]})]
+    for _ in range(2):
+        assert local_library.set_location("server")["left"] == 1    # not archived there yet: it stays here
+    assert len(remote.uploads) == 1
+    remote.routes[MINE] = [(200, {"docs": [{"doc_id": "uploaded", "archived_at": None}]})]
+    remote.routes["DELETE /analysis-docs/uploaded"] = [(200, {})]
+    local_library.set_location("local")
+    assert [d["archived_at"] for d in local_library.listed()] == [5]
     remote.routes[archive] = [(200, {"id": "uploaded"})]
-    assert local_library.set_location("server")["left"] == 0
-    assert len(remote.uploads) == 1 and local_library.records() == []
+    assert local_library.set_location("server")["left"] == 0 and local_library.records() == []
 
 
 @pytest.mark.parametrize("status", [503, pytest.param(404, marks=pytest.mark.variant(
