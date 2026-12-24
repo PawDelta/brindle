@@ -1277,7 +1277,11 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
 
 
 def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None] | None,
-                     now: float, *, user_library: bool = False, model_cap_only: bool = False) -> quota.Forecast | None:
+                     now: float, *, user_library: bool = False,
+                     shown: dict[str, quota.Quota] | None = None) -> quota.Forecast | None:
+    """The forecast ``name``'s new work is judged on. ``shown``: each provider's
+    reading already forecast; the same one is forecast again only for a cap on
+    this profile's model, and another one (its own subscription) always."""
     from brindle import policy, provider_health
 
     profile = load_profile(name, None if user_library else repo_root)
@@ -1285,12 +1289,17 @@ def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None]
     if provider not in quota.PROVIDERS or provider == "native":
         return None
     reading = quota.get(provider, repo_root=repo_root, env=profile.env, auth=profile.auth, now=now)
-    if reading is None or (model_cap_only and not any(w.name for w in reading.windows)):
+    if reading is None:
+        return None
+    seen = shown is not None and reading == shown.get(provider)
+    if seen and not any(w.name for w in reading.windows):
         return None
     model = resolved[1] if resolved else policy._profile_fields(
         name, repo_root, resolve_version=True, user_library=user_library)[1]
-    if model_cap_only and not any(provider_health._window_applies(w, model) for w in reading.windows):
-        return None
+    if shown is not None and not any(provider_health._window_applies(w, model) for w in reading.windows):
+        if seen:
+            return None
+        model = None    # the account's own windows: one forecast, however many profiles read it
     return quota.forecast(reading, model=model, now=now)
 
 

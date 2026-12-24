@@ -208,18 +208,27 @@ def test_routing_read_names_the_providers_token_saving_moves_work_off(routing_cl
     assert routing["saving"] == saving
 
 
-@pytest.mark.parametrize("cap", [
-    pytest.param(None, marks=pytest.mark.variant("a worker can disable saving for a plan window on its supervisor")),
-    pytest.param("Sonnet", marks=pytest.mark.variant(
+@pytest.mark.parametrize("cap,auth", [
+    pytest.param(None, None, marks=pytest.mark.variant("a worker can disable saving for a plan window on its supervisor")),
+    pytest.param("Sonnet", None, marks=pytest.mark.variant(
         "a named cap can run short on a plan at its limit yet on track, when another profile cannot load")),
+    pytest.param(None, "subscription", marks=pytest.mark.variant(
+        "beside a personal API key, only subscription profiles read the plan, which is shown once")),
 ])
-def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch, tmp_path, cap):
+def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch, tmp_path, cap, auth):
     now = 1800000000
     monkeypatch.setattr(quota.time, "time", lambda: now)
     affected = quota.Window(97 if cap is None else 84, now + 175392, 10080, cap)
     windows = [affected] if cap is None else [quota.Window(97, now + 3600, 10080), affected]
     reading = quota.Quota("claude", windows, updated_at=now)
-    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: reading if provider == "claude" else None)
+    monkeypatch.setattr(quota, "get", lambda provider, **kwargs:
+                        reading if provider == "claude" and kwargs.get("auth") == (auth or kwargs.get("auth")) else None)
+    if auth:
+        library = tmp_path / ".brindle" / "agents"
+        library.mkdir(parents=True)
+        for name, model in (("plan-sonnet", "sonnet"), ("plan-opus", "opus")):
+            (library / f"{name}.md").write_text(
+                f"---\nname: {name}\nprovider: claude\nmodel: {model}\nauth: {auth}\n---\n")
     ws = Workspace("root", str(tmp_path), "main", "root", "", None, str(tmp_path), None, "", 0.0)
     db.add_workspace(ws)
     root = Agent("session", ws.id, "supervisor", "claude", None, "interactive", "running", "", None, now)
@@ -233,6 +242,8 @@ def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch
     routing = routing_client.get("/v1/routing", params={"repo": ws.repo_root})
     assert routing.status_code == 200, routing.text
     forecast = routing.json()["forecast"]
+    if auth:
+        assert [(row["provider"], row["state"]) for row in forecast] == [("claude", "shortfall")]
     if cap:
         assert any(row["state"] == "on_track" and row["model"] is None for row in forecast)
         assert any(row["state"] == "shortfall" and row["model"] and row["governing_window"] == cap for row in forecast)

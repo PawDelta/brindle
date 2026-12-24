@@ -308,7 +308,8 @@ def _list(v):
 def subscription_forecast(repo: str, *, user_library: bool = False,
                           model_fields: Callable[[str], tuple[str, str | None] | None] | None = None,
                           saving: set[str] | None = None) -> list[quota.Forecast]:
-    """Plan windows and named model caps, using the same scope as dispatch.
+    """Plan windows and named model caps, using the same scope as dispatch: a
+    profile's own subscription (its env or auth) is forecast beside the default.
     ``saving``, when given, gets the providers token saving moves work off now."""
     now = time.time()
     readings = {provider: reading for provider in quota.PROVIDERS if provider != "native"
@@ -323,7 +324,7 @@ def subscription_forecast(repo: str, *, user_library: bool = False,
         try:
             projection = autopilot._saving_forecast(
                 profile.name, repo, model_fields(profile.name) if model_fields else None, now,
-                user_library=user_library, model_cap_only=True,
+                user_library=user_library, shown=readings,
             )
         except (KeyError, profiles.ProfileError):
             continue
