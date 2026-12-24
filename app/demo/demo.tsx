@@ -18,17 +18,34 @@ import { markOnboarded } from "../src/api/providers";
 import { PtyViewsProvider } from "../src/api/ptyView";
 import type { InboxItemDTO } from "../src/api/schema";
 import { field } from "../src/components/ui";
+import { AUTOMATION, OFFER, OUTREACH } from "../src/media/outreach/fixtures";
+import { youSend } from "../src/media/outreach/sendRules";
 import { createAppStore } from "../src/store/store";
 import { startSync } from "../src/store/sync";
 import { FakeDaemon } from "../src/test/fakeDaemon";
+import { calendarFixture } from "../src/media/calendar/fixtures";
 import { usageScenario, type UsageScenario } from "../src/test/usage";
 import { BRINDLE_HOME, ORGS, README_BASE, README_DIFF, README_FILE, data } from "../shots/fixtures";
 import "./demo.css";
+import { DEMO_MEDIA_WORKSPACE, demoMediaReview, seedDemoEmail } from "./mediaEmail";
+import { seedDemoLaunches } from "./mediaLaunches";
 import { RECORDING, mergedSession, mergedWorkers, recordingUsage, startRecording } from "./recording";
 
 // The demo is an app past its first launch (the real gate in App.tsx still runs).
 markOnboarded();
 const daemon = new FakeDaemon(structuredClone(data));
+daemon.mediaOutreach = structuredClone(OUTREACH);
+for (const item of [...daemon.mediaOutreach.replies, ...daemon.mediaOutreach.leads, ...daemon.mediaOutreach.prospects]) {
+  if (!item.draft) continue;
+  item.draft.revision = 1;
+  const cold = "state" in item ? item.cold !== false : "cold" in item && item.cold;
+  item.draft.youSend = youSend(item.who.platform, item.draft.channel, cold);
+}
+daemon.mediaAutomation = structuredClone({ ...AUTOMATION, offers: [OFFER] });
+daemon.mediaCalendar = calendarFixture();
+daemon.mediaReviewData = demoMediaReview();
+seedDemoEmail(daemon);
+seedDemoLaunches(daemon);
 // brindle's home is Sam's, so the scratch session under it reads as one (its ⋯ offers Move to a repo…).
 daemon.data.meta = { ...daemon.data.meta, db_path: `${BRINDLE_HOME}/brindle.db` };
 const base = structuredClone(daemon.data.account);
@@ -203,7 +220,8 @@ function Demo() {
   };
   return (
     <>
-      <App key={key} store={store} client={client} refresh={sync.refresh} openUrl={(url) => (window.open(url, "_blank", "noopener"), Promise.resolve())} />
+      <App key={key} store={store} client={client} refresh={sync.refresh} mediaWorkspaceName={DEMO_MEDIA_WORKSPACE}
+        openUrl={(url) => (window.open(url, "_blank", "noopener"), Promise.resolve())} />
       <div className="fixed bottom-s2 left-[23.5rem] z-10 flex items-center gap-s1 rounded-md border border-line bg-surface px-s2 py-1 text-xs text-ink shadow-lg" data-testid="demo-switcher">
         <span className="font-semibold">Demo</span>
         <label className="flex items-center gap-1">

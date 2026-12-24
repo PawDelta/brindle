@@ -1,0 +1,4 @@
+.media-missed-card {
+  background: var(--card);
+  box-shadow: var(--m-shadow);
+}

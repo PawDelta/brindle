@@ -19,6 +19,7 @@ from brindle import db_compact, keys_cmds, repo_cmds
 from brindle.usage import format_tokens
 from brindle.config import write_template
 from brindle.db import DB, Workspace
+from brindle.media import cli as media_cli
 from brindle.profiles import list_profiles, load_profile
 
 class _App(typer.Typer):
@@ -92,6 +93,7 @@ agent_app = typer.Typer(no_args_is_help=True, help="Manage agents.")
 app.add_typer(agent_app, name="agent")
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
+app.add_typer(media_cli.app, name="media")
 app.add_typer(db_compact.app, name="db")
 trash_app = typer.Typer(no_args_is_help=True, help="Recover removed worktrees.")
 app.add_typer(trash_app, name="trash")

@@ -26,8 +26,9 @@ it("gives deep paths their room: one row per folder chain, the file's name kept 
     sessionFiles: { sup1: { [path]: "a = 2\n", "src/brindle/daemon/routes.py": "b = 2\n" } },
   });
   const { client, store, sync } = connectDaemon(daemon);
-  renderApp(<App client={client} store={store} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO, agent: "sup1" }} />);
-  fireEvent.click(await screen.findByRole("button", { name: /Review & open PR/ }));
+  renderApp(<App client={client} store={store} refresh={sync.refresh} initialRoute={{
+    screen: "session", root: "sup1", repo: REPO, agent: "sup1", sheet: { kind: "review" },
+  }} />);
   const sheet = await screen.findByRole("dialog", { name: "Review & open PR" });
   fireEvent.click(within(sheet).getByTestId("review-changes"));
   const files = await within(sheet).findByRole("navigation", { name: "Changed files" });

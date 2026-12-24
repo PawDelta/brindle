@@ -1,0 +1,58 @@
+from contextlib import closing
+
+from brindle.media import composer, networks
+from brindle.media.store import MediaStore
+from brindle.media.types import Platform
+
+from .test_api import api  # noqa: F401
+
+
+class Fake:
+    """A rewriter whose answer is the post cut to the limit it was given, so the limit is observable."""
+
+    def __init__(self, answer=None, *, cut=False):
+        self.answer, self.cut = answer, cut
+
+    def rewrite(self, text, request, platform, max_chars):
+        if self.cut:
+            return text if max_chars is None else text[:max_chars]
+        return self.answer
+
+
+def test_networks_answer_from_the_engine_table_so_a_new_network_needs_no_app_change(api, monkeypatch):
+    rules = networks.NetworkRules(
+        77, networks.MediaNeed.REQUIRED, frozenset({networks.MediaKind.VIDEO}), name="Xtra",
+        specs={networks.MediaKind.VIDEO: networks.MediaSpec(min_seconds=4, length_required=True)}, title_max=9,
+        caption_links=False, max_hashtags=7,
+    )
+    monkeypatch.setitem(networks.RULES, Platform.X, rules)
+    table = api("GET", "/v1/media/networks").json()["networks"]
+    assert table["x"] == {
+        "name": "Xtra", "maxChars": 77, "need": "required", "kinds": ["video"], "maxItems": 1,
+        "specs": {"video": {"minSeconds": 4, "lengthRequired": True}},
+        "titleMax": 9, "titleRequired": False, "takesThread": False, "formats": ["post"],
+        "captionLinks": False, "maxHashtags": 7,
+    }
+    assert table["bluesky"]["takesThread"] is True
+
+
+def test_ask_cuts_to_the_limit_of_the_network_it_is_asked_about(api, monkeypatch):
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+    monkeypatch.setattr(composer, "ModelRewriter", lambda: Fake(cut=True))
+    long = "A new roast has arrived at the shop. " * 20
+    body = {"text": long, "request": "Make it shorter"}
+    on_x = api("POST", "/v1/media/composer/ask", json={**body, "platform": "x"})
+    assert on_x.status_code == 200 and len(on_x.json()["text"]) == 280
+    assert api("POST", "/v1/media/composer/ask", json=body).json()["text"] == long
+
+
+def test_ask_refuses_a_missing_request_while_media_is_off_and_a_model_that_has_nothing(api, monkeypatch):
+    body = {"text": "A new roast.", "request": "Make it shorter"}
+    api("PUT", "/v1/media/switch", json={"enabled": False})
+    assert api("POST", "/v1/media/composer/ask", json=body).status_code == 409
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+    monkeypatch.setattr(composer, "ModelRewriter", lambda: Fake(None))
+    assert api("POST", "/v1/media/composer/ask", json={**body, "request": " "}).status_code == 400
+    assert api("POST", "/v1/media/composer/ask", json=body).status_code == 503
