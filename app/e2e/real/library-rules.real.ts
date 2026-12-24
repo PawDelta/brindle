@@ -387,6 +387,7 @@ step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into
   const shared = await plan("approved", "Retire the v1 reader");
   await openConv("owner", made.conv!);
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
   await expect(pick.locator(`option[value="${shared.doc}"]`)).toHaveCount(1);
@@ -411,6 +412,7 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   const closed = await plan("drafting", "Billing ledger");
   await openConv("owner", made.conv!);
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   await owner.getByRole("combobox", { name: "Library document to link" }).selectOption(closed.doc);
   const said = `the ledger plan ${tag()}`;

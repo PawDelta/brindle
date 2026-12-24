@@ -143,7 +143,7 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
   };
   return (
     <div className={`grid grid-cols-[28px_minmax(0,1fr)] items-start gap-3 ${removed ? "px-4 py-2" : ""} ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
-      {removed && !me ? <span aria-hidden /> : <PersonAvatar name={name} quiet you={!!me} />}
+      {removed && !me ? <span aria-hidden /> : <PersonAvatar name={name.replace(/^@/, "")} quiet you={!!me} />}
       <div className="min-w-0">
         {name && <p className="text-sm font-semibold text-ink">{name}</p>}
         {operation === "request" && <p className="text-[12.5px] font-medium text-ink-2">Work request</p>}

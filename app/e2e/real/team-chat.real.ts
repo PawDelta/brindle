@@ -251,11 +251,14 @@ step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document
   const doc = await drive<{ doc: string; title: string }>("decision", { topic: "cache plan" });
   for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
   await expect(pick.locator(`option[value="${doc.doc}"]`)).toHaveCount(1);
   await pick.selectOption(doc.doc);
   await expect(owner.getByTestId("library-linked")).toHaveAttribute("data-doc", doc.doc);
+  await owner.getByTestId("composer").getByRole("textbox").fill("Notes for the cache plan\n".repeat(40));
+  await expect(owner.getByRole("button", { name: "Remove the Library link" })).toBeInViewport();
   const said = `the plan for the cache ${tag()}`;
   await send(owner, said);
 

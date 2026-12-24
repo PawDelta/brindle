@@ -38,6 +38,7 @@ export interface ComposerProps {
   placeholder: string;
   people?: MentionScope;
   draftKey: string;
+  /* A choice in the compact add menu, kept mounted while the menu is closed. */
   addSlot?(open: boolean, close: () => void): ReactNode;
   dropping?: boolean;
   droppedFiles?: File[];
@@ -347,6 +348,10 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   };
   const documents = files.filter((f) => !f.image);
   const pictures = files.filter((f) => f.image);
+  const hasChips = above || files.length > 0 || pastes.length > 0 || (compact && linked);
+  // Cap both scrolling areas so a long draft leaves room for the chips and their controls.
+  const compactChipsHeight = "min(52px, 20vh)";
+  const compactDraftHeight = hasChips ? `calc(40vh - 12px - ${compactChipsHeight})` : "calc(40vh - 12px)";
   const draft = (
     <textarea
       ref={editor}
@@ -371,7 +376,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
         overflowY: "auto",
         resize: "none",
         minHeight: native ? 24 : 22,
-        ...(compact ? { maxHeight: "calc(40vh - 12px)" } : {}),
+        ...(compact ? { maxHeight: compactDraftHeight } : {}),
         // The top line fades while there is more above it.
         ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
       }}
@@ -441,8 +446,8 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
           : `rounded-[10px] focus-within:border-pass focus-within:shadow-[0_0_0_3px_var(--pass-soft)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}`}
         data-native={native || undefined}
       >
-        {(above || files.length > 0 || pastes.length > 0 || (compact && linked)) && (
-          <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto px-3 pt-3">
+        {hasChips && (
+          <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto px-3 pt-3" style={compact ? { maxHeight: compactChipsHeight } : undefined}>
             {above}
             {compact && linked && (
               <div>
