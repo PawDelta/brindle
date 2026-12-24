@@ -96,18 +96,33 @@ def source_reads(repo_root: str):
 
 
 @contextmanager
-def reading():
+def reading(*, join: bool = False):
     """Share profile text and resolution within a read, never across requests.
 
     Routing and diagnostics visit the same profiles through config, policy,
     lint and display helpers. Reuse the files and profiles already read;
     the next read sees edits to profiles, connections and org settings.
+    With ``join``, a read already open is kept; without it, this one
+    starts fresh whatever the caller holds.
     """
+    if join and _request_reads.get() is not None:
+        yield
+        return
     token = _request_reads.set({})
     try:
         yield
     finally:
         _request_reads.reset(token)
+
+
+@contextmanager
+def reading_with_entitlement(*, join: bool = False):
+    """One read of the profiles and of the Pro entitlement they are looked up
+    with (``reading`` and ``license.reading``, ``join`` as for both)."""
+    from brindle.pro import license
+
+    with reading(join=join), license.reading(join=join):
+        yield
 
 
 def _request_cached(fn):

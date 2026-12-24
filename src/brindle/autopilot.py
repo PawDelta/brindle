@@ -56,7 +56,7 @@ from pathlib import Path
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
 from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
-from brindle.profiles import load_profile
+from brindle.profiles import load_profile, reading_with_entitlement
 
 log = logging.getLogger(__name__)
 
@@ -1250,6 +1250,7 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
     return order, remaining, skipped, over
 
 
+@reading_with_entitlement(join=True)     # every candidate is judged from the same profiles
 def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task: str | None,
                      files: list[str] | None,
                      decision: dict | None = None, gate=None,
@@ -1531,6 +1532,7 @@ def _policy_context(db: DB, caller_id: str, given: dict | None) -> dict:
     return ctx
 
 
+@reading_with_entitlement(join=True)
 def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None = None,
                    task: str | None = None, files: list[str] | None = None,
                    weight: str | None = None, why: list[str] | None = None,
