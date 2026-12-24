@@ -61,7 +61,8 @@ def routing(db, repo, monkeypatch):
     return pick, now, reset, shortfall
 
 
-@pytest.mark.parametrize("weight", ["heavy", pytest.param(None, marks=pytest.mark.variant(
+@pytest.mark.parametrize("weight", [pytest.param("heavy", marks=pytest.mark.variant(
+    "a sized task takes the weight route")), pytest.param(None, marks=pytest.mark.variant(
     "an unsized task takes the default agent's path to the same reorder"))])
 def test_a_forecast_alone_keeps_new_work_on_its_provider(routing, weight):
     pick, _, _, _ = routing
