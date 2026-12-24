@@ -117,7 +117,7 @@ function PrivateNote({ link }: { link: "linked" | "none" | null }) {
 const supervisorPlaceholder = (link: "linked" | "none" | null) =>
   link === "none" ? "Message this session" : "Message your supervisor · what you write here is an instruction";
 
-export function SessionScreen({ client, root, repo, launched,refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
+export function SessionScreen({ client, root, repo, launched, refresh,store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
   const workspaces = useAppState((s) => s.workspaces);
   const inbox = useAppState((s) => s.inbox);
   const alive = useAppState((s) => s.alive);
