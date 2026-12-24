@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS review_cap_notices (
 );
 CREATE TABLE IF NOT EXISTS review_stall_notices (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS memory_index_asks (
+    path TEXT PRIMARY KEY,
+    asked_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
@@ -2962,6 +2966,7 @@ _set_up: dict[str, int] = {}
 
 
 _BUSY_WAIT = 30.0     # seconds a statement waits for another connection's lock
+_NO_BUSY_WAIT = 0.0
 
 
 class _Connection(sqlite3.Connection):
@@ -3959,6 +3964,37 @@ class DB:
         with self.tx() as c:
             return c.execute(f"INSERT OR IGNORE INTO {table} (workspace_id) VALUES (?)",
                              (workspace_id,)).rowcount == 1
+
+    def _memory_index_write(self, sql: str, values: tuple) -> bool:
+        """An optional write: skipped, not waited for, when the DB is busy."""
+        connection = (nullcontext(self.conn) if self.path == ":memory:" else
+                      closing(sqlite3.connect(self.path, timeout=_NO_BUSY_WAIT, isolation_level=None)))
+        try:
+            with connection as c:
+                return c.execute(sql, values).rowcount == 1
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                return False
+            raise
+
+    def claim_memory_index_ask(self, path: Path, now: float, last_allowed: float) -> bool:
+        """One reminder per index across sessions."""
+        return self._memory_index_write(
+            "INSERT INTO memory_index_asks (path, asked_at) VALUES (?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET asked_at=excluded.asked_at "
+            "WHERE memory_index_asks.asked_at <= ?", (paths.key(path), now, last_allowed))
+
+    def memory_index_asked_at(self, path: Path) -> float | None:
+        row = self.conn.execute(
+            "SELECT asked_at FROM memory_index_asks WHERE path=?",  # spelling-ok: stored and looked up as paths.key
+            (paths.key(path),)).fetchone()
+        return row["asked_at"] if row else None
+
+    def forget_memory_index_ask(self, path: Path, asked_at: float) -> None:
+        """Drop that ask only: another session may have made a newer one since."""
+        self._memory_index_write(
+            "DELETE FROM memory_index_asks WHERE path=? AND asked_at=?",  # spelling-ok: stored as paths.key
+            (paths.key(path), asked_at))
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:

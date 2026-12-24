@@ -4,8 +4,10 @@ import {
   recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus,
 } from "../api/activePing";
 import { DaemonError, type DaemonClient } from "../api/client";
+import type { OpenUrl } from "../api/open";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { UPGRADE_COMMAND } from "./EngineBanner";
+import { PrivacyPolicyLink } from "./PrivacyPolicyLink";
 import { button, quiet } from "./ui";
 
 const NOTICE_EXPOSURE_MS = 3000;
@@ -38,7 +40,7 @@ function isCovered(banner: HTMLElement): boolean {
 }
 
 /* Measure exposure in the foreground, with the banner clear of overlays. */
-export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { client: DaemonClient; onOpenPolicy: () => void; covered?: boolean }) {
+export function PrivacyNotice({ client, openUrl, covered = false }: { client: DaemonClient; openUrl?: OpenUrl; covered?: boolean }) {
   const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<NoticeError | null>(null);
@@ -208,19 +210,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       if (generation.current === current) setSaving(false);
     }
   };
-  const policyLink = (
-    <a
-      href="#privacy-policy"
-      className="text-pass underline underline-offset-2"
-      onClick={(event) => {
-        event.preventDefault();
-        if (!optIn) dismiss();
-        onOpenPolicy();
-      }}
-    >
-      privacy policy
-    </a>
-  );
+  const policyLink = <PrivacyPolicyLink openUrl={openUrl}>privacy policy</PrivacyPolicyLink>;
   const message = currentError?.kind === "wsl" ? (
     <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
       ? "to turn on the active-install count."
