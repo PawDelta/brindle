@@ -154,6 +154,7 @@ def test_l1_a_status_says_an_autopilot_goal_only_never_the_first_prompt_or_a_que
     assert session_log.status_body(db, "boss", "state")["goal"] == "Cache the search index"
 
 
+@pytest.mark.variant("state left by an earlier version: an unmarked goal, queued or remembered, may be the first prompt")
 def test_l1_a_status_an_earlier_version_left_behind_never_sends_the_first_prompt(db, tmp_path, monkeypatch):
     chat_cache.save_bootstrap(db, ORG, {"me": {"sub": "usr_me"}, "conversations": [
         {"conv": CONV, "type": "channel", "links": [ADDRESS]}]})
