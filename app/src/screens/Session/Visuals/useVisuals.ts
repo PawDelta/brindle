@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import type { BusEvent } from "../../../api/events";
-import { useAppState } from "../../../store/useStore";
+import type { AppState } from "../../../store/store";
+import { useAppState, useStore } from "../../../store/useStore";
 import type { VisualsClient } from "./client";
 
 export interface Visuals {
@@ -21,16 +22,47 @@ const about = (e: BusEvent, root: string) => e.kind.startsWith("visual.") && (e.
 // the session, so every one reads the list again: a read is one GET, and only while this session is open.
 const holdsChange = (e: BusEvent) => e.kind.startsWith("task.");
 
+// Keep only the most recently updated lists for each live client.
+const remembered = new WeakMap<VisualsClient, Map<string, VisualDTO[]>>();
+const MAX_REMEMBERED = 16;
+
+const accountScope = ({ account }: AppState) => {
+  // Without a confirmed identity, follow account changes but don't share lists across mounts.
+  if (!account || (account.signed_in && !account.subject && !account.email)) return account;
+  return JSON.stringify([account.signed_in, account.subject, account.subject ? null : account.email,
+    account.org_id ?? account.orgs?.find((o) => o.current)?.id]);
+};
+
+function remember(client: VisualsClient, key: string | null, visuals: VisualDTO[] | null) {
+  if (key === null) return;
+  let lists = remembered.get(client);
+  if (!lists) remembered.set(client, (lists = new Map()));
+  lists.delete(key);
+  if (visuals === null) return;
+  lists.set(key, visuals);
+  if (lists.size > MAX_REMEMBERED) lists.delete(lists.keys().next().value!);
+}
+
 export function useVisuals(client: VisualsClient, root: string): Visuals {
   // The engine leaves out kept plans the signed-in account can't open, so another account reads its own list.
-  const account = useAppState((s) => JSON.stringify([s.account?.signed_in, s.account?.subject ?? s.account?.email,
-    s.account?.org_id ?? s.account?.orgs?.find((o) => o.current)?.id]));
-  const session = useMemo(() => ({ client, root, account }), [client, root, account]);
-  const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] } | null>(null);
-  const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number } | null>(null);
+  const store = useStore();
+  const account = useAppState(accountScope);
+  const session = useMemo(() => ({ client, root, account, store,
+    key: typeof account === "string" ? JSON.stringify([root, account]) : null,
+  }), [client, root, account, store]);
+  const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] | null } | null>(null);
+  const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number; visuals: VisualDTO[] | null } | null>(null);
   useLayoutEffect(() => {
-    active.current = { session, running: false, pending: false, edits: 0 };
+    const visuals = session.key === null ? null : remembered.get(session.client)?.get(session.key) ?? null;
+    active.current = { session, running: false, pending: false, edits: 0, visuals };
     return () => { active.current = null; };
+  }, [session]);
+  const publish = useCallback((visuals: VisualDTO[] | null) => {
+    const reads = active.current;
+    if (!reads || reads.session !== session || accountScope(session.store.getState()) !== session.account) return;
+    reads.visuals = visuals;
+    remember(session.client, session.key, visuals);
+    setGot({ session, visuals });
   }, [session]);
   // The last visual.* event about this session, or task event, and each snapshot applied (a recovery
   // after missed events, which brings no event of its own): a new one reads the list again.
@@ -44,19 +76,19 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
     // Let an effect torn down in the same commit retire before it sends a request.
     await Promise.resolve();
     // Events queue one more read. Only a local edit can invalidate the result of this read.
-    while (active.current === reads && reads.pending) {
+    while (active.current === reads && reads.pending && accountScope(session.store.getState()) === session.account) {
       reads.pending = false;
       const edits = reads.edits;
       try {
         const visuals = await session.client.visuals(session.root);
-        if (active.current === reads && reads.edits === edits) setGot({ session, visuals });
+        if (active.current === reads && reads.edits === edits) publish(visuals);
       } catch (error) {
         if (active.current === reads && reads.edits === edits && error instanceof DaemonError
-          && (error.status === 404 || error.code === "locked")) setGot(null);
+          && (error.status === 404 || error.code === "locked")) publish(null);
       }
     }
     reads.running = false;
-  }, [session]);
+  }, [session, publish]);
   useEffect(() => { void reload(); }, [reload, changed]);
   // A read begun before a local edit could put back the row that the engine just changed.
   const change = useCallback(
@@ -64,15 +96,17 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
       const reads = active.current;
       if (!reads || reads.session !== session) return;
       reads.edits += 1;
-      setGot((g) => (g?.session === session ? { ...g, visuals: g.visuals.map((v) => (v.id === id ? (edit(v) ?? v) : v)) } : g));
+      if (reads.visuals) publish(reads.visuals.map((v) => (v.id === id ? (edit(v) ?? v) : v)));
       void reload();
     },
-    [session, reload],
+    [session, publish, reload],
   );
   // An answer to an older revision, landing after a newer one was read, doesn't put the old one back.
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
-  return { visuals: got?.session === session ? got.visuals : null, reload, put, read };
+  const visuals = got?.session === session ? got.visuals
+    : session.key === null ? null : remembered.get(client)?.get(session.key) ?? null;
+  return { visuals, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */
