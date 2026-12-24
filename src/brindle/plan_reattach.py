@@ -41,15 +41,19 @@ def _new_session(db: DB, plan_id: str, repo_root: str) -> None:
     except Exception:
         plan_ownership._stop_builder(db, root_id)
         raise
+    with db.tx() as c:      # queued with the move, not with the verdict: a verdict that fails after it can't lose it
+        plans._queue_message(c, root_id, f"You are taking over plan {plan_id} (\"{row['title']}\"): the session that "
+                             "had it has ended. Read it and its comments with read_plan and read_plan_state. What the "
+                             "person wants changed follows.", plan_id=plan_id)
 
 
-def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, dict]:
+def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
     """Before a Send back is recorded: continue the plan's stopped session, or start one when it
-    can't be continued. Returns the verdict to record and what plans.decide tells the supervisor of
-    it: ``taken_over`` (a new session has the plan) and ``again`` (it was sent back before, to a
-    session that stopped without revising it). The plan takes a whole verdict again, never a
-    follow-up, on a new draft if its version was approved. A live session's plan, or a stale
-    screen, is left as it is."""
+    can't be continued. Returns the verdict to record and whether it was sent back before, to a
+    session that stopped without revising it (plans.decide's ``again``). The plan takes a whole
+    verdict again, never a follow-up, on a new draft if its version was approved. Whatever would
+    refuse the verdict is checked first, so a refused one starts and moves nothing. A live
+    session's plan, or a stale screen, is left as it is, for the verdict's own checks."""
     from brindle import plan_docs
     from brindle.pro import shared_docs
     from brindle.service import sessions as svc
@@ -59,22 +63,27 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, dict]:
         p = plans.get(db, plan_id)
         visuals._unlocked(p["root_id"])
         root = db.get_agent(p["root_id"])
-        closed = p["state"] == plans.CLOSED
-        paused = p["state"] in ("open", "redirected") and _stopped(db, root)
-        if not (closed or paused) or not p["rev"] or body.get("rev") != p["rev"]:
-            return body, {}
-        if body.get("follow_up") and p["owner"] != (shared_docs.account() or ""):
-            return body, {}         # plan_followup refuses it: nothing is started for it
+        follow_up = bool(body.get("follow_up"))
+        if p["state"] != plans.CLOSED:
+            # A window showing another state than the plan's is out of date: its verdict is refused.
+            if p["state"] != ("redirected" if follow_up else "open") or not _stopped(db, root):
+                return body, False
+        if not p["rev"] or (body.get("rev") != p["rev"]
+                            and not plans.came_in_as(db, p, plans._version(body.get("version")))):
+            return body, False
+        if follow_up and p["owner"] != (shared_docs.account() or ""):
+            return body, False      # plan_followup refuses it
         plans._check_version_on_screen(db.conn, p, body.get("on_screen_version", plans.NOT_SAID))
-        continues = _can_continue(db, root, plan_id)
-        if continues:
+        plans._feedback(db, p, body.get("picks"), body.get("comments"), body.get("note"))
+        plan_docs._attachments(db, p, body.get("attachments"))
+        if _can_continue(db, root, plan_id):
             svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
         else:
             _new_session(db, plan_id, p["visual"]["repo_root"])
-        again = (p["decision"] or {}).get("approved") is False
+        rev = p["rev"]
+        if plans.phase(db, plan_id) == plans.P_APPROVED:    # it may ask the Library, and fail: nothing is lost yet
+            rev = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev)["draft_rev"]
         with db.tx() as c:      # sent back before, to a session that stopped: this verdict replaces that one
-            c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state='redirected'", (plan_id, p["rev"]))
-        body = {k: v for k, v in body.items() if k not in ("follow_up", "version")}
-        if plans.phase(db, plan_id) == plans.P_APPROVED:
-            body["rev"] = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=p["rev"])["draft_rev"]
-        return body, {"taken_over": not continues, "again": again}
+            c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state='redirected'", (plan_id, rev))
+        return ({**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev},
+                (p["decision"] or {}).get("approved") is False)

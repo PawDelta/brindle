@@ -315,5 +315,23 @@ def test_send_back_leaves_a_failed_chat_that_still_runs(db, worktree_session, mo
     db.set_status(root.id, "failed")
     monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
     body = {"rev": 1, "approved": False}
-    assert plan_reattach.for_send_back(db, pid, body) == (body, {})
+    assert plan_reattach.for_send_back(db, pid, body) == (body, False)
     assert db.get_agent(root.id).status == "failed"
+
+
+@pytest.mark.parametrize("refused", [
+    pytest.param({}, marks=pytest.mark.variant("review: a window still showing it open started a session, then got 409")),
+    pytest.param({"follow_up": True, "note": "x" * (visuals.MAX_NOTE + 1)},
+                 marks=pytest.mark.variant("review: feedback refused after the session had already started")),
+])
+def test_a_refused_send_back_starts_no_session(db, worktree_session, monkeypatch, refused):
+    root, pid = worktree_session
+    monkeypatch.setattr(plan_ownership, "_start_session", lambda *args: pytest.fail("a session was started"))
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)
+    assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
+    os.rmdir(db.get_workspace(root.workspace_id).path)      # it can't be continued: only a new session could take it
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        got = client.post(f"/v1/plans/{pid}/decide", json={"rev": 1, "approved": False, **refused})
+    assert got.status_code in (400, 409)
+    assert (plans.get(db, pid)["root_id"], plans.get(db, pid)["state"]) == (root.id, "redirected")
