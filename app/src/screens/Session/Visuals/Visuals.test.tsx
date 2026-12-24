@@ -823,11 +823,12 @@ describe("visuals", () => {
     expect(native.invoke).toHaveBeenCalledWith("visual_close", { label: "visual:v_8f2c:r2" });
   });
 
-  it("shows the docs button when the first list returns during ongoing task events", async () => {
+  it("shows the docs button during queued reads and immediately on reopen", async () => {
     const client = new FakeDaemon().client();
     const reads: ((rows: VisualDTO[]) => void)[] = [];
     vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
     function Docs() {
       const { visuals } = useVisuals(client, visual.session);
       return <VisualsButton visuals={visuals} onOpen={() => {}} />;
@@ -836,7 +837,9 @@ describe("visuals", () => {
       type: "stream", message: { type: "event", id, ts: now, kind: "task.queued", repo_root: REPO,
         root_id: "another-session", agent_id: null, workspace_id: null, task_id: `t_${id}`, payload: {} },
     }));
-    await act(async () => { render(inTestStore(<Docs />, store)); });
+    const open = () => render(inTestStore(<Docs />, store));
+    const first = open();
+    await act(async () => {});
     expect(screen.queryByTestId("visuals-button")).toBeNull();
     await task(1);
     await act(async () => store.dispatch({ type: "snapshot", workspaces: [] }));
@@ -855,29 +858,73 @@ describe("visuals", () => {
     await act(async () => reads[2]([]));
     expect(screen.queryByTestId("visuals-button")).toBeNull();
     expect(reads).toHaveLength(3);
+
+    await task(5);
+    await act(async () => reads[3]([{ ...visual, unread: false }]));
+    await task(6);
+    first.unmount();
+    open();
+    expect(screen.queryByTestId("visuals-button")).toBeTruthy();
+    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    await act(async () => reads[4]([visual]));
+    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    expect(reads).toHaveLength(6);
+    await act(async () => reads[5]([]));
+    expect(screen.queryByTestId("visuals-button")).toBeNull();
   });
 
   it("keeps loaded visuals through a transient failure and clears them when the session is unavailable", async () => {
     const client = new FakeDaemon().client();
     const read = vi.spyOn(client, "visuals").mockResolvedValue([visual]);
     const store = createAppStore();
-    const { result } = renderHook(() => useVisuals(client, visual.session), {
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
+    const open = () => renderHook(() => useVisuals(client, visual.session), {
       wrapper: ({ children }) => inTestStore(children, store),
     });
+    let view = open();
     await act(async () => {});
-    expect(result.current.visuals).toEqual([visual]);
+    expect(view.result.current.visuals).toEqual([visual]);
 
     read.mockRejectedValueOnce(new DaemonError("busy", "Read lane busy", 503));
-    await act(async () => result.current.reload());
-    expect(result.current.visuals).toEqual([visual]);
+    await act(async () => view.result.current.reload());
+    expect(view.result.current.visuals).toEqual([visual]);
 
     for (const [code, status] of [["locked", 403], ["not_found", 404], ["http", 404]] as const) {
       read.mockRejectedValueOnce(new DaemonError(code, "Unavailable", status));
-      await act(async () => result.current.reload());
-      expect(result.current.visuals).toBeNull();
-      await act(async () => result.current.reload());
-      expect(result.current.visuals).toEqual([visual]);
+      await act(async () => view.result.current.reload());
+      expect(view.result.current.visuals).toBeNull();
+      view.unmount();
+      view = open();
+      expect(view.result.current.visuals).toBeNull();
+      await act(async () => {});
+      expect(view.result.current.visuals).toEqual([visual]);
     }
+  });
+
+  it("remembers local answer and unread edits when leaving before refresh finishes", async () => {
+    const client = new FakeDaemon().client();
+    const reads: ((rows: VisualDTO[]) => void)[] = [];
+    vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
+    const open = () => renderHook(() => useVisuals(client, visual.session), {
+      wrapper: ({ children }) => inTestStore(children, store),
+    });
+    const first = open();
+    await act(async () => {});
+    await act(async () => reads[0]([visual]));
+    const picked = { ...visual, answer: answered.answer };
+    await act(async () => {
+      first.result.current.put(picked);
+      first.result.current.read(visual.id, visual.rev);
+    });
+    first.unmount();
+
+    const { result } = open();
+    expect(result.current.visuals).toEqual([{ ...picked, unread: false }]);
+    await act(async () => reads[1]([visual]));
+    expect(result.current.visuals).toEqual([{ ...picked, unread: false }]);
+    await act(async () => reads[2]([{ ...picked, unread: false }]));
   });
 
   it("starts reading a new session, client or account while the previous read is still pending", async () => {
@@ -888,6 +935,7 @@ describe("visuals", () => {
       vi.spyOn(source, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     }
     const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
     const { result, rerender } = renderHook(({ source, session }) => useVisuals(source, session), {
       initialProps: { source: client, session: visual.session },
       wrapper: ({ children }) => inTestStore(children, store),
@@ -906,6 +954,8 @@ describe("visuals", () => {
     await act(async () => store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other" } as AccountInfo }));
     expect(result.current.visuals).toBeNull();
     expect(reads).toHaveLength(4);
+    await act(async () => reads[3]([]));
+    expect(result.current.visuals).toEqual([]);
   });
 
   it("pins a plan and lights its dot once tasks queue behind it, from the task event alone", async () => {
