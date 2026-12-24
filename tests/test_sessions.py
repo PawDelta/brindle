@@ -1707,14 +1707,15 @@ def test_dropping_a_session_spares_a_pane_that_now_belongs_to_a_launching_chat(d
     assert tmux.window_alive(pane) == survives
 
 
-@pytest.mark.parametrize("setting, expires", [
-    (None, True),
-    pytest.param('{"paused_session_retention": "30"}', False, marks=pytest.mark.variant("A longer choice keeps an eight-day-old session")),
-    pytest.param('{"paused_session_retention": "forever"}', False, marks=pytest.mark.variant("Keeping sessions indefinitely disables age cleanup")),
-    pytest.param('{"paused_session_retention": []}', False, marks=pytest.mark.variant("An invalid setting fails closed")),
-    pytest.param('{', False, marks=pytest.mark.variant("Malformed config fails closed")),
+@pytest.mark.parametrize("setting, closed, expires", [
+    (None, False, True),
+    pytest.param('{"paused_session_retention": "30"}', False, False, marks=pytest.mark.variant("A longer choice keeps an eight-day-old session")),
+    pytest.param('{"paused_session_retention": "forever"}', False, False, marks=pytest.mark.variant("Keeping paused sessions indefinitely disables their age cleanup")),
+    pytest.param('{"paused_session_retention": "forever"}', True, True, marks=pytest.mark.variant("A closed chat on the main checkout still expires at seven days")),
+    pytest.param('{"paused_session_retention": []}', False, False, marks=pytest.mark.variant("An invalid setting fails closed")),
+    pytest.param('{', False, False, marks=pytest.mark.variant("Malformed config fails closed")),
 ])
-def test_retention_uses_age_for_paused_and_moved_sessions(db, root, monkeypatch, setting, expires):
+def test_retention_uses_age_for_paused_and_moved_sessions(db, root, monkeypatch, setting, closed, expires):
     from brindle import config, pool
 
     now = 2_000_000.0
@@ -1723,11 +1724,18 @@ def test_retention_uses_age_for_paused_and_moved_sessions(db, root, monkeypatch,
         add(db, root, f"moved{i}", since=now - 10 - i)
         db.set_mark(f"moved{i}", sessions.TRANSFERRED_TO, "old")
     add(db, root, "old", since=now - 8 * 86_400)
+    if closed:
+        db.update_agent("old", dismissed_at=now)
+        db.update_agent("paused0", dismissed_at=now)
     db.set_mark("old", sessions.TRANSFERRED_TO, "paused0")
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
     if setting is not None:
         config.user_config_path().write_text(setting)
+    if closed:
+        monkeypatch.setenv("BRINDLE_SESSION_DAYS", "30")
+        assert sessions.enforce(db, root.repo_root, now=now) == 0
+        monkeypatch.delenv("BRINDLE_SESSION_DAYS")
 
     assert sessions.enforce(db, root.repo_root, now=now) == int(expires)
     assert (db.get_agent("old") is None) == expires
@@ -1792,6 +1800,7 @@ def test_retention_keeps_paused_chat_when_workspace_is_missing(db, root, monkeyp
 def test_retention_spares_restore_and_signin_holds(db, root, monkeypatch):
     from brindle import debuglog, pool
 
+    monkeypatch.delenv("PGPASSWORD", raising=False)
     now = 2_000_000.0
     old = now - 8 * 86_400
     restoring = [f"restoring{i}" for i in range(6)]
@@ -1829,6 +1838,7 @@ def test_retention_spares_restore_and_signin_holds(db, root, monkeypatch):
     pytest.param("unreadable", marks=pytest.mark.variant("An unreadable restore record stops the whole pass")),
     pytest.param("unreadable-signin", marks=pytest.mark.variant("A malformed sign-in record stops further drops")),
     pytest.param("retention-extended", marks=pytest.mark.variant("A longer retention setting can arrive between drops")),
+    pytest.param("reopened", marks=pytest.mark.variant("A dismissed chat can reopen before its age drop is reached")),
 ])
 def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
     from contextlib import nullcontext
@@ -1839,6 +1849,8 @@ def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
     old = now - 8 * 86_400
     add(db, root, "first", since=old)
     add(db, root, "next", since=old - 1)
+    if change == "reopened":
+        db.update_agent("next", dismissed_at=now)
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
     forget = sessions._forget
@@ -1860,6 +1872,8 @@ def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
                 signin_pause._path().write_text('{"paused": null}', encoding="utf-8")
             elif change == "retention-extended":
                 config.set_user("paused_session_retention", "30")
+            elif change == "reopened":
+                db.update_agent("next", dismissed_at=None)
         return result
 
     monkeypatch.setattr(sessions, "_forget", drop)
@@ -1869,7 +1883,12 @@ def test_retention_rechecks_each_drop(db, root, monkeypatch, change):
     assert db.get_agent("first") is None and db.get_agent("next") is not None
 
 
-def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monkeypatch):
+@pytest.mark.parametrize("failure", [
+    pytest.param(None, marks=pytest.mark.variant("Retention can run while a sign-in pause is in progress")),
+    pytest.param("save", marks=pytest.mark.variant("A failed hold write must leave the worker running")),
+    pytest.param("pause", marks=pytest.mark.variant("A failed pause must remove the hold that preceded it")),
+])
+def test_retention_respects_the_signin_hold_during_pause(db, root, monkeypatch, failure):
     from concurrent.futures import ThreadPoolExecutor
 
     from brindle import pool
@@ -1880,6 +1899,15 @@ def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monk
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
     monkeypatch.setattr(signin_pause, "_expected", lambda: None)
+    monkeypatch.setattr(signin_pause, "_running", lambda _: {})
+
+    def concurrent_sweep():
+        other = DB()
+        try:
+            signin_pause.run(other)
+            return "worker" in signin_pause.paused_for_signin()
+        finally:
+            other.conn.close()
 
     def cull():
         other = DB()
@@ -1889,14 +1917,28 @@ def test_retention_spares_a_signin_pause_before_its_hold_is_saved(db, root, monk
             other.conn.close()
 
     def pause_worker(db_, agent):
-        db_.set_status(agent.id, "paused")
         with ThreadPoolExecutor(max_workers=1) as executor:
+            holds.append(executor.submit(concurrent_sweep).result())
+            if failure == "pause":
+                raise agents.AgentError("pause failed")
+            db_.set_status(agent.id, "paused")
             drops.append(executor.submit(cull).result())
 
-    drops = []
-    monkeypatch.setattr(agents, "pause_worker", pause_worker)
-    signin_pause._pause(db, signin_pause._load(), signin_pause._load(), "claude", [worker], "signed out", "")
+    def fail_write(_path):
+        raise OSError("could not create the sign-in state file")
 
+    holds, drops = [], []
+    monkeypatch.setattr(agents, "pause_worker", pause_worker)
+    if failure == "save":
+        monkeypatch.setattr(signin_pause.private_file, "create", fail_write)
+    signin_pause._pause(db, signin_pause._load(), "claude", [worker], "signed out", "")
+
+    if failure:
+        assert db.get_agent("worker").status == "idle"
+        assert "worker" not in signin_pause.paused_for_signin()
+        assert holds == ([True] if failure == "pause" else [])
+        return
+    assert holds == [True]
     assert drops == [0]
     assert db.get_agent("chat") is not None and db.get_agent("worker") is not None
     assert "worker" in signin_pause.paused_for_signin()

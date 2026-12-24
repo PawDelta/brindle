@@ -186,9 +186,11 @@ With no `WS` argument, commands act on the workspace you're in. The
 
 Paused sessions expire after 7 days by default. In Settings → General, use
 **Keep paused sessions** to choose 30 days or keep them until you remove them.
-Their branches stay. For CLI installations, set `paused_session_retention`
-to `"7"`, `"30"`, or `"forever"` in `~/.brindle/config.json`.
-`BRINDLE_SESSION_DAYS` overrides the saved choice.
+Their branches stay. Closed sessions are eligible for the hourly cleanup.
+Closed paused sessions that the worktree sweep leaves behind expire after
+7 days. For CLI installations, set `paused_session_retention` to `"7"`, `"30"`,
+or `"forever"` in `~/.brindle/config.json`. `BRINDLE_SESSION_DAYS` overrides
+both age limits.
 
 ## Agents and models
 

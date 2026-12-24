@@ -433,8 +433,12 @@ def sweep_loose(db, root: str, now: float) -> list[str]:
 
 
 def sweep(db, now: float | None = None) -> list[str]:
-    """All of the above, for every repo brindle knows. Never raises: a step
-    that fails is logged and the others still run."""
+    """Worktree cleanup and paused-session retention for every known repo.
+
+    Never raises: a step that fails is logged and the others still run.
+    """
+    from brindle import sessions
+
     now = time.time() if now is None else now
     done: list[str] = []
     try:
@@ -452,6 +456,10 @@ def sweep(db, now: float | None = None) -> list[str]:
     except Exception:  # noqa: BLE001
         log.exception("brindle: the finished-worktree sweep failed")
     for root in roots:
+        try:
+            sessions._drop_expired_in_repo(db, root, now)
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: the paused-session retention sweep of %s failed", root)
         try:
             done += sweep_loose(db, root, now)
         except Exception:  # noqa: BLE001

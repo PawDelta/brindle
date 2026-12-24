@@ -1664,7 +1664,7 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
             if not history.archive(db, ws, everyone, "worktree missing"):
                 done.append(f"kept the records of missing workspace {ws.id}: couldn't archive them")
                 continue
-            if os.path.isdir(ws.path) or any(sessions.subject_to_retention(a) for a in db.list_agents(ws.id)):
+            if os.path.isdir(ws.path) or sessions.worktree_retention_guard(db, ws.id):
                 continue
             workspaces.settle_landed(db, ws)
             pipeline.on_workspace_cleanup(db, ws)
@@ -1684,12 +1684,13 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
         if dirty:
             done.append(f"kept {ws.branch}: merged, but {len(dirty)} uncommitted file(s) in {ws.path}")
             continue
-        if any(sessions.subject_to_retention(a) for a in db.list_agents(ws.id)):
+        if sessions.worktree_retention_guard(db, ws.id):
             continue
         try:
             # Chosen from an earlier look: stop nothing, so a worker that is back
             # at work since keeps it (its CLI is then in use there).
-            removed = workspaces.remove(db, ws, stop=())
+            removed = workspaces.remove(db, ws, stop=(),
+                                        guard=lambda: sessions.worktree_retention_guard(db, ws.id))
         except (workspaces.WorkspaceError, git.GitError) as e:
             done.append(f"kept {ws.branch}: {e}")
             continue
@@ -1718,7 +1719,7 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
         # at its prompt (a supervisor between requests) and stays. Whether a
         # process has exited is only this server's panes' to say.
         paused_chat = sessions.subject_to_retention(a)
-        if a.dismissed_at is not None and not paused_chat:
+        if a.dismissed_at is not None:
             continue
         stopped = paused_chat or a.status == "paused" or (
             a.status in ("idle", "starting", "processing", "waiting", "unknown")
