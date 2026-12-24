@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, autopilot, cascade, plugins, policy, providers, quota, routing_goal, workspaces
+from brindle import agents, autopilot, cascade, plugins, policy, providers, quota, routing_goal, tmux, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 from brindle.profiles import load_profile
+
+MODEL_PROBLEM = agents.model_problem    # the real one, which ``boss`` fakes
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -52,9 +54,23 @@ def only(monkeypatch, installed: str) -> None:
     monkeypatch.setattr(agents, "model_problem", lambda name, ws, **kw: None)   # provisioning: not under test
 
 
+@pytest.mark.variant("Coverage can't tell one tmux read per route from one per candidate; this counts them")
+def test_a_route_reads_the_window_environment_once_and_the_next_route_again(db, repo, boss, monkeypatch):
+    only(monkeypatch, "claude")
+    monkeypatch.setattr(agents, "model_problem", MODEL_PROBLEM)
+    asked = []
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: asked.append(session) or {})
+
+    # The second as assign and handoff route: with the workspace the worker would launch in.
+    for routes, context in enumerate((None, {"mode": "assign", "workspace": boss}), start=1):
+        autopilot.choose_profile(db, "boss", str(repo), task="task", weight="medium", policy=context)
+        assert len(asked) == routes
+
+
 @pytest.mark.variant("each provider alone must staff every role: a role with no cross-provider fallback "
                      "only shows in the full provider-by-role grid")
-def test_every_role_finds_a_profile_on_the_one_installed_provider(db, repo, boss, monkeypatch):
+def test_every_role_finds_a_profile_on_the_one_installed_provider(db, repo, boss, monkeypatch,
+                                                                 pane_env_without_probes):
     # The owner's supervisor runs on Claude; with Claude gone the supervisor
     # takes another provider's built-in profile.
     config(repo, supervisor_profile="supervisor")
