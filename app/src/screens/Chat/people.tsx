@@ -49,6 +49,9 @@ const People = createContext<ChatPeople | null>(null);
 
 export const useChatPeople = () => useContext(People);
 
+export const countMembers = (roster: ChatPrincipalDTO[]) => roster.filter((p) => p.member !== false && !p.ai).length;
+export const memberCountLabel = (count: number) => `${count} ${count === 1 ? "member" : "members"}`;
+
 // Open remounts on account or generation changes. Keep its rendered identity even if
 // the store switches before an effect starts or a directory answer arrives.
 export function useDirectoryAccount(conv?: string) {
@@ -67,15 +70,23 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
   const [read, setRead] = useState<{ rows: ReadonlyMap<string, ChatPrincipalDTO>; reads: number; memberCount?: number }>({ rows: new Map(), reads: 0 });
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
+  const directory = useRef<Promise<ChatPrincipalDTO[]> | null>(null);
   const me = useAppState((s) => s.chat.me);
   const currentAccount = useDirectoryAccount(conv);
+  useEffect(() => {
+    const account = currentAccount();
+    // Keep the sender directory for this opening. Only the roster needs refreshing as the log moves.
+    directory.current = Promise.resolve().then(async () =>
+      account && currentAccount() ? (await client.chatPeople("", conv, account)).people ?? [] : [],
+    ).catch(() => []);
+  }, [client, conv, again, currentAccount]);
   useEffect(() => {
     const account = currentAccount();
     if (!account) return;
     let live = true;
     const current = () => live && currentAccount();
     Promise.allSettled([
-      Promise.resolve().then(async () => current() ? (await client.chatPeople("", conv, account)).people ?? [] : []),
+      directory.current,
       Promise.resolve().then(async () => current() ? (await client.chatMembers(conv, account)).members : undefined),
     ]).then((answers) => {
       const got = answers.flatMap((a) => (a.status === "fulfilled" ? a.value ?? [] : []));
@@ -89,7 +100,7 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
             rows.set(p.sub, { ...p, handle: p.handle || known?.handle, name: p.name || known?.name });
           }
         }
-        const memberCount = roster?.filter((p) => p.member !== false && !p.ai).length ?? before.memberCount;
+        const memberCount = roster ? countMembers(roster) : before.memberCount;
         return { rows, reads: before.reads + 1, memberCount };
       });
     });

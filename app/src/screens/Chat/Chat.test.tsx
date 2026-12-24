@@ -72,12 +72,13 @@ describe("Chat", () => {
       message(2, "continuation", { by: { ...maya, device: "another-device" } }),
       message(3, "same name, different person", { by: other }),
       message(4, "Maya again", { by: maya }),
+      message(5, "after lunch", { by: maya, at: 1765238400 + 60 * 60 }),
     ]);
     render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
     await screen.findByText("Maya again");
     const rows = screen.getAllByTestId("message-row");
-    expect(rows.map((row) => row.querySelector("[data-avatar]") !== null)).toEqual([true, false, true, true]);
-    expect(rows.map((row) => within(row).queryByRole("button", { name: "Maya" }) !== null)).toEqual([true, false, true, true]);
+    expect(rows.map((row) => row.querySelector("[data-avatar]") !== null)).toEqual([true, false, true, true, true]);
+    expect(rows.map((row) => within(row).queryByRole("button", { name: "Maya" }) !== null)).toEqual([true, false, true, true, true]);
   });
 
   it("c1 a reply opens in the thread panel", async () => {
@@ -623,14 +624,16 @@ describe("Chat draft_isolation", () => {
 /* A log whose newest events are not messages (an edit): the daemon's `have` and `head` count events, the
    rows it returns are only the messages. The read marker has to follow the events, not the rows. */
 describe("Chat event_reads", () => {
-  const open = (opts: { head: number; have: number; thread?: number; at?: number; threadPage?: ChatPageDTO }) => {
+  const open = (opts: { head: number; have: number; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO> }) => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: [{ conv: "c_general", type: "channel", name: "general", head: opts.head, read_seq: 0, unread: true }] } });
     const reads: { seq: number; root?: number }[] = [];
     const client = {
-      chatMessages: async (): Promise<ChatPageDTO> => ({ messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0 }),
+      chatMessages: async (): Promise<ChatPageDTO> => opts.channelPage ?? {
+        messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0,
+      },
       chatThread: async (): Promise<ChatPageDTO> => opts.threadPage ?? { messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 },
       chatRead: async (conv: string, seq: number, root?: number) => { reads.push({ seq, root }); return { conv, read_seq: seq, mentions: 0 }; },
       onBus: () => () => {},
@@ -716,10 +719,19 @@ describe("Chat event_reads", () => {
     expect(Math.max(...reads)).toBeLessThanOrEqual(401);
   });
 
-  it("event_reads a thread read through its own newest event sends the root with it", async () => {
-    const { reads } = open({ head: 2, have: 2, thread: 1 });
+  it("event_reads a thread reads through its own newest event and stays at the end when the root arrives", async () => {
+    const parent = deferred<ChatPageDTO>();
+    const { reads } = open({ head: 2, have: 2, thread: 1, channelPage: parent.promise });
     await screen.findByText("its reply");
     await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: 1 }));
+    const log = within(screen.getByTestId("thread-panel")).getByRole("log", { name: "Replies" });
+    Object.defineProperty(log, "scrollHeight", { configurable: true, value: 300 });
+    log.scrollTop = 300;
+    fireEvent.scroll(log);
+    Object.defineProperty(log, "scrollHeight", { value: 500 });
+    await act(async () => parent.done({ messages: [message(1, "first", { replies: 1 })], have: 2, head: 2 }));
+    expect(within(log).getByText("first")).toBeTruthy();
+    expect(log.scrollTop).toBe(500);
   });
 });
 
@@ -974,8 +986,12 @@ describe("Chat screens", () => {
     const { daemon, store } = chatApp([channelRow(conv)]);
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
-    fireEvent.click(header.getByRole("button", { name: /#.*search/ }));
-    fireEvent.click(header.getByRole("button", { name: "Rename" }));
+    const title = header.getByRole("button", { name: /#.*search/ });
+    fireEvent.click(title);
+    const rename = header.getByRole("button", { name: "Rename" });
+    fireEvent.mouseDown(rename);
+    act(() => { screen.getByRole("region", { name: "#search" }).focus(); });
+    fireEvent.click(rename);
     const input = header.getByRole("textbox") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "mine" } });
     const other = channelRow(conv, { name: "theirs", version: 2 });
@@ -1100,12 +1116,20 @@ describe("Chat screens", () => {
       { kind: "person", sub: "u_me", handle: "me", member: true },
       { kind: "person", sub: "u_maya", handle: "maya", member: true },
       { kind: "person", sub: "u_jon", handle: "jon", member: false },
+      { kind: "person", sub: "brindle", handle: "brindle", member: true, ai: true },
     ];
+    daemon.data.chat!.state.features = ["brindle"];
+    act(() => store.dispatch({ type: "chat_state", state: daemon.data.chat!.state }));
     fireEvent.click(await sidebarRow("c_search"));
     const header = await screen.findByTestId("channel-header");
     expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
     const actions = within(header);
-    expect(await actions.findByRole("button", { name: /^2\b.*members$/i })).toBeTruthy();
+    const roster = await actions.findByRole("button", { name: /^2\b.*members$/i });
+    fireEvent.click(roster);
+    const sheet = within(await screen.findByTestId("members"));
+    await sheet.findByTestId("ai-badge");
+    expect(sheet.getByRole("heading", { name: roster.textContent! })).toBeTruthy();
+    fireEvent.click(sheet.getByRole("button", { name: "Close sheet" }));
     fireEvent.click(actions.getByRole("button", { name: /#.*search/ }));
     fireEvent.click(actions.getByRole("button", { name: "Leave channel" }));
     await act(async () => { fireEvent.click(actions.getByRole("button", { name: "Leave" })); });

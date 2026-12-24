@@ -244,6 +244,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
     <div className={`group/message relative grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 ${threadOpen ? "isolate before:pointer-events-none before:absolute before:-inset-x-3 before:-inset-y-0.5 before:-z-10 before:rounded-md before:bg-[var(--here-block,var(--surface-2))]" : ""}`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
       data-thread-open={threadOpen || undefined}
+      title={continued && at ? at.toLocaleString() : undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
       {!continued && <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />}
       <div className="col-start-2 row-start-1 min-w-0 max-w-[640px]">

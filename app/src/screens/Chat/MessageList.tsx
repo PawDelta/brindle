@@ -39,6 +39,7 @@ export interface MessageListProps {
 export interface Chosen { seq: number }
 
 const dayOf =(at?: number) => (at ? new Date(at * 1000).toDateString() : "");
+const RUN_GAP_SECONDS = 15 * 60;
 
 function sameSender(a?: ChatBy, b?: ChatBy) {
   if (!a || !b || a.kind !== b.kind) return false;
@@ -63,6 +64,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
   const foot = Math.max(newest, watermark);
   // Older rows prepended by a page change the oldest seq, and may bring `at` into the list.
   const oldest = messages[0]?.seq ?? 0;
+  const hasIntro = !!intro;
   const shownAt = useRef<Chosen | undefined>(undefined);
   // A fill of a gap brings `at` in between rows without moving either end: it is scrolled to once it is there.
   const atLoaded = !!at && messages.some((m) => m.seq === at.seq);
@@ -92,7 +94,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, foot, oldest, pending.length, at, atLoaded, visible]);
+  }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible]);
 
   let lastDay = "";
   let gapAt = 0;                                     // the next of `gaps` to show
@@ -114,8 +116,9 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
         let gap: number | undefined;
         while (gapAt < gaps.length && m.seq > gaps[gapAt]) gap = gaps[gapAt++];
         const previous = messages[i - 1];
-        const continued = gap === undefined && !divider && sameSender(previous?.by, m.by);
-        return <div key={m.seq} data-message-entry className={`flex flex-col ${continued ? "mt-1" : spacing}`}>
+        const pause = !!previous?.at && !!m.at && Math.abs(m.at - previous.at) >= RUN_GAP_SECONDS;
+        const continued = gap === undefined && !divider && !pause && sameSender(previous?.by, m.by);
+        return <div key={m.seq} data-message-entry className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
           {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
           {divider && <div className="mb-3">{divider}</div>}{renderRow(m, continued)}
         </div>;

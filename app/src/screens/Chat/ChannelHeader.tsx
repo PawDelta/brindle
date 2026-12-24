@@ -5,9 +5,10 @@
 import { useRef, useState, type MouseEventHandler, type ReactElement } from "react";
 import { ChevronDownIcon } from "../../components/icons";
 import { field, main, panel, quiet } from "../../components/ui";
+import { useDismiss } from "../../media/useDismiss";
 import type { ChatConvDTO } from "../../store/chat";
 import { ConflictNote } from "./conflict";
-import { useChatFeature, useChatPeople } from "./people";
+import { memberCountLabel, useChatFeature, useChatPeople } from "./people";
 
 export interface ChannelHeaderProps {
   conv: ChatConvDTO;
@@ -84,11 +85,13 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
   const people = useChatPeople();
   const count = channel ? people?.memberCount : undefined;
   const [menu, setMenu] = useState(false);
+  const menuArea = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [edit, setEdit] = useState<{ key: "name" | "topic"; value: string; base: ChatConvDTO; was?: ChatConvDTO } | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useDismiss(menu, () => setMenu(false), menuArea);
   const sub = [conv.topic, linksLine(conv)].filter(Boolean).join(" · ");
   const title = <>{channel && <span className="mr-1 font-mono text-ink-3">#</span>}{convTitle(conv)}</>;
   const closeEditor = () => {
@@ -117,11 +120,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
   return (
     <header className="shrink-0 border-b border-line px-4 min-[420px]:px-8" data-testid="channel-header" data-state={conv.state ?? "active"}>
       <div className="flex min-h-[51px] items-center gap-3">
-        <div className="relative flex min-w-0 items-center gap-3"
-          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false); }}
-          onKeyDown={(e) => {
-            if (menu && e.key === "Escape") { e.stopPropagation(); setMenu(false); trigger.current?.focus(); }
-          }}>
+        <div ref={menuArea} className="relative flex min-w-0 items-center gap-3">
           <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink">
             {channel && (onEdit || onLeave) ? (
               <button ref={trigger} type="button" className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink"
@@ -148,7 +147,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
         </div>
         {sub && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={sub}>{sub}</p>}
         <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-5" aria-label="Conversation">
-          <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : `${count} ${count === 1 ? "member" : "members"}`}</button>
+          <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
           {channel && onPlans && <button type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}

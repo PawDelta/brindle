@@ -116,7 +116,7 @@ async function current(who: Who): Promise<string> {
 
 /* Members of the open conversation, from its header. */
 async function members(p: Page): Promise<Locator> {
-  await p.getByTestId("channel-header").getByRole("button", { name: "Members" }).click();
+  await p.getByTestId("channel-header").getByRole("button", { name: /members?$/i }).click();
   const sheet = p.getByTestId("members");
   await expect(sheet.getByRole("list", { name: "Members" })).toBeVisible();
   return sheet;

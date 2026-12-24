@@ -115,7 +115,7 @@ step(1, "UC-11, UC-12 [sidebar, members] the owner creates a private channel and
   await expect(sidebarRow("member", made.conv!)).toHaveCount(0);
 
   // Members, in the channel's header: the member is added, and listed.
-  await header.getByRole("button", { name: "Members" }).click();
+  await header.getByRole("button", { name: /members?$/i }).click();
   const sheet = owner.getByTestId("members");
   await choose(sheet.getByTestId("principal-picker"), "member", "member");
   await sheet.getByRole("button", { name: "Add 1 to the channel" }).click();
@@ -305,7 +305,7 @@ step(2, "UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the m
 step(2, "UC-04, UC-12 [members, sidebar] the owner removes the member from Members; the channel leaves the member's screen", async () => {
   const owner = page("owner");
   await sidebarRow("owner", made.conv!).click();
-  await owner.getByTestId("channel-header").getByRole("button", { name: "Members" }).click();
+  await owner.getByTestId("channel-header").getByRole("button", { name: /members?$/i }).click();
   const sheet = owner.getByTestId("members");
   const list = sheet.getByRole("list", { name: "Members" });
   const them = list.locator("li").filter({ has: owner.getByRole("button", { name: /^Remove / }) }).filter({ hasText: /member/ });
