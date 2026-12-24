@@ -3367,8 +3367,8 @@ _GITHUB_HELPER_ROUTE = "/v1/github/credential"         # github_connect.CREDENTI
 
 def _brindle_secret_paths() -> list[str]:
     """brindle's own secrets on disk: the daemon's token, its key store, Pro's
-    credentials, Team chat storage and the Codex sign-in it keeps (the Codex sandbox's denies,
-    providers._codex_denied_reads)."""
+    credentials, the Codex sign-in it keeps (the Codex sandbox's denies,
+    providers._codex_denied_reads) and, while Team chat is in use, its storage."""
     from brindle import chat_storage, github_connect, keystore, provider_homes
     from brindle.daemon import lifecycle
     from brindle.pro import credentials
@@ -3377,16 +3377,20 @@ def _brindle_secret_paths() -> list[str]:
              *github_connect.store_paths(), provider_homes.source("codex") / "auth.json"]
     if (own := provider_homes.home("codex")) is not None:
         paths.append(own / "auth.json")
-    return [os.path.normpath(str(p)) for p in paths] + list(chat_storage.denied_paths())
+    chat = chat_storage.denied_paths() if chat_storage.in_use() else ()
+    return [os.path.normpath(str(p)) for p in paths] + list(chat)
 
 
 def credential_paths() -> list[str]:
     """Every credential store a worker may not touch, for a CLI's own file
     rules (a Claude worker's Read/Edit denies): ``~/``-spelled stores and
-    brindle's own secrets' absolute paths."""
+    brindle's own secrets' absolute paths. Team chat storage is listed whether
+    or not chat is in use: these rules are fixed when the agent starts."""
+    from brindle import chat_storage
+
     stores = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.npmrc", "~/.netrc", "~/.git-credentials",
               "~/.docker/config.json", "~/.config/gh", "~/.config/gcloud"]
-    return [*stores, *_brindle_secret_paths()]
+    return list(dict.fromkeys([*stores, *_brindle_secret_paths(), *chat_storage.denied_paths()]))
 
 
 DISALLOWED_JOB_WRAPPERS = frozenset({
@@ -4490,17 +4494,19 @@ def _chat_shell(req: Request, depth: int = 0) -> bool:
 
 
 def chat_storage_denial(req: Request | None) -> Decision | None:
-    """The raw storage boundary for provider hooks even with ordinary rules off."""
+    """The raw storage boundary for provider hooks even with ordinary rules off,
+    while Team chat is in use (chat_storage.in_use)."""
     from brindle import chat_storage
 
     if req is None:
         return None
     cwd = req.cwd or req.worktree
-    denied = Decision("deny", "Team chat storage is protected")
+    denied = Decision("deny", "Team chat storage is protected. Use brindle's own tools instead: team_search and "
+                              "team_read for chat, list_tasks for brindle's work")
     if req.path and (req.kind in PATH_KINDS or _team_chat_ask(req)) and pathkeys.placeable(req.path):
         if chat_storage.protected(_abs_path(req.path, cwd)):
             return denied
-    if req.kind == "bash" and _chat_shell(req):
+    if req.kind == "bash" and _chat_shell(req) and chat_storage.in_use():
         return denied
     return None
 
@@ -4552,7 +4558,8 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     answers the whole decision."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
-    if req.path and (denial := chat_storage_denial(req)):
+    # PowerShell is checked as the shell command it maps to, in the call below.
+    if req.tool != "PowerShell" and (denial := chat_storage_denial(req)):
         return denial
     if preset_required:
         found = session_preset(session)

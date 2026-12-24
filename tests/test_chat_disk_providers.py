@@ -107,8 +107,20 @@ def test_prompting_agy_storage_hook(db, repo, monkeypatch):
     commands = ["bash -c 'cat alias.txt'", "git commit -F alias.txt", "git -C sub commit -sF../alias.txt",
                 "git commit -stmessage.txt"]
     assert [decision("run_command", CommandLine=c) for c in commands] == ["deny"] * len(commands)
-    assert [decision("run_command", CommandLine=c) for c in LONG_MESSAGES] == ["ask"] * len(LONG_MESSAGES)
     script = f"open('{config.db_path()}').read()"
     assert decision("run_command", CommandLine=f'python -c "{script}"') == "deny"
-    assert decision("run_command", CommandLine="git push --force origin main") == "ask"
+    # With the policy off every other call is agy's own business, as with no hook ("ask" would prompt).
+    others = [*LONG_MESSAGES, "git push --force origin main", "npm test"]
+    assert [decision("run_command", CommandLine=c) for c in others] == ["allow"] * len(others)
     assert decision("view_file", AbsolutePath=str(repo / "ordinary.txt")) == "allow"
+
+    # So too for the person's own agy in this checkout, which still can't reach chat storage...
+    monkeypatch.delenv("BRINDLE_AGENT_ID")
+    monkeypatch.setattr(antigravity, "agent_from_parent", lambda: None)
+    assert decision("run_command", CommandLine="npm test") == "allow"
+    assert decision("run_command", CommandLine="cat alias.txt") == "deny"
+    # ...until there is none: without Team chat nothing is denied.
+    (chat_cache.files_dir("org", "conv") / "private.txt").unlink()
+    assert decision("run_command", CommandLine=f"cat {config.db_path()}") == "allow"
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "a1")
+    assert decision("write_to_file", TargetFile=str(config.db_path()) + "-wal") == "allow"
