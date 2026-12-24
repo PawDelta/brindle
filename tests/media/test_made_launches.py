@@ -73,7 +73,7 @@ def test_discard_ends_a_partly_sent_launch_without_publishing_its_remaining_slot
 
 
 @pytest.mark.parametrize("action", [
-    "approve",
+    pytest.param("approve", marks=pytest.mark.variant("Approving from an out-of-date window must not queue words it never showed.")),
     pytest.param("send-now", marks=pytest.mark.variant("Sending now must also check the displayed revision.")),
 ])
 def test_launch_post_action_refuses_a_revision_changed_in_calendar(api, media, action):
@@ -730,7 +730,8 @@ def test_launch_does_not_approve_an_email_for_the_replacement_account(mailchimp,
 
 
 @pytest.mark.parametrize("social", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant(
+        "Approving an already approved post again during its hold must count, or its email silently never goes out.")),
     pytest.param(True, marks=pytest.mark.variant(
         "A held launch with social slots also needs fresh consent for its replacement email account.")),
 ], ids=["email-only", "with-social"])

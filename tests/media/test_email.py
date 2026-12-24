@@ -442,8 +442,12 @@ def test_switching_media_off_while_the_campaign_is_made_sends_nothing(mailchimp)
     assert get(store, draft.id).state is DraftState.AWAITING_APPROVAL
 
 
-@pytest.mark.parametrize("crash", [False, pytest.param(True, marks=pytest.mark.variant(
-    "Reconciliation of a crashed approval must also clear the replaced account's audience."))])
+@pytest.mark.parametrize("crash", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "A send that fails after the account was replaced must come back without the old account's audience.")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "Reconciliation of a crashed approval must also clear the replaced account's audience.")),
+])
 def test_reopened_email_discards_the_replaced_accounts_audience(mailchimp, crash):
     store, transport = mailchimp
     accounts.update(store, "mailchimp", {"live": True}, Clock())
@@ -691,7 +695,8 @@ class Crash(BaseException):
 
 @pytest.mark.parametrize("where, went_out", [
     ("POST", False),        # before the campaign is on record: nothing can have been sent
-    ("PUT", False),         # on record, its content not in yet: still nothing sent
+    pytest.param("PUT", False, marks=pytest.mark.variant(
+        "On record with its content not in yet: a crash there has still sent nothing.")),
     pytest.param("send", True, marks=pytest.mark.variant(
         "After a crash during dispatch, Mailchimp's confirmation must settle the original send without repeating it.")),
     pytest.param("send", False, marks=pytest.mark.variant(
