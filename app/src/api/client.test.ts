@@ -21,7 +21,7 @@ describe("DaemonClient", () => {
   it("sends app debug logs after a late staff grant and stops when switched off", async () => {
     const daemon = new FakeDaemon({ debug: { staff: false, enabled: false } });
     let finishPut!: () => void;
-    const pendingPut = new Promise<void>((resolve) => { finishPut = resolve; });
+    let pendingPut = new Promise<void>((resolve) => { finishPut = resolve; });
     const client = new DaemonClient({
       baseUrl: BASE_URL,
       token: daemon.token,
@@ -70,6 +70,19 @@ describe("DaemonClient", () => {
       await Promise.resolve();
       logDebug("pty_view", "info", "after logging is enabled elsewhere");
       expect(daemon.data.debugLog).toHaveLength(2);
+
+      pendingPut = new Promise<void>((resolve) => { finishPut = resolve; });
+      const switchedOffAgain = setDebugLogging(client, false);
+      daemon.send({ ...grant, debug_enabled: false });
+      await Promise.resolve();
+      finishPut();
+      await switchedOffAgain;
+
+      daemon.data.debug = { staff: true, enabled: true };
+      daemon.send(grant);
+      await Promise.resolve();
+      logDebug("pty_view", "info", "after an off confirmation arrived before the PUT reply");
+      expect(daemon.data.debugLog).toHaveLength(3);
     } finally {
       sync.stop();
     }

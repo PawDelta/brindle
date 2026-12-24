@@ -34,11 +34,13 @@ export function debugRecording(client: DaemonClient, recording: boolean): void {
 }
 
 export async function setDebugLogging(client: DaemonClient, on: boolean): Promise<DebugState> {
-  // A liveness frame can confirm off only after the PUT has succeeded.
+  // Keep the request gate closed even if liveness changes while saving.
   if (!on) pendingOffRequests++;
   try {
     const state = await client.setDebug(on);
-    awaitingStreamOff = !on;
+    // A false frame can confirm off before the PUT reply. A newer true frame
+    // leaves confirmation pending, as does an earlier unconfirmed off PUT.
+    awaitingStreamOff = !on && (awaitingStreamOff || !hasStreamState || enabled);
     sink = client;
     enabled = state.staff && state.enabled;
     return state;
