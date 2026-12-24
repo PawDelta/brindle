@@ -1,6 +1,5 @@
-"""The hourly sweep of leftover worktrees (brindle.worktree_cleanup): finished
-ones go once nothing is in them, their changes saved as a patch and their
-branch kept; the person's own checkouts are never touched."""
+"""Hourly cleanup saves worktree changes before removal and archives merged
+local branches from closed sessions. It preserves the person's own checkouts."""
 
 import dataclasses
 import json
@@ -79,7 +78,11 @@ def test_kept_merged_workspace_goes_once_nothing_is_in_it(db, repo, tmp_path, pr
             return saved
         monkeypatch.setattr(worktree_cleanup, "save_patch", busy_meanwhile)
 
-    worktree_cleanup.sweep(db, time.time() + LATER)
+    now = time.time()
+    if holder is None:
+        worktree_cleanup.sweep(db, now)
+        assert path.is_dir() and db.get_agent("w1") is not None and not _patches()
+    worktree_cleanup.sweep(db, now + LATER)
 
     if holder == "teardown-deletes":
         assert path.is_dir() and not (path / "notes.txt").exists()
@@ -139,9 +142,12 @@ def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_
 
 @pytest.mark.parametrize("state", [
     pytest.param("closed", marks=pytest.mark.variant("A closed session must go even when paused ones are kept forever")),
-    pytest.param("fresh", marks=pytest.mark.variant("A fresh unmerged worktree must still be reclaimable after it becomes quiet")),
-    pytest.param("fresh-merged", marks=pytest.mark.variant(
-        "A fresh merged worktree needs its closed chat's rows to keep the next disk sweep from deleting the branch")),
+    pytest.param("closed-unmerged", marks=pytest.mark.variant(
+        "A just-closed unmerged checkout is removed with its changes saved and its branch kept")),
+    pytest.param("closed-merged", marks=pytest.mark.variant(
+        "A just-closed merged checkout and branch are removed in the same pass")),
+    pytest.param("branch-moved", marks=pytest.mark.variant(
+        "A commit made after checkout removal must survive the attempted branch deletion")),
     pytest.param("shared", marks=pytest.mark.variant("A closed chat's rows go while another paused chat keeps their dirty worktree")),
     pytest.param("paused", marks=pytest.mark.variant("A chat the person left paused stays under the same setting")),
     pytest.param("reopened", marks=pytest.mark.variant("Reopening while the patch is saved cancels removal")),
@@ -153,10 +159,13 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
     git.run(["add", "changes.txt"], path)
     git.run(["commit", "-qm", "Unmerged change"], path)
     tip = git.out(["rev-parse", "HEAD"], path)
-    if state == "fresh-merged":
+    if state in ("closed", "closed-merged", "branch-moved"):
         git.run(["merge", "-q", "--no-edit", ws.branch], repo)
-    elif state != "fresh":
+    else:
         (path / "changes.txt").write_text("uncommitted work\n")
+    if state == "closed-merged":
+        remote_ref = f"refs/remotes/origin/{ws.branch}"
+        git.run(["update-ref", remote_ref, tip], repo)
     now = time.time()
     _agent(db, ws.id, id="chat", mode="interactive", status="paused", result=None)
     if state != "paused":
@@ -179,12 +188,21 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
             return saved
 
         monkeypatch.setattr(worktree_cleanup, "save_patch", reopen_during_save)
+    elif state == "branch-moved":
+        remove = workspaces.remove
+        tree = git.out(["rev-parse", "HEAD^{tree}"], path)
+        new_tip = git.out(["commit-tree", tree, "-p", tip, "-m", "New commit"], repo)
+
+        def move_branch_after_remove(*args, **kwargs):
+            removed = remove(*args, **kwargs)
+            git.run(["update-ref", f"refs/heads/{ws.branch}", new_tip, tip], repo)
+            return removed
+
+        monkeypatch.setattr(workspaces, "remove", move_branch_after_remove)
 
     if state == "closed":
         # A clean merged checkout is also eligible for the earlier disk and
         # cull passes. Both must leave the closed chat to the guarded sweep.
-        git.run(["merge", "-q", "--no-edit", ws.branch], repo)
-        (path / "changes.txt").write_text("unmerged work\n")
         with pipeline._file_lock("resume-chat", wait=False):
             cull.prune_retired(db, now + LATER, cautious=True)
             disk.sweep_merged(db, now + LATER, defer_closed=True)
@@ -203,33 +221,34 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
         assert (path / "changes.txt").read_text() == "uncommitted work\n"
         assert worker_note.read_text() == "unsaved worker changes\n" and not _patches()
         del process_scan[4242]
-    elif state in ("fresh", "fresh-merged"):
-        worktree_cleanup.sweep(db, now)
-        assert db.get_agent("chat") is not None and path.is_dir()
-        assert git.out(["rev-parse", ws.branch], repo) == tip
 
-    if state == "fresh":
-        process_scan[4242] = os.path.realpath(path)
-        monkeypatch.setattr(sessions.pool, "fill_in_background", lambda *_: None)
-        assert sessions.enforce(db, ws.repo_root, now) == 0
-        assert db.get_agent("chat") is not None and path.is_dir()
-        del process_scan[4242]
-    elif state == "fresh-merged":
-        disk.sweep_merged(db, now + LATER, defer_closed=True)
+    worktree_cleanup.sweep(db, now + LATER if state == "closed" else now)
 
-    worktree_cleanup.sweep(db, now + LATER)
+    if state in ("closed", "closed-unmerged", "closed-merged", "branch-moved"):
+        assert not path.exists() and db.get_agent("chat") is None and db.get_workspace(ws.id) is None
+    if state in ("closed", "closed-merged"):
+        assert not git.branch_exists(str(repo), ws.branch)
+        assert git.out(["rev-parse", f"{disk.ARCHIVE_REF}{ws.branch}"], repo) == tip
+        if state == "closed-merged":
+            assert git.out(["rev-parse", remote_ref], repo) == tip
+    else:
+        assert git.out(["rev-parse", ws.branch], repo) == (new_tip if state == "branch-moved" else tip)
 
-    assert git.out(["rev-parse", ws.branch], repo) == tip
     if state == "closed":
-        assert not path.exists() and db.get_agent("chat") is None
         assert db.get_agent("worker") is None and not Path(child.path).exists()
+        assert not git.branch_exists(str(repo), child.branch)
+        assert git.out(["rev-parse", f"{disk.ARCHIVE_REF}{child.branch}"], repo) == tip
         patches = [patch.read_text() for patch in _patches()]
         assert len(patches) == 2
         assert any("+uncommitted work" in patch for patch in patches)
         assert any("+unsaved worker changes" in patch for patch in patches)
-    elif state in ("fresh", "fresh-merged"):
-        assert not path.exists() and db.get_agent("chat") is None and not _patches()
-        assert db.get_workspace(ws.id) is None
+    elif state == "closed-unmerged":
+        [patch] = _patches()
+        assert "+uncommitted work" in patch.read_text()
+    elif state in ("closed-merged", "branch-moved"):
+        assert not _patches()
+        if state == "branch-moved":
+            assert not git.ok(["show-ref", "--verify", f"{disk.ARCHIVE_REF}{ws.branch}"], repo)
     elif state == "shared":
         assert db.get_agent("chat") is None and db.get_agent("other") is not None
         archive = db.goal_archive_for(ws.repo_root, ws.branch)

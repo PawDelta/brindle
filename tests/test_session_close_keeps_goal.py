@@ -32,7 +32,9 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
     else:
         ws = workspaces.create(db, str(repo), BRANCH, apply_prefix=False).workspace
         if commit:
-            git.run(["commit", "-q", "--allow-empty", "-m", "session work"], ws.path)
+            (Path(ws.path) / "session-work.txt").write_text("unmerged session work\n")
+            git.run(["add", "session-work.txt"], ws.path)
+            git.run(["commit", "-qm", "session work"], ws.path)
     (Path(ws.path) / ".brindle").mkdir(exist_ok=True)   # the checkout's own config: its goal file sits in it
     _supervisor(db, ws, "c497329d")
     pilot.set_goal(db, "c497329d", "Keep goals when sessions close", MILESTONES, "the detail")
@@ -50,19 +52,20 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
     pytest.param("retention", marks=pytest.mark.variant("expiry of a closed session must preserve its goal")),
     pytest.param("sweep", marks=pytest.mark.variant("the hourly sweep is the close path that lost session 18's goal")),
     pytest.param("kill", marks=pytest.mark.variant("killing a supervisor is a separate close path that must archive too")),
-    pytest.param("sweep-no-commits", marks=pytest.mark.variant("a branch with no commits of its own must still be told apart on reopen")),
+    pytest.param("sweep-no-commits", marks=pytest.mark.variant("cleanup archives the goal even when it deletes the merged branch")),
     pytest.param("reflog-expired", marks=pytest.mark.variant("restoring must not depend on the branch's reflog")),
     pytest.param("main", marks=pytest.mark.variant("the hourly pass clears a closed chat in the person's checkout without changing their work")),
     "config-locked",
 ])
 def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo, monkeypatch, case):
     """Close a paused supervisor with milestones, then sweep, expire or kill it.
-    Started again on the same branch (one with no commits of its own, one
-    whose reflog has since expired, the default branch in the person's own
-    checkout), the session has its goal back: the same milestones, checks
+    Started again on the same branch (one whose reflog has since expired,
+    or the default branch in the person's own checkout), the session has
+    its goal back: the same milestones, checks
     and results, and its goal file with the person's edit, though that file
     was in the removed worktree. Cleanup that can't mark the branch (its git
-    config locked) keeps the session for a later one."""
+    config locked) keeps the session for a later one. When a merged branch
+    goes, its goal stays archived and a new branch of the same name starts empty."""
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
     ws = _session_with_goal(db, repo, on_main=case == "main", commit=case != "sweep-no-commits")
@@ -98,7 +101,17 @@ def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo,
         else:
             worktree_cleanup.sweep_workspaces(db, sweep_time)
         assert db.get_workspace(ws.id) is None and not Path(ws.path).exists()
-    assert db.get_agent("c497329d") is None and git.branch_exists(str(repo), ws.branch)
+    assert db.get_agent("c497329d") is None
+    if case == "sweep-no-commits":
+        assert not git.branch_exists(str(repo), ws.branch)
+        archive = db.goal_archive_for(ws.repo_root, ws.branch)
+        assert json.loads(archive.goal)["goal"] == "Keep goals when sessions close"
+        assert EDITED in archive.goals_text
+        fresh = workspaces.checkout_for(db, str(repo), branch=ws.branch)
+        _supervisor(db, fresh, "7760dd04")
+        assert db.get_autopilot("7760dd04").goal is None
+        return
+    assert git.branch_exists(str(repo), ws.branch)
     if case == "reflog-expired":
         git.run(["reflog", "expire", "--expire=all", f"refs/heads/{BRANCH}"], repo)
 

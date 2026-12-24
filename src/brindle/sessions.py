@@ -6,8 +6,9 @@ worktrees, CLI conversations) stays on disk for `brindle continue`. Paused
 sessions use no memory, but their worktrees use disk. The person's retention
 setting applies to chats they left paused.
 
-Cleaning up never merges or commits anything. Branches always stay. The hourly
-worktree sweep saves any uncommitted changes before removing a worktree.
+The hourly worktree sweep saves uncommitted changes before removing a closed
+session's worktree. It archives and deletes merged local branches and keeps
+unmerged branches.
 """
 
 from __future__ import annotations

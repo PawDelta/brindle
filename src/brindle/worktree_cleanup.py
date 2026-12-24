@@ -1,10 +1,10 @@
 """Leftover worktrees, cleaned up on their own (the hourly sweep, see
 ``disk.now_and_then``), conservatively:
 
-1. A brindle workspace kept at merge or report (a process or pane was in it
-   then, or it had uncommitted changes) is looked at again: once its branch
-   is merged, or its workers are all closed, nothing runs in it and it has
-   been quiet for ``disk.FRESH``, it goes.
+1. A brindle workspace kept at merge or report is looked at again. Once it
+   is idle and quiet for ``disk.FRESH``, it can go if its branch is merged or
+   its workers are all closed. A workspace used only by closed sessions can
+   go as soon as it is idle. Its local branch is archived and deleted if merged.
 2. ``git worktree prune`` forgets worktrees whose folder is gone.
 3. A worktree an agent made by hand (``git worktree add``) in its Claude
    Code session's scratchpad goes once that session has ended. So does a
@@ -13,8 +13,8 @@
 
 Uncommitted changes are saved first, as a patch under
 ``brindle_home()/worktree-patches/<date>/`` (``git apply`` takes it), and
-the folder itself goes to brindle's trash (``git.remove_worktree``). No
-branch is ever deleted. A worktree anywhere else (the person's own
+the folder itself goes to brindle's trash (``git.remove_worktree``).
+Unmerged branches stay. A worktree anywhere else (the person's own
 checkouts) is never touched. Everything that made a worktree removable is
 read again right before it goes, and nothing goes on a doubt."""
 
@@ -164,13 +164,14 @@ class _Judged:
     branch: str
     tip: str
     closed_chats: tuple[tuple[str, float], ...]
+    delete_branch: bool
 
 
 def _workspace_done(db, ws, now: float) -> _Judged | None:
     """``ws`` if it can go now: one of brindle's worktrees (its row, under
     brindle's worktree roots) that nothing of anyone's is running in or may
-    resume in, finished (its branch merged into its base, or every worker
-    of it closed), and quiet for ``disk.FRESH``."""
+    resume in. Worktrees used only by closed sessions qualify immediately.
+    Other finished worktrees must be quiet for ``disk.FRESH``."""
     from brindle import repos, sessions, view, workspaces
 
     if ws.kind != "worktree" or not os.path.isdir(ws.path) or not disk._owned(ws.repo_root, ws.path):
@@ -180,6 +181,7 @@ def _workspace_done(db, ws, now: float) -> _Judged | None:
     everyone = db.list_agents(ws.id)
     closed_owners = sessions._closed_owners(db, everyone)
     others = [a for a in everyone if a.id not in closed_owners]
+    only_closed = bool(closed_owners) and not others
     if not _all_finished(others) or _alive(db, everyone):
         return None
     tip = _tip(ws.repo_root, f"refs/heads/{ws.branch}")
@@ -190,10 +192,10 @@ def _workspace_done(db, ws, now: float) -> _Judged | None:
         return None
     if not everyone and now - ws.created_at <= view.UNUSED_WORKTREE_GRACE:
         return None
-    if now - disk._last_activity(ws.repo_root, ws.path, ws.branch, [ws]) < disk.FRESH:
+    if not only_closed and now - disk._last_activity(ws.repo_root, ws.path, ws.branch, [ws]) < disk.FRESH:
         return None
     closed = {(a.id, a.dismissed_at) for a in closed_owners.values()}
-    return _Judged(ws.id, ws.path, ws.branch, tip, tuple(sorted(closed)))
+    return _Judged(ws.id, ws.path, ws.branch, tip, tuple(sorted(closed)), only_closed and merged)
 
 
 def _sharing_live(db, ws) -> bool:
@@ -235,7 +237,7 @@ def _workspace_changed(db, judged: _Judged, now: float, saved: str | None = None
 
 
 def sweep_workspaces(db, now: float) -> list[str]:
-    from brindle import agents, workspaces
+    from brindle import agents, repos, workspaces
 
     done = []
     # Workers usually get their worktrees after their caller. Visit the newer
@@ -263,11 +265,22 @@ def sweep_workspaces(db, now: float) -> list[str]:
                 # other condition again before teardown and removal.
                 workspaces.remove(db, ws, force=True, delete_branch=False, stop=(),
                                   guard=lambda: _workspace_changed(db, judged, now, saved))
+                if os.path.lexists(ws.path):
+                    continue   # a stale workspace sharing the folder can leave it in place
+                branch_note = f"branch {ws.branch} kept"
+                if (judged.delete_branch and db.get_workspace(ws.id) is None
+                        and not repos.is_session_branch(db, ws.repo_root, ws.branch)):
+                    try:
+                        disk.drop_branch(ws.repo_root, ws.branch, judged.tip)
+                    except git.GitError as e:
+                        log.info("brindle: kept branch %s: %s", ws.branch, e)
+                    else:
+                        branch_note = f"merged branch {ws.branch} archived and deleted"
         except (workspaces.WorkspaceError, git.GitError, OSError) as e:
             _discard(patch, judged.path, saved)
             log.info("brindle: kept worktree %s: %s", judged.path, e)
             continue
-        done.append(f"removed finished worktree {ws.path} (branch {ws.branch} kept"
+        done.append(f"removed finished worktree {ws.path} ({branch_note}"
                     + (f"; uncommitted changes saved to {patch})" if patch else ")"))
     return done
 
