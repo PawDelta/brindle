@@ -27,6 +27,7 @@ def test_unconfirmed_staff_cannot_use_media(api, media_staff, staff):
     assert CliRunner().invoke(cli.app, ["on"]).exit_code == 1
     for path in ("today", "networks", "files/example.png", "server/session", "release-link"):
         assert api("GET", f"/v1/media/{path}", params={"_media_source": "server-if-connected"}).status_code == 403
+    assert api("POST", "/v1/media/connect/x").status_code == 403
 
 
 @pytest.mark.variant("Turning Media off for staff persists across requests and subsequent store instances.")

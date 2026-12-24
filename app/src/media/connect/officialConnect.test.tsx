@@ -1,0 +1,100 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { DaemonClient } from "../../api/client";
+import { DeepLinkInbox, useDeepLinks } from "../../lib/deeplink";
+import { AccountsView } from "../AccountsView";
+import type { MediaAccount } from "../types";
+import { officialConnectSessionChanged, startOfficialConnect, useOfficialConnect } from "./officialConnect";
+
+vi.mock("../../api/open", () => ({ openExternal: async () => {} }));
+
+afterEach(() => {
+  cleanup();
+  officialConnectSessionChanged();
+});
+
+const accounts: MediaAccount[] = [
+  { id: "first", name: "First account", handle: "@first", group: "Bluesky", platform: "bluesky", state: "not-connected", settings: [] },
+  { id: "second", name: "Second account", handle: "@second", group: "Bluesky", platform: "bluesky", state: "not-connected", settings: [] },
+];
+
+function Connect({ client, inbox, focus }: { client: DaemonClient; inbox?: DeepLinkInbox; focus?: string }) {
+  useDeepLinks(inbox, () => {}, () => null);
+  const login = useOfficialConnect();
+  const listed = login.account ? [...accounts, { ...accounts[0], id: login.account.account_id,
+    name: login.account.handle, handle: login.account.handle, state: "connected" as const }] : accounts;
+  return <AccountsView accounts={listed} login={login} focus={focus} onConnect={({ id, platform }) =>
+    void startOfficialConnect(client, { view: "accounts", accountId: id, platform })} />;
+}
+
+it("ignores a callback with another flow's state", async () => {
+  const state = "s".repeat(43);
+  const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async (url) => {
+    if (String(url).includes("/finish")) throw new Error("Unexpected finish");
+    return Response.json({ authorize_url: `https://network.example/login?state=${state}`, expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+  } });
+  let nudge = () => {};
+  const waiting: string[] = [];
+  const inbox = new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } });
+  render(<Connect client={client} inbox={inbox} />);
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+
+  fireEvent.click(screen.getByRole("button", { name: /Second account/ }));
+  expect(screen.getByRole("region", { name: "Second account details" })).toBeTruthy();
+  expect(screen.queryByRole("status")).toBeNull();
+  await act(async () => { waiting.push(`brindle://media/connect?state=${"x".repeat(43)}&code=unrelated`); nudge(); });
+
+  fireEvent.click(screen.getByRole("button", { name: /First account/ }));
+  expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("cancelled");
+});
+
+it("selects the account returned by the server when its handle differs", async () => {
+  const state = "s".repeat(43);
+  const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async (url) =>
+    String(url).includes("/finish")
+      ? Response.json({ account: { account_id: "third", platform: "bluesky", handle: "@third", status: "connected" } })
+      : Response.json({ authorize_url: `https://network.example/login?state=${state}`, expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" }) });
+  let nudge = () => {};
+  const waiting: string[] = [];
+  const inbox = new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } });
+  render(<Connect client={client} inbox={inbox} />);
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+
+  await act(async () => { waiting.push(`brindle://media/connect?state=${state}&code=accepted`); nudge(); });
+
+  const details = await screen.findByRole("region", { name: "@third details" });
+  expect(within(details).getByRole("status").getAttribute("data-connect-state")).toBe("connected");
+  fireEvent.click(screen.getByRole("button", { name: /First account/ }));
+  expect(screen.queryByRole("status")).toBeNull();
+
+  cleanup();
+  render(<Connect client={client} focus="second" />);
+  expect(screen.getByRole("region", { name: "Second account details" })).toBeTruthy();
+});
+
+it("starts another account's login while the first still waits in the browser", async () => {
+  const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async () =>
+    Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: "s".repeat(43), session: "session" }) });
+  render(<Connect client={client} />);
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+
+  fireEvent.click(screen.getByRole("button", { name: /Second account/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  fireEvent.click(screen.getByRole("button", { name: /First account/ }));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("shows that the network is unavailable when start returns its specific 404", async () => {
+  const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async () =>
+    Response.json({ error: { code: "platform_unavailable" } }, { status: 404 }) });
+  render(<Connect client={client} />);
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+
+  expect((await screen.findByRole("alert")).getAttribute("data-connect-state")).toBe("unavailable");
+});

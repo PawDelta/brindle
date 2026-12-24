@@ -432,6 +432,13 @@ def test_setup_starts_the_first_pass_and_shows_the_newest_story_first(api, monke
     today = api("GET", "/v1/media/today").json()
     assert len(today["posts"]) == 2 and not today["drafting"]
 
+    original_accounts = api("GET", "/v1/media/setup").json()["accounts"]
+    updated = api("PUT", "/v1/media/setup", json={**setup, "accounts": [], "voice": "Warm"})
+    assert updated.status_code == 200
+    assert updated.json()["voice"] == "Warm"
+    assert updated.json()["accounts"] == original_accounts
+    assert drafting == [("New", True, 0), ("Old", True, 1)]
+
 
 @pytest.mark.parametrize("remaining", [
     pytest.param(True, marks=pytest.mark.variant(

@@ -21,12 +21,13 @@ import http.client
 import json
 import logging
 import math
+import re
 import time
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import datetime
 from hashlib import sha256
-from urllib.parse import SplitResult, quote, urlencode, urlsplit
+from urllib.parse import SplitResult, parse_qs, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from brindle import airgap, filelock, private_file
@@ -49,6 +50,16 @@ _MEDIA_TYPES = {
 _MEDIA_LIMITS = {MediaKind.IMAGE: 20 * 1024**2, MediaKind.VIDEO: 512 * 1024**2}
 _RECEIPT_PROBLEMS = {"sent": (), "needs_checking": ("reconcile_required",), "blocked": ("blocked",)}
 _ACTIVE_RECEIPTS = {"queued", "sending", "pending"}
+_CONNECT_STATE = re.compile(r"[A-Za-z0-9_-]{43,128}")
+_CONNECT_PROBLEMS = {
+    (400, "invalid_state"): "Sign-in expired. Connect again.",
+    (400, "connect_failed"): "The network refused sign-in.",
+    (403, "forbidden"): "An owner or admin must connect this account.",
+    (404, "platform_unavailable"): "This network can't be connected yet.",
+    (409, "account_limit"): "Your team has reached its account limit.",
+    (409, "connect_conflict"): "The account changed or your team reached its account limit.",
+    (503, "tokens_unavailable"): "The Encore server can't store network credentials right now.",
+}
 
 
 class HostedError(ValueError):
@@ -102,7 +113,46 @@ class HostedClient:
             ZoneInfo(timezone)
         except (ValueError, ZoneInfoNotFoundError):
             raise HostedError("Invalid connection timezone") from None
-        return self._call("POST", "/connect/finish", {"state": state, "code": code, "timezone": timezone})
+        return self._connect_call("/connect/finish", {"state": state, "code": code, "timezone": timezone})
+
+    def start_connect(self, platform: Platform) -> dict:
+        reply = self._connect_call(f"/connect/{platform.value}")
+        url, expires = reply.get("authorize_url"), reply.get("expires_at")
+        if not isinstance(url, str) or type(expires) is not int:
+            raise HostedError("Invalid network sign-in response")
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+            raise HostedError("Invalid network sign-in URL")
+        states = parse_qs(parsed.query, keep_blank_values=True).get("state", [])
+        state = reply.get("state")
+        if state is None and len(states) == 1:
+            state = states[0]
+        if state is None and not states:
+            raise ServiceError("platform_unavailable", "This network can't be connected yet.", 404)
+        if not isinstance(state, str) or not _CONNECT_STATE.fullmatch(state) or (states and states != [state]):
+            raise HostedError("Invalid network sign-in state")
+        return {"authorize_url": url, "expires_at": expires, "state": state, "session": self.scope}
+
+    def connect_accounts(self) -> list[dict]:
+        status, reply = self.request("GET", self.path + "/accounts", None)
+        if status == 401:
+            raise ServiceError("signed_out", "Sign in to the Encore server first.", 403)
+        _require_success(status)
+        rows = reply.get("accounts")
+        if not isinstance(rows, list):
+            raise HostedError("Invalid accounts response")
+        return [_connected_account(row) for row in rows]
+
+    def _connect_call(self, path: str, body: dict | None = None) -> dict:
+        status, reply = self.request("POST", self.path + path, auth.JSONBody(body) if body is not None else None)
+        problem = reply.get("error")
+        if status == 401:
+            raise ServiceError("signed_out", "Sign in to the Encore server first.", 403)
+        message = _CONNECT_PROBLEMS.get((status, problem)) if isinstance(problem, str) else None
+        if message:
+            raise ServiceError("connect_forbidden" if problem == "forbidden" else problem, message, status)
+        _require_success(status)
+        return reply
 
     def cancel(self, item_id: str) -> dict | None:
         status, body = self.request("DELETE", f"{self.path}/items/{quote(item_id, safe='')}", None)
@@ -237,6 +287,41 @@ def _client() -> HostedClient:
 
 _FAILURES = (ValueError, OSError, http.client.HTTPException, SourceError, airgap.AirGapError,
              auth.AuthError, credentials.CredentialError, license.LicenseError)
+
+
+def _connected_account(row: object) -> dict:
+    if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k]
+                                             for k in ("account_id", "platform", "handle", "status")):
+        raise HostedError("Invalid connected account")
+    return {key: row[key] for key in ("account_id", "platform", "handle", "status")}
+
+
+@contextmanager
+def connect_client():
+    from brindle.media.server_client import MediaServerClient
+
+    server = MediaServerClient.connected()
+    if server is None:
+        raise ServiceError("signed_out", "Sign in to the Encore server first.", 403)
+    team, session = server.posting_identity()
+    try:
+        yield HostedClient(team, session, server.posting_request)
+    except _FAILURES:
+        raise ServiceError("connect_unavailable", "Could not reach network sign-in.", 502) from None
+
+
+def complete_connect(client: HostedClient, body: dict) -> dict:
+    state, code, timezone = (body.get(key) for key in ("state", "code", "timezone"))
+    if (not isinstance(state, str) or not _CONNECT_STATE.fullmatch(state)
+            or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,2113}", code)
+            or not isinstance(timezone, str) or not 0 < len(timezone) <= 64):
+        raise ServiceError("invalid", "The network sign-in response is invalid.")
+    if body.get("session") != client.scope:
+        raise ServiceError("signed_out", "Sign in to the Encore server first.", 403)
+    row = _connected_account(client.finish_connect(state=state, code=code, timezone=timezone).get("account"))
+    if row["status"] != "connected":
+        raise HostedError("Network sign-in did not connect the account")
+    return {"account": row}
 
 
 @contextmanager

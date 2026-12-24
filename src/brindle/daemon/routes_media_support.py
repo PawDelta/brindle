@@ -82,7 +82,8 @@ async def _remote_response(client: MediaServerClient, request: Request, route_pa
 
 def with_media_server(route: Route) -> Route:
     """Require staff before routing to the Media server or the local engine."""
-    local_only = route.path.startswith("/v1/media/release-link") or route.path == "/v1/media/server/session"
+    local_only = (route.path.startswith(("/v1/media/release-link", "/v1/media/connect/"))
+                  or route.path == "/v1/media/server/session")
 
     async def endpoint(request: Request) -> Response:
         read_switch = route.path == _SWITCH_PATH and request.method in ("GET", "HEAD")

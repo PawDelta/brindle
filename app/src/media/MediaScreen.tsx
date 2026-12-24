@@ -1,9 +1,10 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
 import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
+import { accountIdentity, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -28,10 +29,11 @@ import { LaunchForm } from "./launch/LaunchForms";
 import { blankLaunch, LaunchesView } from "./launch/LaunchesPage";
 import type { LaunchFields, LaunchOffer } from "./launch/made";
 import { InsightsArea } from "./insights/InsightsArea";
+import { quiet } from "./parts";
 import { PLATFORM_NAMES, type MediaAccount, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
 import "./palette.css";
 
-/* brindle Media's screens. Nothing here shows unless the person has turned Media on: `enabled` is that
+/* brindle Encore's screens. Nothing here shows unless the person has turned Encore on: `enabled` is that
    switch (media/enabled.ts; the engine's own setting, read through the DaemonClient; the views read the engine's data too, and the
    fixtures only when there is no client). The view is the route's, and Media's own sidebar (MediaSidebar.tsx, which the app shows
    in the Dev sidebar's place) is what changes it. Set up, Pause and Team keep what they change in the engine's store, and show
@@ -39,7 +41,7 @@ import "./palette.css";
 
 /* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
    until it answers; `failed` says it could not. */
-function useLoaded<T>(load: (() => Promise<T>) | null, key = 0): { data: T | null; failed: boolean; again(): void } {
+function useLoaded<T>(load: (() => Promise<T>) | null, key = 0, client?: DaemonClient): { data: T | null; failed: boolean; again(): void } {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
   const [tries, setTries] = useState(0);
@@ -51,7 +53,7 @@ function useLoaded<T>(load: (() => Promise<T>) | null, key = 0): { data: T | nul
     return () => { live = false; };
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tries]);
+  }, [key, tries, client]);
   return { data: load ? data : null, failed: failed && data === null, again: () => setTries((n) => n + 1) };
 }
 
@@ -256,16 +258,35 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 
 const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook", "youtube", "tiktok"];
 
-/* What Set up shows against a real engine: network by network, the accounts it already holds, or a blank to type in
-   where it has none. None of the demo's accounts, sources, posts or preview. */
-function ownSetup(saved: SavedSetup, reconnect?: Extract<TodayIssue, { kind: "account" }>): SetupData {
-  const row = (id: string, platform: Platform, handle: string, connected = !!handle) =>
+function withOfficialAccounts(accounts: MediaAccount[], official: OfficialAccount[] | null): MediaAccount[] {
+  const confirmed = new Map(official?.map((a) => [accountIdentity(a.platform, a.handle), a]));
+  const state = (a: OfficialAccount): MediaAccount["state"] => a.status === "connected" ? "connected" : "reconnect";
+  const merged = accounts.map((a): MediaAccount => {
+    const identity = accountIdentity(a.platform, a.handle);
+    const match = confirmed.get(identity);
+    if (!match) return { ...a, state: a.state === "invited" ? "invited" : official === null ? "unknown" : "not-connected" };
+    confirmed.delete(identity);
+    return { ...a, state: match.status === "connected" && a.state === "paused" ? "paused" : state(match) };
+  });
+  for (const a of confirmed.values()) {
+    if (!NETWORKS.includes(a.platform)) continue;
+    merged.push({ id: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
+      handle: a.handle, state: state(a), settings: [] });
+  }
+  return merged;
+}
+
+/* What Set up shows against a real engine: the accounts it holds, or Connect for a network with none. */
+function ownSetup(saved: SavedSetup, accounts: MediaAccount[], reconnect?: Extract<TodayIssue, { kind: "account" }>): SetupData {
+  const row = (id: string, platform: Platform, handle: string, connected = false) =>
     ({ id, platform, handle, name: PLATFORM_NAMES[platform], group: PLATFORM_NAMES[platform], connected });
   return {
     typed: true,
     accounts: NETWORKS.flatMap((platform) => {
-      const held = saved.accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle));
-      if (reconnect?.platform === platform) held.unshift(row(reconnect.accountId, platform, reconnect.handle, false));
+      const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused"));
+      if (reconnect?.platform === platform && !held.some((a) => a.handle === reconnect.handle && a.connected)) {
+        held.unshift(row(reconnect.accountId, platform, reconnect.handle));
+      }
       return held.length ? held : [row(`new-${platform}`, platform, "")];
     }),
     sources: saved.sources.map((s) => ({ ...s, detail: "" })),
@@ -309,42 +330,61 @@ type BodyProps = MediaProps & { review: ReviewState; dispatch: ReviewDispatch };
 
 function MediaBody(props: BodyProps) {
   const { view, visit = 0, onView } = props;
+  const connect = useOfficialConnect();
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
       {/* Back never opens the screen that failed: the calendar stands in for Today. */}
       <ScreenBoundary resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
-        <Screens {...props} />
+        <Screens key={connect.sessionRevision} {...props} connect={connect} />
       </ScreenBoundary>
     </div>
   );
 }
 
-function Screens({ client, view, item, visit = 0, onView, onSettings, review, dispatch, calendar }: BodyProps) {
+function Screens({ client, view, item, visit = 0, onView, onSettings, review, dispatch, calendar, connect }: BodyProps & { connect: ReturnType<typeof useOfficialConnect> }) {
   const [rev, setRev] = useState(0);
-  const [fresh, setFresh] = useState<MediaAccount[] | null>(null);
+  const [fresh, setFresh] = useState<{ client: DaemonClient; revision: number; accounts: MediaAccount[] }>();
   const [reconnect, setReconnect] = useState<Extract<TodayIssue, { kind: "account" }>>();
-  const accountsLoad = useLoaded<{ accounts: MediaAccount[] }>(client ? () => client.mediaAccounts() : null);
-  const first = accountsLoad.data?.accounts ?? (client ? null : ACCOUNTS);
-  const accounts = fresh ?? first;
+  const readAccounts = client ? () => client.mediaAccounts() : null;
+  const accountsLoad = useLoaded(readAccounts, connect.revision, client);
+  const officialLoad = useLoaded(client ? async () => ({ ...await client.mediaOfficialAccounts(), revision: connect.revision }) : null,
+    connect.revision, client);
+  const engineAccounts = fresh && fresh.client === client && fresh.revision === connect.revision ? fresh.accounts : accountsLoad.data?.accounts;
+  const officialAccounts = useMemo(() => {
+    const listed = officialLoad.data?.accounts ?? null;
+    const connected = connect.account;
+    if (!connected || officialLoad.data?.revision === connect.revision) return listed;
+    // Finish already confirmed this account. Display it while the full list reloads.
+    return [...(listed ?? []).filter((a) => a.account_id !== connected.account_id), connected];
+  }, [officialLoad.data, connect.account, connect.revision]);
+  const accounts = useMemo(() => engineAccounts ? withOfficialAccounts(engineAccounts, officialAccounts) : (client ? null : ACCOUNTS),
+    [client, engineAccounts, officialAccounts]);
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
   const saved = savedLoad.data;
-  /* After a change the engine has saved: the accounts as it now lists them, read before the page moves on. */
+  const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;
+  const connecting = connect.phase === "starting" || connect.phase === "finishing";
+  const connectionWarning = client && officialLoad.failed && (
+    <div className="mt-s2 flex items-center gap-s2 rounded-xl bg-surface-2 px-s2 py-2 text-sm text-ink-2">
+      <p role="alert">Couldn't check which accounts are connected.</p>
+      <button type="button" className={quiet} onClick={officialLoad.again}>Try again</button>
+    </div>
+  );
   const refresh = async () => {
     setRev((r) => r + 1);
-    // The change is already saved: a list that can't be read now is read again the next time it opens, and is not
-    // reported as a change that failed.
-    if (client) await client.mediaAccounts().then((a) => setFresh(a.accounts), () => {});
+    if (client && readAccounts) {
+      await readAccounts().then(({ accounts }) => setFresh({ client, revision: connect.revision, accounts }), () => {});
+    }
   };
 
   // Media switched on with no account to post from opens on Set up, until the engine holds a finished one.
-  const needsSetup = !!client && accounts !== null && accounts.length === 0 && saved !== null && !saved.done;
+  const needsSetup = !!officialLoad.data && accounts !== null && !accounts.some((a) => a.state === "connected" || a.state === "paused") && saved !== null && !saved.done;
   const shown = view ?? (needsSetup ? "setup" : "today");
   useEffect(() => {
     if (view === undefined && needsSetup) onView?.("setup");
   }, [view, needsSetup, onView]);
 
   const go = (v: MediaView, id?: string) => onView?.(v, id);
-  const target = accounts?.find((a) => a.id === item) ?? accounts?.find((a) => a.state === "paused") ?? accounts?.[0];
+  const target = engineAccounts?.find((a) => a.id === item) ?? engineAccounts?.find((a) => a.state === "paused") ?? engineAccounts?.[0];
 
   /* These are drawn from the engine alone: the demo draws its own. */
   const engineOnly = { replies: "Replies", setup: "Set up", team: "Team", pause: "Pause" } as Partial<Record<MediaView, string>>;
@@ -364,16 +404,23 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
       {shown === "insights" && <InsightsArea client={client} calendar={calendar} visit={visit} onWentOut={() => go("sent")} onAccounts={() => go("accounts")} />}
       {client && shown === "sent" && <ConnectedResults key={item} client={client} focus={item} onBack={() => go("insights")} />}
       {shown === "sources" && <Sources client={client} focus={item} visit={visit} />}
-      {shown === "accounts" && accounts && <AccountsView accounts={accounts} client={client} focus={item} visit={visit} onAdd={() => go("setup")} onPause={(id) => go("pause", id)} />}
+      {shown === "accounts" && accounts && <AccountsView accounts={accounts} engineAccounts={engineAccounts} client={client} focus={item} visit={visit}
+        onAdd={() => go("setup")} onPause={(id) => go("pause", id)}
+        onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform }))}
+        connecting={connecting} login={connect} connectionWarning={connectionWarning} />}
       {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} />}
-      {shown === "setup" && client && !saved && <Waiting title="Set up" load={savedLoad} />}
+      {shown === "setup" && client && (!saved || !accounts) && <Waiting title="Set up" load={saved ? accountsLoad : savedLoad} />}
       {shown === "pause" && client && !accounts && <Waiting title="Pause" load={accountsLoad} />}
       {shown === "pause" && client && accounts && !target && <ScreenState title="Pause">No accounts yet. Add one to start posting.</ScreenState>}
-      {shown === "setup" && client && saved && (
+      {shown === "setup" && client && saved && accounts && (
         <SetupView
-          data={ownSetup(saved, reconnect?.accountId === item ? reconnect : undefined)}
+          data={ownSetup(saved, accounts, reconnect?.accountId === item ? reconnect : undefined)}
           saved={saved}
           focusAccount={item}
+          onConnect={beginConnect && ((account) => beginConnect({ view: "setup", accountId: account.id, platform: account.platform }))}
+          connecting={connecting}
+          login={connect}
+          connectionWarning={connectionWarning}
           onLater={() => go("today")}
           onFinish={async (result) => {
             // The engine saves all of it first; only then is Set up done and Today shown.
@@ -384,8 +431,8 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
         />
       )}
       {shown === "team" && client && <Team client={client} onSettings={onSettings} />}
-      {shown === "pause" && client && accounts && target && (
-        <Pause key={target.id} client={client} account={target} accounts={accounts} onChanged={refresh} onOpen={(id) => go("pause", id)} onResumed={() => go("accounts", target.id)} />
+      {shown === "pause" && client && engineAccounts && target && (
+        <Pause key={target.id} client={client} account={target} accounts={engineAccounts} onChanged={refresh} onOpen={(id) => go("pause", id)} onResumed={() => go("accounts", target.id)} />
       )}
       {shown === "replies" && client && <MediaReplies client={client} />}
       {(shown === "calendar" || shown === "drafts") && calendar && <CalendarArea view={shown} calendar={calendar} visit={visit} onAccounts={() => go("accounts")} />}

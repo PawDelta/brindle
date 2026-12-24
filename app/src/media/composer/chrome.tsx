@@ -19,7 +19,7 @@ export function Byline({ from, place, detail, story, checked }: { from: string; 
   return (
     <span data-story={story} title={detail} className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
       <SparkleIcon size={16} className="shrink-0 text-ink-3" />
-      <span className="shrink-0">Drafted by Media from</span>
+      <span className="shrink-0">Drafted by Encore from</span>
       <span className="min-w-0 truncate text-ink underline decoration-line-strong underline-offset-4">{from}</span>
       {checked && <span data-checked className="shrink-0">· facts checked</span>}
       {place &&<span className="shrink-0 font-mono text-xs text-ink-3">{place}</span>}
@@ -75,11 +75,11 @@ export function AskBox({ onAsk, busy, error, disabled }: { onAsk(request: string
       >
         <SparkleIcon size={16} className="text-ink-3" />
         <input
-          aria-label="Ask Media to change it"
+          aria-label="Ask Encore to change it"
           value={value}
           disabled={disabled}
           onChange={(e) => setValue(e.target.value)}
-          placeholder="Ask Media to change it"
+          placeholder="Ask Encore to change it"
           className="min-w-0 flex-1 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-3"
         />
         {!value && (

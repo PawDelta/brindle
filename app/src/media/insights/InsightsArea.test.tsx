@@ -22,7 +22,7 @@ it("draws the engine's cards", async () => {
   const daemon = new FakeDaemon();
   await open(daemon);
 
-  for (const region of ["How you’re doing", "Your best time", "LinkedIn", "Ideas from Media that became posts", "Also worth knowing"]) {
+  for (const region of ["How you’re doing", "Your best time", "LinkedIn", "Ideas from Encore that became posts", "Also worth knowing"]) {
     expect(screen.getByRole("region", { name: region })).toBeTruthy();
   }
   // Bluesky reports no views: its card reads likes

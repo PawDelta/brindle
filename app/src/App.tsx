@@ -93,8 +93,6 @@ export interface AppProps {
   onAgentRefused?: () => void;
   /* Where to open; by default the last-used session, else the first live one, else the empty state. */
   initialRoute?: Route;
-  /* The Media workspace name supplied by a demo. */
-  mediaWorkspaceName?: string;
   /* Opens a page in the system browser; the shell's by default. */
   openUrl?: OpenUrl;
   /* The native folder picker (the Library's Add folder); the shell's in the app, none in a browser tab. */
@@ -318,7 +316,7 @@ function Banner({ status, connection, onRetry, client, store }: { status: Engine
 }
 
 /* `firstRun`: the app opens right after the first launch's setup, so the walkthrough offers itself. */
-function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
+function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
   useEffect(() => {
     // The second frame runs after the browser has had a paint opportunity.
     let painted = 0;
@@ -469,7 +467,7 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
-            <MediaSidebar client={client ?? undefined} workspaceName={mediaWorkspaceName} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
+            <MediaSidebar client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>

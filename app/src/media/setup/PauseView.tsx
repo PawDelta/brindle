@@ -9,7 +9,7 @@ import type { PauseInfo, ResumeMode } from "./types";
 /* Pause: one account that has stopped sending, why, what is held for it, and how to get it back. Getting it back is one
    action; the choices about how things resume sit above the held list, nothing is numbered. */
 
-const STATUS: Record<AccountState, string> = { connected: "Sending", paused: "Paused", reconnect: "Reconnect", "not-connected": "Not connected", invited: "Invited" };
+const STATUS: Record<AccountState, string> = { connected: "Sending", paused: "Paused", reconnect: "Reconnect", "not-connected": "Not connected", unknown: "Connection unknown", invited: "Invited" };
 
 function Row({ when, title, note }: { when: string; title: string; note: string }) {
   return (

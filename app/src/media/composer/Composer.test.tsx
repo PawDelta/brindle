@@ -220,7 +220,7 @@ it("keeps an unsent Ask Media request when scheduling fails", async () => {
     ask: async (text) => text,
     onPrimary: () => new Promise<void>((_, reject) => { refuse = reject; }),
   });
-  const ask = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Ask Media to change it" });
+  const ask = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Ask Encore to change it" });
   fireEvent.change(ask(), { target: { value: "Mention the new roast" } });
   await act(async () => fireEvent.keyDown(words(), { key: "Enter", metaKey: true }));
   expect(ask().disabled).toBe(true);
@@ -442,7 +442,7 @@ it("an answer from Draft with Media that arrives after the person has written th
   const accounts = [{ id: "x", platform: "x" as const, handle: "@fernhill", name: "Fernhill" }];
   const onSave = vi.fn(async () => { throw new Error("unused"); });
   render(<CalendarComposer client={client} today="2026-12-15" accounts={accounts} onSave={onSave} onDone={() => {}} />);
-  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Media from/ }))[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
   fireEvent.change(words(), { target: { value: "My own words." } });
   release();
   await waitFor(() => expect(answered).toBe(true));
@@ -488,10 +488,10 @@ it("a new empty post offers the sources Media reads, and Draft with Media puts a
   daemon.mediaAsk = (text) => `A first post from: ${text}`;
   const accounts = [{ id: "x", platform: "x" as const, handle: "@fernhill", name: "Fernhill" }];
   render(<CalendarComposer client={daemon.client()} today="2026-12-15" accounts={accounts} onSave={vi.fn()} onDone={() => {}} />);
-  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Media from/ }))[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toMatch(/^A first post from: /));
   // with words in the box the starters go away
-  expect(screen.queryByRole("button", { name: /^Draft with Media from/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Draft with Encore from/ })).toBeNull();
 });
 
 it("adds posts to a thread from the menu, holds each to the network's limit, and sends them with the post", async () => {

@@ -154,7 +154,7 @@ def _stored_key(kind: str, row) -> tuple | None:
 def save_setup(store: MediaStore, body: dict, clock: Clock, *, start_drafting: bool = False) -> dict[str, Any]:
     """Save the whole of Set up in one transaction and mark it done last."""
     accounts = body.get("accounts")
-    if not isinstance(accounts, list) or not accounts or len(accounts) > 50:
+    if not isinstance(accounts, list) or len(accounts) > 50:
         raise _invalid("connect at least one account")
     parsed_accounts = []
     for a in accounts:
@@ -192,6 +192,9 @@ def save_setup(store: MediaStore, body: dict, clock: Clock, *, start_drafting: b
 
     now = clock.now().isoformat()
     with store.transaction() as conn:
+        already_done = store.read_setting("setup_done") == "1"
+        if not parsed_accounts and not already_done:
+            raise _invalid("connect at least one account")
         for base, platform, handle in parsed_accounts:
             # The same account on a later setup (same platform and handle) is found, not rewritten: it keeps its id and
             # so its drafts, pause and history. A different identity gets an id no other row has.
@@ -215,7 +218,7 @@ def save_setup(store: MediaStore, body: dict, clock: Clock, *, start_drafting: b
             owner = _text(body.get("owner", getpass.getuser()), "owner", limit=80)
             conn.execute("INSERT INTO media_team (id, name, note, role, created_at) VALUES (?, ?, 'Owner', 'Owner', ?)",
                          (f"p-{slug(owner)}", owner, now))
-        if start_drafting and store.read_setting("setup_done") != "1":
+        if start_drafting and not already_done:
             store.write_setting("setup_drafting", "1")
         store.write_setting("setup_done", "1")      # last: a setup that failed above is not done
     return saved_setup(store)

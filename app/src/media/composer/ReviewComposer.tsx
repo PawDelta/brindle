@@ -179,7 +179,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
           onNext();
         }}
         extra={story.tile ? () => <ReleaseTile tile={story.tile!} /> : undefined}
-        whenText={times.length ? `Goes out ${times.join(", ")}` : "Media picks the times"}
+        whenText={times.length ? `Goes out ${times.join(", ")}` : "Encore picks the times"}
         below={done && (
               <div className="mt-5 flex items-center gap-3 px-1">
                 <span className="flex flex-1 items-center gap-2 text-[15px] text-ink-2">
