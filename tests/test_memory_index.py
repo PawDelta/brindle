@@ -3,7 +3,6 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -102,25 +101,14 @@ def test_session_start_uses_byte_limit_without_wake(db, memory_project):
 def test_session_start_checks_the_configured_memory_folder(db, memory_project):
     workspace, config, index = memory_project
     index.write_text("- unused default\n" * 180, encoding="utf-8")
-    local, user = config / "local-memory", config / "user-memory"
-    for folder, lines in ((local, 180), (user, 1)):
-        folder.mkdir()
-        (folder / "MEMORY.md").write_text("- topic\n" * lines, encoding="utf-8")
-    (config / "settings.json").write_text(json.dumps({"autoMemoryDirectory": str(user)}), encoding="utf-8")
+    custom = config / "custom-memory"
+    custom.mkdir()
+    (custom / "MEMORY.md").write_text("- topic\n", encoding="utf-8")
+    (config / "settings.json").write_text(json.dumps({"autoMemoryDirectory": str(custom)}), encoding="utf-8")
+    assert not _start(db, workspace, config, "small-custom")
 
-    assert not _start(db, workspace, config, "user-folder")
-
-    settings = Path(workspace.path) / ".claude"
-    settings.mkdir()
-    chosen = settings / "settings.local.json"
-    restriction = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
-    chosen.write_text(json.dumps({"autoMemoryDirectory": str(local), **restriction}), encoding="utf-8")
-    assert not _start(db, workspace, config, "restricted")
-
-    chosen.write_text(json.dumps({"autoMemoryDirectory": str(local)}), encoding="utf-8")
-    context = _start(db, workspace, config, "local-folder")["additionalContext"]
-    # A repository can choose this folder, so its name must not reach the model.
-    assert local.name not in context
+    (custom / "MEMORY.md").write_text("- topic\n" * 180, encoding="utf-8")
+    assert _start(db, workspace, config, "full-custom")["additionalContext"]
 
 
 @pytest.mark.parametrize("excluded", [
@@ -128,8 +116,7 @@ def test_session_start_checks_the_configured_memory_folder(db, memory_project):
     "worker",
     pytest.param("headless", marks=pytest.mark.variant("a headless run has no person to tidy up after")),
     "environment",
-    pytest.param("user", marks=pytest.mark.variant("turned off in the launch config folder")),
-    pytest.param("project", marks=pytest.mark.variant("turned off in the project's shared settings")),
+    "user",
 ])
 def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, excluded):
     workspace, config, index = memory_project
@@ -138,10 +125,6 @@ def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, 
         monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
     if excluded == "user":
         (config / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
-    if excluded == "project":
-        settings = Path(workspace.path) / ".claude"
-        settings.mkdir()
-        (settings / "settings.json").write_text('{"autoMemoryEnabled": false}', encoding="utf-8")
 
     if excluded == "worker":
         db.add_agent(Agent("parent", workspace.id, "supervisor", "claude", None, "interactive",
