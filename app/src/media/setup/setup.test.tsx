@@ -292,6 +292,12 @@ it("resumes a paused account in the engine, and leaves it paused when the engine
   fireEvent.click(await screen.findByRole("button", { name: "Pause LinkedIn" }));
   await waitFor(() => expect(title()).toMatch(/paused/));
   expect(daemon.mediaPauses.a6).toBeTruthy();
+
+  // removed from the engine since that save: the next visit no longer lists it
+  daemon.mediaSetup = { ...daemon.mediaSetup, accounts: [{ id: "other", platform: "x", handle: "@other" }] };
+  fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+  await screen.findByRole("region", { name: "@other details" });
+  expect(screen.queryByText("Fernhill Coffee")).toBeNull();
 });
 
 it("keeps the alert when Pause all stops part-way, and shows what was saved", async () => {

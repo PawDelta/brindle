@@ -40,26 +40,37 @@ import "./palette.css";
    it done only once the engine has saved it. */
 
 /* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
-   until it answers; `failed` says it could not. `stale` says a later read failed, so `data` is the last one that worked. */
-function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): void } {
+   until it answers; `failed` says it could not. `stale` says the latest read failed, so `data` is the last one that
+   worked. Only the newest read counts, whichever asked for it. */
+function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): Promise<void> } {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
+  const newest = useRef(0);
+  const again = async () => {
     if (!load) return;
-    let live = true;
-    setFailed(false);
-    load().then((d) => { if (live) setData(d); }, () => { if (live) setFailed(true); });
-    return () => { live = false; };
+    const read = ++newest.current;
+    if (data === null) setFailed(false);
+    try {
+      const answer = await load();
+      if (read !== newest.current) return;
+      setData(answer);
+      setFailed(false);
+    } catch {
+      if (read === newest.current) setFailed(true);
+    }
+  };
+  useEffect(() => {
+    void again();
+    return () => { newest.current++; };
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tries, client]);
-  return { data: load ? data : null, failed: failed && data === null, stale: failed && data !== null, again: () => setTries((n) => n + 1) };
+  }, [key, client]);
+  return { data: load ? data : null, failed: failed && data === null, stale: failed && data !== null, again };
 }
 
 /* A view's title over what stands in for it until what it shows has been read. */
-function Waiting({ title, load }: { title: string; load: { failed: boolean; again(): void } }) {
-  return <ScreenState title={title} failed={load.failed} loading={!load.failed} onAgain={load.again} />;
+function Waiting({ title, load }: { title: string; load: { failed: boolean; again(): Promise<void> } }) {
+  return <ScreenState title={title} failed={load.failed} loading={!load.failed} onAgain={() => void load.again()} />;
 }
 
 /* Each view's own loader, so it reads its data once, when it opens. Without a client (the demo) the
@@ -258,19 +269,23 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 
 const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook", "youtube", "tiktok"];
 
-function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[]): MediaAccount[] {
-  const confirmed = new Map([...(listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id)), ...justConnected].map((a) => [accountIdentity(a.platform, a.handle), a]));
-  const state = (a: OfficialAccount): MediaAccount["state"] => a.status === "connected" ? "connected" : "reconnect";
+/* The engine's accounts with what the server says of each, then the ones only the server holds. When the server couldn't
+   be asked again (`stale`), the accounts it last listed stay, but not as connected: only `justConnected` are sure. */
+function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[], stale: boolean): MediaAccount[] {
+  const older = (listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id));
+  const known = new Map([...older, ...justConnected].map((a) => [accountIdentity(a.platform, a.handle), a]));
+  const state = (a: OfficialAccount): MediaAccount["state"] =>
+    stale && !justConnected.includes(a) ? "unknown" : a.status === "connected" ? "connected" : "reconnect";
   const merged = accounts.map((a): MediaAccount => {
     const identity = accountIdentity(a.platform, a.handle);
-    const match = confirmed.get(identity);
-    if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null ? "unknown" : "not-connected" };
-    confirmed.delete(identity);
+    const match = known.get(identity);
+    if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null || stale ? "unknown" : "not-connected" };
+    known.delete(identity);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
     // the account, which signing in again ends.
     return { ...a, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
   });
-  for (const a of confirmed.values()) {
+  for (const a of known.values()) {
     if (!NETWORKS.includes(a.platform)) continue;
     merged.push({ id: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
       handle: a.handle, state: state(a), settings: [] });
@@ -345,22 +360,20 @@ function MediaBody(props: BodyProps) {
 
 function Screens({ client, view, item, visit = 0, onView, onSettings, review, dispatch, calendar, connect }: BodyProps & { connect: ReturnType<typeof useOfficialConnect> }) {
   const [rev, setRev] = useState(0);
-  const [fresh, setFresh] = useState<{ client: DaemonClient; revision: number; accounts: MediaAccount[] }>();
   const [reconnect, setReconnect] = useState<Extract<TodayIssue, { kind: "account" }>>();
-  const readAccounts = client ? () => client.mediaAccounts() : null;
   // Read again after a login, and on each visit to a page that offers one: an account can be disconnected meanwhile.
   const accountsKey = `${connect.revision}:${view === "accounts" || view === "setup" ? `${view}:${visit}` : ""}`;
-  const accountsLoad = useLoaded(readAccounts, accountsKey, client);
+  const accountsLoad = useLoaded(client ? () => client.mediaAccounts() : null, accountsKey, client);
   const officialLoad = useLoaded(client ? async () => ({ ...await client.mediaOfficialAccounts(), revision: connect.revision }) : null,
     accountsKey, client);
-  const engineAccounts = fresh && fresh.client === client && fresh.revision === connect.revision ? fresh.accounts : accountsLoad.data?.accounts;
+  const engineAccounts = accountsLoad.data?.accounts;
   const accounts = useMemo(() => {
     if (!engineAccounts) return client ? null : ACCOUNTS;
     // A login already confirmed these. They show until a list asked for since then answers. The server saves an account
     // before it confirms the login, so one missing from that later list has been disconnected and must go.
     const confirmed = connect.confirmed.filter((c) => c.revision > (officialLoad.data?.revision ?? -1)).map((c) => c.account);
-    return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed);
-  }, [client, engineAccounts, officialLoad.data, connect.confirmed]);
+    return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed, officialLoad.stale);
+  }, [client, engineAccounts, officialLoad.data, officialLoad.stale, connect.confirmed]);
   const listed = officialLoad.data;
   useEffect(() => { if (listed) officialAccountsListed(listed.revision, listed.accounts); }, [listed]);
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
@@ -370,14 +383,12 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   const connectionWarning = client && (officialLoad.failed || officialLoad.stale) && (
     <div className="mt-s2 flex items-center gap-s2 rounded-xl bg-surface-2 px-s2 py-2 text-sm text-ink-2">
       <p role="alert">Couldn't check which accounts are connected.</p>
-      <button type="button" className={quiet} onClick={officialLoad.again}>Try again</button>
+      <button type="button" className={quiet} onClick={() => void officialLoad.again()}>Try again</button>
     </div>
   );
   const refresh = async () => {
     setRev((r) => r + 1);
-    if (client && readAccounts) {
-      await readAccounts().then(({ accounts }) => setFresh({ client, revision: connect.revision, accounts }), () => {});
-    }
+    await accountsLoad.again();
   };
 
   // Encore opens on Set up until the engine holds a finished one, whether or not the server can be asked which networks

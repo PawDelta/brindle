@@ -125,6 +125,17 @@ it("drops a finished login's status once the account needs signing in again", as
   fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
   await (await details()).findByRole("button", { name: /Continue with Bluesky/ });
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+
+  // connected again, then the server can't be asked: what it said before isn't shown as still true
+  const visit = async (shown: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+    await waitFor(() => expect(screen.getByRole("region", { name: "@own details" }).querySelector(`[data-state=${shown}]`)).toBeTruthy());
+  };
+  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "connected" }];
+  await visit("connected");
+  daemon.mediaOfficialUnavailable = true;
+  await visit("unknown");
 });
 
 it("opens Set up with a disconnected handle and leaves it disconnected if sign-in is unavailable", async () => {
