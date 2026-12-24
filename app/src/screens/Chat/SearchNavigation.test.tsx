@@ -161,7 +161,7 @@ describe("search_navigation", () => {
 
   it("filters completed results against channel loss and retention even when search still returns them", async () => {
     const data: Record<string, ReturnType<typeof conversation>> = { c_a: conversation("c_a", 2, 0), c_b: conversation("c_b", 2, 0) };
-    const hit = { conv: "c_b", seq: 1, snippet: "private result" };
+    const hit = { conv: "c_b", seq: 1, snippet: "private result", by: { kind: "brindle" as const } };
     const { client, emit } = fakeClient(hit, data);
     const expired = { conv: "c_a", seq: 2, root: 1, snippet: "expired reply" };
     const kept = { conv: "c_a", seq: 1, root: 2, snippet: "kept reply" };
@@ -171,6 +171,7 @@ describe("search_navigation", () => {
     const results = await search(true);
     expect(results.getByText(hit.snippet)).toBeTruthy();
     expect(results.getByText(expired.snippet)).toBeTruthy();
+    expect(results.getAllByTestId("ai-badge")).toHaveLength(1);     // @brindle's hit, not the two without it
     delete data.c_b;
     data.c_a.floor = 2;
     await act(async () => { emit({ what: "conversation", conv: "c_b" }); });

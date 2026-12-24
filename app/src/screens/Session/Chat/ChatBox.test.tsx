@@ -9,6 +9,7 @@ import { useState } from "react";
 import { nativeChat } from "../Native/chat";
 import { ChatBox, clearChatDrafts } from "./ChatBox";
 import { Composer } from "./Composer";
+import type { MentionScope } from "../Visuals/Mentions";
 
 afterEach(() => {
   cleanup();
@@ -368,14 +369,19 @@ describe("ChatBox paste/drop owner", () => {
   it("UC-20 the mention picker finds a person by their full name, over two words", () => {
     const people = { repliesReach: false, people: [{ key: "u_sam", name: "sam", full: "Sam Okafor", group: "member" as const },
       { key: "u_maya", name: "maya", group: "member" as const }] };
-    function Box() {
+    function Box({ scope }: { scope: MentionScope }) {
       const [text, setText] = useState("");
-      return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="full-name" attach={false} people={people} />;
+      return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="full-name" attach={false} people={scope} />;
     }
-    render(<Box />);
+    const view = render(<Box scope={people} />);
     const box = screen.getByPlaceholderText("Message #general");
     fireEvent.change(box, { target: { value: "@sam oka", selectionStart: 8, selectionEnd: 8 } });
     expect([...screen.getByTestId("mention-list").querySelectorAll("[role=option]")].map((o) => o.getAttribute("data-key"))).toEqual(["u_sam"]);
+    // In a direct message where @brindle exists, nobody is offered: it says where to ask.
+    view.rerender(<Box scope={{ ...people, askElsewhere: true }} />);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
+    expect(screen.getByTestId("mention-none").dataset.none).toBe("direct");
+    expect(screen.queryByTestId("mention-list")).toBeNull();
   });
 
   it("drop screenshot bytes without a path waits for Send", async () => {
