@@ -384,7 +384,7 @@ step(2, "UC-84 [backlog] an outside agent's Library proposal is a Drafting card 
   await expect(page("member").getByTestId("docs").getByText(title).first()).toBeVisible();
 });
 
-step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into a message; the member's card shows its title and kind and opens it", async () => {
+step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into a message and the member opens it by its title", async () => {
   const shared = await plan("approved", "Retire the v1 reader");
   await openConv("owner", made.conv!);
   const owner = page("owner");
@@ -404,12 +404,12 @@ step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into
   await expect(theirs).toHaveAttribute("data-doc", shared.doc);
   await expect(theirs).toHaveAttribute("data-access", "open");
   await expect(theirs).toContainText(shared.title);
-  await theirs.getByRole("button", { name: "Open" }).click();
+  await theirs.getByRole("button", { name: shared.title, exact: true }).click();
   await expect(page("member").getByText(shared.title).first()).toBeVisible();
   await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
 });
 
-step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title and kind and asks for access; the request is in the owner's Inbox", async () => {
+step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title in plain text", async () => {
   const closed = await plan("drafting", "Billing ledger");
   await openConv("owner", made.conv!);
   const owner = page("owner");
@@ -425,18 +425,9 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await openConv("member", made.conv!);
   const theirs = messageRow(page("member"), said).getByTestId("chat-library-card");
   await expect(theirs).toHaveAttribute("data-access", "closed");
-  await expect(theirs).toContainText(closed.title);
-  await expect(theirs.getByRole("button", { name: "Open" })).toHaveCount(0);
-  await theirs.getByRole("button", { name: "Ask for access" }).click();
-  await expect(theirs.getByRole("button", { name: "Asked" })).toBeDisabled();
-
-  // The request reaches the plan's author as the Library's access request (spec.md 5.8: the existing
-  // access_requested Inbox row); this part's only one.
-  await inbox("owner");
-  await expect(page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]')).toHaveCount(1);
-  // The card shows "Asked" straight away and goes back to "Ask for access" if the request fails: once the
-  // owner has it, the member's card still says Asked.
-  await expect(theirs.getByRole("button", { name: "Asked" })).toBeDisabled();
+  await expect(theirs).toHaveText(closed.title);
+  await expect(theirs.getByRole("button")).toHaveCount(0);
+  await expect(theirs.getByRole("link")).toHaveCount(0);
 });
 
 /* Ask a teammate on an approved plan's card: the owner asks the member in the run's channel. */

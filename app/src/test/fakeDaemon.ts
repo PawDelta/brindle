@@ -4336,16 +4336,23 @@ export class FakeDaemon {
         "content-type": "application/octet-stream", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}` } });
     }
     // l2: a Library item as linked into the person's conversations: the linking message's snapshot, with the
-    // Library's own title, kind and stage when the person may read it there.
+    // Library's own title, kind, stage and review details when the person may read it there.
     const library = path.match(/^\/chat\/library\/([^/]+)\/links$/);
     if (library && method === "GET") {
       const doc = decodeURIComponent(library[1]);
       const snapshot = cached().flatMap(({ message }) => message.library ?? []).find((l) => l.doc === doc);
       if (!snapshot) return json({ links: [] });
       const readable = this.data.libraryDocs?.find((d) => d.doc_id === doc);
-      const stage = readable ? stageOf(doc, new Map(), { design: readable.design } as unknown as DesignRecord) : snapshot.stage;
+      const design = readable?.design as DesignRecord["design"];
+      const stage = readable ? stageOf(doc, new Map(), { design } as DesignRecord) : snapshot.stage;
+      const rev = design?.rev;
+      const review = rev === undefined ? undefined : {
+        rev,
+        reviewers: (design?.reviewers ?? []).map((r) => ({ sub: r.sub, required: r.required !== false })),
+        sign_offs: (design?.sign_offs ?? []).map((s) => ({ sub: s.sub, rev: s.rev ?? rev })),
+      };
       return json({ links: [{ doc, title: readable?.title || snapshot.title || null, kind: readable?.kind || snapshot.kind || null,
-        stage: stage ?? null, access: !!readable }] });
+        stage: stage ?? null, access: !!readable }], review });
     }
     // r2: the outside agents' Library proposals still waiting on a person, newest first (UC-84).
     const settled = (id: string) => this.chatDecisions.some((d) => d.suggestion === id)

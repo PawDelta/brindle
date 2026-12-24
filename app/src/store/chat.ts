@@ -344,6 +344,7 @@ export interface ChatWindow {
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
   watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
+  head?: number;                             // the remote log head from the latest read of the foot
   opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
   /* The rows the person asked for, as inclusive seq ranges, ascending: an older page, a search hit, a fill of a
@@ -596,6 +597,7 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
   return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
+    head: through === undefined ? w.head : page.head ?? w.head,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 

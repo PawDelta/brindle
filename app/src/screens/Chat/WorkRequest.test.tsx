@@ -172,11 +172,17 @@ it.each(["open", "closed"])("lets the daemon resolve the requested repository an
 
 it("UC-43 the open card follows its sender's withdrawal, with nothing left to do (F-inbox-supervisors-10)", async () => {
   const { client, change } = live(waiting);
-  render(<WorkRequestCard client={client} request="wr_live" title="Rename the flag" navigate={() => undefined} />);
+  const navigate = vi.fn();
+  render(<WorkRequestCard client={client} request="wr_live" title="Rename the flag" navigate={navigate} />);
   const card = await screen.findByTestId("work-request");
   expect(card.dataset.state).toBe("submitted");
+  expect(card.querySelector("[data-request-state]")).toBeNull();
+  expect(within(card).queryByRole("button", { name: "Open" })).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: waiting.title }));
+  expect(navigate).toHaveBeenCalledWith({ screen: "chat-request", request: waiting.request });
   change({ ...waiting, state: "canceled", actions: [], exchange: [{ at: 2, by: agent!, type: "deleted", text: "" }] });
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("canceled"));
+  expect(card.querySelector('[data-request-state="canceled"]')).toBeTruthy();
   expect(within(screen.getByTestId("work-request")).queryByRole("button", { name: /^(Accept|Reject)$/ })).toBeNull();
 });
 

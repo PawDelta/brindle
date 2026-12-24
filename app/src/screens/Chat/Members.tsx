@@ -15,7 +15,7 @@ import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
-import { AiBadge, useChatFeature } from "./people";
+import { AiBadge, countMembers, memberCountLabel, useChatFeature } from "./people";
 import { MessagePerson, PersonCard } from "./PersonCard";
 import { directMembersChanged } from "./sidebarPeople";
 import type { Route } from "../../routes";
@@ -153,7 +153,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
         {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
         {active && members !== null && (
           <section>
-            <h3 className={sectionLabel}>{current.length} members</h3>
+            <h3 className={sectionLabel}>{memberCountLabel(countMembers(current))}</h3>
             <ul className="divide-y divide-line" aria-label="Members">
               {current.map((m) => {
                 const name = principalName(m);

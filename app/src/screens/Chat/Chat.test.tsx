@@ -65,6 +65,57 @@ describe("Chat", () => {
     expect(reads.at(-1)).toBe("c_general:1");                         // read after the newest, not reloaded
   });
 
+  it("keeps the newest message in view as a card grows unless the reader scrolled up", async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private resize: () => void) {}
+      observe(target: Element) { observed.set(target, this.resize); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { for (const [el, cb] of observed) if (cb === this.resize) observed.delete(el); }
+    });
+    try {
+      const { client } = fakeChat([message(1, "last message")]);
+      render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+      await screen.findByText("last message");
+      const log = screen.getByRole("log", { name: "Messages" });
+      let height = 300;
+      Object.defineProperty(log, "scrollHeight", { get: () => height });
+      log.scrollTop = height;
+      fireEvent.scroll(log);
+      const resize = () => act(() => {
+        for (const [el, callback] of observed) if (log.contains(el)) callback();
+      });
+      height = 500;
+      resize();
+      expect(log.scrollTop).toBe(500);
+
+      fireEvent.scroll(log, { target: { scrollTop: 475 } });
+      height = 700;
+      resize();
+      expect(log.scrollTop).toBe(475);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows the sender once per consecutive run, even when two senders share a name", async () => {
+    const maya = { kind: "person", sub: "u_maya", name: "Maya" } as const;
+    const other = { ...maya, sub: "u_other" };
+    const { client } = fakeChat([
+      message(1, "first", { by: maya }),
+      message(2, "continuation", { by: { ...maya, device: "another-device" } }),
+      message(3, "same name, different person", { by: other }),
+      message(4, "Maya again", { by: maya }),
+      message(5, "after lunch", { by: maya, at: 1765238400 + 60 * 60 }),
+    ]);
+    render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+    await screen.findByText("Maya again");
+    const rows = screen.getAllByTestId("message-row");
+    expect(rows.map((row) => row.querySelector("[data-avatar]") !== null)).toEqual([true, false, true, true, true]);
+    expect(rows.map((row) => within(row).queryByRole("button", { name: "Maya" }) !== null)).toEqual([true, false, true, true, true]);
+  });
+
   it("c1 a reply opens in the thread panel", async () => {
     const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
@@ -81,9 +132,10 @@ describe("Chat", () => {
     expect(panel.textContent).toContain("the answer");
     expect(panel.querySelector('[data-notice="not_member"]')).toBeTruthy();
     expect(within(panel).queryByTestId("notice-add")).toBeNull();
-    expect(within(panel).getByRole("heading", { name: "the question is about cached" })).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: "Thread" })).toBeTruthy();
+    expect(opener.closest("[data-thread-open]")).toBeTruthy();
+    expect(screen.getAllByTestId("message-row").filter((row) => row.hasAttribute("data-thread-open"))).toHaveLength(1);
     const summary = screen.getByTestId("reply-box");
-    expect(summary.textContent).toContain("the question is about cached");
     const replyTime = summary.querySelector("time");
     expect(replyTime?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
     expect(replyTime?.textContent).toMatch(/.+ \d{2}:\d{2}$/);
@@ -94,6 +146,7 @@ describe("Chat", () => {
     expect(screen.queryByTestId("thread-panel")).toBeNull();
     expect(screen.getByTestId("plans-panel")).toBeTruthy();
     expect(document.activeElement).toBe(opener);
+    expect(opener.closest("[data-thread-open]")).toBeNull();
 
     const reply = screen.getByRole("button", { name: "Reply" });
     fireEvent.click(reply);
@@ -139,14 +192,30 @@ describe("Chat", () => {
 
   it("says why a channel's messages may be missing, and does not call it empty while it is unfilled", async () => {
     const { client } = fakeChat([]);
+    let have = 0;
+    client.chatMessages = async () => ({ messages: [], have, head: 1 });
     const store = createAppStore();
     const as = (link: ChatStateDTO["link"], behind = false): ChatStateDTO => ({ on: true, link, org: "org_a",
       me: { sub: "usr_me", handle: "me" }, conversations: [{ conv: "c_general", type: "channel", name: "general", behind }] });
-    store.dispatch({ type: "chat_state", state: as("live") });
+    store.dispatch({ type: "chat_state", state: as("live", true) });
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const empty = () => document.querySelector('[data-state="empty"]');
+    const loading = () => document.querySelector('[data-state="loading"]');
     const notice = () => screen.queryByTestId("link-notice")?.dataset.state;
+    await waitFor(() => expect(store.getState().chat.open.c_general?.loaded).toBe(true));
+    expect(empty()).toBeNull();
+    expect(loading()).toBeTruthy();
+    await act(async () => store.dispatch({ type: "chat_state", state: as("live") }));
+    expect(empty()).toBeNull();
+    expect(loading()).toBeTruthy();
+    have = 1;
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id: 1, ts: 1, kind: "chat.changed",
+      payload: { org: "org_a", what: "message", conv: "c_general", seq: 1 },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
     await waitFor(() => expect(empty()).toBeTruthy());
+    expect(loading()).toBeNull();
 
     vi.useFakeTimers();
     try {
@@ -159,6 +228,7 @@ describe("Chat", () => {
       await act(async () => { store.dispatch({ type: "chat_state", state: as("live", true) }); });
       expect(notice()).toBeUndefined();
       expect(empty()).toBeNull();
+      expect(loading()).toBeTruthy();
       await act(async () => { vi.advanceTimersByTime(LINK_GRACE_MS); });
       expect(notice()).toBe("behind");
     } finally {
@@ -219,7 +289,9 @@ describe("Chat draft_isolation", () => {
     const { client } = fakeChat([]);
     client.chatPrefs = () => prefs.promise;
     const view = render(<StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>);
-    fireEvent.click(screen.getByTestId("mute-toggle"));
+    const toggle = screen.getByTestId("mute-toggle");
+    const label = toggle.textContent;
+    fireEvent.click(toggle);
     if (change === "unmounted") view.unmount();
     if (change === "switch") act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
     if (change === "removed") act(() => store.dispatch({ type: "chat_conv", conv, row: null }));
@@ -227,6 +299,10 @@ describe("Chat draft_isolation", () => {
     const latest = store.getState().chat.convs[conv];
     await act(async () => prefs.done({ ...before, muted: true }));
     expect(store.getState().chat.convs[conv]).toEqual(change === "updated" ? { ...latest, muted: true } : latest);
+    if (change === "updated") {
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(toggle.textContent).toBe(label);
+    }
   });
 
   it("stale_channel starting a group cannot reopen a destination removed while the direct conversation stays open", async () => {
@@ -583,14 +659,16 @@ describe("Chat draft_isolation", () => {
 /* A log whose newest events are not messages (an edit): the daemon's `have` and `head` count events, the
    rows it returns are only the messages. The read marker has to follow the events, not the rows. */
 describe("Chat event_reads", () => {
-  const open = (opts: { head: number; have: number; thread?: number; at?: number; threadPage?: ChatPageDTO }) => {
+  const open = (opts: { head: number; have: number; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO> }) => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: [{ conv: "c_general", type: "channel", name: "general", head: opts.head, read_seq: 0, unread: true }] } });
     const reads: { seq: number; root?: number }[] = [];
     const client = {
-      chatMessages: async (): Promise<ChatPageDTO> => ({ messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0 }),
+      chatMessages: async (): Promise<ChatPageDTO> => opts.channelPage ?? {
+        messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0,
+      },
       chatThread: async (): Promise<ChatPageDTO> => opts.threadPage ?? { messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 },
       chatRead: async (conv: string, seq: number, root?: number) => { reads.push({ seq, root }); return { conv, read_seq: seq, mentions: 0 }; },
       onBus: () => () => {},
@@ -676,10 +754,19 @@ describe("Chat event_reads", () => {
     expect(Math.max(...reads)).toBeLessThanOrEqual(401);
   });
 
-  it("event_reads a thread read through its own newest event sends the root with it", async () => {
-    const { reads } = open({ head: 2, have: 2, thread: 1 });
+  it("event_reads a thread reads through its own newest event and stays at the end when the root arrives", async () => {
+    const parent = deferred<ChatPageDTO>();
+    const { reads } = open({ head: 2, have: 2, thread: 1, channelPage: parent.promise });
     await screen.findByText("its reply");
     await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: 1 }));
+    const log = within(screen.getByTestId("thread-panel")).getByRole("log", { name: "Replies" });
+    Object.defineProperty(log, "scrollHeight", { configurable: true, value: 300 });
+    log.scrollTop = 300;
+    fireEvent.scroll(log);
+    Object.defineProperty(log, "scrollHeight", { value: 500 });
+    await act(async () => parent.done({ messages: [message(1, "first", { replies: 1 })], have: 2, head: 2 }));
+    expect(within(log).getByText("first")).toBeTruthy();
+    expect(log.scrollTop).toBe(500);
   });
 });
 
@@ -931,12 +1018,44 @@ describe("Chat screens", () => {
     expect(groups()).toBeNull();
   });
 
+  it("marks the opening unread boundary in the channel while its read marker advances", async () => {
+    const conv = "c_search";
+    const { daemon, store } = chatApp([channelRow(conv, { head: 3, read_seq: 1 }), channelRow("c_other")]);
+    daemon.data.chat!.messages[conv] = [message(1, "already read"), message(2, "first unread", { replies: 1 }), message(3, "later unread")];
+    daemon.data.chat!.threads[threadKey(conv, 2)] = [message(1, "thread reply", { root: 2 })];
+    fireEvent.click(await sidebarRow(conv));
+    const firstUnread = (await screen.findByText("first unread")).closest("[data-testid=message-row]")!;
+    const divider = screen.getByRole("separator", { name: "New" });
+    expect(divider.closest("[data-message-entry]")).toBe(firstUnread.closest("[data-message-entry]"));
+    expect(divider.compareDocumentPosition(firstUnread) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(firstUnread.querySelector("[data-avatar]")).toBeTruthy();
+
+    act(() => {
+      const row = store.getState().chat.convs[conv];
+      store.dispatch({ type: "chat_conv", conv, row: { ...row, read_seq: 3, unread: false } });
+    });
+    expect(screen.getByRole("separator", { name: "New" })).toBe(divider);
+    fireEvent.click(within(firstUnread as HTMLElement).getByTestId("reply-box"));
+    const thread = within(await screen.findByTestId("thread-panel"));
+    expect(thread.queryByRole("separator", { name: "New" })).toBeNull();
+
+    fireEvent.click(await sidebarRow("c_other"));
+    fireEvent.click(await sidebarRow(conv));
+    await screen.findByText("first unread");
+    expect(screen.queryByRole("separator", { name: "New" })).toBeNull();
+  });
+
   it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
     const conv = "c_search";
     const { daemon, store } = chatApp([channelRow(conv)]);
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
-    fireEvent.click(header.getByRole("button", { name: "Rename" }));
+    const title = header.getByRole("button", { name: /#.*search/ });
+    fireEvent.click(title);
+    const rename = header.getByRole("button", { name: "Rename" });
+    fireEvent.mouseDown(rename);
+    act(() => { screen.getByRole("region", { name: "#search" }).focus(); });
+    fireEvent.click(rename);
     const input = header.getByRole("textbox") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "mine" } });
     const other = channelRow(conv, { name: "theirs", version: 2 });
@@ -951,6 +1070,14 @@ describe("Chat screens", () => {
     await act(async () => { fireEvent.click(header.getByText("Rename")); });
     expect(other.name).toBe("mine");
     expect(header.queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(header.getByRole("button", { name: /#.*mine/ }));
+    fireEvent.click(header.getByRole("button", { name: "Edit description" }));
+    const topic = "Search indexing and queries";
+    fireEvent.change(header.getByRole("textbox"), { target: { value: topic } });
+    await act(async () => { fireEvent.click(header.getByRole("button", { name: "Save description" })); });
+    expect(other.topic).toBe(topic);
+    expect(header.getByTitle(topic)).toBeTruthy();
   });
 
   it("rename cannot start without a version", async () => {
@@ -959,6 +1086,7 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow(conv));
     const header = within(await screen.findByTestId("channel-header"));
     act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { version: undefined }) }));
+    fireEvent.click(header.getByRole("button", { name: /#/ }));
     fireEvent.click(header.getByRole("button", { name: "Rename" }));
     expect(header.queryByRole("textbox")).toBeNull();
   });
@@ -1045,12 +1173,37 @@ describe("Chat screens", () => {
     expect(screen.getByText("obsolete note")).toBeTruthy();
   });
 
-  it("c1 a channel opened from the sidebar shows the root address and its linked repositories in its header", async () => {
-    chatApp([channelRow("c_search", { name: "search", links: [
+  it("shows linked repositories and roster in the channel header and lets the signed-in person leave", async () => {
+    const { daemon, store } = chatApp([channelRow("c_search", { name: "search", topic: "Index and ranking", links: [
       { address: "github.com/acme-search/search" }, { address: "github.com/acme-search/search-ui" }] })]);
+    daemon.data.chat!.members.c_search = [
+      { kind: "person", sub: "u_me", handle: "me", member: true },
+      { kind: "person", sub: "u_maya", handle: "maya", member: true },
+      { kind: "person", sub: "u_jon", handle: "jon", member: false },
+      { kind: "person", sub: "brindle", handle: "brindle", member: true, ai: true },
+    ];
+    daemon.data.chat!.state.features = ["brindle"];
+    act(() => store.dispatch({ type: "chat_state", state: daemon.data.chat!.state }));
     fireEvent.click(await sidebarRow("c_search"));
     const header = await screen.findByTestId("channel-header");
-    expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
+    const actions = within(header);
+    expect(actions.getByText("Index and ranking")).toBeTruthy();
+    const links = "github.com/acme-search · search, search-ui";
+    expect(actions.queryByText(links)).toBeNull();
+    fireEvent.click(actions.getByRole("button", { name: /#.*search/ }));
+    expect(actions.getByText(links)).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    const roster = await actions.findByRole("button", { name: /^2\b.*members$/i });
+    fireEvent.click(roster);
+    const sheet = within(await screen.findByTestId("members"));
+    await sheet.findByTestId("ai-badge");
+    expect(sheet.getByRole("heading", { name: roster.textContent! })).toBeTruthy();
+    fireEvent.click(sheet.getByRole("button", { name: "Close sheet" }));
+    fireEvent.click(actions.getByRole("button", { name: /#.*search/ }));
+    fireEvent.click(actions.getByRole("button", { name: "Leave channel" }));
+    await act(async () => { fireEvent.click(actions.getByRole("button", { name: "Leave" })); });
+    expect(store.getState().chat.convs.c_search).toBeUndefined();
+    expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
   it("removed_creation ignores a suggested channel lost while linking its project", async () => {
@@ -1252,7 +1405,8 @@ describe("Chat screens", () => {
     }
     expect(store.getState().chat.convs.c_proj).toMatchObject({ version: 2, ...activity });
     expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
-    expect(header.textContent).toContain("github.com/acme · proj");
+    fireEvent.click(within(header).getByRole("button", { name: "#proj" }));
+    expect(within(header).getByText("github.com/acme · proj")).toBeTruthy();
     const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));
     expect(writes.map((r) => r.query)).toEqual(Array(2).fill({ expected_org: "o_acme", expected_sub: "u_me" }));
     expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its address has a channel now, the copy's too

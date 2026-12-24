@@ -60,7 +60,7 @@ from brindle.service.dto import (  # s2
     ChatPrivateDTO,
     ChatSessionDTO,
 )
-from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
+from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO, ChatLibraryLinksDTO, ChatLibraryReviewDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.dto import ChatDecidedDTO, ChatDecideDTO, ChatOrderDTO, ChatTeamRuleDTO, ChatTeamRulesDTO  # r2
 from brindle.service.dto import ChatProposalDTO, ChatProposalsDTO  # UC-84
@@ -1129,7 +1129,7 @@ def _stage(design: dict | None, *, shared: bool = False) -> str:
 
 
 def _library_access(doc: str, link: Any) -> dict | None:
-    """The Library item as the person may read it (``{title, kind, stage}``), or None when the Library
+    """The Library item as the person may read it, or None when the Library
     refuses them: the content may be opened only then (server.md, "Settle 5"). Each request is made
     with the credentials of the link's own person, or not at all."""
     from brindle.daemon.routes_actions import _doc_has_shares
@@ -1156,7 +1156,16 @@ def _library_access(doc: str, link: Any) -> dict | None:
     design = got.get("design")
     if not isinstance(design, dict) or design.get("rev") is None:
         design = ask(shared_docs._path(doc), (403, 404))  # older detail responses omit the design
-    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design, shared=_doc_has_shares(got))}
+    review = None
+    if isinstance(design, dict) and isinstance(rev := design.get("rev"), int):
+        reviewers = [{"sub": r["sub"], "required": r.get("required") is not False}
+                     for r in design.get("reviewers") or [] if isinstance(r, dict) and isinstance(r.get("sub"), str)]
+        sign_offs = [{"sub": s["sub"], "rev": s["rev"] if isinstance(s.get("rev"), int) else rev}
+                     for s in design.get("sign_offs") or [] if isinstance(s, dict) and isinstance(s.get("sub"), str)]
+        review = ChatLibraryReviewDTO(rev=rev, reviewers=reviewers, sign_offs=sign_offs,
+                                      can_sign_off=design.get("can_sign_off"))
+    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design, shared=_doc_has_shares(got)),
+            "review": review}
 
 
 def chat_library_links(db: DB, params: Params, body: Body) -> dict:
@@ -1176,7 +1185,9 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
         shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
         item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"),
                                   stage=shown.get("stage"), access=readable is not None)
-    return {"links": [item.to_json()]}
+    review = readable.get("review") if readable is not None else None
+    return ChatLibraryLinksDTO(links=[item], review=review).model_dump(
+        mode="json", exclude={"review"} if review is None else None)
 
 
 # Ask for access is not a chat route: the app calls the existing
