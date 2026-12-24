@@ -258,6 +258,7 @@ describe("the Inbox queue", () => {
     expect([pips.dataset.signed, pips.dataset.required]).toEqual(["2", "3"]);
     expect(pips.querySelectorAll("i.on")).toHaveLength(2);
     await waitFor(() => expect(row("signoff_progress").textContent).toContain("Chen Wei"));
+    expect(row("signoff_progress").querySelector('[data-av="person"]')?.textContent).toBe("CW");
     expect(row("signoff_progress").textContent).toContain("sam@example.test");
     expect(row("signoff_progress").textContent).toContain("A teammate");
     expect(row("shared_doc_comment").textContent).toContain("Chen Wei");

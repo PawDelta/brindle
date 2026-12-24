@@ -25,6 +25,7 @@ import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "..
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
+import { initials } from "../../components/PersonAvatar";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
@@ -112,7 +113,6 @@ interface Line {
 }
 
 const personName = (p: PersonDTO | null | undefined) => p?.name || "A teammate";
-const initial = (name: string) => (name.trim()[0] ?? "?").toUpperCase();
 const people = (row: Row) => [...new Map(row.items.filter((i) => i.from_person).map((i) => [i.from_person!.sub, personName(i.from_person)])).values()];
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
@@ -178,8 +178,8 @@ function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
   if (row.kind === "credentials" || row.kind === "login") return <span className="iq-av sq"><LockIcon /></span>;
   if (row.kind === "setup") return <span className="iq-av sq"><GearIcon /></span>;
-  if (who.length >= 2) return <span className="iq-av pair" data-av="pair"><b>{initial(who[0])}</b><b>{initial(who[1])}</b></span>;
-  if (who.length === 1) return <span className="iq-av" data-av="person">{initial(who[0])}</span>;
+  if (who.length >= 2) return <span className="iq-av pair" data-av="pair"><b>{initials(who[0])}</b><b>{initials(who[1])}</b></span>;
+  if (who.length === 1) return <span className="iq-av" data-av="person">{initials(who[0])}</span>;
   if (row.kind === "doc" || REVIEW_KINDS.includes(row.kind)) return <span className="iq-av sq"><FileIcon /></span>;
   return <span className="iq-av sq"><Braid /></span>;
 }
@@ -1160,7 +1160,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
 function Msg({ who, at, text, brindle = false }: { who: string; at: number | null; text: string; brindle?: boolean }) {
   return (
     <div className="iq-msg" data-testid="thread-msg" data-author={brindle ? "brindle" : undefined}>
-      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initial(who)}</span>}
+      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initials(who)}</span>}
       <div><div className="who"><b>{brindle ? "brindle" : who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
     </div>
   );

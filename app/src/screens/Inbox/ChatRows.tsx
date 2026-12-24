@@ -152,7 +152,6 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
           </div>
         </div>
         <div className="iq-end">
-          {waiting && <span className="iq-pill" data-state="waiting">waiting</span>}
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
           {followed ? (
             <button type="button" className="btn btn-secondary iq-go text-xs" aria-expanded={open} data-testid="chat-row-show"
