@@ -129,6 +129,7 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
             )}</div>
           )}
         </section>}
+        {active && channel && brindle && <p className="text-[12.5px] text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
         {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
         {active && members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
         {active && members !== null && (
@@ -173,6 +174,7 @@ const roots = (row: ChatConvDTO) => (row.links ?? []).map((l) => l.repo_root).fi
 
 function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const store = useStore();
+  const brindle = useChatFeature("brindle");
   const captureSource = useSourceRow(client, conv.conv);
   const [repos, setRepos] = useState<Repo[]>([]);
   const account = verifiedChatAccount(useAppState((s) => s.chat));
@@ -235,6 +237,7 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   return (
     <section className="grid gap-2" aria-label="Linked repositories">
       <h3 className="text-[13px] font-semibold text-ink">Linked repositories</h3>
+      {brindle && <p className="text-[12.5px] text-ink-3">Linking a repository puts its plans on the Library board, where @brindle looks for answers.</p>}
       {others.length > 0 && <p className="text-[12.5px] text-ink-3">Also linked, not on this machine: {others.map((l) => l.address).join(", ")}</p>}
       {repos.length === 0 && <p className="text-[12.5px] text-ink-3">No projects on this machine to link.</p>}
       <ul className="grid gap-1">

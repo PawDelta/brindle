@@ -69,7 +69,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const passed = request.via === "brindle";
   const me = useSyncExternalStore(store ? store.subscribe : noSubscribe, () => store?.getState().chat.me?.sub);
   const mine = request.mine === "assignee" || (!!me && request.to?.sub === me);
-  const to = personName(usePerson(request.to?.sub)) || "a teammate";
+  const named = personName(usePerson(request.to?.sub));
+  const to = named || "a teammate";
+  // In the channel everyone reads where it stands, the addressee by name too; their Inbox shows only its answers.
+  const status = passed && (!mine || !!named);
   const from = usePerson(request.from?.sub);
   const sender = (passed && personName(from)) || senderName(request.from);
   const decision = !passed ? null : state === "rejected" ? "rejected" : ["working", "completed", "failed"].includes(state) ? "accepted" : null;
@@ -156,16 +159,16 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       {request.session && <p className={notice} data-testid="request-session">A session on this machine works on it.</p>}
       {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
       {error && <p className={alert} role="alert">{error}</p>}
-      {passed && state === "submitted" && !mine && (
+      {status && state === "submitted" && (
         <p className="text-xs text-ink-3" data-state="waiting-for">Waiting for {to}, whose session would run the work · it does not expire</p>
       )}
-      {decision && (
+      {status && decision && (
         <p className="text-xs text-ink-3" data-state={decision}>
-          {mine ? `${decision === "accepted" ? "Accepted" : "Declined"} by you`
-            : decision === "accepted" ? `Accepted by ${to}${at} · it starts as a session of theirs · @brindle tells ${sender} how it goes`
-              : `Declined by ${to}${at} · @brindle told ${sender}`}
+          {decision === "accepted" ? `Accepted by ${to}${at} · it starts as a session of theirs · @brindle tells ${sender} how it goes`
+            : `Declined by ${to}${at} · @brindle told ${sender}`}
         </p>
       )}
+      {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
       {actions.includes("accept") && !rejecting && (!passed || mine) && (
         <div className="flex flex-wrap items-center gap-2">
           {chooseCheckout && repos.length > 1 && (

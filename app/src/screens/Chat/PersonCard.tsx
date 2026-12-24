@@ -101,9 +101,9 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, pres
       <div className="flex items-center gap-2.5">
         <PersonAvatar name={name} sub={sub} kind={ai ? "brindle" : "person"} />
         <div className="min-w-0">
-          <b className="flex items-center gap-1.5 truncate font-semibold text-ink">{ai ? "@brindle" : name}<PresenceDot presence={presence} /></b>
+          <b className="flex items-center gap-1.5 truncate font-semibold text-ink">{name}<PresenceDot presence={presence} /></b>
           <small className="block text-[12px] text-ink-2">
-            {ai ? "AI agent · a member of every channel" : (
+            {ai ? <><span className="font-mono">@brindle</span> · AI agent · a member of every channel</> : (
               <>
                 {handle && <span className="font-mono">@{handle}</span>}
                 {handle && role ? " · " : ""}{role}

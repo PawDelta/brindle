@@ -64,6 +64,7 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
 function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
   const store = useStore();
   const conv = row.conv;
+  const brindle = useChatFeature("brindle");
   const { fresh, requireAccount } = useAccountGuard(conv);
   const current = () => fresh() ? store.getState().chat.convs[conv] : undefined;
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -204,7 +205,8 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           empty={w && !w.stale && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
         />
         <div className="shrink-0 px-4 pb-4">
-          <Composer value={text} onText={setText} onSend={send} placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
+          <Composer value={text} onText={setText} onSend={send}
+            placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}${brindle && row.type === "channel" ? " · type @ for a person or @brindle" : ""}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}
             addSlot={<LibraryLink client={client} conv={conv} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
