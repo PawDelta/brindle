@@ -452,11 +452,11 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     from brindle import approval_sources, plans
 
     plans.require_kept_owner(db, params["id"])
-    taken_over = False
+    stopped: dict = {}
     if _get(body, "approved", bool, required=True) is False:
         from brindle import plan_reattach
 
-        body, taken_over = plan_reattach.for_send_back(db, params["id"], body)
+        body, stopped = plan_reattach.for_send_back(db, params["id"], body)
     if _get(body, "follow_up", bool):
         from brindle import plan_followup
 
@@ -467,7 +467,7 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
                      approval=approval_sources.PERSON_IN_APP,
                      attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply,
                      on_screen_version=body.get("on_screen_version", plans.NOT_SAID), then_build=True,
-                     taken_over=taken_over)
+                     **stopped)
     return plans.to_dto(db, p)
 
 

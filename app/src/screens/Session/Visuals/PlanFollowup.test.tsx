@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { Plan, VisualDTO } from "../../../api/client";
+import { createAppStore, initialState, type AppState } from "../../../store/store";
+import { StoreContext } from "../../../store/useStore";
 import { atPhase, versionSteps } from "../../../test/planSteps";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
 import { PlanReader } from "./PlanReader";
@@ -97,4 +99,26 @@ it("sends back a plan whose session ended as a whole verdict, not a follow-up", 
   expect(verdicts).toEqual([expect.objectContaining({ rev: 1, approved: false })]);
   expect(verdicts[0]).not.toHaveProperty("follow_up");
   expect(screen.getByTestId("plan-decided").dataset.state).toBe("redirected");
+});
+
+it("offers Send back again with nothing new once the session it was sent to has stopped", async () => {
+  const visual: VisualDTO = { id: "v_stopped", session: "boss", title: "Presets", by: "supervisor",
+    kind: "plan", rev: 1, kept: false, unread: false, created_at: 1 };
+  const plan: Plan = atPhase({ ...visual, state: "redirected", verdict: { approved: false, at: 2, rev: 1 }, markdown: "Presets.",
+    lede: "", queued: 0, split: [], decisions: [], sections: [{ id: "summary", title: "Summary", markdown: "Presets." }], threads: [] }, "draft");
+  const read = async () => plan;
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual,
+    keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    plan: read, commentPlan: read, replyPlan: read, resolvePlanThread: read, suggestPlan: read, decidePlan: read,
+    acceptPlanSuggestion: read, rejectPlanSuggestion: read, editPlan: read, confirmPlan: read, ...versionSteps(() => plan),
+  };
+  const withRoot = (status: string) => ({ ...initialState, workspaces: [{ id: "ws", agents: [{ id: "boss", status }] }] }) as unknown as AppState;
+  const reader = (status: string) => <StoreContext.Provider value={createAppStore(withRoot(status))}>
+    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
+  </StoreContext.Provider>;
+  const shown = render(reader("idle"));
+  expect((await screen.findByTestId<HTMLButtonElement>("plan-send-back")).disabled).toBe(true);
+  shown.rerender(reader("failed"));
+  await waitFor(() => expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false));
 });

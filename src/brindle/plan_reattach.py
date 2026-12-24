@@ -8,10 +8,17 @@ from brindle.db import Agent, DB
 from brindle.service.errors import ServiceError
 
 
+def _stopped(db: DB, root: Agent | None) -> bool:
+    """Whether ``root``'s chat can be continued: paused, or failed with nothing of it running
+    (``failed`` also marks a live chat, after an error on one turn)."""
+    return root is not None and (root.status == "paused"
+                                 or root.status == "failed" and not plan_find._live(db, root))
+
+
 def _can_continue(db: DB, root: Agent | None, plan_id: str) -> bool:
     """Whether continuing ``root`` brings this plan back: its worktree is still there, its work
     didn't move to another session, and this is the plan plans.reopen_with_session reopens."""
-    if root is None or root.status != "paused" or db.mark(root.id, sessions.TRANSFERRED_TO):
+    if not _stopped(db, root) or db.mark(root.id, sessions.TRANSFERRED_TO):
         return False
     ws = db.get_workspace(root.workspace_id)
     newest = db.conn.execute("SELECT id FROM plans WHERE root_id=? ORDER BY created_at DESC LIMIT 1",
@@ -36,12 +43,15 @@ def _new_session(db: DB, plan_id: str, repo_root: str) -> None:
         raise
 
 
-def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
-    """Before a Send back is recorded: continue the plan's paused or closed session, or start one
-    when it can't be continued. Returns the verdict to record and whether a new session took the
-    plan over. A plan that closed takes a whole verdict again (never a follow-up), on a new draft
-    if its version was approved. A live session's plan, or a stale screen, is left as it is."""
+def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, dict]:
+    """Before a Send back is recorded: continue the plan's stopped session, or start one when it
+    can't be continued. Returns the verdict to record and what plans.decide tells the supervisor of
+    it: ``taken_over`` (a new session has the plan) and ``again`` (it was sent back before, to a
+    session that stopped without revising it). The plan takes a whole verdict again, never a
+    follow-up, on a new draft if its version was approved. A live session's plan, or a stale
+    screen, is left as it is."""
     from brindle import plan_docs
+    from brindle.pro import shared_docs
     from brindle.service import sessions as svc
 
     visuals.require_enabled()
@@ -50,20 +60,21 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
         visuals._unlocked(p["root_id"])
         root = db.get_agent(p["root_id"])
         closed = p["state"] == plans.CLOSED
-        paused = p["state"] in ("open", "redirected") and root is not None and root.status == "paused"
+        paused = p["state"] in ("open", "redirected") and _stopped(db, root)
         if not (closed or paused) or not p["rev"] or body.get("rev") != p["rev"]:
-            return body, False
+            return body, {}
+        if body.get("follow_up") and p["owner"] != (shared_docs.account() or ""):
+            return body, {}         # plan_followup refuses it: nothing is started for it
         plans._check_version_on_screen(db.conn, p, body.get("on_screen_version", plans.NOT_SAID))
         continues = _can_continue(db, root, plan_id)
         if continues:
             svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
         else:
             _new_session(db, plan_id, p["visual"]["repo_root"])
-        if not closed:
-            return body, not continues
-        with db.tx() as c:      # sent back before, to a session that ended: this verdict replaces that one
+        again = (p["decision"] or {}).get("approved") is False
+        with db.tx() as c:      # sent back before, to a session that stopped: this verdict replaces that one
             c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state='redirected'", (plan_id, p["rev"]))
         body = {k: v for k, v in body.items() if k not in ("follow_up", "version")}
         if plans.phase(db, plan_id) == plans.P_APPROVED:
             body["rev"] = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=p["rev"])["draft_rev"]
-        return body, not continues
+        return body, {"taken_over": not continues, "again": again}

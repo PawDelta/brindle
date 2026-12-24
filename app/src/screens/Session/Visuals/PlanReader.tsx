@@ -1354,7 +1354,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const replyThreads = feedback.filter((t) => t.status === "open").map((t) => t.id);
   const typedReply = useSyncExternalStore(subscribePlanDrafts, () => typedReplies(draftScope, replyThreads)
     .some(({ draft }) => !(canAskBrindle && mentionsBrindle(draft.text, draft.picked))));
-  const nothingNew = followUp && !feedbackCount && !typedReply && (!typedComment ||
+  // A stopped session may never have acted on what it was sent: Send back restarts it, with or without more.
+  const sessionStopped = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => !!store?.getState().workspaces
+    .some((ws) => ws.agents?.some((a) => a.id === plan.session && (a.status === "paused" || a.status === "failed"))));
+  const nothingNew = followUp && !sessionStopped && !feedbackCount && !typedReply && (!typedComment ||
     (canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)));
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
   // Something the person wrote that brindle hasn't had (a comment, reply or suggested edit): Send

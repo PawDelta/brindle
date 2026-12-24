@@ -7,7 +7,8 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, cull, mcp_server, plan_ownership, plans, procs, tasks, tmux, view, visual_offers, visuals
+from brindle import (agents, cull, mcp_server, plan_find, plan_ownership, plan_reattach, plans, procs, tasks, tmux, view,
+                     visual_offers, visuals)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.db import DB, Agent, Workspace
@@ -254,6 +255,9 @@ def test_cancelled_resume_keeps_session_plan_closed(db, session, monkeypatch):
     pytest.param("closed", marks=pytest.mark.variant("regression: Send back on a closed session's plan was refused")),
     pytest.param("removed", marks=pytest.mark.variant("regression: a plan with no session had nobody to revise it")),
     pytest.param("paused", marks=pytest.mark.variant("regression: the verdict waited for a chat nobody restarted")),
+    pytest.param("approved", marks=pytest.mark.variant("an approved version takes no verdict: it needs a new draft")),
+    pytest.param("sent", marks=pytest.mark.variant("already sent back, then stopped: pressed again with nothing new")),
+    pytest.param("failed", marks=pytest.mark.variant("a crashed chat left the verdict waiting, as a paused one did")),
 ])
 def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, worktree_session, monkeypatch, ended):
     root, pid = worktree_session
@@ -268,28 +272,48 @@ def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, work
     monkeypatch.setattr(plan_ownership, "_start_session", start_session)
     monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
     monkeypatch.setattr(agents, "flush", lambda *args: False)
-    if ended != "paused":       # sent back before, and its session ended without revising it
+    if ended == "approved":
+        plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    elif ended not in ("paused", "failed"):     # sent back before, and its session ended without revising it
         plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)
     assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
-    if ended != "paused":
+    if ended == "failed":
+        db.set_status(root.id, "failed")
+    elif ended not in ("paused", "sent"):
         sessions.close_session(db, root.id)
     if ended == "removed":
         db.conn.execute("DELETE FROM agents WHERE id=?", (root.id,))
         db.conn.commit()
     body = {"rev": 1, "approved": False, "picks": {}, "comments": [], "note": "Cover migration."}
+    if ended == "sent":         # as the app sends it for a plan already sent back
+        body |= {"note": "", "follow_up": True}
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(f"/v1/plans/{pid}/decide", json={**body, "rev": 9}).status_code == 409
         before = db.get_agent(root.id)
-        assert new == [] and (before is None or before.status == "paused")      # a stale screen starts nothing
+        assert new == [] and (before is None or before.status in ("paused", "failed"))  # a stale screen starts nothing
         sent = client.post(f"/v1/plans/{pid}/decide", json=body)
         assert sent.status_code == 200, sent.text
-        assert client.post(f"/v1/plans/{pid}/decide", json=body).status_code == 409     # pressed twice: sent once
+        if ended != "sent":
+            assert client.post(f"/v1/plans/{pid}/decide", json=body).status_code == 409     # pressed twice: sent once
     owner = "fresh" if ended == "removed" else root.id
     assert len(new) == (ended == "removed")
     assert (sent.json()["state"], sent.json()["session"]) == ("redirected", owner)
     supervisor = db.get_agent(owner)
     assert supervisor.status == "idle" and supervisor.dismissed_at is None
     got = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (owner,))]
-    assert sum("Cover migration." in m for m in got) == 1
+    if ended != "sent":
+        assert sum("Cover migration." in m for m in got) == 1
+    if ended in ("closed", "removed", "sent"):      # what it was sent before still reaches it
+        assert "Shorter." in got[-1] and plans.SENT_BACK_BLANK not in got[-1]
     revised = plans.propose(db, supervisor, "# Test plan\n\n## Goal\n\nCover migration.", plan_id=pid)
-    assert (revised["rev"], revised["state"]) == (2, "open")
+    assert (revised["rev"], revised["state"]) == (sent.json()["rev"] + 1, "open")
+
+
+@pytest.mark.variant("continuing a failed chat closes its window: one still running must be left alone")
+def test_send_back_leaves_a_failed_chat_that_still_runs(db, worktree_session, monkeypatch):
+    root, pid = worktree_session
+    db.set_status(root.id, "failed")
+    monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
+    body = {"rev": 1, "approved": False}
+    assert plan_reattach.for_send_back(db, pid, body) == (body, {})
+    assert db.get_agent(root.id).status == "failed"

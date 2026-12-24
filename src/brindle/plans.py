@@ -2157,7 +2157,8 @@ def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[b
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,
            note: Any = None, *, approval: Any, attachments: Any = None, confirmed: bool = False,
            version: Any = None, on_screen_version: Any = NOT_SAID, expected_hold: str | None = None,
-           reply: ApprovalReply | None = None, then_build: bool = False, taken_over: bool = False) -> dict:
+           reply: ApprovalReply | None = None, then_build: bool = False, taken_over: bool = False,
+           again: bool = False) -> dict:
     """The person's verdict on the revision on their screen (``rev``, with the plan version
     it showed in ``on_screen_version``):
     approve, or redirect with their picks and per-section comments. Only a
@@ -2193,7 +2194,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     transaction. Once the Library has answered, the verdict is on the plan as
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
     frozen version on screen) approves the revision it came in as. ``taken_over``: the plan's
-    session ended and a new one has it (plan_reattach), so the message says to read it first."""
+    session ended and a new one has it (plan_reattach), so the message says to read it first. ``again``: it
+    was sent back before and its session stopped without revising it, so that feedback still stands."""
     from brindle import agents, approval_sources, inbox_team, plan_docs
 
     visuals.require_enabled()
@@ -2329,6 +2331,10 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
             doc, doc_record, threads = plan_docs.pending(db, p)
+            if again:
+                doc.insert(0, "They sent it back before, and its session stopped before revising it: what they asked "
+                              "for then still stands. Read its comments with read_plan_state."
+                           + (f" Their note then: {p['decision']['note']}" if p["decision"].get("note") else ""))
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
                 # question immediately, before its background delivery has finished.
