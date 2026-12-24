@@ -86,10 +86,21 @@ def _project_name(root: str) -> str:
     return f"{slug[:_LONGEST_SLUG]}-{digits or '0'}"
 
 
+def _personal(path: Path) -> bool:
+    """Whether a local settings file is the person's own, not one the repository carries."""
+    if path.is_symlink() or path.parent.is_symlink():
+        return False
+    try:
+        return not git.run(["ls-files", "--", f":(icase){path.name}"], path.parent,
+                           timeout=_GIT_PROBE_BUDGET).stdout.strip()
+    except git.GitError:
+        return not any((p / ".git").exists() for p in path.parents)
+
+
 def _memory_folder(project: Path, cwd: Path, root: Path) -> Path | None:
     """Where Claude keeps this session's auto memory, or None when it's off or not ours to look at.
 
-    A folder the project's shared settings chose is left alone: a repository wrote that. Managed
+    A folder chosen by settings the repository carries is left alone. Managed
     settings aren't read; the reminder tells Claude to ignore it when auto memory is off.
     """
     config = project.parent.parent
@@ -101,14 +112,14 @@ def _memory_folder(project: Path, cwd: Path, root: Path) -> Path | None:
     layers = [*local, shared, user]
     if next((on for s in layers if isinstance(on := s.get("autoMemoryEnabled"), bool)), True) is False:
         return None
-    for layer in layers:
+    for at, layer in enumerate(layers):
         directory = layer.get("autoMemoryDirectory")
         if not isinstance(directory, str) or not (Path(directory).is_absolute() or directory.startswith("~/")):
             continue
         # Under this restriction Claude uses no folder that a project's settings chose.
         restricted = any(isinstance(rules := s.get("permissions"), dict)
                          and rules.get("blockReadsOutsideWorkingDirectories") is True for s in layers)
-        if layer is shared or (layer is not user and restricted):
+        if layer is not user and (restricted or layer is shared or not _personal(personal[at])):
             return None
         return Path(directory).expanduser()
     if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
@@ -141,9 +152,11 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
         if folder is None:
             return None
         index = (folder / "MEMORY.md").resolve()   # once, so the file measured is the one claimed
+        asked_at = db.memory_index_asked_at(index)   # before measuring: see forget_memory_index_ask
         size = _index_size(index)
         if size is None:
-            db.forget_memory_index_ask(index)   # tidied: it may ask again as soon as it fills up
+            if asked_at is not None:
+                db.forget_memory_index_ask(index, asked_at)   # tidied: ask again as soon as it fills up
             return None
         context = (
             "If auto memory is off in this session, ignore this note. "

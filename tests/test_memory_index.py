@@ -151,9 +151,10 @@ def test_session_start_follows_only_a_personal_folder_choice(db, memory_project,
 
 @pytest.mark.skipif(os.name == "nt", reason="Claude reads only the launch folder's local settings on Windows")
 @pytest.mark.variant("the main checkout's choice beats the linked one's")
-def test_linked_checkout_follows_the_main_checkouts_folder_choice(db, repo, tmp_path):
+def test_linked_checkout_follows_the_main_checkouts_folder_choice(db, repo, tmp_path, monkeypatch):
     checkout = tmp_path / "linked"
     git.add_worktree(repo, checkout, "linked", "main")
+    monkeypatch.setattr(memory_index, "_GIT_PROBE_BUDGET", 60)
     config = tmp_path / "claude-profile"
     _choose_folder(checkout, config, "from-linked", 1)
     _choose_folder(Path(repo), config, "from-main", 180)
@@ -182,6 +183,43 @@ def test_long_project_name_matches_claudes():
     assert memory_index._project_name("/srv/" + "k" * 200) == "-srv-" + "k" * 195 + "-xlx2gp"
 
 
+@pytest.mark.variant("a repository can commit the personal settings file")
+def test_a_committed_local_settings_file_is_not_a_personal_choice(db, repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory_index, "_GIT_PROBE_BUDGET", 60)
+    config = tmp_path / "claude-profile"
+    _choose_folder(Path(repo), config, "chosen", 180)
+    workspace = workspaces.adopt_root(db, str(repo))
+    git.run(["add", "-f", ".claude/settings.local.json"], repo)
+    assert not _start(db, workspace, config, "committed")
+
+    git.run(["rm", "-q", "--cached", ".claude/settings.local.json"], repo)
+    assert _start(db, workspace, config, "personal")["additionalContext"]
+
+
+@pytest.mark.variant("a reset must not erase an ask made after it looked")
+def test_a_late_reset_keeps_another_sessions_newer_ask(db, memory_project, monkeypatch):
+    workspace, config, index = memory_project
+    now = time.time()
+    monkeypatch.setattr(memory_index, "time", lambda: now)
+    index.write_text("- topic\n" * 180, encoding="utf-8")
+    assert _start(db, workspace, config, "first")
+    now += 24 * 60 * 60
+    index.write_text("- topic\n", encoding="utf-8")
+    measure = memory_index._index_size
+
+    def refill_after_measuring(path):
+        size = measure(path)
+        monkeypatch.setattr(memory_index, "_index_size", measure)
+        index.write_text("- topic\n" * 180, encoding="utf-8")
+        assert _start(db, workspace, config, "meanwhile")
+        return size
+
+    monkeypatch.setattr(memory_index, "_index_size", refill_after_measuring)
+    assert not _start(db, workspace, config, "late")
+    assert not _start(db, workspace, config, "after")
+
+
+@pytest.mark.variant("an index that refills after a tidy asks before the day is up")
 def test_session_start_asks_again_once_a_tidied_index_refills(db, memory_project):
     workspace, config, index = memory_project
     asked = []
