@@ -121,17 +121,19 @@ def test_session_start_checks_a_named_project_folder(db, memory_project, monkeyp
     assert _start(db, workspace, config, "chat", project="shared")["additionalContext"]
 
 
-def test_session_start_finds_a_shortened_project_folder(db, memory_project, monkeypatch):
+def test_session_start_trusts_only_the_reported_shortened_folder(db, memory_project, monkeypatch):
     workspace, config, default = memory_project
     monkeypatch.setattr(memory_index, "_LONGEST_SLUG", 12)
     name = default.parents[1].name[:12]
-    for suffix in ("a1b2c3", "d4e5f6"):
-        index = _memory_path(config, f"{name}-{suffix}")
-        index.parent.mkdir(parents=True)
-        index.write_text("- topic\n" * 180, encoding="utf-8")
-        reply = _start(db, workspace, config, suffix)
-        # The second folder makes the first match ambiguous.
-        assert bool(reply) is (suffix == "a1b2c3")
+    other = _memory_path(config, f"{name}-other")
+    other.parent.mkdir(parents=True)
+    other.write_text("- topic\n" * 180, encoding="utf-8")
+    assert not _start(db, workspace, config, "no-index", project=f"{name}-own")
+
+    own = _memory_path(config, f"{name}-own")
+    own.parent.mkdir(parents=True)
+    own.write_text("- topic\n" * 180, encoding="utf-8")
+    assert _start(db, workspace, config, "full", project=f"{name}-own")["additionalContext"]
 
 
 @pytest.mark.parametrize("excluded", [

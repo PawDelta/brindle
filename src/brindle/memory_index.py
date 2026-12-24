@@ -45,7 +45,7 @@ def _index_size(path: Path) -> str | None:
     return None
 
 
-def _memory_folder(project: Path, root: Path) -> Path | None:
+def _memory_folder(project: Path, root: Path, launched: str) -> Path | None:
     """The auto-memory folder by the person's own settings, or None when they turned it off.
 
     Claude also reads managed, project and local settings. Those aren't worked out here: a
@@ -71,9 +71,8 @@ def _memory_folder(project: Path, root: Path) -> Path | None:
     slug = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     if len(slug) <= _LONGEST_SLUG:
         return projects / slug / "memory"
-    # The hash isn't ours to compute; two folders alike up to the cut can't be told apart.
-    found = [index.parent for index in projects.glob(f"{slug[:_LONGEST_SLUG]}-*/memory/MEMORY.md")]
-    return found[0] if len(found) == 1 else None
+    # The hash isn't ours to compute: only a session launched in the root itself reports that folder.
+    return project / "memory" if paths.same(launched, root) else None
 
 
 def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
@@ -102,7 +101,7 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
                 if any((p / ".git").exists() for p in (cwd, *cwd.parents)):
                     return None
                 root = cwd
-        folder = _memory_folder(project, root)
+        folder = _memory_folder(project, root, ws.path)
         if folder is None:
             return None
         index = folder / "MEMORY.md"
