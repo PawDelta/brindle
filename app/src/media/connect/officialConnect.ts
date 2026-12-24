@@ -72,10 +72,15 @@ function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   else show(phase, { target: attempt.target, account });
 }
 
-/* A list asked for at `revision` has answered: from here on it says what is connected, on every later visit too. */
-export function officialAccountsListed(revision: number) {
+/* A list asked for at `revision` has answered: from here on it says what is connected, on every later visit too, so
+   a finished login it no longer holds as connected leaves the screen. */
+export function officialAccountsListed(revision: number, accounts: OfficialAccount[]) {
   const confirmed = snapshot.confirmed.filter((c) => c.revision > revision);
-  if (confirmed.length !== snapshot.confirmed.length) show(snapshot.phase, { confirmed });
+  const id = snapshot.phase === "connected" ? snapshot.account?.account_id : undefined;
+  const ended = id !== undefined && !confirmed.some((c) => c.account.account_id === id)
+    && !accounts.some((a) => a.account_id === id && a.status === "connected");
+  if (ended) show("idle", { target: undefined, account: undefined, confirmed });
+  else if (confirmed.length !== snapshot.confirmed.length) show(snapshot.phase, { confirmed });
 }
 
 function expired() {

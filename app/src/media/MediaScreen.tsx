@@ -286,7 +286,7 @@ function ownSetup(saved: SavedSetup, accounts: MediaAccount[], reconnect?: Extra
     typed: true,
     accounts: NETWORKS.flatMap((platform) => {
       const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused"));
-      if (reconnect?.platform === platform && !held.some((a) => a.handle === reconnect.handle && a.connected)) {
+      if (reconnect?.platform === platform && !held.some((a) => a.connected && accountIdentity(platform, a.handle) === accountIdentity(platform, reconnect.handle))) {
         held.unshift(row(reconnect.accountId, platform, reconnect.handle));
       }
       return held.length ? held : [row(`new-${platform}`, platform, "")];
@@ -359,8 +359,8 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
     const confirmed = connect.confirmed.filter((c) => c.revision > (officialLoad.data?.revision ?? -1)).map((c) => c.account);
     return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed);
   }, [client, engineAccounts, officialLoad.data, connect.confirmed]);
-  const listedAt = officialLoad.data?.revision;
-  useEffect(() => { if (listedAt !== undefined) officialAccountsListed(listedAt); }, [listedAt]);
+  const listed = officialLoad.data;
+  useEffect(() => { if (listed) officialAccountsListed(listed.revision, listed.accounts); }, [listed]);
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;

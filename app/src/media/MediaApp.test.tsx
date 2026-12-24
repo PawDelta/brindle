@@ -7,9 +7,12 @@ import { ONBOARDED_KEY } from "../api/providers";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { MEDIA_KEY } from "./enabled";
+import { handleMediaConnectLink } from "./connect/officialConnect";
+import type { Route } from "../routes";
 import { automationData, automationOffer as OFFER } from "../test/mediaOutreach";
 
 vi.mock("../components/PtyTerminal", () => import("../test/panes"));
+vi.mock("../api/open", async (original) => ({ ...await original<typeof import("../api/open")>(), openExternal: async () => {} }));
 
 beforeEach(() => {
   localStorage.clear();
@@ -96,6 +99,33 @@ it.each([
   const details = await screen.findByRole("region", { name: "@own details" });
   await waitFor(() => expect(details.querySelector(`[data-state=${state}]`)).toBeTruthy());
   expect(within(details).queryByRole("button", { name: /Continue with Bluesky/ }) === null).toBe(pausedHere);
+});
+
+it("drops a finished login's status once the account needs signing in again", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  const daemon = mediaDaemon();
+  daemon.mediaSetup = { ...daemon.mediaSetup, done: true, accounts: [{ id: "own", platform: "bluesky", handle: "@own" }] };
+  daemon.mediaOfficial = [];
+  const state = "s".repeat(43);
+  daemon.mediaConnectRoute = (_method, path) => {
+    if (!path.endsWith("/finish")) return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+    const account = { account_id: "server", platform: "bluesky" as const, handle: "@own", status: "connected" as const };
+    daemon.mediaOfficial = [account];
+    return Response.json({ account });
+  };
+  const route: Route = { screen: "media", view: "accounts", item: "own" };
+  show(route, daemon);
+  const details = async () => within(await screen.findByRole("region", { name: "@own details" }));
+  fireEvent.click(await (await details()).findByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  act(() => { handleMediaConnectLink(`brindle://media/connect?state=${state}&code=accepted`); });
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("connected"));
+
+  cleanup();
+  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "needs_reconnect" }];
+  show(route, daemon);
+  await (await details()).findByRole("button", { name: /Continue with Bluesky/ });
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
 it("opens Set up with a disconnected handle and leaves it disconnected if sign-in is unavailable", async () => {
