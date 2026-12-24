@@ -3,7 +3,7 @@ from typer.testing import CliRunner
 
 from brindle import cli, plan_ownership
 from brindle.db import Agent, Workspace
-from brindle.pro import analysis_docs, license, shared_docs
+from brindle.pro import analysis_docs, license, local_library, shared_docs
 from test_plan_library_save import library, new_plan, session  # noqa: F401
 from test_plan_retention_reader import reader
 
@@ -73,6 +73,22 @@ def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, s
         assert app.post(f"/v1/plans/{plan}/archive").status_code == 200
         assert app.post(f"/v1/analysis-docs/{doc}/unarchive").status_code == 200
         assert set(listed(app)) == {doc} and listed(app, archived="1") == {}
+
+
+def test_library_doc_kept_on_this_mac_follows_its_server_copy(db, archiving):
+    # A doc moved here keeps the server's id; one shared from here has an id of its own.
+    for kept_id, server_id in (("moved", "moved"), ("local-1", "uploaded")):
+        archiving.docs[server_id] = {"source": None}
+        local_library.add([{"name": "a.md", "md": "# A"}], None, doc_id=kept_id)
+        local_library.update(kept_id, server_id=server_id)
+    with reader() as app:
+        assert app.post("/v1/analysis-docs/moved/archive").status_code == 200
+        assert app.post("/v1/analysis-docs/uploaded/archive").status_code == 200     # the team view's id
+        assert listed(app) == {} == listed(app, scope="team:t_1")
+        assert set(listed(app, archived="1")) == {"moved", "local-1"}
+        assert app.post("/v1/analysis-docs/moved/unarchive").status_code == 200
+        assert app.post("/v1/analysis-docs/local-1/unarchive").status_code == 200
+        assert set(listed(app)) == {"moved", "local-1"} and listed(app, archived="1") == {}
 
 
 @pytest.mark.parametrize("answer, falls_back", [

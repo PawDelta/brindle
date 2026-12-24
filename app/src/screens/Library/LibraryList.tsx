@@ -12,7 +12,7 @@ import { FolderIcon, LockIcon } from "../../components/icons";
 import { alert, button, card, danger, notice, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import { changedAgo, folderTree, isPlanDoc, needsYou, openItems, scopeName, scopeSpec, stageOf, versionLine, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
-import { archiveCall, ArchivedVersions, PlanArchiveAction,scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 
 /* The table's columns: design, stage, sign-offs, open, shared with, changed. */
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";

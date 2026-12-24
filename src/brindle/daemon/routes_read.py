@@ -1318,7 +1318,7 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                     plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
-    one), newest first. With the library on this Mac, a server out of reach
+    one, with the server's ``archived_at``), newest first. With the library on this Mac, a server out of reach
     leaves just the kept docs. Merge the scope answers after checking team
     access, so a removed team's copy cannot displace a retained one."""
     from brindle.pro import local_library
@@ -1333,7 +1333,7 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                 seen[r["doc_id"]]["plan_repo"] = r["repo_root"]
                 if r.get("shared"):
                     seen[r["doc_id"]]["shared_with"] = r["shared"]
-    held = {r["server_id"] for r in kept if r.get("server_id")}
+    held = {r["server_id"]: r["doc_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
     except ServiceError:
@@ -1348,8 +1348,12 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
             if removed_teams and active is not None and active.response_teams.get(id(answer)) in removed_teams:
                 continue
             for d in answer.get("docs") or []:
-                if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
+                if not (isinstance(d, dict) and isinstance(d.get("doc_id"), str)):
+                    continue
+                if d["doc_id"] not in held:
                     seen.setdefault(d["doc_id"], d)
+                elif "archived_at" in d and held[d["doc_id"]] in seen:
+                    seen[held[d["doc_id"]]]["archived_at"] = d["archived_at"]
         return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
     return merge

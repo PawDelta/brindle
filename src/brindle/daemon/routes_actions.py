@@ -3343,8 +3343,7 @@ def _doc_has_shares(doc: dict) -> bool:
 
 def _server_keeps_no_archive(e: ServiceError) -> bool:
     """Whether an archive call failed because this server can't archive: it has no such route
-    (an older one; the doc itself was just read) or no archive table. Never a permission or
-    sign-in refusal."""
+    (an older one) or no archive table. Never a permission or sign-in refusal."""
     from brindle.pro.analysis_docs import Refused
 
     refused = e.__cause__
@@ -3353,20 +3352,21 @@ def _server_keeps_no_archive(e: ServiceError) -> bool:
 
 
 def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = None) -> dict:
-    """Archive or restore Library doc ``doc_id`` for this person. The server keeps a Library doc's
-    archive; this device's (plans.archive) stands in for a doc with a local plan that the server
-    can't archive or that is kept on this Mac. Restoring clears both."""
+    """Archive or restore Library doc ``doc_id`` for this person. The server keeps the archive of a
+    doc it has (a doc kept on this Mac: of its server copy); this device's (plans.archive) stands in
+    for a doc with a local plan that the server can't archive or has no copy of. Restoring clears both."""
     from brindle import bus, plans
     from brindle.daemon import routes_read
     from brindle.pro import local_library
 
     kept = local_library.get(doc_id)
+    server_id = doc_id if kept is None else kept.get("server_id")
     doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
     [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
     on_server = False
-    if kept is None:
+    if server_id:
         try:
-            docs_api("POST", _doc_path({"id": doc_id}, "archive" if archived else "unarchive"), repo=repo)
+            docs_api("POST", _doc_path({"id": server_id}, "archive" if archived else "unarchive"), repo=repo)
             on_server = True
         except ServiceError as e:
             if row is None or not _server_keeps_no_archive(e):
