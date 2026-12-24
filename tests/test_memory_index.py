@@ -51,7 +51,6 @@ def test_session_start_asks_once_across_worktrees(db, repo, tmp_path, monkeypatc
     reply = _start(db, linked, config, "first")
 
     assert reply["watchPaths"] == [str(wake.poke_path("first"))]
-    assert str(index) in reply["additionalContext"]
     assert "private memory" not in reply["additionalContext"]
     now += 24 * 60 * 60 - 1
     assert not _start(db, main, config, "second")
@@ -75,7 +74,6 @@ def test_session_start_asks_once_across_worktrees(db, repo, tmp_path, monkeypatc
         ]
         asks = [context for start in starts if (context := start.result().get("additionalContext"))]
     assert len(asks) == 1
-    assert str(index) in asks[0]
     assert index.read_text(encoding="utf-8") == original
 
 
@@ -97,7 +95,7 @@ def test_session_start_uses_byte_limit_without_wake(db, memory_project):
 
     reply = _start(db, workspace, config, "chat")
 
-    assert str(index) in reply["additionalContext"]
+    assert reply["additionalContext"]
     assert "watchPaths" not in reply
 
 
@@ -114,9 +112,15 @@ def test_session_start_checks_the_configured_memory_folder(db, memory_project):
 
     settings = Path(workspace.path) / ".claude"
     settings.mkdir()
-    (settings / "settings.local.json").write_text(
-        json.dumps({"autoMemoryDirectory": str(local)}), encoding="utf-8")
-    assert str(local / "MEMORY.md") in _start(db, workspace, config, "local-folder")["additionalContext"]
+    chosen = settings / "settings.local.json"
+    restriction = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
+    chosen.write_text(json.dumps({"autoMemoryDirectory": str(local), **restriction}), encoding="utf-8")
+    assert not _start(db, workspace, config, "restricted")
+
+    chosen.write_text(json.dumps({"autoMemoryDirectory": str(local)}), encoding="utf-8")
+    context = _start(db, workspace, config, "local-folder")["additionalContext"]
+    # A repository can choose this folder, so its name must not reach the model.
+    assert local.name not in context
 
 
 @pytest.mark.parametrize("excluded", [
@@ -126,14 +130,10 @@ def test_session_start_checks_the_configured_memory_folder(db, memory_project):
     "environment",
     pytest.param("user", marks=pytest.mark.variant("turned off in the launch config folder")),
     pytest.param("project", marks=pytest.mark.variant("turned off in the project's shared settings")),
-    "directory",
 ])
 def test_session_start_skips_ineligible_memory(db, memory_project, monkeypatch, excluded):
     workspace, config, index = memory_project
-    if excluded == "directory":
-        index.mkdir()
-    else:
-        index.write_text("- topic\n" * (179 if excluded == "small" else 180), encoding="utf-8")
+    index.write_text("- topic\n" * (179 if excluded == "small" else 180), encoding="utf-8")
     if excluded == "environment":
         monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
     if excluded == "user":

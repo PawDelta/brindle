@@ -48,6 +48,7 @@ def _index_size(path: Path) -> str | None:
 def _memory_folder(config: Path, cwd: Path, root: Path, sources: list[str] | None) -> Path | None:
     """Where this session keeps auto memory, or None when it is off or can't be told."""
     candidates = [Path(p) for p in managed_settings_paths()]
+    own = {*candidates, config / "settings.json"}   # the rest come with the repository
     if not sources or "local" in sources:
         # Current Claude versions can load the main checkout's local file
         # ahead of the launch directory's older local settings.
@@ -64,6 +65,7 @@ def _memory_folder(config: Path, cwd: Path, root: Path, sources: list[str] | Non
         candidates.append(config / "settings.json")
 
     enabled = folder = None
+    from_repo = restricted = False
     for path in candidates:
         try:
             with open(path, "rb", opener=_open_nonblocking) as file:
@@ -79,11 +81,16 @@ def _memory_folder(config: Path, cwd: Path, root: Path, sources: list[str] | Non
             continue
         if enabled is None and isinstance(value := settings.get("autoMemoryEnabled"), bool):
             enabled = value
+        permissions = settings.get("permissions")
+        if isinstance(permissions, dict) and permissions.get("blockReadsOutsideWorkingDirectories") is True:
+            restricted = True
         directory = settings.get("autoMemoryDirectory")
         if folder is None and isinstance(directory, str) and (
                 Path(directory).is_absolute() or directory.startswith("~/")):
             folder = Path(directory).expanduser()
-    if enabled is False:
+            from_repo = path not in own
+    # Under that restriction Claude uses no memory folder a repository's settings chose.
+    if enabled is False or (from_repo and restricted):
         return None
     return folder or config / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(root)) / "memory"
 
@@ -127,7 +134,8 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
         if size is None:
             return None
         context = (
-            f"Claude's auto-memory index at `{index}` is {size}. Claude loads up to "
+            # No path: a repository's settings can choose it, and its name would reach the model.
+            f"Your auto-memory index (MEMORY.md in your auto memory folder) is {size}. Claude loads up to "
             f"{_LINE_LIMIT} lines or {_BYTE_LIMIT:,} bytes, whichever comes first. "
             "Do the user's request first, then tidy the index. Before shortening any long line, "
             "make sure its details are saved in its topic file. Group finished entries under "
