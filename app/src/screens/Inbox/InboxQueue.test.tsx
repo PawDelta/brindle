@@ -1,5 +1,5 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
@@ -10,6 +10,7 @@ import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, question, root, worker } from "../../test/fixtures";
 import { WorkRequestCard } from "../Chat/WorkRequest";
+import { useChatSync } from "../Chat/useChat";
 import { InboxScreen } from "./InboxScreen";
 import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
@@ -39,9 +40,10 @@ const comment = (thread: number, sub: string, key: string): InboxItemDTO => ({
 });
 
 /* The Inbox as everyone sees it by default: the inbox_queue_v2 switch on. */
-function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient, inboxSession?: string) {
+function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient, inboxSession?: string, chatStarting = false) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox, ...data });
   const { client, store, sync } = connectDaemon(daemon, wrap ? wrap(daemon, daemon.client()) : daemon.client());
+  if (!chatStarting) store.dispatch({ type: "chat_state", state: { on: false } });
   const onOpen = vi.fn();
   const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
@@ -773,28 +775,33 @@ describe("the Inbox queue", () => {
     expect(pressed()).toBe("all");
   });
 
-  it("opens the waiting work request when the chat feed arrives after local Inbox rows", async () => {
+  it.each(["synced", "failed"] as const)("chooses an Inbox row after local rows arrive before chat status (%s)", async (chatRead) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", excerpt: "Add a changelog entry",
       chat: { key: "chat-req:wr_1", org: "o_acme", conv: "c_general", request: "wr_1", waiting: true },
     };
     let deliver!: (items: InboxItemDTO[]) => void;
     const feed = new Promise<InboxItemDTO[]>((resolve) => { deliver = resolve; });
-    const { store } = mount([asked], {}, (_, client) => {
+    const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const request = { request: "wr_1", kind: "work" as const, state: "submitted", title: "Add a changelog entry",
+      to: { sub: "u_me" }, mine: "assignee" as const, actions: ["accept", "reject"] };
+    const { client, store } = mount([asked], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } }, (_, client) => {
       client.inbox = (_, account) => account ? feed : Promise.resolve([asked]);
       return client;
-    });
-    act(() => {
-      store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] } });
-      const { workspaces, chat } = store.getState();
-      store.dispatch({ type: "snapshot", workspaces, inbox: [asked], chatOwner: null, inboxGen: chat.gen });
-    });
+    }, undefined, true);
     await waitFor(() => expect(row("question")).toBeTruthy());
     expect(store.getState().chatInboxSynced).toBe(false);
 
+    if (chatRead === "failed") vi.spyOn(client, "chatState").mockRejectedValue(new Error("Chat unavailable"));
+    renderHook(() => useChatSync(client, store));
+    if (chatRead === "failed") {
+      await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+      return;
+    }
     await act(async () => deliver([asked, item]));
-    const request = await screen.findByTestId("chat-row");
-    expect(within(request).getByRole("button", { expanded: true })).toBeTruthy();
+    const line = await screen.findByTestId("chat-row");
+    expect(within(line).getByRole("button", { expanded: true })).toBeTruthy();
+    expect(await within(line).findByRole("button", { name: "Accept" })).toBeTruthy();
     expect(row("question").dataset.open).toBeUndefined();
   });
 

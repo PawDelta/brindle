@@ -103,3 +103,21 @@ it("shows a comment's recorded time and attachments and the files behind a possi
   expect(clashes.getByText(sharedFile)).toBeTruthy();
   expect(clashes.queryByText(`${secondPlan.id}/only-here.py`)).toBeNull();
 });
+
+it("names only the reviewer who still owes an approval after a plan is sent back", async () => {
+  const { client, sharedDesign } = mount(true);
+  const at = Date.now() / 1000 - 3 * 86_400;
+  vi.mocked(client.doc).mockImplementation(async (id) => ({
+    ...(id === secondPlan.id ? secondPlan : firstPlan), files: [], mentions: [], shared_with: [],
+    design: id === secondPlan.id ? { rev: 2, reviewers: [{ sub: "u_tomas" }, { sub: "u_wei" }] } : undefined,
+  }));
+  vi.spyOn(client, "sharedDesignHistory").mockResolvedValue({
+    events: [{ id: "changes", kind: "changes", actor: "u_tomas", at, rev: 2, version: 2 }],
+  });
+  sharedDesign.mockResolvedValue({ lede: "Clean up old records.", split: [], threads: [],
+    teammate_names: { u_tomas: "Tomás", u_wei: "Wei Chen" } } as unknown as SharedDesign);
+
+  const stuck = await screen.findByRole("heading", { name: "Stuck" });
+  fireEvent.click(within(stuck.parentElement!).getByRole("button", { name: secondPlan.title }));
+  expect(await screen.findByText("Wei Chen hasn't approved it yet.")).toBeTruthy();
+});

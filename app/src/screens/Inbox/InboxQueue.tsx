@@ -279,8 +279,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const { org, me, gen, on } = chat;
-  const waitingForChatInbox = useAppState((s) => s.chat.on && (s.chat.link === "live" || s.chat.link === "connecting")
-    && !s.chatInboxSynced && !s.error);
+  const waitingForChatInbox = useAppState((s) => !s.chatInboxSynced && !s.error && s.account?.signed_in !== false
+    && (s.chat.stateRead === "pending" || (s.chat.stateRead === "ready" && s.chat.on
+      && (s.chat.link === "live" || s.chat.link === "connecting"))));
   const account = useMemo(() => verifiedChatAccount({ org, me, gen, on }), [org, me, gen, on]);
   const [members, setMembers] = useState<{ client: DaemonClient; people: LibraryPerson[] } | null>(null);
   useEffect(() => {

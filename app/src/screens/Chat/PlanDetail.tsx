@@ -93,8 +93,17 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   const changeActor = history?.find((event) => event.kind === "changes" && event.at === held?.at)?.actor;
   const changeComment = changeActor && threads.find((thread) => thread.author === changeActor && thread.sent);
   const otherComments = changeComment && held && !question ? threads.filter((thread) => thread.id !== changeComment.id) : threads;
-  const waitingReviewers = (signOffs(record.design)?.people ?? []).filter((person) => person.required && !person.signed)
-    .map(({ sub }) => named(sub)).filter((name) => name !== "Someone");
+  const sentBack = new Set(history?.filter((event) => event.kind === "changes"
+    && (event.rev == null || record.design?.rev == null || event.rev === record.design.rev)).map((event) => event.actor));
+  const gateReviewers = design?.gate?.reviewers;
+  const waiting = gateReviewers?.length
+    ? gateReviewers.filter((person) => person.required && person.status === "waiting")
+    : (signOffs(record.design)?.people ?? []).filter((person) => person.required && !person.signed);
+  const waitingReviewers = waiting.flatMap((person) => {
+    if (!person.sub || sentBack.has(person.sub)) return [];
+    const name = named(person.sub, "name" in person ? person.name : null);
+    return name === "Someone" ? [] : [name];
+  });
   const note = question && actions.notes[itemKey(question)];
   const prompt = question && <div className={`space-y-2 rounded-md p-3 ${planTint}`}>
     <p className="whitespace-pre-wrap text-ink">{question.detail || question.reason}</p>
@@ -179,10 +188,12 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
           </li>)}
         </ul>
       </section>}
-      {approved.length > 0 && <p className="mt-6 text-xs text-ink-3">Approved by {approved.map((person) => named(person)).join(", ")}.</p>}
-      {held && waitingReviewers.length > 0 && <p className="mt-2 text-xs text-ink-3">
-        {new Intl.ListFormat().format(waitingReviewers)} {waitingReviewers.length === 1 ? "hasn't" : "haven't"} approved it yet.
-      </p>}
+      {(approved.length > 0 || (held && waitingReviewers.length > 0)) && <div className="mt-6 space-y-2 text-xs text-ink-3">
+        {approved.length > 0 && <p>Approved by {approved.map((person) => named(person)).join(", ")}.</p>}
+        {held && waitingReviewers.length > 0 && <p>
+          {new Intl.ListFormat().format(waitingReviewers)} {waitingReviewers.length === 1 ? "hasn't" : "haven't"} approved it yet.
+        </p>}
+      </div>}
     </article>
   </>;
 }

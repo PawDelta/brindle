@@ -375,6 +375,7 @@ function withHeld(held: [number, number][], from: number, to: number): [number, 
 }
 
 export interface ChatState {
+  stateRead: "pending" | "ready" | "failed";
   on: boolean;
   whyOff: string | null;
   link: "live" | "connecting" | "offline" | "unavailable";
@@ -399,6 +400,7 @@ export interface ChatState {
    since been closed (left, or another thread opened), or closed and opened again, is dropped. */
 export type ChatAction =
   | { type: "chat_state"; state: ChatStateDTO }
+  | { type: "chat_state_failed" }
   | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
   | { type: "chat_open"; conv: string; root?: number }
   | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean;
@@ -419,11 +421,11 @@ export type ChatAction =
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
-  on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
+  stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
   features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
 };
 
-const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
+const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
   "chat_read", "chat_me"]);
 
 export function isChatAction(action: { type: string }): action is ChatAction {
@@ -680,10 +682,12 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const removed = org ? new Map([[org, lost]]) : reset ? initialChat.removed : state.removed;
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
-      return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
+      return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
         open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
+    case "chat_state_failed":
+      return state.stateRead === "failed" ? state : { ...state, stateRead: "failed" };
     case "chat_conv": {
       const removed = new Map(state.removed);
       const lost = new Set(state.org ? removed.get(state.org) : undefined);
