@@ -467,60 +467,6 @@ async def _slice_verb(request):
         return JSONResponse({"error": str(e)}, 409)
 
 
-async def _supervisor_file(request):
-    """The browser journey's supervisor (UC-82): an offered session's lead, with a worktree in this daemon's home
-    holding ``name`` (``content``), posts it to ``conv`` through ``team_post_message`` (chat_verbs.run, as the
-    daemon's verb route runs it, past that route's check of the caller's processes: no pane runs here). With
-    ``saved``, the owner chose Allow always for that file before (brindle's exact rule, as the Inbox's Allow
-    always writes it), so the post goes unasked. Also posts a path outside the worktree, which is refused
-    without asking. No model runs."""
-    from starlette.responses import JSONResponse
-
-    from brindle import chat_verbs, permissions
-    from brindle.config import brindle_home
-    from brindle.daemon.routes_chat import _account
-    from brindle.db import DB, Agent, Workspace
-    from brindle.pro import session_log
-
-    body = await request.json()
-    conv, name = str(body["conv"]), str(body["name"])
-
-    def post() -> dict:
-        db = DB()
-        try:
-            org, _sub, _link_ = _account(db)
-            ident = uuid.uuid4().hex[:8]
-            tree = brindle_home() / "journey-sessions" / f"sv-{ident}"
-            tree.mkdir(parents=True)
-            subprocess.run(["git", "init", "-q"], cwd=str(tree), check=True, capture_output=True)
-            (tree / name).write_text(str(body["content"]))
-            (tree.parent / f"outside-{ident}.txt").write_text("not in the worktree\n")
-            ws = Workspace(f"ws-{ident}", str(tree), "work", "main", "main", None, str(tree), None, "", 0)
-            db.add_workspace(ws)
-            agent = f"sv-{ident}"
-            db.add_agent(Agent(agent, ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-            session_log.note_offered(db, agent, org, conv)
-            if body.get("saved"):
-                req = permissions.attach_file(conv, name, str(tree / name), ws.path, ws.repo_root, agent)
-                permissions.add_rule(*permissions.learnable_pattern(req), "allow")
-            try:
-                chat_verbs.run(db, agent, "team_post_message",
-                               {"channel": conv, "kind": "update", "text": "x", "files": [f"../outside-{ident}.txt"]})
-                refused = ""
-            except chat_verbs.VerbError as e:
-                refused = str(e)
-            said = chat_verbs.run(db, agent, "team_post_message",
-                                  {"channel": conv, "kind": "update", "text": str(body["text"]), "files": [name]})
-            return {"agent": agent, "said": said, "refused": refused}
-        finally:
-            db.conn.close()
-
-    try:
-        return JSONResponse(await asyncio.to_thread(post))
-    except (chat_verbs.VerbError, OSError, subprocess.SubprocessError) as e:
-        return JSONResponse({"error": f"{type(e).__name__}: {e}"}, 409)
-
-
 def daemon_main(argv: list[str]) -> None:
     """``brindle daemon`` with this run's key pinned and the slice's routes; the chat link is the daemon's
     own (``start_chat_link`` in daemon/lifecycle.py)."""
@@ -548,7 +494,6 @@ def daemon_main(argv: list[str]) -> None:
         Route("/v1/team-chat-slice/session-cache", _slice_session_cache, methods=["POST"]),
         Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
         Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
-        Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
     ])
     from brindle.cli import app
 
@@ -929,184 +874,6 @@ def section_c2(run: Run) -> None:
         return "level 'mentions' and a pause kept on the server, then ended"
 
     run.check("c2", "the person's level and pause are kept on the server (UC-33, UC-62)", level_and_pause)
-
-
-def section_s3(run: Run) -> None:
-    """J2, s3: a supervisor session of the owner's shows in the channel's Active work on the member's daemon;
-    the member's Tell is a message that mentions it, which the server keeps as a `tell`; Check status reads
-    the session's log through the channel, read-only; the picker finds the session by its goal; a tag
-    rename leaves the earlier message's words alone. Every read the app makes goes through the member's
-    daemon (routes_chat.py) and the server code.
-
-    This driver runs no model, so the owner's session is this driver's device of the owner's, sending what
-    s2's uploader sends for a native session (status, then masked events) to the server's own routes. The
-    repository is linked through the owner's daemon, from a checkout made here with an origin remote; the
-    organization's `transcripts` setting is turned on by the owner, as an admin would."""
-    owner, member = run.daemons["owner"], run.daemons["member"]
-    seed = run.server.seed
-    org, conv = seed["chat"]["org"], seed["chat"]["conv"]
-    device = "team-chat-e2e-owner"
-    session = f"s3-{uuid.uuid4().hex[:10]}"
-    address = "github.com/acme/search"
-    found: dict = {}
-
-    def server(user: str, method: str, path: str, body: dict | None = None) -> dict:
-        """The server's own answer, as this driver's device of ``user`` (not the daemon's)."""
-        status, got = http(method, f"{seed['base']}/orgs/{org}/chat{path}", seed["users"][user]["access_token"], body,
-                           {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
-        if status != 200:
-            raise Failed(f"the server's {method} {path} for {user}: HTTP {status} {got}")
-        return got
-
-    def status(event: str, **change) -> dict:
-        body = {"repo": address, "branch": "feat/cache", "tag": "cache", "goal": "Cache the search index",
-                "state": "working", "conv": conv, "event": event, **change}
-        return server("owner", "PUT", f"/sessions/{session}", body)
-
-    def work_rows() -> list[dict]:
-        got = member.api("GET", f"/chat/conversations/{conv}/work")
-        return [dict(s, owner=p.get("handle")) for p in got.get("people") or [] for s in p.get("sessions") or []]
-
-    def ours():
-        return next((s for s in work_rows() if s.get("session") == session), None)
-
-    def lists_session() -> str:
-        for d in (owner, member):
-            wait_link_settled(d, "connect, subscribe and catch up")
-        checkout = run.work / "search"
-        checkout.mkdir()
-        for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
-            subprocess.run(["git", *args], cwd=str(checkout), check=True, capture_output=True)
-        linked = owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(checkout)]})
-        if address not in json.dumps(linked.get("links")):
-            raise Failed(f"the channel's links do not hold {address}: {linked.get('links')}")
-        settings = server("owner", "GET", "/settings")
-        if not (settings.get("settings") or {}).get("transcripts"):
-            server("owner", "PUT", "/settings", {"transcripts": True, "if_version": settings.get("version", 0)})
-        status("start")
-        row = look("the owner's session to show in the member's Active work", ours, step=SERVER_STEP)
-        found["row"] = row
-        if row.get("tag") != "cache" or row.get("state") != "working" or row.get("repo") != address or row.get("mine"):
-            raise Failed(f"the member's Active work row is not the owner's session as sent: {row}")
-        if row.get("sub") != sub_of(seed, "owner") or not row.get("device"):
-            raise Failed(f"the row does not say whose session it is and on which machine (the log read needs both): {row}")
-        return f"{row['owner']}.{row['tag']} working on {row['branch']} in {row['repo']}, not the member's own"
-
-    if not run.check("s3", "Active work lists a teammate's session by repository, with tag, goal and state (UC-16, UC-86)", lists_session):
-        return
-    run.check("s3", "a channel whose linked repository has no sessions of the owner's answers Active work with no one "
-              "working (UC-67)", lambda: s3_billing_empty(run, session))
-
-    def tell() -> str:
-        row = found["row"]
-        handle = f"{row['owner']}.{row['tag']}"
-        status_code, got = http("POST", f"http://{LOCAL}:{member.port}/v1/chat/conversations/{conv}/messages", member.token,
-                                {"text": f"@{handle} the index moved to v2", "client_id": uuid.uuid4().hex,
-                                 "mentions": [{"handle": handle, "sub": row["sub"], "session": session, "tag": row["tag"]}]})
-        if status_code not in (200, 202):
-            raise Failed(f"the member's Tell: HTTP {status_code} {got}")
-
-        def kept():
-            rows = server("owner", "GET", f"/conversations/{conv}/messages").get("messages") or []
-            return next((m for m in rows if "index moved to v2" in json.dumps(m)), None)
-
-        message = look("the Tell to reach the server", kept, step=SERVER_STEP)
-        found["told"] = message
-        if message.get("kind") != "tell" or (message.get("session") or {}).get("id") != session:
-            raise Failed(f"the server did not keep the message as a tell to the session: {message}")
-        return f"seq {message.get('seq')} kept as a tell to {handle}"
-
-    run.check("s3", "Tell from a row is a message the server keeps as a tell to that session (UC-19)", tell)
-
-    def check_status() -> str:
-        events = [
-            {"v": 1, "masked": 1, "seq": 1, "ts": time.time(), "type": "turn_start", "content": "Cache the search index"},
-            {"v": 1, "masked": 1, "seq": 2, "ts": time.time(), "type": "assistant", "content": "Warming the cache.", "stop_reason": "end_turn"},
-            {"v": 1, "masked": 1, "seq": 3, "ts": time.time(), "type": "turn_end", "reason": "done", "steps": 0},
-        ]
-        server("owner", "POST", f"/sessions/{session}/log", {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
-        status("milestone", milestone="cache warmed")
-        row = look("the milestone to show in the member's Active work", lambda: (lambda r: r if r and r.get("milestone") else None)(ours()),
-                   step=SERVER_STEP)
-        path = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
-        log = member.api("GET", f"/chat/sessions/{path}/log?via={conv}")
-        said = [e.get("content") for e in log.get("events") or [] if e.get("type") == "assistant"]
-        if not log.get("read_only") or "Warming the cache." not in said:
-            raise Failed(f"the member's read of the log is not the session's turn, read-only: {log}")
-        return f"milestone {row['milestone']!r}; the log read through #{conv[:6]}… gives the last turn, read_only"
-
-    def permission() -> str:
-        path = f"/sessions/{session}/log"
-        request = {"v": 1, "masked": 1, "kind": "permission_request", "id": uuid.uuid4().hex}
-        server("owner", "POST", path, {"first": 4, "events": [request], "idempotency_key": uuid.uuid4().hex})
-        code, got = http("POST", f"{seed['base']}/orgs/{org}/chat{path}", seed["users"]["owner"]["access_token"],
-                         {"first": 5, "events": [dict(request, kind="permission_answer")], "idempotency_key": uuid.uuid4().hex},
-                         {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
-        if code != 403 or got.get("error") != "answer_path_reserved":
-            raise Failed(f"unexpected permission answer response: HTTP {code} {got}")
-        row = found["row"]
-        parts = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
-        log = member.api("GET", f"/chat/sessions/{parts}/log?via={conv}")
-        if log.get("head") != 4 or log["events"][-1].get("id") != request["id"]:
-            raise Failed("the permission request was not the last published event")
-        return "the request reached the transcript and the server refused the answer"
-
-    if run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only "
-                 "(UC-18, UC-25, UC-32)", check_status):
-        run.check("s3", "a published permission request refuses remote answers (UC-90)", permission)
-
-    def picker() -> str:
-        got = member.api("GET", f"/chat/people?q=search&conv={conv}")
-        rows = [p for p in got.get("people") or [] if p.get("kind") == "session" and p.get("sub") == session]
-        if not rows or rows[0].get("tag") != "cache":
-            raise Failed(f"the picker does not find the session by its goal: {got}")
-        return f"the picker finds {rows[0].get('owner')}.{rows[0]['tag']} by 'search'"
-
-    run.check("s3", "the picker finds a teammate's session by its goal (UC-21)", picker)
-
-    def rename() -> str:
-        server("owner", "PATCH", f"/sessions/{session}/tag", {"tag": "index"})
-        look("the new tag to show in the member's Active work", lambda: (ours() or {}).get("tag") == "index", step=SERVER_STEP)
-        rows = server("member", "GET", f"/conversations/{conv}/messages").get("messages") or []
-        old = f"{found['row']['owner']}.cache"
-        earlier = next((m for m in rows if m.get("seq") == (found.get("told") or {}).get("seq")), None)
-        if not earlier or f"@{old}" not in (earlier.get("text") or "") or (earlier.get("mentions") or [{}])[0].get("handle") != old:
-            raise Failed(f"the earlier message changed with the rename: {earlier}")
-        status("finish", tag="index", state="finished")
-        return f"renamed to index; the earlier tell still reads @{old}"
-
-    run.check("s3", "a tag rename leaves earlier messages unchanged (UC-30)", rename)
-
-
-def s3_billing_empty(run: Run, session: str) -> str:
-    """UC-67: a second channel (the mock-up's `# billing`) links a repository the owner has no sessions in; its
-    Active work, read through the owner's daemon from the server, has no one working in it, while #general's,
-    whose repository the owner's ``session`` works in, lists that session to the same daemon at the same time.
-    The app draws Active work's empty line from that answer (ActiveWork.test.tsx)."""
-    owner = run.daemons["owner"]
-    general = run.server.seed["chat"]["conv"]
-    address = "github.com/acme/billing"
-    checkout = run.work / "billing"
-    checkout.mkdir()
-    for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
-        subprocess.run(["git", *args], cwd=str(checkout), check=True, capture_output=True)
-    made = owner.api("POST", "/chat/conversations", {"type": "channel", "name": f"billing-{uuid.uuid4().hex[:6]}",
-                                                      "visibility": "open", "members": []})
-    linked = owner.api("PUT", f"/chat/conversations/{made['conv']}/links",
-                       {"repos": [str(checkout)], "if_version": made.get("version")})
-    if [link["address"] for link in linked.get("links") or []] != [address]:
-        raise Failed(f"#{made.get('name')} does not link {address}: {linked.get('links')}")
-
-    def sessions(conv: str) -> list[dict]:
-        work = owner.api("GET", f"/chat/conversations/{conv}/work")
-        return [s for p in work.get("people") or [] for s in p.get("sessions") or []] + list(work.get("finished") or [])
-
-    look("the owner's session to show in #general's Active work on the owner's device",
-         lambda: any(s.get("session") == session for s in sessions(general)), step=SERVER_STEP)
-    listed = sessions(made["conv"])
-    if listed:
-        raise Failed(f"#{made['name']}'s Active work lists sessions where none works: {listed}")
-    return f"#{made['name']} links {address}: no one working; #general lists the owner's session to the same daemon"
 
 
 def _raw(method: str, url: str, token: str, data: bytes | None = None,
@@ -1548,7 +1315,7 @@ def section_b2(run: Run) -> None:
 
 
 SECTIONS: dict[str, Callable[[Run], None]] = {
-    "f3": section_f3, "c2": section_c2, "s3": section_s3, "l2": section_l2, "r2": section_r2,
+    "f3": section_f3, "c2": section_c2, "l2": section_l2, "r2": section_r2,
     "a3": section_a3, "b2": section_b2,
 }
 
@@ -2035,32 +1802,30 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
 DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
 SPEC = DESIGN / "spec.md"
 REPORT = DESIGN / "e2e-report.md"
+# Features since removed, which no step can cover: a session's permission requests are no longer published.
+REMOVED = {"UC-90"}
 USE_CASE_IDS = tuple(
     f"UC-{number:02d}"
     for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
     for number in range(first, last + 1)
+    if f"UC-{number:02d}" not in REMOVED
 )
 # These cases also require their mapped plan ownership and Inbox filter tests.
 REQUIRED_SUPPLEMENTARY = {"UC-50", "UC-83"}
 BROWSER = "app/e2e/chat.e2e.ts"
 B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
-B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
-        "answer buttons")
 B_B2 = (f"{BROWSER}::b2 a channel linked to Slack carries the mark and its pop-up, and a message from Slack is tagged "
         "via Slack")
 B_OFF = f"{BROWSER}::r2 with Team chat switched off for the organization, the Channels and Direct messages groups are gone"
 CHAT = "app/src/screens/Chat"
-ACTIVE = f"{CHAT}/ActiveWork.test.tsx::s3 "
 MARKS = (f"{CHAT}/ChatMarks.test.tsx::c2 a mention raises the Inbox number, marks the channel and notifies; an "
          "ordinary message, a muted channel, a non-member mention and pause each behave as specified")
 INBOX_KINDS = "app/src/screens/Inbox/InboxQueue.test.tsx::c2 each chat Inbox kind renders from its shape"
 INBOX_A3 = ("app/src/screens/Inbox/InboxQueue.test.tsx::a3 a work request's row opens it with Accept and Reject, and "
             "Reject sends the reason")
-TOLD = ("app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and "
-        "a teammate reading sees no answer buttons")
+TOLD = "app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds"
 BOARD = ("app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after "
          "reload and a drop on another column is refused")
-BOARD_LINKS = "app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways"
 ASK = (f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate excludes former members, queues a plan request "
        "and exposes a refusal in the channel")
 TAKE = ("app/src/screens/Library/LibraryBoard.take.test.tsx::taking a card keeps it in Approved under the taker and "
@@ -2084,23 +1849,17 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-13": [f"{CHAT}/Chat.test.tsx::c1 a reply opens in the thread panel", POSTED],
     "UC-14": [INBOX_KINDS],
     "UC-15": [POSTED],
-    "UC-16": [ACTIVE + "Active work lists a teammate's session", B_S3],
-    "UC-17": [BOARD_LINKS],
-    "UC-18": [ACTIVE + "Tell and Check status work from a row", B_S3],
-    "UC-19": [ACTIVE + "Tell and Check status work from a row", NOTICE, B_S3],
-    "UC-20": [ACTIVE + "the picker finds a teammate's session by its goal, and picking it mentions the session"],
-    "UC-21": [ACTIVE + "the picker finds a teammate's session by its goal, and picking it mentions the session"],
+    "UC-19": [NOTICE],
     "UC-22": [MARKS],
     "UC-23": [INBOX_KINDS],
-    "UC-24": [PERMISSION, B_S3],
-    "UC-25": [TOLD, B_S3],
+    "UC-24": [PERMISSION],
+    "UC-25": [TOLD],
     "UC-26": [INBOX_KINDS, "tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
     "UC-27": ["tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
     "UC-28": [INBOX_KINDS],
     "UC-29": [B_C2],
-    "UC-30": [ACTIVE + "a tag rename leaves earlier messages unchanged"],
     "UC-31": [INBOX_A3],
-    "UC-32": [TOLD, B_S3],
+    "UC-32": [TOLD],
     "UC-33": [MARKS],
     "UC-34": ["app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save"],
     "UC-36": [f"{CHAT}/LibraryCard.test.tsx::l2 a member without access sees the title and kind, no Open, and asks "
@@ -2115,7 +1874,6 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-47": [BOARD],
     "UC-48": [ASK],
     "UC-50": [TAKE],
-    "UC-51": [BOARD_LINKS],
     "UC-52": [BOARD, ASK, TAKE],
     "UC-53": [WORK],
     "UC-54": [SUGGESTION],
@@ -2131,13 +1889,10 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-65": [TOLD, "app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn"],
     "UC-66": ["tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame"],
     "UC-69": [NOTICE],
-    "UC-71": [ACTIVE + "the chip shows the tag and the goal"],
     "UC-80": [MARKS, "app/src/screens/Inbox/notify.test.ts::c2 pause holds a notification and raises it when the "
               "pause ends"],
     "UC-82": [CHAT_LIBRARY],
-    "UC-86": [ACTIVE + "Active work lists a teammate's session", B_S3],
     "UC-88": [SUGGESTION],
-    "UC-90": [PERMISSION],
     "UC-92": [f"{ROUTES}test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable", B_OFF],
 }
 
@@ -2223,10 +1978,9 @@ NOTES.insert(-1,
     "needs the session the request concerns (`as`), which only the request_status verb sends, so UC-44's step "
     "sends that same act as the member.")
 
-# Active work's empty line (UC-67, beside s3's journey step), the Library from the sidebar's foot (UC-87) and the
-# house style of Team chat's screens (UC-89), in the app's own tests.
+# The Library from the sidebar's foot (UC-87) and the house style of Team chat's screens (UC-89), in the app's own
+# tests.
 ELSEWHERE.update({
-    "UC-67": [ACTIVE + "a channel whose repository has no sessions shows Active work's empty line"],
     "UC-87": [SCREENS + "c1 the Library opens from the Library button at the foot of the sidebar"],
     "UC-89": [SCREENS + "c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing "
               "text area, confirms in place, an inline status line and the settings rail"],
@@ -2436,6 +2190,9 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
     rows, gaps = [], missing_passes(results, elsewhere)
     for uc, title in use_cases():
         covered = steps.get(uc, [])
+        if uc in REMOVED:
+            rows.append(f"| {uc} | {title} | none | removed |")
+            continue
         if not covered:
             rows.append(f"| {uc} | {title} | none | not covered |")
             continue

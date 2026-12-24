@@ -39,6 +39,7 @@ class LinkedApi(ThreadApi):
         return boot
 
 
+@pytest.mark.variant("delivery into a session coming back: once removed, it has no lines left for coverage to show")
 def test_l1_a_mention_of_a_session_in_a_message_or_a_reply_is_never_delivered_into_it(db, tmp_path, monkeypatch):
     mention = [{"sub": "usr_me", "session": "boss"}]
     posted = {"t": "message", "id": "m1", "seq": 1, "root": None, "at": 1, "by": MAYA,

@@ -1272,6 +1272,7 @@ def test_session_association_is_visible_only_to_the_accepting_account(accepting,
         assert associations() == [(None, None)] * 2
 
 
+@pytest.mark.variant("a restricted lead whose mark was never written read as unbound: it could send as the owner")
 def test_request_authority_a_restricted_lead_without_its_mark_is_still_bound(accepting, monkeypatch):
     """A stop between the CLI's start and the mark leaves the preset entry without a mark: still bound."""
     from brindle import chat_verbs

@@ -516,7 +516,7 @@ class Recorder:
             state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("state", [""])[0]
             query = urllib.parse.urlencode({"code": code, "state": state})
             req = urllib.request.Request(f"{self.seed['base']}{callback}?{query}", headers={"Cookie": cookie})
-            with urllib.request.urlopen(req, timeout=self.e2e.HTTP_TIMEOUT) as resp:
+            with urllib.request.urlopen(req, None, self.e2e.HTTP_TIMEOUT) as resp:
                 resp.read()
 
         self.call(self.owner, "chatSlack", "/chat/slack")
