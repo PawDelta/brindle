@@ -54,11 +54,11 @@ export function scopeLabel(scope?: DocScope, named?: DocScope[]): string {
 export function StagePill({ stage, need, record }: { stage: DesignStage; need: "review" | "changes" | null; record?: DesignRecord | null }) {
   if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes requested"}</span>;
   const progress = taskProgress(record);
-  const { mark, fraction, wordClass } = stateAppearance(stage, progress ? progress.merged / progress.total : undefined);
+  const { wordClass } = stateAppearance(stage);
   const label = { building: "Building", approved: "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
-  const hollow = stage === "drafting" || stage === "in-review";
-  return <span className={`${pill} inline-flex items-center gap-1 whitespace-nowrap ${hollow ? "pill-hollow" : ""} ${wordClass}`} data-stage={stage}>
-    <StateMark mark={mark} fraction={fraction} />
+  const shape = stage === "drafting" || stage === "in-review" ? "pill-hollow" : stage === "shipped" ? "" : "whitespace-nowrap";
+  const tone = stage === "drafting" ? "text-ink-3" : wordClass;
+  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage}>
     {label}{stage === "building" && progress ? ` · ${progress.merged} of ${progress.total} green` : ""}
   </span>;
 }
@@ -94,11 +94,11 @@ export function ArchivedVersions({ versions, onOpen }: { versions: DesignVersion
 /* The linked work item's key and state; nothing until the design has one. */
 export function WorkItem({ item }: { item?: WorkItemLink | null }) {
   if (!item?.key) return null;
-  const { mark, fraction, wordClass } = stateAppearance(item.tone === "active" ? "working" : item.tone ?? "");
+  const { mark } = stateAppearance(item.tone === "active" ? "working" : item.tone ?? "");
   return (
     <span className="inline-flex items-center gap-[5px] whitespace-nowrap rounded-[3px] border border-line px-1.5 font-mono text-[11px] leading-[17px] text-ink-2" title={item.title ?? undefined} data-work-item={item.key}>
-      <StateMark mark={mark} fraction={fraction} className="size-1.5!" />
-      <span>{item.key}{item.state && <> · <span className={wordClass}>{item.state}</span></>}</span>
+      <StateMark mark={mark === "none" ? "neutral" : mark} shape="dot" className="size-1.5!" />
+      {item.state ? `${item.key} · ${item.state}` : item.key}
     </span>
   );
 }

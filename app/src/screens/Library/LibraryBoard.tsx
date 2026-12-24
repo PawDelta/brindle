@@ -411,7 +411,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
             return index;
           });
           const proposals = column.id === "drafting" && proposing ? proposed.list : [];
-          const { mark, fraction, wordClass } = stateAppearance(column.id);
+          const { mark } = stateAppearance(column.id);
           const drop = (index: number) => (e: DragEvent) => {
             e.preventDefault();
             const from = dragging;
@@ -427,8 +427,8 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
             <section key={column.id} aria-label={column.label} data-column={column.id} onDragOver={(e) => e.preventDefault()} onDrop={drop(ids.length)}
               className="flex min-w-0 flex-col gap-2.5 border-r border-line px-3 pb-5 pt-3.5 last:border-r-0">
               <h5 className="mx-0.5 mb-0.5 flex items-center gap-[7px] text-[11px] font-medium uppercase tracking-[0.07em] text-ink-3">
-                <StateMark mark={mark} fraction={fraction} className="size-2!" />
-                <span className={wordClass}>{column.label}</span>
+                <StateMark mark={mark} shape="dot" className="size-2!" />
+                {column.label}
                 <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length + proposals.length}</small>
               </h5>
               {proposing && proposals.map((p) => <ProposalCard key={p.proposal} proposal={p} client={proposing.client} />)}
