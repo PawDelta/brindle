@@ -11,7 +11,9 @@ import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAva
 import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import type { ChatPostDTO } from "../../store/chat";
 import { PendingRow } from "../Chat/Pending";
+import { RuleSuggestion } from "../Chat/RuleSuggestion";
 import { AiBadge, useChatFeature } from "../Chat/people";
 import { seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
@@ -115,6 +117,8 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
   const kind = (chat.sender?.kind && AVATAR.has(chat.sender.kind) ? chat.sender.kind : "person") as PersonAvatarProps["kind"];
   const count = chat.count && chat.count > 1 ? chat.count : 0;
   const passed = useChatFeature("brindle") && chat.via === "brindle";
+  // A rule suggestion is decided on its row, or on the card it opens.
+  const rule = item.kind === "chat_rule_suggestion";
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={item.kind} data-key={row.key}
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
@@ -124,15 +128,18 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
         <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
-            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span className="text-ink-2">{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
-            {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
+            {rule ? <>Rule suggestion: {item.excerpt}</> : <>
+              <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span className="text-ink-2">{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
+              {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
+            </>}
           </div>
-          {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
+          {rule ? where && <div className="iq-m truncate">{where}</div>
+            : !open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
         </div>
         <div className="iq-end">
           {waiting && <span className="iq-pill" data-state="waiting">waiting</span>}
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
-          {item.excerpt && (
+          {item.excerpt && !rule && (
             <button type="button" className="btn btn-quiet sm iq-x text-xs" aria-expanded={open} data-testid="chat-row-show"
               onClick={() => { setOpen((o) => !o); read(); }}>{open ? "Hide" : "Show"}</button>
           )}
@@ -144,6 +151,12 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
         </div>
       </div>
       {open && item.excerpt && <p className="iq-body whitespace-pre-wrap px-[46px] pb-2 text-[13.5px] text-ink" data-field="body">{item.excerpt}</p>}
+      {rule && waiting && chat.suggestion && (
+        <div className="iq-body">
+          <RuleSuggestion message={{ seq: chat.seq, rule: { suggestion: chat.suggestion } } as ChatPostDTO} conv={chat.conv} client={client}
+            navigate={navigate} inbox={{ decided: read }} />
+        </div>
+      )}
     </div>
   );
 }

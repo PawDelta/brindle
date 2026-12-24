@@ -19,6 +19,9 @@ export interface RuleSuggestionProps {
   client: Pick<DaemonClient, "chatDecide" | "chatRules" | "chatDeleteRule">;
   /* Opens Team rules once the rule is added (MessageRow's navigation). */
   navigate?(route: Route): void;
+  /* The Inbox row's form. Its text is cut short, so it is neither shown nor sent (the server keeps the
+     card's own), and the scope is a select. `decided` runs once a decision is taken. */
+  inbox?: { decided(): void };
 }
 
 /* `rule` is the team rule this card added, as written, for Undo. One suggestion posted in two channels writes
@@ -41,11 +44,11 @@ const PROPOSED_SCOPE: Record<TeamRuleScopeKind, (repo: string) => string> = {
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggestionProps): ReactElement {
+export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleSuggestionProps): ReactElement {
   const { fresh, requireAccount } = useAccountGuard(conv);
   const rule = message.rule ?? {};
   const [text, setText] = useState(rule.text ?? message.text ?? "");
-  const [scope, setScope] = useState<TeamRuleScopeKind>(rule.repo ? "repo" : "channel");
+  const [scope, setScope] = useState<TeamRuleScopeKind>(rule.repo || inbox ? "repo" : "channel");
   const [state, setState] = useState<State>({ kind: "open" });
   /* UC-85: an outside agent's proposed rule or learning is this card, marked with the agent's name (the card's
      `proposed_by`; the message's own sender names the agent by its id alone). Its text and scope are the agent's,
@@ -59,17 +62,19 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
   const decide = (action: "add" | "not_now") => {
     if (!id || state.kind === "busy" || !fresh()) return;
     setState({ kind: "busy" });
-    const body = proposal ? { action, conv } : action === "add" ? { action, scope, text: text.trim(), conv } : { action, conv };
+    const body = proposal ? { action, conv } : action === "add" ? { action, scope, ...(inbox ? {} : { text: text.trim() }), conv } : { action, conv };
     const account = requireAccount();
     client.chatDecide(id, body, account).then(
       async (got) => {
         const name = proposal ? null : got.rule?.name;
         // The answer names the rule only: what it covers is read now. Unread, there is no Undo.
-        const scope = typeof name === "string"
-          ? await client.chatRules(account, { fresh: true }).then((r) => r.rules.find((x) => x.name === name)?.scope, () => undefined)
+        const found = typeof name === "string"
+          ? await client.chatRules(account, { fresh: true }).then((r) => r.rules.find((x) => x.name === name), () => undefined)
           : undefined;
-        const added = typeof name === "string" && scope ? { name, text: text.trim(), scope } : undefined;
-        if (fresh()) setState(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
+        const added = found?.scope ? { name: found.name, text: inbox ? found.text : text.trim(), scope: found.scope } : undefined;
+        if (!fresh()) return;
+        setState(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
+        inbox?.decided();
       },
       (e: unknown) => fresh() && setState({ kind: "failed", error: said(e) }),
     );
@@ -126,19 +131,27 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
         </>
       ) : (
         <>
-          <textarea className={`${field} min-h-12 text-[13.5px]`} aria-label="Rule text" maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
-          <fieldset className="flex flex-col gap-1 text-[12.5px]" disabled={busy}>
-            <legend className="mb-0.5 text-ink-3">Applies to</legend>
-            {SCOPES.map((s) => (
-              <label key={s.id} className="flex items-center gap-2">
-                <input type="radio" name={`rule-scope-${message.seq}`} value={s.id} checked={scope === s.id} onChange={() => setScope(s.id)} />
-                {s.label(rule.repo ?? "")}
-              </label>
-            ))}
-          </fieldset>
+          {inbox ? (
+            <select className={`${field} text-[12.5px]`} aria-label="Where it applies" value={scope} disabled={busy} onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>
+              {SCOPES.map((s) => <option key={s.id} value={s.id}>{s.label(rule.repo ?? "")}</option>)}
+            </select>
+          ) : (
+            <>
+              <textarea className={`${field} min-h-12 text-[13.5px]`} aria-label="Rule text" maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+              <fieldset className="flex flex-col gap-1 text-[12.5px]" disabled={busy}>
+                <legend className="mb-0.5 text-ink-3">Applies to</legend>
+                {SCOPES.map((s) => (
+                  <label key={s.id} className="flex items-center gap-2">
+                    <input type="radio" name={`rule-scope-${message.seq}`} value={s.id} checked={scope === s.id} onChange={() => setScope(s.id)} />
+                    {s.label(rule.repo ?? "")}
+                  </label>
+                ))}
+              </fieldset>
+            </>
+          )}
           {state.kind === "failed" && <p role="alert" className="text-[12.5px] text-sap">{state.error}</p>}
           <div className="flex gap-2">
-            <button type="button" className={main} disabled={busy || !text.trim() || !rule.suggestion} onClick={() => decide("add")}>{busy ? "Saving…" : "Add as a team rule"}</button>
+            <button type="button" className={main} disabled={busy || (!inbox && !text.trim()) || !rule.suggestion} onClick={() => decide("add")}>{busy ? "Saving…" : "Add as a team rule"}</button>
             <button type="button" className={button} disabled={busy || !rule.suggestion} onClick={() => decide("not_now")}>Not now</button>
           </div>
         </>

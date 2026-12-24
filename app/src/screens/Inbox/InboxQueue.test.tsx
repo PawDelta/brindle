@@ -677,6 +677,24 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(daemon.data.chat!.pending).toHaveLength(0));
   });
 
+  it("decides a rule suggestion on its row, leaving the server to keep the card's full text", async () => {
+    const key = "chat-rule:sg_1:c_general";
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const { client, onNavigate, store } = mount([{
+      kind: "chat_rule_suggestion", reason: "Suggests a rule", inbox_group: "needs_you", item_key: key, read: false, excerpt: "run the segment tests…",
+      chat: { key, org: state.org, conv: "c_general", seq: 7, suggestion: "sg_1", waiting: true, sender_kind: "brindle" },
+    }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    const decide = vi.spyOn(client, "chatDecide").mockResolvedValue({ decided: "add" });
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const found = await screen.findByTestId("chat-row");
+    expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
+    fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
+    await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
+    expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general" }, expect.anything());
+    fireEvent.click(within(found).getByTestId("row-go"));
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
+  });
+
   it("lists a followed thread with no reply waiting, to open or unfollow", async () => {
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const account = { org: "o_acme", sub: "u_me", gen: 0 };

@@ -49,10 +49,10 @@ FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
 CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply": "chat_thread_reply",
               "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
-              "work_request": "chat_work_request", "permission": "permission"}
+              "work_request": "chat_work_request", "permission": "permission", "rule_suggestion": "chat_rule_suggestion"}
 CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
                "question": "Asked you", "answer": "Answered", "told": "Sent you a request",
-               "work_request": "Asked for work", "permission": "Asks permission"}
+               "work_request": "Asked for work", "permission": "Asks permission", "rule_suggestion": "Suggests a rule"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
@@ -135,7 +135,8 @@ def _chat_row(r: dict) -> dict | None:
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request,
-        via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm)
+        via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm,
+        suggestion=_text(r.get("suggestion")))
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
             "at": _int(r.get("at")) or _int(r.get("created_at")),
             "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}

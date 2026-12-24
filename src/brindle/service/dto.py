@@ -332,6 +332,7 @@ class ChatInboxDTO(_DTO):
     via: str | None = None       # a work_request sent through @brindle: "brindle"
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold
+    suggestion: str | None = None  # a rule_suggestion row's card
 
 
 class MediaLaunchPostActionDTO(_DTO):

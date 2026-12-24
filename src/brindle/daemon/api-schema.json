@@ -4096,6 +4096,18 @@
           "default": null,
           "title": "Session"
         },
+        "suggestion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggestion"
+        },
         "thread_seq": {
           "anyOf": [
             {
@@ -9767,6 +9779,18 @@
               ],
               "default": null,
               "title": "Session"
+            },
+            "suggestion": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Suggestion"
             },
             "thread_seq": {
               "anyOf": [

@@ -902,6 +902,7 @@ export interface ChatInboxDTO {
   sender_kind?: string | null;
   seq?: number | null;
   session?: string | null;
+  suggestion?: string | null;
   thread_seq?: number | null;
   via?: string | null;
   waiting?: boolean;
