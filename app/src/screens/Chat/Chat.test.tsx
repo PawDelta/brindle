@@ -1141,7 +1141,7 @@ describe("Chat screens", () => {
     expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private" }]);
 
     // Any member adds a person from Members in the header; the list shows them.
-    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Members" }));
+    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: /members?$/i }));
     const sheet = await screen.findByTestId("members");
     await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
     fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
