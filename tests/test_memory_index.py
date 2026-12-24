@@ -58,6 +58,8 @@ def test_session_start_asks_once_across_worktrees(db, repo, tmp_path, monkeypatc
     now += 1
     subdir = checkout / "subdir"
     subdir.mkdir()
+    # A slow machine must not skip the git lookup before both threads meet.
+    monkeypatch.setattr(memory_index, "_GIT_PROBE_BUDGET", 60)
     simultaneous = Barrier(2)
 
     def claim_time():
