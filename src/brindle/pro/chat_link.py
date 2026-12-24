@@ -801,6 +801,7 @@ class ChatLink:
         self.me: dict = {}
         self.person_at: float | None = None         # when the app last said the person was using it
         self._presence: asyncio.Task | None = None  # the heartbeat loop, while the server offers it
+        self._presence_offered = False              # by the last bootstrap accepted
         self._beat_due = 0.0                        # no heartbeat before this, whatever the connection
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
         self.unavailable = False                    # the server has no Team chat (a 404): not off
@@ -1019,8 +1020,8 @@ class ChatLink:
             await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
                 self._spawn(self.upload_sessions())
-            await self._keep_presence_while_offered()
-            quiet = getattr(conn, "quiet", None)
+            self._follow_presence()
+            quiet =getattr(conn, "quiet", None)
             while True:
                 try:
                     async with asyncio.timeout(quiet):
@@ -1087,6 +1088,9 @@ class ChatLink:
             self.unavailable = False
             self.me = me
             self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
+            features = boot.get("features")
+            self._presence_offered = isinstance(features, list) and "presence" in features
+            self._follow_presence()         # before the save: a beat coming due meanwhile follows this answer
             got = await self._db(self._save, boot, *base, gen)
             if got is None or self._gen != gen:
                 return
@@ -1098,7 +1102,6 @@ class ChatLink:
             self.created.difference_update(members)
             conn = self._conn
             detached = [sub for conv in gone for sub in self._detach(conv)]
-        await self._keep_presence_while_offered()
         await self._unsubscribe(conn, detached)
         await self._register_device(gen)
         await self._retain()
@@ -1148,7 +1151,7 @@ class ChatLink:
         # All before the first await: a refresh in flight sees the generation moved and stands down, and
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
-        self._end_presence()
+        self._follow_presence()
         self.members.clear()
         self.created.clear()
         self._again.clear()
@@ -2010,20 +2013,15 @@ class ChatLink:
         in memory for the next heartbeat; nothing is sent here."""
         self.person_at = self._clock()
 
-    async def _keep_presence_while_offered(self) -> None:
-        """One heartbeat loop while the link is live and the server offers ``presence``, none otherwise."""
-        wanted = self._upload and self.live
-        features = await self._db(chat_cache.person, self.org, "features") if wanted else None
-        # Asked after the read: switched off or disconnected meanwhile, no loop.
-        if "presence" not in (features or []) or not self.live or self.off is not None:
-            self._end_presence()
+    def _follow_presence(self) -> None:
+        """One heartbeat loop while the link is live, chat is on and the last accepted bootstrap offers
+        ``presence``; none otherwise. Synchronous: no beat comes due between a change and this."""
+        if not (self._upload and self.live and self.off is None and self._presence_offered):
+            if self._presence is not None:
+                self._presence.cancel()
+                self._presence = None
         elif self._presence is None or self._presence.done():
             self._presence = self._spawn(self.keep_presence())
-
-    def _end_presence(self) -> None:
-        if self._presence is not None:
-            self._presence.cancel()
-            self._presence = None
 
     def _beat_wait(self) -> float:
         """Seconds until a heartbeat may be tried again, 0 when one may be now."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,7 +213,24 @@ def test_the_heartbeat_runs_only_while_offered_and_on(monkeypatch):
             assert api.beats() == 2
 
             api.features = ["l1"]
-            await at.link.refresh()             # no longer offered
+            saved, go = threading.Event(), threading.Event()
+            save = at.link._save
+
+            def held(*args):
+                got = save(*args)
+                saved.set()
+                go.wait()
+                return got
+
+            monkeypatch.setattr(at.link, "_save", held)
+            refreshing = asyncio.create_task(at.link.refresh())     # no longer offered
+            try:
+                await asyncio.to_thread(saved.wait)
+                assert not scheduled(at.link)   # already: a minute due while it saves sends nothing
+            finally:
+                go.set()
+            await refreshing
+            monkeypatch.setattr(at.link, "_save", save)
             assert not scheduled(at.link)
             api.features = ["presence"]
             await at.link.refresh()
