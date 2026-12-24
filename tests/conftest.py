@@ -342,6 +342,13 @@ def real_process_table(process_table, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_rotation_hook(monkeypatch):
+    """``lifecycle.serve`` sets ``auth.on_rotation`` for the process; the next test doesn't inherit it."""
+    from brindle.pro import auth
+    monkeypatch.setattr(auth, "on_rotation", auth.on_rotation)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_google_token_cache():
     """The Google token-expiry cache is process-wide; a test never inherits one."""
     from brindle import cloud_login

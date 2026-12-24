@@ -133,15 +133,20 @@ def _call(fn: Action, params: dict[str, str], body: Body) -> Any:
         db.conn.close()
 
 
-def _endpoint(fn: Action):
+def _endpoint(fn: Action, body_limit: Callable[[], int] | None = None):
+    """``body_limit``: the most bytes this route reads; a bigger request is refused (413) as it streams in,
+    before any of it is buffered whole or parsed."""
     async def endpoint(request: Request) -> JSONResponse:
-        if fn is attach_agent:
-            from brindle.attachments import request_limit
+        if fn is attach_agent or body_limit is not None:
+            if fn is attach_agent:
+                from brindle.attachments import request_limit as limit
+            else:
+                limit = body_limit
 
             raw = bytearray()
             async for chunk in request.stream():
-                if len(raw) + len(chunk) > request_limit():
-                    return _error(ServiceError("too_large", "attachment request exceeds the size limit", 413))
+                if len(raw) + len(chunk) > limit():
+                    return _error(ServiceError("too_large", "the request exceeds the size limit", 413))
                 raw.extend(chunk)
         else:
             raw = await request.body()
@@ -662,8 +667,10 @@ def inbox_read(db: DB, params: dict, body: Body) -> Any:
 
 
 def inbox_action(db: DB, params: dict, body: Body) -> Any:
-    """``id`` is the item's agent (an org notice's ``notice_id`` for "read")."""
+    """``id`` identifies the item's agent, org notice or Media batch."""
     item, action = params["id"], params["action"]
+    if action in ("media-approve", "media-edit", "media-skip"):
+        return _media_inbox_action(item, action, body)
     if action == "provider-update":
         from brindle import provider_updates
 
@@ -724,6 +731,31 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "merge":
         return merge_workspace(db, {"id": a.workspace_id}, body)
     raise ServiceError("invalid", f"unknown inbox action {action!r}")
+
+
+def _media_inbox_action(batch_id: str, action: str, body: Body) -> dict:
+    from contextlib import closing
+
+    from brindle.media import batch
+    from brindle.media.clock import SystemClock
+    from brindle.media.store import MediaStore
+
+    draft_id = _get(body, "draft_id", str, required=True)
+    revision = _get(body, "revision", int, required=True)
+    clock = SystemClock()
+    try:
+        with closing(MediaStore()) as store:
+            if action == "media-edit":
+                text = _get(body, "text", str, required=True)
+                revision = batch.edit(store, draft_id, text, clock, revision=revision, batch_id=batch_id)
+            elif action == "media-approve":
+                batch.approve(store, draft_id, revision, clock, batch_id=batch_id,
+                              privacy=_get(body, "privacy", str))
+            else:
+                batch.skip(store, draft_id, clock, revision=revision, batch_id=batch_id)
+    except batch.DraftConflict as exc:
+        raise ServiceError("conflict", str(exc), 409) from exc
+    return {"revision": revision}
 
 
 # -- agents ----------------------------------------------------------------------

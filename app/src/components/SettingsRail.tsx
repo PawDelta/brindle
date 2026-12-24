@@ -1,11 +1,14 @@
 import { Fragment } from "react";
 import { SETTINGS_TABS, type RailPage, type SettingsTab } from "../routes";
 import { useAppState } from "../store/useStore";
+import { useMediaEnabled } from "../media/enabled";
+import { ProfileAvatar } from "./ProfilePhoto";
 
 const ICONS: Record<SettingsTab, string> = {
   account: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2",
   usage: "M4 19h16M7 16V10M12 16V6M17 16v-4",
   general: "M12 3v3M12 18v3M3 12h3M18 12h3M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  automation: "M13 3 5 13h6l-1 8 8-10h-6z",
   providers: "M4 5h16v5H4zM4 14h16v5H4z",
   permissions: "M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z",
   format: "M6 3h9l4 4v14H6zM9 10h7M9 14h7M9 18h4",
@@ -32,9 +35,14 @@ export function AccountAvatar() {
     ? name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase()
     : email?.split("@")[0]?.slice(0, 1).toUpperCase();
   return (
-    <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
-      {initials || <Icon id="account" />}
-    </span>
+    <ProfileAvatar
+      size={28}
+      fallback={
+        <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
+          {initials || <Icon id="account" />}
+        </span>
+      }
+    />
   );
 }
 
@@ -46,7 +54,10 @@ const AGENTS_ICON = "M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20v-1a5 5 0 0 1 5-5h4a5
    own, listed under "brindle" after General. */
 export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
   const account = useAppState((s) => s.account);
-  const tabs = SETTINGS_TABS.filter(item => item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin")));
+  const media = useMediaEnabled();
+  // With Media off Automation is not offered, and the page falls back to General (SettingsScreen): so does the rail.
+  if (tab === "automation" && !media) tab = "general";
+  const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin"))) && (item.id !== "automation" || media));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
       <button type="button" onClick={onBack} className="rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">

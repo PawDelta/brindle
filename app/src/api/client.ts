@@ -9,6 +9,17 @@ import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
+import type { MediaAccount, SourcesData, TodayData } from "../media/types";
+import { mediaServerUrl } from "../media/serverClient";
+import type { MissedData } from "../media/missed/types";
+import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
+import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
+import type { CalendarData, CalendarDraftInput, CalPost } from "../media/calendar/types";
+import type { EmailAccount, EmailAccountChanges, EmailAudiences, EmailData, EmailDecision, EmailDraft, EmailStats } from "../media/email/types";
+import type { NetworkRules } from "../media/composer/rules";
+import type { AutomationData, AutomationOffer, OutreachData, OutreachDecision } from "../media/outreach/types";
+import type { Answer, DigestState, SendOutcome, StoredLaunch, StoredResults } from "../media/launch/model";
+import type { EndChoice, LaunchFields, LaunchOffer, MadeLaunch, MovePreview, TellReply } from "../media/launch/made";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
@@ -32,6 +43,11 @@ import type {
   GoalDTO,
   InboxItemDTO,
   LibraryFolderDTO,
+  MediaCustomerInsightsDTO,
+  MediaDraftDTO,
+  MediaLaunchPostActionDTO,
+  MediaTopicDecisionDTO,
+  MediaTopicsDTO,
   OrgApprovalPolicyDTO,
   OrgAssignmentDTO,
   OrgAssignmentRequestDTO,
@@ -1738,11 +1754,12 @@ export interface SessionConflict {
    digest, choice}: the person's answer to the request the item showed.
    "choose" takes {token, choice} or {token, text}: one of a question item's `choices`, or the person's own words,
    given in the agent's question menu; `token` is the item's request_id (a newer question refuses it with a 409). */
-export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update";
+export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update" | "media-approve" | "media-edit" | "media-skip";
 
 /* What an action answers: a message or status, a reviewer, or a job id. */
 export interface InboxActionResult {
   message?: string;
+  revision?: number;
   status?: string;
   reviewer?: string | null;
   checks_running?: boolean;
@@ -1985,7 +2002,19 @@ export interface GithubConnection {
   gh_available: boolean;
 }
 
+export interface MediaReleaseLink {
+  available: boolean;
+  connected: boolean;
+  baseUrl: string;
+  repos: string[];
+  failure: string | null;
+  failureKind: "keychain" | "send" | null;
+  keychainFailed: boolean;
+}
+
 export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
+
+export type MediaServerSession = { available: boolean; connected: boolean };
 
 /* A server's refusal (api/errors.ts). */
 export { DaemonError };
@@ -3502,9 +3531,363 @@ export class DaemonClient {
     return this.put<RoutingGoalDTO>("/routing/goal", body);
   }
 
+  /* brindle Media (routes_media.py): the engine's switch, and what the Media screens show. */
+  mediaSwitch() {
+    return this.get<{ enabled: boolean; available: boolean }>("/media/switch");
+  }
+
+  setMediaSwitch(enabled: boolean) {
+    return this.put<{ enabled: boolean }>("/media/switch", { enabled });
+  }
+
+  mediaReleaseLink() {
+    return this.get<MediaReleaseLink>("/media/release-link");
+  }
+
+  setMediaReleaseLink(key: string, baseUrl: string) {
+    return this.put<MediaReleaseLink>("/media/release-link", { key, baseUrl });
+  }
+
+  disconnectMediaReleaseLink() {
+    return this.delete<MediaReleaseLink>("/media/release-link", {});
+  }
+
+  setMediaReleaseRepos(repos: string[]) {
+    return this.put<MediaReleaseLink>("/media/release-link/repos", { repos });
+  }
+
+  dismissMediaReleaseLinkFailure(failure: string) {
+    return this.post<MediaReleaseLink>("/media/release-link/dismiss", { failure });
+  }
+
+  mediaServerSession() {
+    return this.get<MediaServerSession>("/media/server/session");
+  }
+
+  exchangeMediaSession(code: string, verifier: string) {
+    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier });
+  }
+
+  disconnectMediaServer() {
+    return this.delete<MediaServerSession>("/media/server/session", {});
+  }
+
+  mediaSettings() {
+    return this.get<{ share_anonymous_results: boolean }>("/media/settings");
+  }
+
+  setMediaSharing(enabled: boolean) {
+    return this.put<{ share_anonymous_results: boolean }>("/media/settings", { share_anonymous_results: enabled });
+  }
+
+  mediaToday() {
+    return this.get<TodayData>("/media/today");
+  }
+
+  rerunMediaDrafts() {
+    return this.post<{ ok: boolean }>("/media/today/draft");
+  }
+
+  mediaTopics() {
+    return this.get<MediaTopicsDTO>("/media/topics");
+  }
+
+  decideMediaTopic(id: string, decision: MediaTopicDecisionDTO["decision"]) {
+    return this.put<MediaTopicDecisionDTO>(`/media/topics/${encodeURIComponent(id)}/decision`, { decision });
+  }
+
+  /* Drafts an accepted suggestion on this Mac, or queues it behind the current pass. */
+  draftMediaTopic(id: string) {
+    return this.post<MediaDraftDTO | { status: "queued" }>(`/media/topics/${encodeURIComponent(id)}/draft`);
+  }
+
+  mediaMissed() {
+    return this.get<MissedData>("/media/missed");
+  }
+
+  dismissMediaMissed(id: string) {
+    return this.post<MissedData>(`/media/missed/${encodeURIComponent(id)}/dismiss`);
+  }
+
+  draftMediaMissed(id: string) {
+    return this.post<MissedData & { drafted: number }>(`/media/missed/${encodeURIComponent(id)}/draft`);
+  }
+
+  notifyMediaHosting() {
+    return this.post<MissedData>("/media/missed/interest");
+  }
+
+  mediaSources() {
+    return this.get<SourcesData>("/media/sources");
+  }
+
+  /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
+  setMediaSourceRule(id: string, rule: string, was?: string) {
+    return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule, was });
+  }
+
+  mediaAccounts() {
+    return this.get<{ accounts: MediaAccount[] }>("/media/accounts");
+  }
+
+  /* Set up, saved whole: the reply is what the engine now holds, and `done` is true only once all of it is. */
+  mediaSetup() {
+    return this.get<SavedSetup>("/media/setup");
+  }
+
+  saveMediaSetup(body: Omit<SavedSetup, "done" | "accounts" | "sources"> & { accounts: { platform: string; handle: string }[]; sources: { kind: string; name: string }[] }) {
+    return this.put<SavedSetup>("/media/setup", body);
+  }
+
+  /* An account's pause, from the engine's store. Pausing and resuming are written before the reply. */
+  mediaPause(accountId: string) {
+    return this.get<PauseState>(`/media/accounts/${encodeURIComponent(accountId)}/pause`);
+  }
+
+  setMediaPause(accountId: string, body: { paused: boolean; reason?: string; mode?: string; askAgain?: boolean }) {
+    return this.put<PauseState>(`/media/accounts/${encodeURIComponent(accountId)}/pause`, body);
+  }
+
+  mediaTeam() {
+    return this.get<TeamData>("/media/team");
+  }
+
+  setMediaRole(personId: string, role: string) {
+    return this.put<TeamData>(`/media/team/${encodeURIComponent(personId)}/role`, { role });
+  }
+
+  /* Records a pending invite: no mail is sent. */
+  inviteMediaPerson(email: string) {
+    return this.post<TeamData>("/media/team/invites", { email });
+  }
+
+  /* Who covers a launch; the engine refuses (400) a person who can't approve it. */
+  saveMediaCoverage(launchId: string, choice: string, personId: string | null) {
+    return this.put<TeamData>("/media/team/coverage", { launchId, choice, personId });
+  }
+
+  /* BEGIN Media Email. The person's own email tool sends; the key is kept by the engine and never comes back. */
+  mediaEmail() {
+    return this.get<EmailData>("/media/email");
+  }
+
+  connectMediaEmail(provider: string, key: string, baseUrl?: string) {
+    return this.post<EmailAccount>("/media/email/accounts", { provider, key, baseUrl });
+  }
+
+  updateMediaEmailAccount(id: string, changes: EmailAccountChanges) {
+    return this.put<EmailAccount>(`/media/email/accounts/${encodeURIComponent(id)}`, changes);
+  }
+
+  disconnectMediaEmail(id: string) {
+    return this.delete<EmailAccount>(`/media/email/accounts/${encodeURIComponent(id)}`, {});
+  }
+
+  mediaEmailAudiences(id: string) {
+    return this.get<EmailAudiences>(`/media/email/accounts/${encodeURIComponent(id)}/audiences`);
+  }
+
+  /* Starts an OAuth sign-in; the engine answers 501 for a tool that does not sign in this way yet. */
+  startMediaEmailSignIn(provider: string, redirectUri: string, state: string) {
+    return this.post<{ url: string }>(`/media/email/providers/${encodeURIComponent(provider)}/oauth/start`, { redirectUri, state });
+  }
+
+  /* Writes a newsletter from the stories not yet in one; null when there is nothing to send. */
+  draftMediaEmail(accountId: string, itemIds?: string[]) {
+    return this.post<EmailDraft | null>("/media/email/drafts", { accountId, itemIds });
+  }
+
+  draftMediaEmailVersion(kind: "post" | "story", accountId: string, parentId: string, revision: number) {
+    return this.post<EmailDraft>("/media/email/versions", { kind, accountId, parentId, revision });
+  }
+
+  mediaEmailDraft(id: string) {
+    return this.get<EmailDraft>(`/media/email/drafts/${encodeURIComponent(id)}`);
+  }
+
+  decideMediaEmail(id: string, revision: number, decision: EmailDecision) {
+    return this.post<EmailDraft>(`/media/email/drafts/${encodeURIComponent(id)}/decision`, { ...decision, revision });
+  }
+
+  mediaEmailStats(id: string) {
+    return this.post<{ stats: EmailStats | null }>(`/media/email/drafts/${encodeURIComponent(id)}/stats`, {});
+  }
+  /* END Media Email. */
+
+  /* BEGIN Media Review. */
+  mediaReview() {
+    return this.get<MediaReviewData>("/media/review");
+  }
+
+  decideMediaReviewDraft(id: string, body: ReviewDecision & { revision: number }) {
+    return this.post<ReviewDecisionResult>(
+      `/media/review/drafts/${encodeURIComponent(id)}/decision`, body,
+    );
+  }
+
+  decideMediaReviewStory(versions: (ReviewDecision & { id: string; revision: number })[], email: Pick<EmailDraft, "id" | "revision">) {
+    return this.post<{ versions: ReviewDecisionResult[] }>("/media/review/story/decision", { versions, email });
+  }
+  /* END Media Review. */
+
+  /* BEGIN Media Calendar and Drafts. */
+  mediaCalendar() {
+    return this.get<CalendarData>("/media/calendar");
+  }
+
+  saveMediaCalendarDraft(body: CalendarDraftInput, existing?: { id: string; revision: number }) {
+    return existing
+      ? this.put<CalPost>(`/media/calendar/drafts/${encodeURIComponent(existing.id)}`, { ...body, revision: existing.revision })
+      : this.post<CalPost>("/media/calendar/drafts", body);
+  }
+
+  deleteMediaCalendarDraft(id: string, revision: number) {
+    return this.delete<{ removed: string }>(`/media/calendar/drafts/${encodeURIComponent(id)}`, { revision });
+  }
+
+  /* What each network accepts, for the post editor's previews and checks. */
+  mediaNetworks() {
+    return this.get<{ networks: Record<string, Partial<NetworkRules>> }>("/media/networks");
+  }
+
+  /* The post as a plain request asks it changed ("Make it shorter"). */
+  askMediaComposer(body: { text: string; request: string; platform?: string }) {
+    return this.post<{ text: string }>("/media/composer/ask", body);
+  }
+
+  /* A picture or video from this computer: the engine keeps its bytes and answers what a post carries for it. */
+  addMediaFile(file: Blob) {
+    return this.request<{ url: string; kind: "image" | "video" }>(this.url("/media/files"), {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+  }
+
+  async mediaFile(name: string): Promise<Blob> {
+    const response = await this.fetchImpl(mediaServerUrl(this.url(`/media/files/${encodeURIComponent(name)}`)), {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!response.ok) throw new DaemonError("not_found", response.statusText, response.status);
+    return response.blob();
+  }
+  /* END Media Calendar and Drafts. */
+
+  /* BEGIN Media Outreach, Replies and Automation. */
+  mediaOutreach() {
+    return this.get<OutreachData>("/media/outreach");
+  }
+
+  decideMediaOutreachTarget(id: string, body: OutreachDecision) {
+    return this.post<OutreachData>(`/media/outreach/targets/${encodeURIComponent(id)}/decision`, body);
+  }
+
+  mediaAutomation() {
+    return this.get<AutomationData & { offers: AutomationOffer[] }>("/media/automation");
+  }
+
+  setMediaAutomationRule(id: string, enabled: boolean) {
+    return this.put<AutomationData & { offers: AutomationOffer[] }>(`/media/automation/rules/${encodeURIComponent(id)}`, { enabled });
+  }
+
+  async decideMediaAutomationOffer(id: string, decision: "accepted" | "declined") {
+    const data = await this.post<AutomationData & { offers: AutomationOffer[] }>(
+      `/media/automation/offers/${encodeURIComponent(id)}/decision`, { decision },
+    );
+    this.inboxAcknowledgements++;
+    return data;
+  }
+  /* END Media Outreach, Replies and Automation. */
+
+  /* BEGIN Media Launch and Results. */
+  /* Launches the person makes. */
+  mediaLaunches() {
+    return this.get<{ launches: MadeLaunch[] }>("/media/launches");
+  }
+
+  createMediaLaunch(fields: LaunchFields & { offerId?: string; origin?: "made" | "offer" | "sentence" }) {
+    return this.post<MadeLaunch>("/media/launches", fields);
+  }
+
+  updateMediaLaunch(id: string, revision: number, fields: Partial<LaunchFields> & { keepLines?: boolean }) {
+    return this.put<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}`, { ...fields, revision });
+  }
+
+  previewMediaLaunchMove(id: string, launchAt: string) {
+    return this.post<MovePreview>(`/media/launches/${encodeURIComponent(id)}/move-preview`, { launchAt });
+  }
+
+  endMediaLaunch(id: string, revision: number, choice: EndChoice) {
+    return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/end`, { revision, choice });
+  }
+
+  mediaLaunchPageLive(id: string) {
+    return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/live`);
+  }
+
+  mediaLaunchPost(id: string, post: string, action: "approve" | "send-now", revision: number) {
+    const body: MediaLaunchPostActionDTO = { revision };
+    return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/posts/${encodeURIComponent(post)}/${action}`, body);
+  }
+
+  moveMediaLaunchPost(id: string, post: string, at: string) {
+    return this.post<MadeLaunch>(`/media/launches/${encodeURIComponent(id)}/posts/${encodeURIComponent(post)}/move`, { at });
+  }
+
+  tellMediaLaunch(sentence: string) {
+    return this.post<TellReply>("/media/launches/tell", { sentence });
+  }
+
+  dismissMediaLaunchOffer(id: string) {
+    return this.post<{ offers: LaunchOffer[] }>(`/media/launch-offers/${encodeURIComponent(id)}`, { decision: "dismissed" });
+  }
+
+  /* Stories a rule holds until a release or a date. */
+  mediaHeldLaunches() {
+    return this.get<{ launches: StoredLaunch[] }>("/media/launches/held");
+  }
+
+  checkMediaLaunch(id: string) {
+    return this.post<StoredLaunch>(`/media/launches/${encodeURIComponent(id)}/check`);
+  }
+
+  releaseMediaLaunch(id: string) {
+    return this.post<StoredLaunch>(`/media/launches/${encodeURIComponent(id)}/release`);
+  }
+
+  mediaInsights() {
+    return this.get<MediaCustomerInsightsDTO>("/media/insights");
+  }
+
+  mediaResults(week?: string, delivery?: string) {
+    return this.get<StoredResults>("/media/results", { week, delivery });
+  }
+
+  reconcileMediaReceipt(id: string, answer: Answer, link?: string) {
+    return this.put<SendOutcome>(`/media/results/receipts/${encodeURIComponent(id)}/reconciliation`, { answer, link });
+  }
+
+  saveMediaDigestState(week: string, body: Partial<DigestState>) {
+    return this.put<DigestState>(`/media/results/digest/${encodeURIComponent(week)}`, body);
+  }
+  /* END Media Launch and Results. */
+
   /* The app's effective theme, so Claude Code panes launch in the matching ANSI theme. */
   putAppTheme(theme: "light" | "dark") {
     return this.put<{ theme: string }>("/app/theme", { theme });
+  }
+
+  /* The person's profile photo, as a data URL (null: none), and keeping or removing it. */
+  profilePhoto() {
+    return this.get<{ photo: string | null }>("/profile/photo");
+  }
+
+  saveProfilePhoto(image: string) {
+    return this.put<{ photo: string | null }>("/profile/photo", { image });
+  }
+
+  removeProfilePhoto() {
+    return this.delete<{ photo: string | null }>("/profile/photo", {});
   }
 
   doctor(repo?: string) {
@@ -3750,7 +4133,7 @@ export class DaemonClient {
     const started = label ? performance.now() : 0;
     let response: Response;
     try {
-      response = await this.fetchImpl(url, {
+      response = await this.fetchImpl(mediaServerUrl(url), {
         ...init,
         headers: { ...init.headers, Authorization: `Bearer ${this.token}`, Accept: "application/json" },
       });

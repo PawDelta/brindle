@@ -186,3 +186,12 @@ def test_a_sign_in_is_saved_while_another_thread_loads_the_store(tmp_path):
         store.save(CREDS)
         assert _decode(reader.read()) == old                     # what it opened
     assert store.load() == CREDS
+
+
+@pytest.mark.variant("on Windows the file is made write-only, then reopened to read and to go on close")
+def test_a_private_temp_file_reads_back_and_leaves_nothing(tmp_path):
+    with private_file.open_temp(tmp_path) as file:
+        file.write(b"a\r\nb")
+        file.seek(0)
+        assert file.read() == b"a\r\nb"
+    assert not list(tmp_path.iterdir())

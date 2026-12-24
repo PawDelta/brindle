@@ -3458,6 +3458,10 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
                          prompt_sender=prompt_sender, wait_notice=wait_notice)
         return
+    if agent.mode == "doc_question":
+        from brindle.pro import doc_questions
+
+        db.set_mark(agent.id, doc_questions.REPLY_TOOL_READY, None)
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
         # on both fresh starts and resumes:
@@ -9418,10 +9422,16 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if agent.mode == "doc_question":
         from brindle.pro import doc_questions
 
-        if not payload.get("stop_hook_active") and (message := db.pop_pending(agent.id)):
+        # Antigravity and OpenCode type queued mail into a new turn. Leave
+        # the original inbox row for that delivery and its turn-end guard.
+        capped = payload.get("stop_hook_active") or agent.provider in ("antigravity", "opencode")
+        message = None if capped else db.pop_pending(agent.id)
+        if message is None:
+            doc_questions.turn_ended(db, agent, ended_at=ended_at)
+            message = None if capped else db.pop_pending(agent.id)
+        if message is not None:
             db.set_status(agent.id, "processing")
             return {"decision": "block", "reason": message.body}
-        doc_questions.turn_ended(db, agent, ended_at=ended_at)
         return None
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
