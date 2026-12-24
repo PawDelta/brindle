@@ -506,6 +506,12 @@ class Refused(RuntimeError):
         self.firewall_message: str | None = None
 
     @property
+    def keeps_no_archive(self) -> bool:
+        """Of an archive or unarchive call on a doc the person can read: this server can't archive. It has
+        no such route (an older one) or no archive table. Never a permission or sign-in refusal."""
+        return self.status in (404, 405) or (self.status, self.code) == (503, "service_unavailable")
+
+    @property
     def facts(self) -> dict:
         """What a route's error keeps of the refusal: nothing the answer or the request held."""
         return {"status": self.status, "request_bytes": self.request_bytes}

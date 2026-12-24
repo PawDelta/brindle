@@ -3341,23 +3341,15 @@ def _doc_has_shares(doc: dict) -> bool:
                for scope in doc.get("scopes") or [])
 
 
-def _server_keeps_no_archive(e: ServiceError) -> bool:
-    """Whether an archive call failed because this server can't archive: it has no such route
-    (an older one) or no archive table. Never a permission or sign-in refusal."""
-    from brindle.pro.analysis_docs import Refused
-
-    refused = e.__cause__
-    return isinstance(refused, Refused) and (refused.status in (404, 405)
-                                             or (refused.status, refused.code) == (503, "service_unavailable"))
-
-
 def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = None) -> dict:
     """Archive or restore Library doc ``doc_id`` for this person. The server keeps the archive of a
-    doc it has (a doc kept on this Mac: of its server copy); this device's (plans.archive) stands in
-    for a doc with a local plan that the server can't archive or has no copy of. Restoring clears both."""
+    doc it has (a doc kept on this Mac: of its server copy). For one it doesn't have, or can't archive,
+    this device does: the local plan's archive (plans.archive), or the kept doc's own record.
+    Restoring clears them all."""
     from brindle import bus, plans
     from brindle.daemon import routes_read
     from brindle.pro import local_library
+    from brindle.pro.analysis_docs import Refused
 
     kept = local_library.get(doc_id)
     server_id = doc_id if kept is None else kept.get("server_id")
@@ -3369,13 +3361,15 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             docs_api("POST", _doc_path({"id": server_id}, "archive" if archived else "unarchive"), repo=repo)
             on_server = True
         except ServiceError as e:
-            if row is None or not _server_keeps_no_archive(e):
+            refused = e.__cause__
+            if (row is None and kept is None) or not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
-    elif row is None:
-        raise ServiceError("local_only", "This document is kept only on this Mac, so it can't be archived.", 409)
-    if row is not None and not (archived and on_server):
-        (plans.archive if archived else plans.unarchive)(db, row["id"])
-    if on_server:
+    if not archived or not on_server:
+        if row is not None:
+            (plans.archive if archived else plans.unarchive)(db, row["id"])
+        if kept is not None and (row is None or not archived):
+            local_library.update(doc_id, archived_at=(kept.get("archived_at") or time.time()) if archived else None)
+    if on_server or kept is not None:
         routes_read.forget_listings()     # a kept listing has the old answer
         bus.publish(db, "library.plan_archive_changed", doc_id=doc_id)
     return {"doc_id": doc_id, "archived": archived}

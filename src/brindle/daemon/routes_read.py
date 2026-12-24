@@ -1318,9 +1318,10 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                     plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
-    one, with the server's ``archived_at``), newest first. With the library on this Mac, a server out of reach
-    leaves just the kept docs. Merge the scope answers after checking team
-    access, so a removed team's copy cannot displace a retained one."""
+    one, archived if either is), newest first. With the library on this
+    Mac, a server out of reach leaves just the kept docs. Merge the scope
+    answers after checking team access, so a removed team's copy cannot
+    displace a retained one."""
     from brindle.pro import local_library
 
     repo = _repo(request)
@@ -1352,7 +1353,7 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                     continue
                 if d["doc_id"] not in held:
                     seen.setdefault(d["doc_id"], d)
-                elif "archived_at" in d and held[d["doc_id"]] in seen:
+                elif d.get("archived_at") is not None and held[d["doc_id"]] in seen:
                     seen[held[d["doc_id"]]]["archived_at"] = d["archived_at"]
         return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
@@ -1382,6 +1383,11 @@ def _for_now(request: Request, ask: Callable[[], list[dict]]) -> Callable[[], li
                 raise _RefusedForNow(e) from e
             raise
     return asked
+
+
+# Asks the server for the docs the person archived too, each marked ``archived_at``: a doc kept on this Mac
+# whose server copy is archived is known to be.
+EVERY_DOC = {"archived": "1"}
 
 
 def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
@@ -1833,7 +1839,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
     archived = q.get("archived") == "1"
     # Both views read every doc (archived=1) and split here, so a kept listing serves either, and a
     # plan whose shared copy is archived isn't taken for one the Library doesn't have (a local draft).
-    query = {**{k: q[k] for k in ("topic", "kind", "session") if q.get(k)}, "archived": "1"}
+    query = {**{k: q[k] for k in ("topic", "kind", "session") if q.get(k)}, **EVERY_DOC}
     scope = q.get("scope")
     listing = (scope or "", tuple(sorted(query.items())))
     local_drafts_allowed = not query.get("topic") and query.get("kind", "design") == "design"
@@ -1889,6 +1895,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
 def _topic_counts(docs: list[dict]) -> dict:
     counts: dict[str, int] = {}
     for d in docs:
+        if d.get("archived_at") is not None:
+            continue
         for t in d.get("topics") or []:
             counts[t] = counts.get(t, 0) + 1
     return {"topics": [{"topic": t, "count": n} for t, n in sorted(counts.items(), key=lambda x: (-x[1], x[0]))]}
@@ -1932,11 +1940,12 @@ def analysis_doc_map(db: DB, request: Request) -> Any:
     query = {"scope_kind": scope["kind"], "scope_id": scope["id"]}
     if scope["kind"] == "user":         # the person's own: those kept on this Mac too
         listed = {"docs": _with_kept(request, {}, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
-                                                                   query=query).get("docs") or [])}
+                                                                   query={**query, **EVERY_DOC}).get("docs") or [])}
     else:
         listed = docs_api("GET", "/analysis-docs", repo=_repo(request), query=query)
     docs = {d["doc_id"]: {**d, "scope": d.get("scope") or scope}
-            for d in listed.get("docs") or [] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)}
+            for d in listed.get("docs") or [] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)
+            and d.get("archived_at") is None}
     # Local documents belong to the repo on this device, never a shared scope.
     local = kb.map_documents(db, _need_repo(request), paths) if scope["kind"] == "user" else []
 
@@ -1989,10 +1998,10 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
     of :func:`_all_docs` without one."""
     scope = request.query_params.get("scope")
     if scope:
-        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
+        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, EVERY_DOC)) if scope == "user"
                              else docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope))
     def read() -> Callable[[set[str]], dict]:
-        docs = _all_docs(request, {})
+        docs = _all_docs(request, EVERY_DOC)
         return lambda removed_teams: _topic_counts(docs(removed_teams))
 
     return _kept_listing(request, ("", "topics"), read)

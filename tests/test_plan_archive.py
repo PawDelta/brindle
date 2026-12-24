@@ -60,6 +60,7 @@ def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving)
     assert "theirs" in run("list") and "theirs" not in run("list", "--archived")
 
 
+@pytest.mark.variant("An archived shared plan must not look missing from the Library and return as a local draft")
 def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, session, archiving):  # noqa: F811
     plan = new_plan(db, "v_00000000000a", "Presets per org.")
     shared_docs.share(db, plan, {"kind": "group", "id": "t_1"})
@@ -89,6 +90,19 @@ def test_library_doc_kept_on_this_mac_follows_its_server_copy(db, archiving):
         assert app.post("/v1/analysis-docs/moved/unarchive").status_code == 200
         assert app.post("/v1/analysis-docs/local-1/unarchive").status_code == 200
         assert set(listed(app)) == {"moved", "local-1"} and listed(app, archived="1") == {}
+
+
+def test_library_doc_kept_only_on_this_mac_archives_and_comes_back(db, archiving):
+    local_library.add([{"name": "a.md", "md": "# A"}], None, doc_id="local-1", meta={"topics": ["auth"]})
+    with reader() as app:
+        def topics():
+            return app.get("/v1/analysis-docs/topics", params={"scope": "user"}).json()["topics"]
+
+        assert "archived_at" in listed(app)["local-1"] and topics()
+        assert app.post("/v1/analysis-docs/local-1/archive").status_code == 200
+        assert listed(app) == {} and set(listed(app, archived="1")) == {"local-1"} and topics() == []
+        assert app.post("/v1/analysis-docs/local-1/unarchive").status_code == 200
+        assert set(listed(app)) == {"local-1"} and listed(app, archived="1") == {}
 
 
 @pytest.mark.parametrize("answer, falls_back", [
