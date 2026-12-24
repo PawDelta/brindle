@@ -1780,7 +1780,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const pausedDraft = phase === "paused" && receivedPlan.paused?.draft_rev != null && !receivedPlan.paused.ways_out.includes("discard_draft");
   const draftAfterVersion = (phase === "draft" || pausedDraft) && receivedPlan.version && receivedPlan.version.state !== "archived";
-  const draftControl: DraftControl | undefined = builds && !teammate && !readOnly && discardDraft && draftAfterVersion && (plan.state === "open" || plan.state === "redirected")
+  // A sent-back draft only where the engine dates its answers: `progress` can't tell it from the reopened plan without.
+  const discardable = plan.state === "open" || (plan.state === "redirected" && plan.updated_at != null);
+  const draftControl: DraftControl | undefined = builds && !teammate && !readOnly && discardDraft && draftAfterVersion && discardable
     ? { run: () => void discardDraft(), busy: sending === "discard", disabled: !!historical || busy }
     : undefined;
   const draftModes = (className: string) => draftControl && { node: <DraftButton draft={draftControl} className={className} />, again: "discard" };

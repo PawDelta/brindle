@@ -153,6 +153,12 @@ def test_a_copy_reports_only_on_the_version_it_builds(db, session, monkeypatch, 
                   " WHERE plan_id=?", (claimed, json.dumps(signed), pid))
     sent = _server(monkeypatch, [])
     assert plan_progress.sweep(db, "me") == 0 and sent == []
+    if claimed == 3:        # nor a copy approved here and built only on another machine
+        with db.tx() as c:
+            c.execute("UPDATE plan_versions SET state='approved' WHERE plan_id=?", (pid,))
+        assert plan_progress.sweep(db, "me") == 0 and sent == [] and not po._holds_build(db, pid)
+        with db.tx() as c:
+            c.execute("UPDATE plan_versions SET state='building' WHERE plan_id=?", (pid,))
 
     moved = {**block, "build": {**block["build"], "rev": 2, "at": block["build"]["at"] + 1}}
     monkeypatch.setattr(po, "share_repo_key", lambda p, **kw: None)

@@ -203,4 +203,10 @@ it("a draft sent back after an approved version can be discarded, also while an 
   expect(calls).toEqual(["discard"]);
   expect(shown().state).toBe("approved");
   expect(screen.queryByTestId("plan-discard-draft")).toBeNull();
+
+  // An engine that doesn't date its answers: the reopened plan couldn't be told from the draft, so it isn't offered.
+  cleanup();
+  render(<PlanReader client={reader({ ...draft, updated_at: undefined }, (_call, plan) => plan).client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-paused");
+  expect(screen.queryByTestId("plan-discard-draft")).toBeNull();
 });

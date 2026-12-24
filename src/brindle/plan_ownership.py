@@ -889,7 +889,7 @@ def _retained_build(db, plan_id: str, state: str) -> bool:
 
 def _holds_build(db, plan_id: str) -> bool:
     """Whether this machine holds plan ``plan_id``'s build: its share's account is the stored
-    claim's builder and the copy is still live."""
+    claim's builder, and the copy is still live and builds a version."""
     from brindle import plan_progress
 
     row = db.conn.execute("SELECT s.owner, s.review, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
@@ -897,7 +897,8 @@ def _holds_build(db, plan_id: str) -> bool:
     if row is None or (row["state"] not in LIVE and not _retained_build(db, plan_id, row["state"])):
         return False
     review = _loads(row["review"])
-    return plan_progress.builder_of(review) == row["owner"] and plan_progress.claim_of(review) is not None
+    return (plan_progress.builder_of(review) == row["owner"] and plan_progress.claim_of(review) is not None
+            and plan_progress.building(db, plan_id) is not None)
 
 
 def _synced_first(db, doc_id: str, *, client=None, store=None) -> str | None:
@@ -1683,7 +1684,8 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     the remote yet refused (409 ``unpushed``) while ``push`` is None, before anything is stopped
     or pushed; each running worker's branch kept, then the worker stopped (its branch stays, its
     uncommitted edits committed on it or, failing that, trashed: ``_stop``), and refused again if
-    one still runs; the session branch pushed when ``push``; ``done`` and ``branches`` gathered
+    one still runs (the plan's ownership is read from the Library just before the first stop, and a build
+    that moved, or an answer that never came, stops nothing); the session branch pushed when ``push``; ``done`` and ``branches`` gathered
     (``_merges``, ``_branches``; ``done`` also what the builder before this one merged,
     ``inherited_done``) and refused if a worker started meanwhile; the workers' new states
     reported to the Library (``_report_first``); ``action`` (release, or assign with ``to``) sent
@@ -1727,15 +1729,22 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
 
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-    try:
-        review = _loads(row["review"])
-        _refuse_known(review, action, body, members)
-        if (plan_progress.claim_of(review) is not None
-                and plan_progress.claim_here(db, plan_id, review, giving_up=True) is None):
-            # Given up from here, this copy's merged workers would be recorded as done on the newer version.
-            raise ServiceError(BUILT_ELSEWHERE, "A newer version of this plan is being built from another copy of "
-                               "it, so release or assign it there.", 409)
-    except ServiceError as e:
+
+    def known(review: dict) -> dict | None:
+        """The refusals ``review``, the plan's ownership as stored or as just read, already tells: None
+        when there is none, or the reply when an earlier press did what this one asks."""
+        try:
+            _refuse_known(review, action, body, members)
+            if (plan_progress.claim_of(review) is not None
+                    and plan_progress.claim_here(db, plan_id, review, giving_up=True) is None):
+                # Given up from here, this copy's merged workers would be recorded as done on the newer version.
+                raise ServiceError(BUILT_ELSEWHERE, "A newer version of this plan is being built from another copy "
+                                   "of it, so release or assign it there.", 409)
+            return None
+        except ServiceError as e:
+            return refused(e)
+
+    def refused(e: ServiceError) -> dict:
         # An earlier press may have stopped workers, and its request may have landed with its reply lost.
         hands, block = _earlier_press(db, p, row, client=client, store=store)
         if hands == MOVED:
@@ -1745,9 +1754,12 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
                 # What this press asks is in place: answered as the server answers a repeat.
                 return {**_reply(block), "work_saved": [], "work_trashed": [], "work_trashed_entries": [],
                         "worktrees_left": []}
-            raise
+            raise e
         _handed_back(db, p, action, {SAVED: [], TRASHED: []}, e, unsure=hands == UNKNOWN)
-        raise
+        raise e
+
+    if (reply := known(_loads(row["review"]))) is not None:
+        return reply
     work = _work(db, p)
     running = [w for w in work if w["state"] in RUNNING]
     if running and not stop_workers:
@@ -1774,6 +1786,16 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     trashed_entries: list[dict] = []    # each trashed worker's trash entry, where one was made
     left: list[str] = []
+    if running:
+        # The stored block is as old as the last sync: read again, so no worker is stopped for a build that
+        # moved meanwhile, nor when that can't be told (the read's failure is passed on, nothing touched).
+        block = _read_design(row["doc_id"], client=client, store=store).get("ownership")
+        if not isinstance(block, dict) or "owner" not in block:
+            raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
+        if plan_progress.builder_of(block) != row["owner"]:
+            return refused(ServiceError(CONFLICT, "This plan changed hands since you read it.", 409))
+        if (reply := known(block)) is not None:
+            return reply
     try:
         for w in running:
             # Before its workspace goes: its branch, and that this task is handed on, not cancelled.

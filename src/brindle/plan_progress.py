@@ -44,24 +44,25 @@ def claim_of(review: Any) -> int | None:
     return at if type(at) is int else None
 
 
-def built_rev(db: DB, plan_id: str) -> int | None:
-    """The Library revision of the version this copy of the plan builds, or None when it isn't known."""
-    building = [v for v in db.plan_versions(plan_id) if v["state"] in BUILDING]
-    rev = building[-1]["library_rev"] if building else None
-    return rev if type(rev) is int else None
+def building(db: DB, plan_id: str) -> dict | None:
+    """The version this copy of the plan builds, or None when it builds none."""
+    versions = [v for v in db.plan_versions(plan_id) if v["state"] in BUILDING]
+    return versions[-1] if versions else None
 
 
 def claim_here(db: DB, plan_id: str, review: Any, giving_up: bool = False) -> int | None:
-    """``claim_of``, unless the claim is known to be for another version than the one this copy
-    builds: an account's claim moves to the plan's next version (another copy built it, or this
-    one's Build hasn't reached the Library yet), and this copy's work is no progress of that.
+    """``claim_of``, unless this copy builds nothing (the build is another copy's) or the claim is
+    known to be for another version than the one it builds: an account's claim moves to the plan's
+    next version (another copy built it, or this one's Build hasn't reached the Library yet), and
+    this copy's work is no progress of that.
     ``giving_up`` a build, a claim of an earlier version counts too: it is the one being released,
     and its last report has to say the workers stopped."""
     claim = claim_of(review)
-    if claim is None:
+    version = building(db, plan_id)
+    if claim is None or version is None:
         return None
-    claimed, ours = review["build"].get("rev"), built_rev(db, plan_id)
-    if type(claimed) is not int or ours is None or claimed == ours:
+    claimed, ours = review["build"].get("rev"), version["library_rev"]
+    if type(claimed) is not int or type(ours) is not int or claimed == ours:
         return claim
     return claim if giving_up and claimed < ours else None
 
@@ -88,15 +89,15 @@ def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
 def _built_plan(db: DB, p: dict) -> dict:
     """The split of the version being built: a draft opened on a building plan may change the
     plans row's split, while the Library takes only the built revision's worker ids."""
-    building = [v for v in db.plan_versions(p["id"]) if v["state"] in BUILDING]
-    if building:
+    version = building(db, p["id"])
+    if version:
         row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND rev=?",
-                              (p["id"], building[-1]["rev"])).fetchone()
+                              (p["id"], version["rev"])).fetchone()
         if row is not None:
             split = json.loads(row["split"])
             if isinstance(split, list):
                 cards = [w for w in split if isinstance(w, dict) and isinstance(w.get("id"), str)]
-                return {**p, "rev": building[-1]["rev"], "split": cards}
+                return {**p, "rev": version["rev"], "split": cards}
     return p
 
 
