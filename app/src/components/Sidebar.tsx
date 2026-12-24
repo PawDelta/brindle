@@ -501,25 +501,37 @@ const PR_LINE: Record<string, { word: string; tone: string }> = {
 };
 
 /* A session with an open PR: a small line under its goal, "PR #391 · In CI, 14 of 18". Unknown
-   (or unread) state is just "PR #391", never a guess. Its own button: it opens the PR, not the session. */
-function PrLine({ goal, working = false, openUrl }: { goal: GoalDTO | null | undefined; working?: boolean; openUrl: OpenUrl }) {
+   (or unread) state is just "PR #391", never a guess. Only the PR's number opens the PR: the line spans the
+   supervisor's row, so a click anywhere else on it opens the session, as the row above does. */
+function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | null | undefined; working?: boolean; openUrl: OpenUrl; onOpen(): void }) {
   const pr = goal?.pr_state;
   if (!pr || !goal?.pr_url) return null;
   const url = goal.pr_url;
   const state = pr.state === "failed" ? ((pr.unpushed ?? 0) > 0 ? "pushing" : working ? "fixing" : "failed") : pr.state;
   const known = PR_LINE[state];
-  const text = known ? `PR #${pr.number} · ${known.word}${pr.state === "ci" && pr.total ? `, ${pr.done} of ${pr.total}` : ""}` : `PR #${pr.number}`;
+  const status = known ? ` · ${known.word}${pr.state === "ci" && pr.total ? `, ${pr.done} of ${pr.total}` : ""}` : "";
   return (
-    <button
-      type="button"
-      className={`block max-w-full truncate py-px pb-[5px] pl-[34px] pr-s1 text-left text-[11.5px] hover:underline ${known?.tone ?? "text-ink-3"}`}
+    <div
+      className={`max-w-full cursor-pointer truncate py-px pb-[5px] pl-[34px] pr-s1 text-left text-[11.5px] ${known?.tone ?? "text-ink-3"}`}
       data-testid="session-pr"
       data-state={state}
-      title={`${pr.state === "failed" && pr.failed_checks?.length ? `Failed: ${pr.failed_checks.join(", ")} · ` : ""}Open ${url}`}
-      onClick={() => void openUrl(url).catch(() => undefined)}
+      title={pr.state === "failed" && pr.failed_checks?.length ? `Failed: ${pr.failed_checks.join(", ")}` : undefined}
+      onClick={onOpen}
     >
-      {state === "fixing" && <span aria-hidden="true" data-pr-pulse className="mr-1 inline-block size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}{text}
-    </button>
+      {state === "fixing" && <span aria-hidden="true" data-pr-pulse className="mr-1 inline-block size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}
+      <button
+        type="button"
+        className="hover:underline"
+        title={`Open ${url}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          void openUrl(url).catch(() => undefined);
+        }}
+      >
+        PR #{pr.number}
+      </button>
+      {status}
+    </div>
   );
 }
 
@@ -536,6 +548,10 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const members = useMemo(() => agentIds(tree), [tree]);
   const open = route.screen === "session" && route.root === root;
   const key = `session:${root}`;
+  const openSession = () => {
+    setCursor(key);
+    navigate({ screen: "session", root, repo, agent: root });
+  };
   // Through: its goal Done, or no goal and every agent in it at rest (the supervisor among them).
   const mine = workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id));
   const idle = mine.some((a) => a.id === root) && mine.every((a) => AT_REST.has(a.status) || alive[a.id] === false);
@@ -561,10 +577,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           current={open && (route.agent ?? root) === root ? "page" : undefined}
           className={`flex w-full min-w-0 items-center gap-s1 rounded-md py-[5px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
           title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
-          onOpen={() => {
-            setCursor(key);
-            navigate({ screen: "session", root, repo, agent: root });
-          }}
+          onOpen={openSession}
         >
           <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-3">No goal set</span>}</span>
           <span className="shrink-0 text-[11px] text-ink-3" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
@@ -572,7 +585,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
       </div>
-      <PrLine goal={goal} working={working} openUrl={openUrl} />
+      <PrLine goal={goal} working={working} openUrl={openUrl} onOpen={openSession} />
       {folded ? null : tree ? (
         <ul className="session-tree mb-1">
           {tree.children.map((child) => <AgentRow key={child.agent.id} node={child} route={route} navigate={navigate} repo={repo} root={root} cursor={cursor} setCursor={setCursor} />)}
@@ -636,6 +649,10 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
   const client = useContext(DaemonContext);
   const open = route.screen === "session" && route.root === root;
   const key = `session:${root}`;
+  const openSession = () => {
+    setCursor(key);
+    navigate({ screen: "session", root, repo, agent: root });
+  };
   const age = formatAge(Date.now() / 1000 - (session.status_since ?? session.created_at));
   const goal = useRowGoal(repo, root);
   const done = goalDone(goal);
@@ -648,10 +665,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
         data-tree-session={root}
         data-row={key}
         title={`${root} · ${session.status}`}
-        onClick={() => {
-          setCursor(key);
-          navigate({ screen: "session", root, repo, agent: root });
-        }}
+        onClick={openSession}
       >
         <Dot tone="paused" className={`mt-[6px] ${sessionStageClass(word)}`} />
         <span className="min-w-0 flex-1">
@@ -665,7 +679,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
       </button>
       {client && <ResumeButton client={client} root={root} repo={repo} navigate={navigate} refresh={refresh} />}
       <RowClose root={root} done={done} onClose={onClose} list={list} />
-      <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} /></div>
+      <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} onOpen={openSession} /></div>
     </li>
   );
 }
