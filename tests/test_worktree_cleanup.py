@@ -3,6 +3,7 @@ ones go once nothing is in them, their changes saved as a patch and their
 branch kept; the person's own checkouts are never touched."""
 
 import dataclasses
+import json
 import logging
 import os
 import sys
@@ -12,7 +13,8 @@ from pathlib import Path
 import pytest
 
 from brindle import (
-    agents, claude_scratch, config, cull, disk, git, history, services, sessions, tmux, workspaces, worktree_cleanup,
+    agents, autopilot, claude_scratch, config, cull, disk, git, history, pipeline, services, sessions, tmux, workspaces,
+    worktree_cleanup,
 )
 from brindle.db import Agent
 
@@ -137,6 +139,8 @@ def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_
 
 @pytest.mark.parametrize("state", [
     pytest.param("closed", marks=pytest.mark.variant("A closed session must go even when paused ones are kept forever")),
+    pytest.param("fresh", marks=pytest.mark.variant("A fresh unmerged worktree must still be reclaimable after it becomes quiet")),
+    pytest.param("shared", marks=pytest.mark.variant("A closed chat's rows go while another paused chat keeps their dirty worktree")),
     pytest.param("paused", marks=pytest.mark.variant("A chat the person left paused stays under the same setting")),
     pytest.param("reopened", marks=pytest.mark.variant("Reopening while the patch is saved cancels removal")),
 ])
@@ -147,11 +151,19 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
     git.run(["add", "changes.txt"], path)
     git.run(["commit", "-qm", "Unmerged change"], path)
     tip = git.out(["rev-parse", "HEAD"], path)
-    (path / "changes.txt").write_text("uncommitted work\n")
+    if state != "fresh":
+        (path / "changes.txt").write_text("uncommitted work\n")
     now = time.time()
     _agent(db, ws.id, id="chat", mode="interactive", status="paused", result=None)
     if state != "paused":
         db.update_agent("chat", dismissed_at=now)
+    if state == "shared":
+        _agent(db, ws.id, id="other", mode="interactive", status="paused", result=None)
+        db.add_autopilot("chat")
+        db.update_autopilot("chat", goal="Finish the session's work")
+        autopilot.write_goals_file(db, "chat")
+        goal_file = autopilot.session_goals_path(db, "chat")
+        assert goal_file.is_file()
     config.set_user("paused_session_retention", "forever")
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
     if state == "reopened":
@@ -164,13 +176,57 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
 
         monkeypatch.setattr(worktree_cleanup, "save_patch", reopen_during_save)
 
+    if state == "closed":
+        # A clean merged checkout is also eligible for the earlier disk and
+        # cull passes. Both must leave the closed chat to the guarded sweep.
+        git.run(["merge", "-q", "--no-edit", ws.branch], repo)
+        (path / "changes.txt").write_text("unmerged work\n")
+        with pipeline._file_lock("resume-chat", wait=False):
+            cull.prune_retired(db, now + LATER, cautious=True)
+            disk.sweep_merged(db, now + LATER, defer_closed=True)
+            worktree_cleanup.sweep(db, now + LATER)
+        assert db.get_agent("chat") is not None and path.is_dir()
+
+        (path / "changes.txt").write_text("uncommitted work\n")
+        child = workspaces.create(db, str(repo), "worker-branch").workspace
+        db.add_agent(Agent("worker", child.id, "developer", "claude", "chat", "assign",
+                           "paused", "", None, now))
+        worker_note = Path(child.path) / "notes.txt"
+        worker_note.write_text("unsaved worker changes\n")
+        process_scan[4242] = os.path.realpath(child.path)
+        worktree_cleanup.sweep(db, now + LATER)
+        assert db.get_agent("chat") is not None
+        assert (path / "changes.txt").read_text() == "uncommitted work\n"
+        assert worker_note.read_text() == "unsaved worker changes\n" and not _patches()
+        del process_scan[4242]
+    elif state == "fresh":
+        worktree_cleanup.sweep(db, now)
+        assert db.get_agent("chat") is not None and path.is_dir()
+        process_scan[4242] = os.path.realpath(path)
+        monkeypatch.setattr(sessions.pool, "fill_in_background", lambda *_: None)
+        assert sessions.enforce(db, ws.repo_root, now) == 0
+        assert db.get_agent("chat") is not None and path.is_dir()
+        del process_scan[4242]
+
     worktree_cleanup.sweep(db, now + LATER)
 
     assert git.out(["rev-parse", ws.branch], repo) == tip
     if state == "closed":
         assert not path.exists() and db.get_agent("chat") is None
-        [patch] = _patches()
-        assert "+uncommitted work" in patch.read_text()
+        assert db.get_agent("worker") is None and not Path(child.path).exists()
+        patches = [patch.read_text() for patch in _patches()]
+        assert len(patches) == 2
+        assert any("+uncommitted work" in patch for patch in patches)
+        assert any("+unsaved worker changes" in patch for patch in patches)
+    elif state == "fresh":
+        assert not path.exists() and db.get_agent("chat") is None and not _patches()
+    elif state == "shared":
+        assert db.get_agent("chat") is None and db.get_agent("other") is not None
+        archive = db.goal_archive_for(ws.repo_root, ws.branch)
+        assert json.loads(archive.goal)["goal"] == "Finish the session's work"
+        assert not goal_file.exists()
+        assert (path / "changes.txt").read_text() == "uncommitted work\n"
+        assert not _patches()
     else:
         assert path.is_dir() and db.get_agent("chat").dismissed_at is None
         assert not _patches()
