@@ -8,7 +8,7 @@ import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh } from "../../store/chatAccount";
-import { saveLastConv } from "../../store/storage";
+import { plansPanelOpen, saveLastConv, savePlansPanelOpen } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
@@ -135,13 +135,13 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
   // `at` names a row of the log the route opens: the thread's (a reply, numbered by thread_seq, which can
   // equal a channel message's seq) when a thread is open, else the channel's.
   const [root, setRoot] = useState(thread);
-  const [plans, setPlans] = useState({ folded, open: !folded });
-  if (plans.folded !== folded) setPlans({ folded, open: !folded });
-  const plansVisible = row.type === "channel" && plans.open && root === undefined;
+  const [plans, setPlans] = useState(plansPanelOpen);
+  const plansVisible = row.type === "channel" && (plans ?? !folded) && root === undefined;
   const conversationHidden = folded && (root !== undefined || plansVisible);
   const conversation = useRef<HTMLElement>(null);
   const threadTrigger = useRef<{ seq: number; button: HTMLButtonElement }>(null);
   const plansTrigger = useRef<HTMLButtonElement>(null);
+  const restorePlansFocus = useRef(false);
   useLayoutEffect(() => {
     if (root !== undefined || conversationHidden) return;
     const opener = threadTrigger.current;
@@ -150,11 +150,11 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
       const button = opener.button.isConnected ? opener.button
         : conversation.current?.querySelector<HTMLButtonElement>(`[data-seq="${opener.seq}"] [data-thread-trigger]`);
       (button ?? conversation.current)?.focus();
-    } else if (!plansVisible) {
+    } else if (restorePlansFocus.current) {
       plansTrigger.current?.focus();
     }
     threadTrigger.current = null;
-    if (!plansVisible) plansTrigger.current = null;
+    restorePlansFocus.current = false;
   }, [root, conversationHidden, plansVisible]);
   // Each pick (a route, a hit) is a new object: picking the same row again scrolls to it again.
   const picked = (seq: number | undefined): Chosen | undefined => (seq === undefined ? undefined : { seq });
@@ -188,7 +188,11 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
     setReplyAt(undefined);
     navigate({ screen: "chat", conv });
   };
-  const closePlans = () => setPlans({ folded, open: false });
+  const changePlans = (open: boolean) => {
+    restorePlansFocus.current = !open;
+    setPlans(open);
+    savePlansPanelOpen(open);
+  };
   const applyEdit = (next: ChatConvDTO) => {
     const latest = current();
     if (!latest || next.conv !== conv || (latest.version ?? 0) > (next.version ?? row.version ?? 0)) return false;
@@ -262,14 +266,13 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onEdit={channel ? editChannel : undefined} onLeave={channel && me ? leave : undefined}
-          onMute={mute} plansOpen={plansVisible} onPlans={(e) => {
-            if (folded) plansTrigger.current = e.currentTarget;
-            else e.currentTarget.focus();
+          onMute={mute} plansOpen={plansVisible} plansButtonRef={plansTrigger} onPlans={(e) => {
+            if (!folded) e.currentTarget.focus();
             if (root !== undefined) {
               threadTrigger.current = null;
               closeThread();
             }
-            setPlans({ folded, open: !plansVisible });
+            changePlans(!plansVisible);
           }} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         <LinkNotice conv={conv} />
@@ -310,7 +313,7 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
-      {plansVisible && <PlansPanel client={client} channel={row} messages={w?.messages} folded={folded} onClose={closePlans}
+      {plansVisible && <PlansPanel client={client} channel={row} messages={w?.messages} folded={folded} onClose={() => changePlans(false)}
         navigate={navigate} refresh={refresh} onLink={setLinked} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {

@@ -88,7 +88,7 @@ export function StateMark(props: StateMarkProps | { tone: DotTone; className?: s
       aria-label={label}
       aria-hidden={label ? undefined : true}
     >
-      {mark === "done" && !dot && <CheckIcon className="size-full" aria-hidden />}
+      {mark === "done" && !dot && <CheckIcon className="size-full [stroke-width:4.5]" aria-hidden />}
     </span>
   );
 }

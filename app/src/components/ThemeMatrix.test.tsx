@@ -147,9 +147,9 @@ function diffCell(to: Theme | null) {
   const remove = screen.getByText("-const a = 1;");
   expect(add.className).toContain("text-pass");
   expect(add.className).toContain("bg-pass-soft");
-  expect(remove.className).toContain("text-sap");
-  expect(remove.className).toContain("bg-sap-soft");
-  const accents = ["--pass", "--sap"];
+  expect(remove.className).toContain("text-fail");
+  expect(remove.className).toContain("bg-fail-soft");
+  const accents = ["--pass", "--fail"];
   const before = accents.map(token);
   if (to) {
     document.documentElement.dataset.theme = to;

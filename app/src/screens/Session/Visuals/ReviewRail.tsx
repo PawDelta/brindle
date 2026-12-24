@@ -7,6 +7,7 @@ import { PendingNote, PlanDelivery } from "./PlanDelivery";
 import { WorkItemChip } from "./WorkPanel";
 
 const heading = "flex justify-between text-[11px] uppercase font-semibold tracking-[0.08em] text-ink-2";
+export const railIconButton = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink";
 
 export function QueuedItems({ plan }: { plan: Plan }) {
   const items = useContext(PlanDelivery).filter(item => item.state === "waiting" || item.state === "sending");

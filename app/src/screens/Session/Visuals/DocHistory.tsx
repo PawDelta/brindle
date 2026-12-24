@@ -71,7 +71,7 @@ function DocHistory({ events, latest, actions }: {
         return (
           <li key={e.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2.5" data-kind={e.kind} data-revision={rev} aria-current={current || undefined}>
             <span className="relative w-px justify-self-center bg-line-strong">
-              {e.kind === "sign_off" && <StateMark mark="done" label="Signed off" className="absolute -left-1 top-[15px] bg-canvas" />}
+              {e.kind === "sign_off" && <StateMark mark="done" label="Signed off" className="absolute -left-1 top-[15px]" />}
               {e.kind === "freeze" && <StateMark mark="waiting" label="Locked for approval" className="absolute -left-1 top-[15px]" />}
             </span>
             {body}

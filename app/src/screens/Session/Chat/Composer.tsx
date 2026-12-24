@@ -427,7 +427,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const send = (
     <button type="button" className={compact ? `${button} h-6 shrink-0 px-[9px] text-xs` : main}
       disabled={!canSend || pending !== null} onClick={() => void submit().then(() => editor.current?.focus())}>
-      {compact === "reply" ? "Reply" : "Send"}
+      Send
     </button>
   );
 

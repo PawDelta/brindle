@@ -2,7 +2,7 @@
    the root address and linked repositories (or its topic), and the conversation's controls. A channel's
    name can be changed in place. */
 
-import { useRef, useState, type MouseEventHandler, type ReactElement } from "react";
+import { useRef, useState, type MouseEventHandler, type ReactElement, type Ref } from "react";
 import { ChevronDownIcon } from "../../components/icons";
 import { field, main, panel, quiet } from "../../components/ui";
 import { useDismiss } from "../../media/useDismiss";
@@ -16,6 +16,7 @@ export interface ChannelHeaderProps {
   onSearch(q: string): void;
   onPlans?: MouseEventHandler<HTMLButtonElement>;
   plansOpen?: boolean;
+  plansButtonRef?: Ref<HTMLButtonElement>;
   onMute?(muted: boolean): Promise<unknown>;
   /* A conflict returns the current conversation for the person to review before submitting again. */
   onEdit?(change: { name: string } | { topic: string }, version: number): Promise<ChatConvDTO | null>;
@@ -80,7 +81,7 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
 
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
-export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, onMute, onEdit, onLeave }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, plansButtonRef, onMute, onEdit, onLeave }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
   const people = useChatPeople();
   const count = channel ? people?.memberCount : undefined;
@@ -151,7 +152,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
           <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
-          {channel && onPlans && <button type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
+          {channel && onPlans && <button ref={plansButtonRef} type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
           {channel && conv.slack && <SlackMark conv={conv} />}
         </nav>
       </div>

@@ -158,6 +158,25 @@ describe("Chat", () => {
     expect(document.activeElement).toBe(replaced);
   });
 
+  it("keeps Plans hidden when changing channels until the header opens them again", async () => {
+    const { client } = fakeChat([]);
+    const chatState = await client.chatState();
+    client.chatState = async () => ({ ...chatState, conversations: [...chatState.conversations ?? [], { conv: "c_second", type: "channel", name: "second" }] });
+    const navigate = vi.fn();
+    const show = (conv: string) => <ChannelView client={client} conv={conv} navigate={navigate} />;
+    const view = render(show("c_general"));
+    const panel = await screen.findByTestId("plans-panel");
+    fireEvent.click(within(panel).getByRole("button", { name: "Hide plans" }));
+    expect(screen.queryByTestId("plans-panel")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Plans" }));
+
+    view.rerender(show("c_second"));
+    const channel = await screen.findByRole("region", { name: "#second" });
+    expect(screen.queryByTestId("plans-panel")).toBeNull();
+    fireEvent.click(within(channel).getByRole("button", { name: "Plans" }));
+    expect(within(screen.getByTestId("plans-panel")).getByRole("heading", { name: "Plans" })).toBeTruthy();
+  });
+
   it("replaces the conversation with either rail in a narrow window", async () => {
     vi.stubGlobal("innerWidth", 959);
     try {
@@ -261,15 +280,15 @@ describe("Chat draft_isolation", () => {
   it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
     const store = open(as("usr_a"));
     fireEvent.change(await box("Message #general"), { target: { value: "for a only" } });
-    fireEvent.change(await box("Reply in thread"), { target: { value: "a's reply" } });
+    fireEvent.change(await box("Reply"), { target: { value: "a's reply" } });
 
     act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));   // a direct switch, no sign-out between
     expect((await box("Message #general")).value).toBe("");
-    expect((await box("Reply in thread")).value).toBe("");
+    expect((await box("Reply")).value).toBe("");
 
     act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));   // and back: a's own drafts are still a's
     expect((await box("Message #general")).value).toBe("for a only");
-    expect((await box("Reply in thread")).value).toBe("a's reply");
+    expect((await box("Reply")).value).toBe("a's reply");
   });
 
   it("draft_isolation the same person in another organization starts from empty drafts", async () => {
@@ -503,7 +522,7 @@ describe("Chat draft_isolation", () => {
 
   it.each([
     ["Message #general", "   "],
-    ["Reply in thread", "a".repeat(16385)],
+    ["Reply", "a".repeat(16385)],
   ])("rejects invalid text before staging a file in %s", async (placeholder, draft) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });

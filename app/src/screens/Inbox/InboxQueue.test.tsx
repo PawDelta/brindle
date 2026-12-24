@@ -773,6 +773,31 @@ describe("the Inbox queue", () => {
     expect(pressed()).toBe("all");
   });
 
+  it("opens the waiting work request when the chat feed arrives after local Inbox rows", async () => {
+    const item: InboxItemDTO = {
+      kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", excerpt: "Add a changelog entry",
+      chat: { key: "chat-req:wr_1", org: "o_acme", conv: "c_general", request: "wr_1", waiting: true },
+    };
+    let deliver!: (items: InboxItemDTO[]) => void;
+    const feed = new Promise<InboxItemDTO[]>((resolve) => { deliver = resolve; });
+    const { store } = mount([asked], {}, (_, client) => {
+      client.inbox = (_, account) => account ? feed : Promise.resolve([asked]);
+      return client;
+    });
+    act(() => {
+      store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] } });
+      const { workspaces, chat } = store.getState();
+      store.dispatch({ type: "snapshot", workspaces, inbox: [asked], chatOwner: null, inboxGen: chat.gen });
+    });
+    await waitFor(() => expect(row("question")).toBeTruthy());
+    expect(store.getState().chatInboxSynced).toBe(false);
+
+    await act(async () => deliver([asked, item]));
+    const request = await screen.findByTestId("chat-row");
+    expect(within(request).getByRole("button", { expanded: true })).toBeTruthy();
+    expect(row("question").dataset.open).toBeUndefined();
+  });
+
   it.each(["accept", "reject", "failed", "withdrawn"] as const)("a3 handles a work request in both surfaces (%s)", async (answer) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",

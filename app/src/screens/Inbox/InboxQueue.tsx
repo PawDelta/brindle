@@ -279,6 +279,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const { org, me, gen, on } = chat;
+  const waitingForChatInbox = useAppState((s) => s.chat.on && (s.chat.link === "live" || s.chat.link === "connecting")
+    && !s.chatInboxSynced && !s.error);
   const account = useMemo(() => verifiedChatAccount({ org, me, gen, on }), [org, me, gen, on]);
   const [members, setMembers] = useState<{ client: DaemonClient; people: LibraryPerson[] } | null>(null);
   useEffect(() => {
@@ -382,10 +384,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const drawnLines = lines.filter((l) => !rowKeys.has(l.key));
 
   useEffect(() => {
-    if (!synced || openKey !== undefined) return;
+    if (!synced || waitingForChatInbox || openKey !== undefined) return;
     const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
-    setOpenKey((request ?? waitRows[0])?.key ?? null);
-  }, [synced, openKey, waitRows]);
+    const first = (request ?? waitRows[0])?.key ?? null;
+    setOpenKey((current) => current === undefined ? first : current);
+  }, [synced, waitingForChatInbox, openKey, waitRows]);
 
   /* Read for this person in the Library; false, with the reason on the row, when the Library didn't take it. */
   const markRowsRead = (rows: Row[]): Promise<boolean> => {
@@ -621,7 +624,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           <>
             <section aria-label="Waiting on you" data-testid="inbox-waiting">
               <h2 className="iq-sec-h text-ink!">Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span>
-                {waitCount > 0 && <span className="aside">what's stopped comes first</span>}</h2>
+                {waitCount > 0 && <span className="aside text-ink-3">what's stopped comes first</span>}</h2>
               {extraHere && waitingExtra}
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
                 <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing is waiting on you.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>

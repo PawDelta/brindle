@@ -1,16 +1,18 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { AnalysisDoc, DaemonClient, DocHistoryEntry, SharedDesign } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { ArrowLeftIcon } from "../../components/icons";
+import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../components/StateMark";
+import { SessionsContext } from "../../store/sessions";
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
 import { changedAgo, signOffRows, signOffs, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { OwnershipActions, type Ownership } from "../Library/PlanOwnership";
+import { railIconButton } from "../Session/Visuals/ReviewRail";
 import { planTitle, type StuckPlan } from "./channelPlans";
-import { clockTime } from "./messageTime";
+import { datedTime } from "./messageTime";
 import { MessagePerson } from "./PersonCard";
 
 export const planTint = "bg-[color-mix(in_srgb,var(--here)_50%,var(--canvas-2))]";
@@ -32,13 +34,14 @@ interface PlanDetailProps {
   related: AnalysisDoc[];
   building: boolean;
   onBack(): void;
+  onClose(): void;
   onSelect(doc: AnalysisDoc): void;
   onOpen(): void;
   onMessage(conv: string): void;
 }
 
 export function PlanDetail({ client, plan, record, mine, me, question, wait, actions, held, history, means, nameOf, related,
-  building, onBack, onOpen, onSelect, onMessage }: PlanDetailProps) {
+  building, onBack, onClose, onOpen, onSelect, onMessage }: PlanDetailProps) {
   const id = plan.id;
   const repo = plan.plan_repo;
   const [read, setRead] = useState<{ record: DesignRecord; design: SharedDesign | null }>();
@@ -69,7 +72,14 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   }, [client, design, peerIds]);
 
   const ownership = record.design?.ownership;
+  const sessions = useContext(SessionsContext);
+  const buildSession = ownership?.build?.session ?? plan.source?.session ?? design?.session;
+  const session = mine && building && buildSession
+    ? Object.values(sessions?.sessions ?? {}).flat().find(({ id }) => id === buildSession) : undefined;
+  const sessionName = session?.name || session?.goal;
   const version = versionLine(plan, record).latest;
+  const statusLine = sessionName ? `Yours, building in ${sessionName}`
+    : [building ? "Building" : null, version !== null ? `Version ${version}` : null].filter(Boolean).join(" · ");
   const progress = taskProgress(record);
   const threads = (design?.threads ?? []).filter((thread) => thread.status === "open");
   const approved = [...new Set(signOffRows(record.design).filter((person) => person.signed).map((person) => person.sub))];
@@ -82,6 +92,9 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
     }) : [];
   const changeActor = history?.find((event) => event.kind === "changes" && event.at === held?.at)?.actor;
   const changeComment = changeActor && threads.find((thread) => thread.author === changeActor && thread.sent);
+  const otherComments = changeComment && held && !question ? threads.filter((thread) => thread.id !== changeComment.id) : threads;
+  const waitingReviewers = (signOffs(record.design)?.people ?? []).filter((person) => person.required && !person.signed)
+    .map(({ sub }) => named(sub)).filter((name) => name !== "Someone");
   const note = question && actions.notes[itemKey(question)];
   const prompt = question && <div className={`space-y-2 rounded-md p-3 ${planTint}`}>
     <p className="whitespace-pre-wrap text-ink">{question.detail || question.reason}</p>
@@ -89,17 +102,16 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
     {note && <p role="alert" className="text-xs">{note.text}</p>}
   </div>;
   return <>
-    <header className="flex min-h-[52px] shrink-0 items-center justify-between gap-2 px-6">
-      <button type="button" className="inline-flex items-center gap-2 text-sm text-ink-2 hover:underline" onClick={onBack}>
+    <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-6">
+      <button type="button" className="mr-auto inline-flex items-center gap-2 text-sm text-ink-2 hover:underline" onClick={onBack}>
         <ArrowLeftIcon size={14} /> Plans
       </button>
       <button type="button" className="text-xs text-ink-3 hover:text-ink hover:underline" onClick={onOpen}>Open the plan</button>
+      <button type="button" className={railIconButton} aria-label="Hide plans" onClick={onClose}><CloseIcon size={13} /></button>
     </header>
     <article className="min-h-0 flex-1 overflow-y-auto break-words px-6 pb-7 pt-2 text-sm text-ink-2">
       <h2 className="text-base font-semibold text-ink">{planTitle(plan)}</h2>
-      {(version !== null || building) && <p className="text-xs text-ink-3">
-        {building ? "Building" : null}{building && version !== null ? " · " : null}{version !== null ? `Version ${version}` : null}
-      </p>}
+      {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {held && !question && <div className={`-mx-3 mt-4 space-y-2 rounded-md p-3 ${planTint}`}>
         <div className="flex items-center gap-2">
           {held.who && <PersonAvatar size="sm" quiet sub={held.who} name={named(held.who, held.name)} />}
@@ -125,29 +137,30 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
           <span className="flex items-center gap-2">{!mine && building && <PlanMark record={record} building />}Steps</span>
           {progress && <span className="font-normal">{progress.merged} of {progress.total} merged</span>}
         </h3>
-        <ul className={mine ? "space-y-2" : "list-disc space-y-1.5 pl-4"}>
+        <ul className={mine ? "space-y-2" : "space-y-1.5"}>
           {steps.map((step) => {
             const taskId = "task_id" in step ? step.task_id : step.id;
             const state = mine ? record.tasks?.find((task) => task.id === taskId)?.state ?? step.state : undefined;
-            const mark = stateAppearance(state === "in review" ? "review" : state ?? "");
+            const waits = state === "working" && question?.agent_id && "agent_id" in step && step.agent_id === question.agent_id;
+            const mark = stateAppearance(waits ? "waiting" : state === "in review" ? "review" : state ?? "");
             return <li key={step.id} className={mine ? "grid grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2.5" : undefined}>
               {mine && <StateMark mark={mark.mark} fraction={mark.fraction} className="self-center" />}
               <span>{step.title}</span>
-              {state && <span className={`text-xs capitalize ${mark.wordClass}`}>{state}</span>}
+              {state && <span className={`text-xs ${waits ? "" : "capitalize"} ${mark.wordClass}`}>{waits ? "Waiting on you" : state}</span>}
             </li>;
           })}
         </ul>
       </section>}
-      {threads.length > 0 && <section className="mt-6" aria-label="Open comments">
+      {otherComments.length > 0 && <section className="mt-6" aria-label="Open comments">
         <h3 className={heading}>Open comments</h3>
         <ul className="space-y-3">
-          {threads.map((thread) => {
+          {otherComments.map((thread) => {
             const at = new Date(thread.at * 1000);
             return <li key={thread.id}>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-ink">{named(thread.author, thread.author_name)}</span>
                 {thread.at > 0 && Number.isFinite(at.getTime()) && <time className="shrink-0 font-mono text-[11px] text-ink-3"
-                  dateTime={at.toISOString()} title={at.toLocaleString()}>{clockTime(at)}</time>}
+                  dateTime={at.toISOString()} title={at.toLocaleString()}>{datedTime(at)}</time>}
               </div>
               <p className="whitespace-pre-wrap">{thread.text}</p>
               {!!thread.attachments?.length && <ul aria-label="Attached files" className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-ink-3">
@@ -167,6 +180,9 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
         </ul>
       </section>}
       {approved.length > 0 && <p className="mt-6 text-xs text-ink-3">Approved by {approved.map((person) => named(person)).join(", ")}.</p>}
+      {held && waitingReviewers.length > 0 && <p className="mt-2 text-xs text-ink-3">
+        {new Intl.ListFormat().format(waitingReviewers)} {waitingReviewers.length === 1 ? "hasn't" : "haven't"} approved it yet.
+      </p>}
     </article>
   </>;
 }
@@ -175,7 +191,7 @@ export function PlanMark({ record, building, waiting, className = "" }: { record
   const progress = taskProgress(record);
   const review = signOffs(record?.design);
   const fraction = building && progress ? progress.merged / progress.total : review?.required ? review.signed / review.required : 0;
-  return <StateMark mark="working" fraction={fraction} className={`size-3.5 border-2 ${waiting || !building ? "!text-pass" : ""} ${className}`}
+  return <StateMark mark="working" fraction={fraction} className={`size-3.5! ${waiting || !building ? "!text-pass" : ""} ${className}`}
     label={progressText(record, building) || (waiting ? "Waiting on you" : building ? "Building" : "In review")} />;
 }
 

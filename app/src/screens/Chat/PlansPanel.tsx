@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AnalysisDoc, DaemonClient, DocHistoryEntry } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { ArrowLeftIcon } from "../../components/icons";
+import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { useLibraryDocs } from "../../components/useLibraryDocs";
 import type { Route } from "../../routes";
@@ -15,7 +15,7 @@ import { useOwnership } from "../Library/PlanOwnership";
 import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignRecord } from "../Library/libraryStages";
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
-import { RailShell } from "../Session/Visuals/ReviewRail";
+import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
@@ -130,13 +130,13 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
       {open && openRecord ? <PlanDetail key={open.id} client={client} plan={open} record={openRecord} mine={mine}
         question={questions.get(open.id)} actions={actions} held={openWait === "review" ? undefined : stuckPlan(open, input)} me={me} wait={openWait}
         history={history.get(open.id)} means={means} nameOf={nameOf} onMessage={(conv) => message(conv, open)}
-        related={activePlans} building={stage(open) === "building"} onBack={() => setOpened(undefined)}
+        related={activePlans} building={stage(open) === "building"} onBack={() => setOpened(undefined)} onClose={onClose}
         onSelect={openPlan} onOpen={() => navigate({ screen: "shared-design", doc: open.id, repo: open.plan_repo, title: open.title })} /> : <>
         <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-6">
-          {folded && <button type="button" aria-label="Back to conversation" onClick={onClose} autoFocus><ArrowLeftIcon size={16} /></button>}
-          <h2 className="text-sm font-semibold text-ink">Plans</h2>
+          {folded && <button type="button" className={railIconButton} aria-label="Back to conversation" onClick={onClose} autoFocus><ArrowLeftIcon size={16} /></button>}
+          <h2 className="mr-auto text-sm font-semibold text-ink">Plans</h2>
           {onLink && channel.state !== "archived" && (linking
-            ? <select aria-label="Plan to link" autoFocus className="ml-auto max-w-48 rounded border border-line bg-canvas text-xs" value=""
+            ? <select aria-label="Plan to link" autoFocus className="max-w-48 rounded border border-line bg-canvas text-xs" value=""
                 onBlur={() => setLinking(false)} onKeyDown={(event) => { if (event.key === "Escape") setLinking(false); }}
                 onChange={(event) => {
                   const doc = linkable.find(({ id }) => id === event.target.value);
@@ -146,7 +146,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
               <option value="">{linkable.length ? "Choose a plan…" : "No shared plans to link"}</option>
               {linkable.map((doc) => <option key={doc.id} value={doc.id}>{planTitle(doc)}</option>)}
             </select>
-            : <button type="button" className={`ml-auto ${linkClass}`} onClick={() => setLinking(true)}>Link a plan</button>)}
+            : <button type="button" className={linkClass} onClick={() => setLinking(true)}>Link a plan</button>)}
+          <button type="button" className={railIconButton} aria-label="Hide plans" onClick={onClose}><CloseIcon size={13} /></button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-7 text-sm [mask-image:linear-gradient(black_calc(100%-20px),transparent)]">
           {groups.waiting.length > 0 && <PlanGroup title="Waiting on you" yours>

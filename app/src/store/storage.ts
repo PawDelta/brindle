@@ -106,6 +106,7 @@ export function useReclaimable(client: Pick<DaemonClient, "storage">): number | 
 export type InboxFilter = "all" | "people" | "yours" | "agents";
 const FILTER_KEY = "brindle.inbox.filter";
 const LAST_CONV_KEY = "brindle.chat.lastConv";
+const PLANS_PANEL_KEY = "brindle.chat.plansPanel";
 const HINT_KEY = "brindle.inbox.chatHintDismissed";
 const FILTERS: InboxFilter[] = ["all", "people", "yours", "agents"];
 
@@ -137,6 +138,12 @@ export const saveInboxFilter = (filter: InboxFilter, person?: string | null) => 
 
 export const lastConv = (): string | null => readKey(LAST_CONV_KEY) || null;
 export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);
+
+export function plansPanelOpen(): boolean | undefined {
+  const saved = readKey(PLANS_PANEL_KEY);
+  return saved === "open" ? true : saved === "closed" ? false : undefined;
+}
+export const savePlansPanelOpen = (open: boolean) => writeKey(PLANS_PANEL_KEY, open ? "open" : "closed");
 
 export const chatHintDismissed = () => readKey(HINT_KEY) === "1";
 export const dismissChatHint = () => writeKey(HINT_KEY, "1");
