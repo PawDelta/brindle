@@ -224,11 +224,13 @@ def end_turn(db: DB, agent_id: str) -> str | None:
     and gives queued mail priority. If the inbox is empty, a "block" reason
     from autopilot.on_stop is queued for the next turn and returned."""
     from brindle import autopilot, supervisor_state, tasks
+    from brindle.pro import doc_questions
 
     agent = db.get_agent(agent_id)
     if agent is None or agent.mode != "interactive":
         return None
 
+    doc_questions.turn_ended(db, agent)
     db.clear_permission_requests(agent_id, keep_terminal=True)
     try:
         tasks.sweep(db)
