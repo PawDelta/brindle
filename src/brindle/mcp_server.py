@@ -91,7 +91,19 @@ class _Server(MCPServer):
 
     async def _handle_list_tools(self, ctx, params):
         self.client_session = ctx.session   # what tools/list_changed goes out on (notify_tools_changed)
-        return await super()._handle_list_tools(ctx, params)
+        result = await super()._handle_list_tools(ctx, params)
+        # The dedicated helper's list contains only its reply tool.
+        if (len(result.tools) == 1 and result.tools[0].name == "reply_doc_question"
+                and (agent := _calling_agent()) is not None and agent.mode == "doc_question"
+                and not _migrated_under_us()):
+            from brindle.pro import doc_questions
+
+            def settle(written: bool) -> None:
+                if written:
+                    mcp_stdio.spawn_settlement(doc_questions.reply_tool_listed, agent, name="brindle-doc-question")
+
+            mcp_stdio.after_reply(ctx.request_id, settle)
+        return result
 
     async def notify_tools_changed(self) -> bool:
         """Tell the client its tool list changed (the visuals setting flipped):

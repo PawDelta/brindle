@@ -337,6 +337,7 @@ def test_author_can_ask_a_library_question_after_session_cleanup(db, parts, monk
     helper = dataclasses.replace(boss, id="doc-helper", mode="doc_question", headless=1)
     db.add_agent(helper)
     monkeypatch.setattr(dq, "_start", lambda *_: helper)
+    dq.reply_tool_listed(helper)
 
     assert dq.dispatch(db, DOC, 1, **net) == {"agent_id": helper.id, "state": "sent"}
     assert db.pending_count(helper.id) == 1
@@ -493,6 +494,7 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
         monkeypatch.setattr(mcp_server, "_calling_agent", lambda: a)
         with pytest.raises(mcp_server.ToolError):
             asyncio.run(mcp_server.mcp.call_tool("assign", {"task": "change the repo"}))
+        dq.reply_tool_listed(db.get_agent(a.id))
         dq.reply(db, db.get_agent(a.id), DOC, 1, "An answer.", **net)
         assert lib.threads[0]["replies"][0]["from_supervisor"]
         db.delete_agent(a.id)

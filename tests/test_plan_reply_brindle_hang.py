@@ -1,16 +1,20 @@
 import asyncio
+import json
+import time
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, tmux
+from brindle import agents, antigravity, mcp_server, mcp_stdio, tmux
 from brindle.daemon.app import build_app
 from brindle.pro import doc_questions, shared_docs
 from brindle.pro.analysis_docs import Refused
 from brindle.pro.auth import TransportError
 from brindle.service.errors import ServiceError
 from test_plans import session  # noqa: F401
+from test_mcp_stdio_pipes import _line, _talk, pipes  # noqa: F401
 from test_shared_question_replay import asker, Website  # noqa: F401
 from test_shared_reader import AUTH, DOC, ROUTE, SECTION, TOKEN, backend, lib, pro_env, signing_key  # noqa: F401
 
@@ -117,6 +121,7 @@ def assigned_helper(db, lib, asker, monkeypatch, request):
     monkeypatch.setattr(agents, "hand_over_system_message", lambda *_: None)
     if mode == "doc_question":
         monkeypatch.setattr(doc_questions, "_start", lambda *_: helper)
+        doc_questions.reply_tool_listed(helper)
     else:
         monkeypatch.setattr(agents, "pulls_messages", lambda *_: True)
     lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
@@ -173,6 +178,120 @@ def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_
     assert doc_questions.dispatch(db, DOC, thread)["state"] == "unavailable"
     shared_docs.sync_open(db)
     assert len(question["replies"]) == 1
+
+
+@pytest.mark.parametrize("assigned_helper", ["doc_question"], indirect=True)
+@pytest.mark.parametrize("provider", [
+    pytest.param("claude", marks=pytest.mark.variant("the reminder was queued just after this Stop looked for mail")),
+    pytest.param("antigravity", marks=pytest.mark.variant("its Stop must type the linked reminder, not a copy of it")),
+])
+def test_reminder_continues_the_same_stop(db, lib, assigned_helper, monkeypatch, provider):
+    helper, question = assigned_helper
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    db.update_agent(helper.id, provider=provider)
+    sent, typed = [], []
+
+    def deliver(db, agent_id):
+        message = db.pop_pending(agent_id)
+        sent.append(message.body)
+        typed.append(message.id)
+        return True
+
+    monkeypatch.setattr(agents, "flush", deliver)
+    monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: agents.flush(db, agent_id))
+
+    def stop():
+        if provider == "antigravity":
+            antigravity.handle_hook(db, helper.id, "agy-stop", {})
+        elif decision := agents._stop_decision(db, db.get_agent(helper.id), {"stop_hook_active": bool(sent)}):
+            assert decision["decision"] == "block"
+            sent.append(decision["reason"])
+
+    stop()
+    reminder, = sent
+    linked = db.conn.execute("SELECT message_id FROM doc_questions WHERE agent_id=?", (helper.id,)).fetchone()[0]
+    assert typed == ([linked] if provider == "antigravity" else [])
+    assert DOC in reminder and str(question["id"]) in reminder
+    assert db.pending_count(helper.id) == 0
+    assert not question["replies"]
+    doc_questions.turn_ended(db, db.get_agent(helper.id), ended_at=now - 1)
+    assert doc_questions.dispatch(db, DOC, question["id"])["state"] == "reminded"
+    now += 1
+    stop()
+    assert sent == [reminder]
+    shared_docs.sync_open(db)
+    shared_docs.sync_open(db)
+    failure, = question["replies"]
+    assert not failure["from_supervisor"]
+
+
+@pytest.mark.parametrize("lists_tools", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("an unready helper must eventually settle without seeing the question")),
+])
+def test_question_waits_for_the_reply_tool(db, lib, asker, monkeypatch, pipes, lists_tools):
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    db.update_agent(asker.id, mode="doc_question", headless=0)
+    helper = db.get_agent(asker.id)
+    monkeypatch.setattr(doc_questions, "_start", lambda *_: helper)
+    monkeypatch.setattr(agents, "hand_over_system_message", lambda *_: None)
+    lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
+    question = lib.threads[-1]
+    doc_questions.dispatch(db, DOC, question["id"])
+    assert agents._stop_decision(db, helper, {}) is None
+
+    # Another daemon sees the same assignment on disk before any tool list.
+    recovered = agents.DB()
+    with closing(recovered.conn):
+        shared_docs.sync_open(recovered)
+        doc_questions.dispatch(recovered, DOC, question["id"])
+        assert recovered.pending_count(helper.id) == 0
+        assert not question["replies"]
+
+    to_server, to_client, from_client, from_server = pipes
+    conn = mcp_stdio.Connection(to_server, to_client, wants_reload=lambda _: False, replace=lambda: False)
+    responses = []
+    write = conn._write
+
+    async def write_response(data):
+        if json.loads(data).get("id") == 1:
+            assert db.pending_count(helper.id) == 0
+        await write(data)
+
+    monkeypatch.setattr(conn, "_write", write_response)
+
+    def client():
+        with open(from_server, "rb") as replies, open(from_client, "wb", buffering=0) as requests:
+            requests.write(_line(id=0, method="initialize", params={
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"},
+            }))
+            responses.append(replies.readline())
+            requests.write(_line(method="notifications/initialized"))
+            if lists_tools:
+                for request_id in (1, 2):
+                    requests.write(_line(id=request_id, method="tools/list"))
+                    responses.append(replies.readline())
+
+    _talk(conn, mcp_server._run_server, client)
+    mcp_stdio.drain_settlements()
+    if lists_tools:
+        for response in responses[1:]:
+            assert "reply_doc_question" in {tool["name"] for tool in json.loads(response)["result"]["tools"]}
+        assert db.pending_count(helper.id) == 1
+        assert agents._stop_decision(db, helper, {})["decision"] == "block"
+        assert doc_questions.reply(db, helper, DOC, question["id"], "They own the design.")
+    else:
+        now += 120      # a slow start that a provider still allows
+        shared_docs.sync_open(db)
+        assert not question["replies"]
+        now += 120
+    shared_docs.sync_open(db)
+    shared_docs.sync_open(db)
+    assert db.pending_count(helper.id) == 0
+    reply, = question["replies"]
+    assert reply["from_supervisor"] is lists_tools
 
 
 @pytest.mark.parametrize("provider,busy,idle", [
