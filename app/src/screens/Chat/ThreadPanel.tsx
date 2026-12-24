@@ -5,7 +5,7 @@
 
 import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
-import { CloseIcon } from "../../components/icons";
+import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
@@ -47,12 +47,14 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   // The thread's own marker (the root goes with it), kept apart from the channel's.
   const markRead = useReadMarker(client, { conv }, root);
   return (
-    <RailShell label="Thread" testId="thread-panel" folded={folded} railStyle="w-[380px] bg-canvas-2">
+    <RailShell label="Thread" testId="thread-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
       <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line px-5">
+        {folded && <button type="button" className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink"
+          aria-label="Back to conversation" onClick={onClose}><ArrowLeftIcon size={16} /></button>}
         <h2 className="min-w-0 truncate text-base font-semibold text-ink" title={title}>{title}</h2>
-        <button type="button" className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close thread" onClick={onClose}>
+        {!folded && <button type="button" className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close thread" onClick={onClose}>
           <CloseIcon size={13} />
-        </button>
+        </button>}
       </div>
       <LinkNotice conv={conv} thread />
       {w?.unconfirmed && (
@@ -86,7 +88,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         empty={w && !w.stale && <p className="text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-5 pb-5 pt-2">
-        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} testId="thread-composer" />
+        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer" />
       </div>
     </RailShell>
   );

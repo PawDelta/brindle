@@ -27,7 +27,7 @@ export interface MessageRowProps {
   message: ChatPostDTO;
   me: string;
   thread?: boolean;
-  onReply?(): void;
+  onReply?(trigger: HTMLButtonElement): void;
   onEdit?(text: string): unknown;
   onDelete?(): unknown;
   /* A notice's Add (c2): resolves once the person is added. */
@@ -203,7 +203,7 @@ export function MessageRow({ message, me, thread = false, onReply, onEdit, onDel
   const remove = mine && onDelete;
   const actions = !message.deleted && editing === null && (reply || edit || remove) && (
     <div className={`absolute right-0 -top-3.5 z-10 flex max-w-full flex-wrap items-center gap-1 rounded-ctl border border-line-strong bg-surface p-[3px] text-xs shadow-md ${confirming ? "" : "pointer-events-none opacity-0 group-hover/message:pointer-events-auto group-hover/message:opacity-100 group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100"}`}>
-      {reply && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={reply}>Reply</button>}
+      {reply && <button type="button" data-thread-trigger className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => reply(e.currentTarget)}>Reply</button>}
       {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={() => setEditing(message.text ?? "")}>Edit</button>}
       {remove && <>
         <span className="inline-flex flex-wrap items-center gap-1" data-state={confirming ? "confirm-delete" : undefined}>

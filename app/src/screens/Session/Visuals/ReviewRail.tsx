@@ -25,28 +25,35 @@ export function QueuedItems({ plan }: { plan: Plan }) {
 }
 
 /* Below `fold` px across, the review leaves its column for a few lines under the title. */
-export function useRailWidth(fold = 900) {
+export function useRailWidth(fold = 900, relativeTo: "host" | "window" = "host") {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [folded, setFolded] = useState(false);
   useLayoutEffect(() => {
-    if (!host) return;
     const measure = (width: number) => setFolded(width > 0 && width < fold);
+    if (relativeTo === "window") {
+      const resize = () => measure(window.innerWidth);
+      resize();
+      window.addEventListener("resize", resize);
+      return () => window.removeEventListener("resize", resize);
+    }
+    if (!host) return;
     measure(host.clientWidth);
     if (typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(([entry]) => measure(entry?.contentRect.width ?? host.clientWidth));
     watch.observe(host);
     return () => watch.disconnect();
-  }, [host, fold]);
+  }, [host, fold, relativeTo]);
   return { setHost, folded };
 }
 
 /* The rail's shell: a column on the right, or under the page when folded. The plan review's rail and a
    chat thread (Chat/ThreadPanel.tsx) sit in it. */
-export function RailShell({ label, testId, folded, children, railStyle = "w-[304px]" }: {
-  label: string; testId: string; folded: boolean; children: ReactNode; railStyle?: string;
+export function RailShell({ label, testId, folded, children, railStyle = "w-[304px]", replaceWhenFolded = false }: {
+  label: string; testId: string; folded: boolean; children: ReactNode; railStyle?: string; replaceWhenFolded?: boolean;
 }) {
+  const layout = replaceWhenFolded ? "min-h-0 min-w-0 flex-1" : "shrink-0 border-t border-line";
   return <aside aria-label={label} data-testid={testId} data-folded={folded}
-    className={folded ? "flex shrink-0 flex-col border-t border-line" : `flex min-h-0 shrink-0 flex-col border-l border-line ${railStyle}`}>
+    className={`flex flex-col ${folded ? layout : `min-h-0 shrink-0 border-l border-line ${railStyle}`}`}>
     {children}
   </aside>;
 }
