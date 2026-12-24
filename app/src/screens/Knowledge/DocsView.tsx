@@ -34,10 +34,13 @@ import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
 import { LibraryBoard, localCardIds } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
 import { useAskTeammate } from "../Library/AskTeammate";   // l2
+import { useLibraryChat } from "../Library/useLibraryChat";
+import { channelBoardRows, channelPlanLinks } from "../Chat/channelPlans";
+import { useChatWindow } from "../Chat/useChat";
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient
   & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
-  & Partial<Pick<DaemonClient, "chatMembers" | "chatAskTeammate">>;   // l2: Ask a teammate
+  & Partial<Pick<DaemonClient, "chatMembers" | "chatAskTeammate" | "chatMessages">>;   // l2: Ask a teammate
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -72,6 +75,8 @@ export interface DocsViewProps {
   pickFolder?: PickFolder;
   /* Team chat r2: the channel whose board order the board shows and saves, and a card to bring into view. */
   conv?: string;
+  channelPlans?: string;
+  onPickChannel?(conv: string | undefined): void;
   card?: string;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
@@ -118,7 +123,13 @@ function useBoardChannels(repo?: string | null) {
   const subscribe = useCallback((listener: () => void) => (store ? store.subscribe(listener) : () => undefined), [store]);
   const convs = useSyncExternalStore(subscribe, () => store?.getState().chat.convs ?? NO_CONVS);
   const order = useSyncExternalStore(subscribe, () => store?.getState().chat.order ?? NO_ORDER);
-  return useMemo(() => ({ convs, channels: boardChannels(convs, order, repo) }), [convs, order, repo]);
+  return useMemo(() => ({
+    convs, channels: boardChannels(convs, order, repo),
+    allChannels: order.flatMap((id) => {
+      const row = convs[id];
+      return row?.type === "channel" && !row.ended_at && row.state !== "archived" ? [{ conv: id, name: row.name || id }] : [];
+    }),
+  }), [convs, order, repo]);
 }
 
 /* "Oct 12": a server time (seconds, milliseconds or an ISO string) as a short date. */
@@ -499,26 +510,43 @@ const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 
 export function DocsView(props: DocsViewProps) {
   const signIn = useLibrarySignIn();
+  const chat = useLibraryChat();
+  const filtered = props.channelPlans;
   // Drop the old listing, learned scopes, reader and pending effects together.
-  return <SignedInDocs key={JSON.stringify([signIn.key, !!props.archived])} {...props} signIn={signIn} />;
+  return <>
+    {filtered && chat?.fresh(filtered) && props.client.chatMessages && <ChannelBoardWindow client={props.client as DaemonClient} conv={filtered} />}
+    <SignedInDocs key={JSON.stringify([signIn.key, !!props.archived])} {...props} signIn={signIn} />
+  </>;
 }
 
-function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
+function ChannelBoardWindow({ client, conv }: { client: DaemonClient; conv: string }) {
+  useChatWindow(client, conv);
+  return null;
+}
+
+function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, channelPlans, onPickChannel, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
   // Opened from a channel (its header) or for a card (a source): its board, whatever was last picked.
   // Archived plans are a list only.
-  const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : conv || focusCard ? "board" : readLayout()));
+  const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : channelPlans || conv || focusCard ? "board" : readLayout()));
   // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
   // Only channels that link the repository this Library is for: the one picked in the sidebar, else the one it
   // opened on (the session's, else the first); an order written here is that repository's channel's.
-  const { convs: chatConvs, channels } = useBoardChannels(inRepo ?? repo);
-  const [pickedChannel, setPickedChannel] = useState<string | null>(null);
+  const { convs: chatConvs, channels, allChannels } = useBoardChannels(inRepo ?? repo);
+  const chat = useLibraryChat();
+  const store = useContext(StoreContext);
+  const messages = useSyncExternalStore(store?.subscribe ?? (() => () => undefined),
+    () => channelPlans ? store?.getState().chat.open[channelPlans]?.messages : undefined);
+  const activeChannel = channelPlans && chat?.fresh(channelPlans) ? chatConvs[channelPlans] : undefined;
   const [lastChannel] = useState(lastConv);
-  const boardConv = boardChannel(pickedChannel, conv, lastChannel, channels);
-  const boardChannelOf = boardConv ? {
-    conv: boardConv,
-    name: chatConvs[boardConv]?.name || channels.find((c) => c.conv === boardConv)?.name || boardConv,
-    channels: channels.some((c) => c.conv === boardConv) ? channels : [{ conv: boardConv, name: chatConvs[boardConv]?.name || boardConv }, ...channels],
-    pick: setPickedChannel,
+  const boardConv = boardChannel(channelPlans, channelPlans ?? conv, lastChannel, channels);
+  const choices = inRepo || repo ? channels : allChannels;
+  const boardChannelOf = boardConv || choices.length ? {
+    conv: boardConv ?? "",
+    name: boardConv ? chatConvs[boardConv]?.name || boardConv : "",
+    channels: boardConv && !choices.some((c) => c.conv === boardConv)
+      ? [{ conv: boardConv, name: chatConvs[boardConv]?.name || boardConv }, ...choices] : choices,
+    filter: channelPlans,
+    pick: (id: string) => onPickChannel?.(id || undefined),
   } : null;
   const pickLayout = (next: Layout) => {
     setLayout(next);
@@ -684,29 +712,34 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   // Only a re-list of the same listing keeps it: a new scope, session or repo (or a failed read) goes through "loading" and drops it.
   if (listing.state !== "loaded") lastScoped.current = null;
   else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
+  const channelRows = useMemo(() => activeChannel && chat ? channelBoardRows({
+    channel: activeChannel, teamIds: new Set(activeChannel.team_ids), org: chat.account.org, ...channelPlanLinks(messages),
+    docs: scopedDocs, records, queue, now: Date.now() / 1000,
+  }) : undefined, [activeChannel, chat, messages, scopedDocs, records, queue]);
+  const viewDocs = channelPlans ? channelRows?.visible ?? EMPTY_DOCS : scopedDocs;
   const [reviewer, setReviewer] = useState("");
-  const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
+  const reviewers = [...new Set(viewDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
-  const narrowed = !!(scope || session || stage || folder || inRepo || archived);
+  const narrowed = !!(scope || session || stage || folder || inRepo || archived || channelPlans);
   // The Sources are searched only for a query, over the whole Library.
-  const search = useLibrarySearch(client, scopedDocs, repo, q, !narrowed && !!q);
-  const authors = [...new Set(scopedDocs.flatMap((d) => d.created_by ? [d.created_by] : []))];
+  const search = useLibrarySearch(client, viewDocs, repo, q, !narrowed && !!q);
+  const authors = [...new Set(viewDocs.flatMap((d) => d.created_by ? [d.created_by] : []))];
   const recent = (at: number | undefined) => !changed || (at !== undefined && at >= Date.now() / 1000 - Number(changed) * 86400);
   const docRepo = (d: AnalysisDoc) => placements.get(d.id)?.repo ?? d.draft?.repo ?? d.plan_repo;
   const drafts = new Map(docs.flatMap((d) => d.draft ? [[d.id, d.draft] as const] : []));
   const inPlace = (d: AnalysisDoc) => (!folder || (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder)
     && (!inRepo || docRepo(d) === inRepo);
-  const matches = new Map(scopedDocs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
-  const shown = scopedDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
+  const matches = new Map(viewDocs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
+  const shown = viewDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
   // Decisions, imported passages and kept visuals show only for a search, over the whole Library.
-  const sourceHits = q ? search.hits.filter((d) => !reviewer && (!author || author === d.author) && recent(d.changed)) : [];
+  const sourceHits = q && !channelPlans ? search.hits.filter((d) => !reviewer && (!author || author === d.author) && recent(d.changed)) : [];
   const groups = groupDocs(shown, groupBy, queue, records, placed, repos);
   const chips: [string, string][] = [["", "Everyone's"], ["user", "Mine"], ...scopes.filter((s) => s.kind !== "user").map((s): [string, string] => [scopeSpec(s), scopeName(s)])];
   const filtered = !!(scope || author || reviewer || changed || query);
   const clear = () => { setQuery(""); setScope(""); setAuthor(""); setReviewer(""); setChanged(""); setSession(undefined); };
 
   const picked = folder ? placed.find((f) => f.key === folder) : undefined;
-  const heading = archived ? "Archived plans" : picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
+  const heading = channelPlans ? `# ${activeChannel?.name ?? channelPlans}` : archived ? "Archived plans" : picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
   const repoCount = new Set(shown.flatMap((d) => docRepo(d) ?? [])).size;
   const counted = `${shown.length}${repoCount > 1 ? ` in ${repoCount} repos` : ""}`;
   const openListed = (id: string, initialShare = false, version?: ArchivedVersion) => setOpened({ id, draft: drafts.get(id), initialShare, version });
@@ -860,10 +893,10 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         />
       )}
       {boardShown && (
-        <LibraryBoard docs={shown} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+        <LibraryBoard docs={shown} unavailable={channelRows?.unavailable.filter(({ title }) => !q || title.toLowerCase().includes(q))} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
-          channel={"chatOrder" in client ? boardChannelOf : null}
-          proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
+          channel={chat && boardChannelOf && (onPickChannel || "chatOrder" in client) ? boardChannelOf : null}
+          proposals={!channelPlans && ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
           card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };

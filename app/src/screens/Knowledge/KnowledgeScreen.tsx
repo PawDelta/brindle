@@ -79,6 +79,8 @@ export interface KnowledgeScreenProps {
   /* Team chat r2: the channel whose board order the board shows (opened from a channel) and a card to bring
      into view. */
   conv?: string;
+  channelPlans?: string;
+  onPickChannel?(conv: string | undefined): void;
   card?: string;
 }
 
@@ -444,7 +446,7 @@ function TeamRulesView({ client }: { client: DaemonClient }) {
   return <section className="ink-controls flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
 }
 
-export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard }: KnowledgeScreenProps) {
+export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, channelPlans, onPickChannel, card: focusCard }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
   const [tab, setTab] = useState<KnowledgeView>(view ?? (typeof doc === "number" ? "imported" : "docs"));
@@ -619,7 +621,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
     return (
       <section className="ink-controls flex min-h-0 flex-1 flex-col" aria-label="Library">
         <DocsView key={stage ?? ""} stage={stage} archived={archived} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
-          conv={conv} card={focusCard}
+          conv={conv} card={focusCard} channelPlans={channelPlans} onPickChannel={onPickChannel}
           design={design} designReader={(id, title, back, place, options) => (
             // The reader fills the Library's page, its bottom bar in view. Its project (where a
             // question to the supervisor goes): the one the person came with (a review card's, a

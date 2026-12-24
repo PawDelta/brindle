@@ -16,12 +16,10 @@ import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignReco
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
-import { channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { channelPlanLinks, channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
 
-// The daemon's roster only lists people. The channel's team IDs need to come from the server.
-const NO_TEAMS: ReadonlySet<string> = new Set();
 const NO_HISTORY = new Map<string, DocHistoryEntry[]>();
 const noRefresh = async () => {};
 const titleClass = "text-left hover:underline";
@@ -68,23 +66,9 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     return [id, effective && effective !== ownership && record.design
       ? { ...record, design: { ...record.design, ownership: effective } } : record];
   })), [read, means]);
-  const { linkedDocIds, inaccessibleDocIds } = useMemo(() => {
-    const linkedDocIds = new Set<string>();
-    const inaccessibleDocIds = new Set<string>();
-    for (const message of messages ?? []) {
-      if (message.deleted) continue;
-      for (const source of message.sources ?? []) {
-        if (source.kind === "plan" && source.linked) linkedDocIds.add(source.id);
-      }
-      for (const link of message.library ?? []) {
-        linkedDocIds.add(link.doc);
-        if (link.access === false) inaccessibleDocIds.add(link.doc);
-        if (link.access === true) inaccessibleDocIds.delete(link.doc);
-      }
-    }
-    return { linkedDocIds, inaccessibleDocIds };
-  }, [messages]);
-  const source = { channel, teamIds: NO_TEAMS, org, linkedDocIds, inaccessibleDocIds, docs: active ? docs : [], records };
+  const links = useMemo(() => channelPlanLinks(messages), [messages]);
+  const { inaccessibleDocIds } = links;
+  const source = { channel, teamIds: new Set(channel.team_ids), org, ...links, docs: active ? docs : [], records };
   const rows = channelPlanRows(source);
   const visible = rows.filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id));
   const stage = (doc: AnalysisDoc) => stageOf(doc, queue, records.get(doc.id));
@@ -109,7 +93,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   };
   const linkable = linking ? channelPlanRows({ ...source, linkedDocIds: new Set(docs.map((doc) => doc.id)) })
     .filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id)) : [];
-  const boardRoute: Route = { screen: "knowledge", view: "docs", conv: channel.conv };
+  const boardRoute: Route = { screen: "knowledge", view: "docs", conv: channel.conv, channelPlans: channel.conv };
   const move = (id: string, to: number) => {
     if (!board.order) return;
     const shown = approved.map((doc) => doc.id);

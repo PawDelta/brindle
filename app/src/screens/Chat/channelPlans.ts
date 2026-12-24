@@ -1,5 +1,5 @@
 import type { AnalysisDoc, DocHistoryEntry } from "../../api/client";
-import type { ChatConvDTO } from "../../store/chat";
+import type { ChatConvDTO, ChatPostDTO } from "../../store/chat";
 import { isPlanDoc, latestRows, needsYou, newestFirst, signOffs, stageOf, type DesignRecord, type Queue } from "../Library/libraryStages";
 
 interface ChannelPlanVisibility {
@@ -29,12 +29,29 @@ export interface ChannelPlanGroups {
   approved: AnalysisDoc[];
   drafting: AnalysisDoc[];
   shipped: number;
-  unavailable: AnalysisDoc[];
+  unavailable: { id: string; title: string }[];
 }
 
 const DAY = 86_400;
 const changedAt = (doc: AnalysisDoc) => doc.updated_at ?? doc.created_at;
 export const planTitle = (doc: AnalysisDoc) => doc.title || "Plan";
+
+export function channelPlanLinks(messages?: readonly ChatPostDTO[]) {
+  const linkedDocIds = new Set<string>();
+  const inaccessibleDocIds = new Set<string>();
+  for (const message of messages ?? []) {
+    if (message.deleted) continue;
+    for (const source of message.sources ?? []) {
+      if (source.kind === "plan" && source.linked) linkedDocIds.add(source.id);
+    }
+    for (const link of message.library ?? []) {
+      linkedDocIds.add(link.doc);
+      if (link.access === false) inaccessibleDocIds.add(link.doc);
+      if (link.access === true) inaccessibleDocIds.delete(link.doc);
+    }
+  }
+  return { linkedDocIds, inaccessibleDocIds };
+}
 
 /* The channel's Board and Plans rail use the same positive sharing evidence. */
 export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, org }: ChannelPlanVisibility): boolean {
@@ -47,6 +64,22 @@ export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefi
 
 export function channelPlanRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records">): AnalysisDoc[] {
   return latestRows(input.docs.filter((doc) => showsChannelPlan(doc, input.records.get(doc.id), input)), new Map(input.records));
+}
+
+export function channelBoardRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records" | "queue" | "now" | "inaccessibleDocIds">) {
+  const visible: AnalysisDoc[] = [];
+  const unavailable: { id: string; title: string }[] = [];
+  for (const doc of newestFirst(channelPlanRows(input))) {
+    const record = input.records.get(doc.id);
+    if (stageOf(doc, input.queue, record) === "shipped") {
+      const at = changedAt(doc) ?? record?.design?.ownership?.build?.last_heard;
+      if (at == null || input.now - at >= 14 * DAY) continue;
+    }
+    if (!record || input.inaccessibleDocIds?.has(doc.id)) {
+      if (doc.title) unavailable.push({ id: doc.id, title: doc.title });
+    } else visible.push(doc);
+  }
+  return { visible, unavailable };
 }
 
 export type StuckPlan = { at: number; reason: "no change" | "no answer" | "sent back"; who?: string; name?: string | null };
@@ -95,17 +128,13 @@ export function groupChannelPlans(input: ChannelPlansInput): ChannelPlanGroups {
   const { records, queue, questionDocIds, now } = input;
   const groups: ChannelPlanGroups = { waiting: [], stuck: [], building: [], review: [], approved: [], drafting: [], shipped: 0, unavailable: [] };
   const stuck = new Map<string, number>();
-  for (const doc of newestFirst(channelPlanRows(input))) {
+  const { visible, unavailable } = channelBoardRows(input);
+  groups.unavailable = unavailable;
+  for (const doc of visible) {
     const record = records.get(doc.id);
     const stage = stageOf(doc, queue, record);
     if (!stage) continue;
     if (stage === "shipped") {
-      const at = changedAt(doc) ?? record?.design?.ownership?.build?.last_heard;
-      if (at == null || now - at >= 14 * DAY) continue;
-    }
-    if (!record || input.inaccessibleDocIds?.has(doc.id)) {
-      if (doc.title) groups.unavailable.push(doc);
-    } else if (stage === "shipped") {
       groups.shipped++;
     } else if (waitingReason(doc, queue, record, input.me) || questionDocIds.has(doc.id)) {
       groups.waiting.push(doc);

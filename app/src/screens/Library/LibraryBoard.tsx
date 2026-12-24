@@ -289,15 +289,16 @@ function OrderArrows({ title, first, last, onMove }: { title: string; first: boo
 }
 
 /* r2 (UC-46): whose order the board shows, as a channel's name, and the channels it may show instead. */
-export type BoardChannelProps = { conv: string; name: string; channels: BoardChannel[]; pick(conv: string): void };
+export type BoardChannelProps = { conv: string; name: string; channels: BoardChannel[]; filter?: string; pick(conv: string): void };
 
 function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
   return (
     <label className="flex items-center gap-1.5" data-testid="board-channel" data-conv={channel.conv}>
       <span>Order of</span>
-      {channel.channels.length > 1 ? (
-        <select className="rounded border border-line bg-canvas px-1 py-0.5 text-xs text-ink" aria-label="Channel whose order the board shows"
-          value={channel.conv} onChange={(e) => channel.pick(e.target.value)}>
+      {channel.channels.length > 0 ? (
+        <select className="rounded border border-line bg-canvas px-1 py-0.5 text-xs text-ink" aria-label="Board channel"
+          value={channel.filter ?? ""} onChange={(e) => channel.pick(e.target.value)}>
+          <option value="">All plans</option>
           {channel.channels.map((c) => <option key={c.conv} value={c.conv}># {c.name}</option>)}
         </select>
       ) : <span className="font-medium text-ink"># {channel.name}</span>}
@@ -308,6 +309,7 @@ function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
 export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => d.draft || d.local_only).map((d) => d.id));
 
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  unavailable?: { id: string; title: string }[];
   /* A whole-order save must also exclude local cards hidden by search or other filters. */
   localIds?: ReadonlySet<string>;
   /* r2: the channel the order is, with its switcher (absent without one, or while Team chat is off). */
@@ -336,7 +338,7 @@ export function LibraryBoard(props: LibraryBoardProps) {
     chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+function Board({ docs, unavailable, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -390,7 +392,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
       {(channel || board.note || changer) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
           {channel && <BoardChannelPick channel={channel} />}
-          {channel && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
+          {channel?.conv && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
           {(board.note || changer) && (
             <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
               {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}
@@ -456,6 +458,9 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
           );
         })}
       </div>
+      {!!unavailable?.length && <ul className="max-h-32 shrink-0 overflow-auto border-t border-line px-3 py-2 text-sm text-ink-3">
+        {unavailable.map(({ id, title }) => <li key={id} className="py-1">{title}</li>)}
+      </ul>}
     </div>
   );
 }
