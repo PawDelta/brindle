@@ -1775,6 +1775,27 @@ def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in
     assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
 
 
+def test_a_live_link_that_drops_tells_the_app_it_is_not_live():
+    """The app reads the link's state again only on this event: without it, old messages look current."""
+    from brindle import bus
+
+    db, seen = DB(), []
+
+    async def wait(seconds: float) -> None:
+        seen.append((bus.tail(db, limit=10_000)[-1]["payload"].get("what"), link.live))
+        link._stopping = True
+
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(FakeConnection([])), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    states = [e for e in bus.tail(db, limit=10_000) if e["payload"].get("what") == "state"]
+    assert seen == [("state", False)] and len(states) == 3      # the bootstrap, live, dropped
+
+
 def test_person_refresh_failure_closes_only_the_refused_socket():
     link = ChatLink(DownApi(), FakeTransport(), clock=FakeClock())
 

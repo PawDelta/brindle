@@ -538,9 +538,10 @@ def test_refused_same_key_actions_target_only_the_named_conversation(monkeypatch
 def test_what_was_unsent_before_removal_stays_in_its_accounts_inbox_until_discarded(monkeypatch):
     from brindle.service import inbox
 
-    signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
+    link = signed_in(monkeypatch, FakeApi(convs={"c_general": [], "c_other": []}))
     db = DB()
     client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.post("/v1/chat/conversations/c_other/messages", json={"client_id": K2, "text": "other words"}).is_success
     sent = client.post("/v1/chat/conversations/c_general/messages", json={"client_id": K1, "text": "kept words"})
     assert sent.status_code == 202
     account = [ME["sub"]]
@@ -556,6 +557,11 @@ def test_what_was_unsent_before_removal_stays_in_its_accounts_inbox_until_discar
     assert unsent() == []
     account[0] = ME["sub"]
     assert client.delete(f"/v1/chat/outbox/{K1}", params={"conv": "c_general"}).is_success
+    assert unsent() == []
+    # Team chat switched off lists the rest, and they can still be discarded.
+    asyncio.run(link.switched_off("chat_off"))
+    assert unsent() == [(K2, "other words", "c_other")]
+    assert client.delete(f"/v1/chat/outbox/{K2}", params={"conv": "c_other"}).is_success
     assert unsent() == []
 
 

@@ -1320,6 +1320,7 @@ class DecisionDTO(_DTO):
     status: str
     created_at: float
     author_session: str | None = None
+    not_shared: str | None = None       # why it never reached the team's Library, when it should have
 
     @classmethod
     def from_row(cls, d: dict[str, Any]) -> DecisionDTO:

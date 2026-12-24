@@ -242,6 +242,9 @@ def test_a_queued_answer_the_server_refuses_later_says_why_and_can_be_given_agai
     shown = client.get(path).json()
     assert (shown["refused_action"], shown["refused_code"], shown["actions"]) == ("reject", "forbidden",
                                                                                  ["accept", "reject"])
+    api.requests["req_1"]["state"] = "accepted"       # answered from another machine: the refusal is old news
+    assert client.get(path).json()["refused_action"] is None
+    api.requests["req_1"]["state"] = "submitted"
     again = client.post(path + "/act", json=body)          # reaches the server, not the old refused row
     assert again.status_code == 200, again.text
     assert again.json()["request"]["state"] == "rejected" and not again.json()["request"].get("refused_action")

@@ -281,10 +281,16 @@ def decisions(db: DB, repo_key: str, paths: list[str] | None = None, query: str 
               status: str = "accepted") -> list[dict]:
     """``repo_key``'s decisions in ``status``, oldest first: with ``paths``
     (globs allowed) only those whose scope overlaps them, with ``query`` only
-    those whose topic, text or rationale contain it."""
+    those whose topic, text or rationale contain it. ``not_shared``: why one queued for the team's
+    Library never reached it."""
     rows = db.conn.execute("SELECT * FROM decisions WHERE repo_key = ? AND status = ?"
                            " ORDER BY created_at, rowid", (repo_key, status)).fetchall()
     out = [_decision(r) for r in rows]
+    refused = dict(db.conn.execute("SELECT client_id, code FROM plan_outbox WHERE kind='decision' "
+                                   "AND state='refused'").fetchall())
+    for d in out:
+        if d["id"] in refused:
+            d["not_shared"] = f"the server refused it ({refused[d['id']]})"
     if paths:
         out = [d for d in out if _scopes_overlap(d["scope"], paths)]
     if query:

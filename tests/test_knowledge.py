@@ -312,6 +312,9 @@ def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch,
     assert [(r["kind"], r["client_id"]) for r in rows] == ([("decision", made["id"])] if queued else [])
     # Only a decision that should have gone to the team and didn't says why.
     assert ("not_shared" in made) == (account == "busy" and cached is True)
+    if queued:      # and so does one the server refuses later, where decisions are listed
+        plan_outbox.refuse_chat(db.conn, "org_a/library")
+        assert "forbidden" in knowledge.decisions(db, "github.com/acme/search")[0]["not_shared"]
 
 
 def test_pre_activation_decisions_stay_local_until_explicitly_shared(db, repo, monkeypatch):

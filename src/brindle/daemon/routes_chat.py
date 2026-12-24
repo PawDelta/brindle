@@ -114,7 +114,8 @@ def _account(db: DB) -> tuple[str, str, Any]:
     if link.off:
         raise ServiceError("chat_off", "Team chat is off for this organization", 403)
     if not me:
-        raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+        raise ServiceError("chat_connecting", "Team chat isn't available on this server yet" if link.unavailable
+                           else "Team chat is still connecting", 503)
     return link.org, me["sub"], link
 
 
@@ -668,8 +669,18 @@ def _outbox_row(db: DB, org: str, sub: str, params: Params) -> dict:
 
 
 def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _expected_account(db, params)
-    with _cache_write(db, sub, link, transaction=True):
+    from brindle.pro import chat_link
+
+    link, _me = _link(db)
+    if (link is not None and link.off and (account := chat_link.signed_in_account())
+            and plan_outbox.chat_row(db, account[1], f"{account[0]}/", params["client_id"])):
+        # Chat is off and its cache gone, but the Inbox still lists what was never sent.
+        org, sub = account
+        write = db.tx()
+    else:
+        org, sub, link = _expected_account(db, params)
+        write = _cache_write(db, sub, link, transaction=True)
+    with write:
         row = _outbox_row(db, org, sub, params)
         if not plan_outbox.discard_chat(db, sub, row["doc"], row["client_id"]):
             raise ServiceError("conflict", "only a message the server refused can be discarded", 409)
@@ -1617,6 +1628,8 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     elif mine == "sender" and waiting:
         actions = ["delete"]
     refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
+    if refused and refused["body"].get("expect") not in (None, view.get("state")):
+        refused = None      # the request has moved on since: that refusal says nothing about it now
     return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session,
                                          "pending_decision": decision,
                                          "refused_action": str(refused["body"].get("action")) if refused else None,

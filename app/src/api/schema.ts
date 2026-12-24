@@ -1430,6 +1430,7 @@ export interface DecisionDTO {
   body: string;
   created_at: number;
   id: string;
+  not_shared?: string | null;
   rationale: string;
   repo_key: string;
   scope: string[];

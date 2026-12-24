@@ -136,6 +136,7 @@ export function DecisionCard({ d, actions, author, appliesTo }: { d: DecisionDTO
           {d.rationale}
         </p>
       )}
+      {d.not_shared && <p className="text-xs text-sap" data-state="not-shared">Not shared with your team: {d.not_shared}.</p>}
       <div className="flex flex-wrap items-center gap-1 text-xs text-ink-3">
         <span>Applies to</span>
         {appliesTo ? (
@@ -159,7 +160,7 @@ export function DecisionCard({ d, actions, author, appliesTo }: { d: DecisionDTO
 }
 
 /* Record a decision: topic, the decision, why, and the paths it covers. */
-function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClient; repo: string; onRecorded(told: string[]): void; onCancel(): void }) {
+function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClient; repo: string; onRecorded(told: string[], notShared?: string | null): void; onCancel(): void }) {
   const [topic, setTopic] = useState("");
   const [decision, setDecision] = useState("");
   const [rationale, setRationale] = useState("");
@@ -186,7 +187,7 @@ function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClie
     setError(null);
     try {
       const got = await client.recordDecision(body(supersedes));
-      onRecorded(got.told);
+      onRecorded(got.told, got.decision.not_shared);
     } catch (e) {
       const text = message(e);
       setError(text);
@@ -705,9 +706,10 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
               client={client}
               repo={repo}
               onCancel={() => setRecording(false)}
-              onRecorded={(told) => {
+              onRecorded={(told, notShared) => {
                 setRecording(false);
-                setRecorded(told.length === 0 ? "Recorded." : `Recorded and told ${told.join(", ")}.`);
+                setRecorded((told.length === 0 ? "Recorded." : `Recorded and told ${told.join(", ")}.`)
+                  + (notShared ? ` Not shared with your team: ${notShared}.` : ""));
                 void load();
               }}
             />

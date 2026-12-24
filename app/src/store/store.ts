@@ -280,7 +280,8 @@ function reduceApp(state: AppState, action: Action): AppState {
           && (state.account?.signed_in || chat.whyOff !== "signed_out"));
         inbox = inbox.filter((i) => {
           if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
-          if (i.chat) return currentChat && visibleInChat(i, chat, state.deletedMessages);
+          // The person's own unsent words are theirs with chat off too; no excerpt of anyone else's is.
+          if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));

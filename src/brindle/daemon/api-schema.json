@@ -8519,6 +8519,18 @@
           "title": "Id",
           "type": "string"
         },
+        "not_shared": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Not Shared"
+        },
         "rationale": {
           "title": "Rationale",
           "type": "string"

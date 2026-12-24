@@ -652,18 +652,19 @@ describe("the Inbox queue", () => {
     expect(row(review.kind)).toBeNull();
   });
 
-  it("offers Copy and Discard on words never sent in a conversation the person was removed from", async () => {
+  it.each([true, false])("offers Copy and Discard on words never sent in a conversation that is gone (chat on: %s)", async (on) => {
     let clipboard = "";
     vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: async (text: string) => { clipboard = text; } } }));
     onTestFinished(() => { vi.unstubAllGlobals(); });
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const pending = [{ client_id: "k_unsent1", conv: "c_gone", text: "kept words", state: "refused" as const, code: "forbidden" }];
-    const { daemon, store } = mount([{
+    const { daemon, store, sync } = mount([{
       kind: "chat_unsent", reason: "Not sent", inbox_group: "needs_you", item_key: "chat-unsent:c_gone:k_unsent1", read: true,
       request_id: "k_unsent1", detail: "forbidden", excerpt: "kept words",
       chat: { key: "chat-unsent:c_gone:k_unsent1", org: "o_acme", conv: "c_gone", waiting: true },
     }], { chat: { state, messages: {}, threads: {}, pending, members: {}, people: [] } });
-    act(() => store.dispatch({ type: "chat_state", state }));
+    act(() => store.dispatch({ type: "chat_state", state: on ? state : { on: false, why_off: "chat_off", org: "o_acme" } }));
+    await act(async () => sync.refresh());
     const unsent = await screen.findByTestId("chat-row");
     expect(unsent.dataset.state).toBe("unsent");
     fireEvent.click(within(unsent).getByTestId("unsent-copy"));

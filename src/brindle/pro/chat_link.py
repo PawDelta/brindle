@@ -1022,6 +1022,7 @@ class ChatLink:
                     return getattr(conn, "closed_code", None)
                 await self.handle(text)
         finally:
+            was_live = self.live
             self._conn, self.live = None, False
             ended.set()                 # a delivery waiting out chat_busy stops: the next connect sends it
             self._subs.clear()
@@ -1031,6 +1032,8 @@ class ChatLink:
             await _shut(conn)
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
             await asyncio.gather(*pending, return_exceptions=True)
+            if was_live and not self._stopping:     # else an open conversation goes on looking current
+                await self._db(self._publish, "state")
 
     async def refresh(self) -> None:
         """Read the bootstrap: every conversation it no longer lists (or lists as ended) is deleted from

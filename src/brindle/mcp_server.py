@@ -1962,7 +1962,8 @@ def who_is_working(paths: list[str] | None = None, query: str | None = None) -> 
 
 def _decision_line(d: dict) -> str:
     why = f" Why: {d['rationale']}" if d["rationale"] else ""
-    return (f"{d['id'][:8]} [{', '.join(d['scope']) or 'whole repo'}] {d['topic']}: {d['body']}{why}")
+    unshared = f" (Not shared with your team: {d['not_shared']}.)" if d.get("not_shared") else ""
+    return (f"{d['id'][:8]} [{', '.join(d['scope']) or 'whole repo'}] {d['topic']}: {d['body']}{why}{unshared}")
 
 
 @mcp.tool()

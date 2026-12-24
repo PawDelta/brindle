@@ -57,8 +57,9 @@ def _holds_files(directory: str) -> bool:
 def in_use() -> bool:
     """Whether this machine holds Team chat state for any account. Without it there is nothing to
     keep from an agent, so live checks decide as if chat didn't exist; launch-time denies
-    (:func:`denied_paths`) stay, to cover an agent still running when chat comes on. Read afresh
-    each time. What can't be read counts as in use."""
+    (:func:`denied_paths`) stay, to cover an agent still running when chat comes on. Antigravity has
+    none: with the policy off, one started before chat came on is covered from its next launch
+    (antigravity.install). Read afresh each time. What can't be read counts as in use."""
     try:
         if _holds_files(str(config.brindle_home() / "chat" / "files")):
             return True
