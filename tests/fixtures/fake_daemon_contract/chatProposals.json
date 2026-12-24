@@ -4,6 +4,12 @@
  "route": "chatProposals",
  "shape": {
   "fields": {
+   "next_cursor": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
    "proposals": {
     "items": {
      "fields": {
@@ -17,6 +23,12 @@
        "optional": false,
        "types": [
         "number"
+       ]
+      },
+      "code": {
+       "optional": false,
+       "types": [
+        "null"
        ]
       },
       "conv": {
@@ -35,6 +47,12 @@
        "optional": false,
        "types": [
         "string"
+       ]
+      },
+      "publication": {
+       "optional": false,
+       "types": [
+        "null"
        ]
       },
       "seq": {

@@ -22,6 +22,12 @@
      "null"
     ]
    },
+   "publication": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
    "rule": {
     "fields": {
      "name": {

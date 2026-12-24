@@ -51,12 +51,6 @@
     "types": [
      "string"
     ]
-   },
-   "tag": {
-    "optional": false,
-    "types": [
-     "string"
-    ]
    }
   },
   "types": [

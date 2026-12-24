@@ -1,12 +1,12 @@
-"""Supervisor sessions in Team chat: status, log and the permission events
-(docs/design/team-chat/spec.md, sections 5.11 and 5.13). Card s2 builds the uploader; card a3 adds
-the request and preset fields of the status body and the preset check, in a function of its own.
+"""Supervisor sessions in Team chat: their status (docs/design/team-chat/spec.md, sections 5.11 and
+5.13). Card s2 builds the uploader; card a3 adds the request and preset fields of the status body and
+the preset check, in a function of its own.
 
-Every write goes through the outbox (kind ``session``, doc ``<org>/s/<root_id>``), in order per session:
-``/status`` rows carry a status body, ``/log`` rows a batch of masked events. A log row's ``first`` is
-set when it is sent, from ``chat_log_heads`` (the server's head as it last answered), so a
-refused row never leaves a gap that would stop every later batch. ``send_row`` is the outbox's sender
-for these rows; the chat link runs it.
+Only facts about the work leave the machine: no conversation log, transcript or permission question is
+uploaded. Every write goes through the outbox (kind ``session``, doc ``<org>/s/<root_id>``), in order
+per session: ``/status`` rows carry a status body, ``/log/delete`` rows delete a log an earlier version
+uploaded. ``/log`` rows an earlier version left queued are dropped unsent. ``send_row`` is the outbox's
+sender for these rows; the chat link runs it.
 
 Whether a session is offered is decided in one place. The uploader makes the full check each tick
 (``_context``: not shell, not private, not scratch, a repository address, a channel linked to it that the person is
@@ -31,13 +31,10 @@ from typing import Any
 
 from brindle import bus, chat_cache, filelock, knowledge, plan_outbox
 from brindle.db import DB, Agent
-from brindle.redact import mask_data
 
 RENEW_SECONDS = 60          # a running session's status is renewed this often (section 5.11)
-LOG_BATCH = 500             # events in one log append (the server's limit)
-TAG = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")     # the server's tag pattern
+TAG = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")     # the server's tag pattern: StatusIn still requires one
 STATES = ("working", "waiting_owner", "idle")
-PERMISSION_STATES = ("answered", "expired")
 
 log = logging.getLogger(__name__)
 
@@ -262,11 +259,6 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
     offered there before (a ``start`` is due: the first offer, offered again, or in another organization or
     channel). A private session stays private.
 
-    A new start shares the transcript only from its end now: nothing written before the offer is uploaded to
-    its new audience. When that end can't be read, the error is raised and nothing is saved, so the session
-    stays unoffered until the uploader's next check can read it. A failed move away from a standing offer
-    finishes that offer first, so a return to it is a new start too, never a resumption over the gap.
-
     ``address``: the session's repository address the uploader chose ``conv`` for (``_context``). The cache
     may have lost that channel since the choice (and retired the offer, ``chat_cache._retire_offers``): it is
     checked again in the transaction that records it, still linked to ``address`` with someone signed in,
@@ -282,43 +274,15 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
             if address is not None and (owner is None
                                         or conv not in chat_cache.linked_channels(db, org, address)):
                 return False
-            before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
+            before = c.execute("SELECT org, conv, private FROM chat_sessions WHERE root_id=?",
                                (root_id,)).fetchone()
             if before is not None and before["private"]:
                 return False
-            standing = bool(before is not None and before["conv"])
-            start = not standing or before["org"] != org or before["conv"] != conv
-            fields: dict[str, Any] = {"org": org, "conv": conv}
-            failed: OSError | None = None
-            if start:
-                try:
-                    end = _transcript_end(db, root_id)
-                except OSError as e:
-                    failed = e
-                else:
-                    fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0), end)
-            if failed is None:
-                _save(c, root_id, **fields)
-                if start:   # a new audience: what was made for an earlier offer is stale, even the same channel's
-                    _switches[root_id] = _switches.get(root_id, 0) + 1
-                return start
-            old_org = before["org"] if standing else None
-            finish = _finish_body(db, root_id, old_org, before["conv"]) if standing else None
-            if standing:
-                # Committed on its own, before the optional finish: the old offer is closed whatever happens
-                # to that write, so a return to it is a new start.
-                _save(c, root_id, conv="")
-        if finish is not None:
-            # Still under the lock, so no switch or new offer lands between the clear and this write.
-            try:
-                with db.tx():
-                    _queue(db, old_org, finish[0], root_id, "/status", finish[1])
-            except sqlite3.Error:
-                log.debug("brindle: couldn't queue a session's finish", exc_info=True)
-                finish = None
-    if finish is not None:
-        _queued(root_id)
-    raise failed
+            start = not (before is not None and before["conv"]) or before["org"] != org or before["conv"] != conv
+            _save(c, root_id, org=org, conv=conv)
+            if start:   # a new audience: what was made for an earlier offer is stale, even the same channel's
+                _switches[root_id] = _switches.get(root_id, 0) + 1
+            return start
 
 
 def _finish_body(db: DB, root_id: str, org: str, conv: str) -> tuple[str, dict[str, Any]] | None:
@@ -460,7 +424,7 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None, *,
                     if _stands(db, account):
                         _save(c, root_id, conv="")
                 return False
-        elif found["tag"]:  # A rename may have committed while the body was being built.
+        elif found["tag"]:  # The server's suggested tag may have been saved while the body was being built.
             body["tag"] = found["tag"]
         sent = {"state": body["state"], "milestone": body.get("milestone"), "plan": body.get("plan"),
                 "finished": event == "finish"}
@@ -474,19 +438,6 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None, *,
                   **({"conv": ""} if event == "finish" else {}))
     _queued(root_id)
     return True
-
-
-def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
-    """Queue log events for an offered session, masked again, in batches, inside the caller's
-    transaction. How many were queued (the caller wakes the link once it commits)."""
-    current = _offer(db, root_id)
-    if not events or current is None:
-        return 0
-    found, owner = current
-    kept = [{**mask_data(e), "v": 1, "masked": 1} for e in events]
-    for i in range(0, len(kept), LOG_BATCH):
-        _queue(db, found["org"], owner, root_id, "/log", {"events": kept[i:i + LOG_BATCH]})
-    return len(kept)
 
 
 # -- the person's switch ----------------------------------------------------------------------------
@@ -505,7 +456,7 @@ def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str, *,
     withdraws it). Read before the switch drops the waiting rows. Only evidence of the offer the session stands
     in now counts (its organization and channel): a reopening clears the record, and older receipts say nothing
     of this offer. A status the server confirmed for it: that status again, finished. None confirmed but one
-    sent whose answer never came: a minimal close, that status's repository, branch and tag with no goal.
+    sent whose answer never came: a minimal close, that status's repository and branch with no goal.
     Retirement keeps queued statuses ahead of the close, so even an unattempted start needs that minimal
     close. The private switch drops them. Otherwise None: the server holds nothing of this offer to close."""
     conv = before["conv"]
@@ -533,19 +484,11 @@ def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str, *,
             return None
         base, goal = json.loads(tried["payload"]), ""
     fields = {k: base[k] for k in ("repo", "branch", "tag", "conv") if isinstance(base.get(k), str)}
-    if not {"repo", "branch", "tag"} <= fields.keys():
+    if not {"repo", "branch"} <= fields.keys():
         return None
+    # The server's status still requires a tag; a close is not held back for want of a remembered one.
+    fields.setdefault("tag", default_tag(fields["branch"], fields["repo"], root_id))
     return {**fields, "goal": goal, "event": "finish", "state": "finished"}
-
-
-def _transcript_end(db: DB, root_id: str) -> int:
-    """The seq of the last event in a native session's transcript (0: none, or not a native session)."""
-    from brindle.native import events as native_events
-
-    root = db.get_agent(root_id)
-    if root is None or root.provider != "native" or not root.transcript_path:
-        return 0
-    return native_events.last_seq(root.transcript_path)
 
 
 def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> dict[str, Any]:
@@ -606,59 +549,19 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                 # Decisions the session queued for the Library while it was public are withdrawn too; a
                 # switch back to public does not revive them (they stay recorded on this machine).
                 knowledge.cancel_session_decisions(c, root_id)
-                _save(c, root_id, private=1, conv="", pending="[]")
+                _save(c, root_id, private=1, conv="")
             org_now = (before["org"] if before else None) or (owed[0][0] if owed else None)
             delete_log = delete_log or bool(owed)
             if finish is not None or delete_log:
                 _queued(root_id)
             return {"private": True, "delete_log": delete_log, "org": org_now, "delete_id": delete_id}
-        # What was written while private is never uploaded: the transcript read from here on starts at its
-        # end now. Kept in the row, so the uploader's cached follower and a restart both start there.
-        boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))
         with db.tx() as c:
-            # Only a confirmed delete changes the server's log head.
             # ``shared``: the person's own choice, the one thing that offers a session older than chat. It
             # holds for the organization and the chat activation (``on_since``) it was made in, no other.
             consent = {"org": org, "on_since": chat_cache.person(db, org, "on_since")} if org else None
             _save(c, root_id, private=0, conv="", sent={"shared": consent} if consent else {},
-                  status_at=None, session_conv=None, log_seq=boundary)
+                  status_at=None, session_conv=None)
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
-
-
-def _validate_tag(tag: str) -> None:
-    if not TAG.match(tag):
-        raise ValueError("a tag is 1 to 16 lower-case letters, digits and dashes, starting with a letter or digit")
-
-
-def set_tag(db: DB, root_id: str, tag: str) -> None:
-    """A local tag is metadata only. It grants no consent and changes no published status."""
-    _validate_tag(tag)
-    with db.tx() as c:
-        _save(c, root_id, tag=tag)
-
-
-def confirm_tag(db: DB, root_id: str, tag: str, org: str, owner: str, conv: str) -> bool:
-    """Commit under the caller's delivery and session locks, checking cache ownership in the write."""
-    _validate_tag(tag)
-    with db.tx() as c:
-        found = row(db, root_id)
-        if (not found or found["private"] or found["org"] != org or found["conv"] != conv
-                or _owner(db, org) != owner):
-            return False
-        _save(c, root_id, tag=tag)
-        published = found["sent"].get("published")
-        if isinstance(published, dict) and published.get("org") == org and published.get("conv") == conv:
-            _save(c, root_id, sent={**found["sent"], "published": {**published, "tag": tag}})
-        # A normal close clears conv before dispatch. Preserve the rename in waiting
-        # rows now, leaving any earlier offer through its finish untouched.
-        where = doc(org, root_id)
-        c.execute("UPDATE plan_outbox SET payload=json_set(payload, '$.tag', ?) "
-                  "WHERE owner=? AND doc=? AND kind='session' AND tail='/status' AND state='waiting' "
-                  "AND json_extract(payload, '$.conv')=? AND seq > ("
-                  "SELECT coalesce(max(seq), 0) FROM plan_outbox WHERE owner=? AND doc=? "
-                  "AND kind='session' AND tail='/status' AND state='waiting' "
-                  "AND json_extract(payload, '$.event')='finish')", (tag, owner, where, conv, owner, where))
-        return True
 
 
 def forget(db: DB, root_id: str) -> None:
@@ -670,300 +573,6 @@ def forget(db: DB, root_id: str) -> None:
         c.execute("DELETE FROM chat_sessions WHERE root_id=?", (root_id,))
         c.execute("DELETE FROM chat_log_heads WHERE root_id=?", (root_id,))
         c.execute("DELETE FROM chat_log_attempts WHERE root_id=?", (root_id,))
-
-
-# -- permission events (section 5.13) ---------------------------------------------------------------
-
-
-def _pending(found: dict | None) -> list[dict]:
-    try:
-        got = json.loads((found or {}).get("pending") or "[]")
-    except ValueError:
-        return []
-    return [p for p in got if isinstance(p, dict) and isinstance(p.get("id"), str)] if isinstance(got, list) else []
-
-
-# (org, channel, owner, switch generation, owner token) a hold was made under.
-HoldOffer = tuple[str, str, str, int, "str | None"]
-
-
-def permission_offer(db: DB, root_id: str) -> HoldOffer | None:
-    """The offer a hold made now may be published to, read before the hold is made: its organization,
-    channel, owner, the session's switch generation and the organization's owner token
-    (``chat_cache.owner_token``). None when the session is not offered then: a hold made while private, or
-    with no audience, is never published, whatever the session becomes later."""
-    switches = _switches.get(root_id, 0)    # read first: a switch from here on changes it
-    try:
-        with db.snapshot():     # the offer and the token of one moment
-            current = _offer(db, root_id)
-            if current is None:
-                return None
-            found, owner = current
-            return found["org"], found["conv"], owner, switches, chat_cache.owner_token(db, found["org"])
-    except (sqlite3.Error, ValueError, TypeError):
-        return None
-
-
-def publish_permission(db: DB, root_id: str, hold: dict[str, Any], offer: HoldOffer | None) -> None:
-    """A ``permission_request`` event for a hold of an offered session (section 5.13, item 1), published
-    only to ``offer``, the one the hold was made under (``permission_offer``), and only while it has stood
-    since without a break: the same organization, channel and owner, and no switch or new offer between
-    (the generation), and no other account signed in between, even one gone since (the owner token, kept in
-    the database every process shares). Checked under
-    ``privacy_locks``, so no switch in any process lands between, and in the transaction that queues, so no
-    cache write in any process (another account signed in, the channel lost) lands between either."""
-    if offer is None or not isinstance(hold.get("id"), str):
-        return
-    org, conv, owner, switches, token = offer
-    event = {"kind": "permission_request", "id": hold["id"],
-             "question": str(hold.get("question") or hold.get("detail") or "")[:2000],
-             "tool": str(hold.get("tool") or hold.get("kind") or "")[:200],
-             "state": "pending", "waits_on": hold.get("waits_on") or owner}
-    queued = 0
-    with privacy_locks(db, [root_id]):
-        with db.tx() as c:
-            current = _offer(db, root_id)
-            if current is None or _switches.get(root_id, 0) != switches or (
-                    current[0]["org"], current[0]["conv"], current[1]) != (org, conv, owner) or (
-                    chat_cache.owner_token(db, org) != token):
-                return
-            pending = _pending(current[0])
-            if any(p["id"] == hold["id"] for p in pending):
-                return
-            queued = _queue_events(db, root_id, [event])
-            if queued:
-                _save(c, root_id, pending=json.dumps([*pending, {"id": hold["id"], "agent": hold.get("agent")}]))
-    if queued:
-        _queued(root_id)
-
-
-def publish_permission_state(db: DB, root_id: str, request_id: str, state: str, *,
-                             account: Account | None = None) -> None:
-    """``permission_state`` with the hold's id and ``answered`` or ``expired`` (section 5.13, item 2), only
-    while ``account`` (when given) stands."""
-    queued = 0
-    with _lock(root_id):
-        found = row(db, root_id)
-        pending = _pending(found)
-        with db.tx() as c:
-            if not _stands(db, account):
-                return
-            if found is not None:
-                _save(c, root_id, pending=json.dumps([p for p in pending if p["id"] != request_id]))
-            if offered(db, root_id):
-                queued = _queue_events(db, root_id, [{"kind": "permission_state", "id": request_id,
-                                                      "state": state if state in PERMISSION_STATES else "expired"}])
-    if queued:
-        _queued(root_id)
-
-
-def settle_permissions(db: DB, root_id: str, holds: Any, account: Account | None = None) -> int:
-    """Each published request whose hold has left ``holds`` (``daemon.holds.Holds``) gets its
-    ``permission_state``: ``answered`` when its hook took the person's answer, else ``expired``. How many."""
-    settled = 0
-    for p in _pending(row(db, root_id)):
-        agent = p.get("agent")
-        if isinstance(agent, str) and holds.held(agent, p["id"]) is not None:
-            continue
-        publish_permission_state(db, root_id, p["id"], "answered" if holds.outcome(p["id"]) == "consumed" else "expired",
-                                 account=account)
-        settled += 1
-    return settled
-
-
-# -- mail in: a teammate's message to a session (section 5.11) -------------------------------------
-
-
-def _who(by: dict) -> tuple[str, str, str | None]:
-    """(kind, handle, tag) of a message's ``by``, for wake.remote_sender."""
-    kind = {"person": "person", "agent": "agent", "slack": "slack"}.get(str(by.get("kind") or ""), "person")
-    if by.get("session"):
-        kind = "supervisor"
-    handle = str(by.get("handle") or by.get("name") or by.get("sub") or "someone")
-    return kind, handle, (str(by["tag"]) if by.get("tag") else None)
-
-
-def _cached_message(db: DB, org: str, conv: str, seq: int, *, thread: int = 0) -> dict | None:
-    # An edit leaves the old text in place until the link finishes its reread.
-    found = db.conn.execute("SELECT message FROM chat_messages m WHERE org=? AND conv=? AND thread=? AND seq=? "
-                            "AND kind='message' AND deleted=0 AND NOT EXISTS (SELECT 1 FROM chat_rereads r "
-                            "WHERE r.org=m.org AND r.conv=m.conv AND r.root=m.thread AND r.target=m.seq)",
-                            (org, conv, thread, seq)).fetchone()
-    try:
-        message = json.loads(found[0]) if found and found[0] else None
-        return message if isinstance(message, dict) else None
-    except ValueError:
-        return None
-
-
-def has_channel_session(db: DB, org: str, conv: str) -> bool:
-    """Cheap prefilter for reading replies. Each recipient's offer is validated at delivery."""
-    return db.conn.execute("SELECT 1 FROM chat_sessions WHERE org=? AND conv=? AND private=0 LIMIT 1",
-                           (org, conv)).fetchone() is not None
-
-
-def _question_before(db: DB, org: str, conv: str, root: int, thread_seq: int) -> dict:
-    """The question a reply at ``thread_seq`` of thread ``root`` answers: the newest message of kind
-    ``question`` before it, the root or a cached reply (mock.html's "Generation numbers": a question
-    asked as a reply in another message's thread). {} for none, and {} while the cache does not hold
-    every reply before it: the newest question it holds may not be the one answered."""
-    if chat_cache.thread_head(db, org, conv, root) < int(thread_seq) - 1:
-        return {}
-    row = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq<? "
-                          "AND message!='' AND json_extract(message, '$.kind')='question' ORDER BY seq DESC LIMIT 1",
-                          (org, conv, int(root), int(thread_seq))).fetchone()
-    if row is not None:
-        try:
-            return json.loads(row[0])
-        except ValueError:
-            return {}
-    asked = _cached_message(db, org, conv, root) or {}
-    return asked if asked.get("kind") == "question" else {}
-
-
-def _mentions(message: dict, me: str) -> dict[str, str]:
-    text = message.get("text")
-    if not isinstance(text, str) or not text:
-        return {}
-    return {m["session"]: text for m in message.get("mentions") or []
-            if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
-
-
-_mail_locks = [threading.Lock() for _ in range(64)]
-
-
-def _mail_lock(org: str, conv: str, pointer: int) -> threading.Lock:
-    """Held while one event is delivered: the next connection's attempt and the first one still
-    in flight (blocked on a pane) then never both deliver it."""
-    key = f"{org}\0{conv}\0{pointer}".encode()
-    return _mail_locks[int.from_bytes(hashlib.sha256(key).digest()[:4], "big") % len(_mail_locks)]
-
-
-def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None,
-                 fill: Callable[[int, int], Any] | None = None, live: Callable[[], bool] | None = None,
-                 *, owed: bool = False) -> int:
-    """Newly applied events of a conversation: a message that mentions one of the person's own offered
-    sessions is queued for that session's lead, and a reply in a thread answering a question a session
-    asked there (its root, or a reply before it) is a notice to it; both through ``gates.tell_remote``, as a
-    teammate's information. ``fill(root, through)`` first reads a thread's replies into the cache, through
-    reply ``through``, to resolve mentions and any preceding question. ``live()``
-    (``ChatLink.still_member`` for the membership the events were applied in) is checked before each
-    delivery: once the person left or was removed, nothing more is queued, though the cache may still
-    hold the conversation while it is dropped. Top-level mentions and thread pointers share a receipt
-    per session, recorded with the inbox row that queues the message. A failed or discarded thread read
-    leaves the reply owed until it is delivered or known deleted or cut. With ``owed``, skip events
-    that are no longer owed. Returns how many were queued."""
-    if not me:
-        return 0
-    still = live or (lambda: True)
-    filled: set[int] = set()
-    try:
-        name = json.loads((chat_cache.conv_row(db, org, conv) or {}).get("row") or "{}").get("name") or None
-    except (ValueError, AttributeError):
-        name = None
-    queued = 0
-    for e in events:
-        if e.get("t") == "message":
-            seq = e.get("seq")
-            if not isinstance(seq, int) or seq <= 0 or (not owed and not chat_cache.mentions_session(e, me)):
-                continue
-            thread = 0
-            ref = f"chat:{e.get('id') or conv + ':' + str(seq)}"
-        elif e.get("t") == "thread" and isinstance(e.get("root"), int) and isinstance(e.get("seq"), int):
-            seq = int(e.get("thread_seq") or 0)
-            if e["root"] <= 0 or seq <= 0:
-                continue
-            if owed and (chat_cache.owed_state(db, org, conv, e["seq"]) or (True, set()))[0]:
-                continue        # not owed, or settled already: the fill is not needed for it
-            if fill is not None and e["root"] not in filled:
-                filled.add(e["root"])
-                # Once per thread, through its newest reply among these, so each finds the question before it.
-                fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
-                                    if t.get("t") == "thread" and t.get("root") == e["root"]))
-            thread = e["root"]
-            ref = f"chat:{conv}:{thread}:{seq}"
-        else:
-            continue
-        with _mail_lock(org, conv, e["seq"]):
-            state = chat_cache.owed_state(db, org, conv, e["seq"])
-            if (state is None and owed) or (state is not None and state[0]):
-                continue    # delivered meanwhile by another attempt, or not owed to a later one
-            message, asked = e, {}
-            if thread:
-                message = _cached_message(db, org, conv, seq, thread=thread) or {}
-                if state is not None and not message:
-                    if chat_cache.reply_gone(db, org, conv, thread, seq):
-                        chat_cache.owed_settled(db, org, conv, e["seq"])
-                    # Owed until the reply is read (a failed, discarded or held read), its answer notice
-                    # too: a direct mention gives the asker the reply itself instead of that notice.
-                    continue
-                asked = _question_before(db, org, conv, thread, seq)
-            done = state[1] if state is not None else set()
-            pointer = e["seq"] if state is not None else None
-            got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
-                                        done, pointer=pointer)
-        queued += got
-        if stopped:
-            return queued
-    return queued
-
-
-def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dict, thread: int, seq: int,
-                 ref: str, me: str, name: str | None, still: Callable[[], bool], done: set[str], *,
-                 pointer: int | None = None) -> tuple[int, bool]:
-    """One message's mentions and answer notice (``deliver_mail``), skipping the sessions in ``done``; with
-    ``pointer``, each session given it is recorded on that owed pointer, in the transaction that queues it
-    (``agents.send_message``'s receipt). ``(how many were queued, whether
-    it stopped because the person left or another account signed in)``."""
-    from brindle import gates
-
-    queued = 0
-    by = message.get("by") if isinstance(message.get("by"), dict) else e.get("by")
-    by = by if isinstance(by, dict) else {}
-    notices = {}
-    asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
-    if asker.get("sub") == me and isinstance(asker.get("session"), str):
-        _, handle, _ = _who(by)
-        notices[asker["session"]] = f"{handle} answered your question in its thread."
-    # A direct mention gives the asker the reply itself instead of a second notice.
-    mentions = _mentions(message, me)
-    notices.update(mentions)
-    for root_id, text in sorted(notices.items()):
-        if not root_id or root_id in done or offered_channel(db, root_id) != (org, conv):
-            continue
-        sender = by
-        if root_id in mentions:
-            # A previous delivery can block on a pane while the message or reply changes.
-            current = _cached_message(db, org, conv, seq, thread=thread)
-            if current is None and pointer is not None:
-                # An edit hides the text until its reread. Leave this event owed, including when
-                # earlier sessions already received it. A confirmed deletion needs no further read.
-                if thread and chat_cache.reply_gone(db, org, conv, thread, seq):
-                    break
-                return queued, False
-            if not current or (message.get("id") and current.get("id") != message["id"]):
-                continue
-            text = _mentions(current, me).get(root_id, "")
-            if not text or not isinstance(current.get("by"), dict):
-                continue
-            sender = current["by"]
-        if sender.get("sub") == me and sender.get("session") == root_id:
-            continue
-        kind, handle, tag = _who(sender)
-        if not still() or _owner(db, org) != me:
-            return queued, True
-        receipt = None
-        if pointer is not None:
-            def receipt(step: str, root_id: str = root_id) -> None:
-                # "sent" commits with the inbox row that queues it; from a paste's first pane write on
-                # ("pasting") the pane may hold it, unless the pane then refused it ("unwritten").
-                chat_cache.owed_delivered(db, org, conv, pointer, root_id, given=step != "unwritten")
-        gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref,
-                          receipt=receipt)
-        queued += 1
-    if pointer is not None:
-        chat_cache.owed_settled(db, org, conv, pointer)
-    return queued, False
 
 
 # -- the outbox's sender for session rows -----------------------------------------------------------
@@ -982,7 +591,7 @@ def _record_head(db: DB, c: sqlite3.Connection, root_id: str, org: str, owner: s
 
 
 def confirm_log_delete(db: DB, root_id: str, org: str, owner: str, device: str) -> None:
-    """Withdraw pending uploads under the session lock. Keep log_seq so deleted events stay read."""
+    """Withdraw any queued log batch under the session lock and record the log as gone."""
     with db.tx() as c:
         c.execute("DELETE FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
                   "AND tail='/log' AND state IN ('waiting','refused')", (doc(org, root_id), owner))
@@ -999,50 +608,19 @@ def confirm_log_delete(db: DB, root_id: str, org: str, owner: str, device: str) 
 
 def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
              account: tuple[str, str] | None = None) -> dict:
-    """One session row's server call. A log batch's ``first`` is the server's head as it last answered,
-    plus one; a status whose tag another live session holds takes the server's suggestion, once."""
+    """One session row's server call. A status whose tag another live session holds takes the server's
+    suggestion, once. A ``/log`` row an earlier version queued is dropped unsent."""
     from brindle.pro.chat_link import ChatError
 
+    if tail == "/log":
+        return {}
     # The outbox stops on a cut-off but continues past a refusal, including in the
     # pass that first learns of it. Leave later rows waiting for the private switch
     # to withdraw them. The earlier finish must still precede a waiting delete.
     org = account[0] if account else (row(db, root_id) or {}).get("org")
     owner = account[1] if account else (_owner(db, org) if org else None)
-    if tail in ("/status", "/log") and org and owner and _delete_refused(db, org, root_id, owner):
+    if tail == "/status" and org and owner and _delete_refused(db, org, root_id, owner):
         raise ChatError(503, "delete_unconfirmed", "the previous log deletion is unconfirmed")
-    if tail == "/log":
-        # deliver_chat snapshots waiting rows. A private switch can drop this batch
-        # even if the session is public again by the time we take the lock.
-        with _lock(root_id):
-            if not org or not owner or _owner(db, org) != owner:
-                return {}
-            found = row(db, root_id)
-            if not found or found["private"] or found["org"] != org:
-                return {}
-            waiting = db.conn.execute(
-                "SELECT 1 FROM plan_outbox WHERE doc=? AND owner=? AND client_id=? AND kind='session' "
-                "AND tail='/log' AND state='waiting'",
-                (doc(org, root_id), owner, body["idempotency_key"])).fetchone()
-            if waiting is None:
-                return {}
-            device = api.device_id()
-            # Only installations predating per-device heads need the old session counter.
-            # Once any identity has a record, a different identity starts at zero.
-            saved = db.conn.execute(
-                "SELECT MAX(CASE WHEN org=? AND owner=? AND device=? THEN head ELSE 0 END) "
-                "FROM chat_log_heads WHERE root_id=?", (org, owner, device, root_id)).fetchone()[0]
-            head = found["uploaded_seq"] if saved is None else saved
-            if not head:
-                # Commit before transport. A lost answer must leave deletion owed
-                # without advancing the sequence used to resend this batch.
-                with db.tx() as c:
-                    c.execute("INSERT OR IGNORE INTO chat_log_attempts (root_id, org, owner, device) "
-                              "VALUES (?,?,?,?)", (root_id, org, owner, device))
-            reply = api.log_append(root_id, {**body, "first": head + 1})
-            if isinstance(reply.get("head"), int):
-                with db.tx() as c:
-                    _record_head(db, c, root_id, org, owner, device, reply["head"])
-            return reply
     if tail == "/status":
         # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
         key = body.get("idempotency_key")
@@ -1050,8 +628,8 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
         # deliver_chat snapshots waiting rows: the person's switch to private may have dropped this one since
         # (its body would republish the goal and a blocked question). A finish it queued is a row of its own
         # and is still there, so it is sent.
-        # The check and each call (the suggested-tag one too) are held under the switch's lock, as a log batch's
-        # are, so the switch cannot land between them.
+        # The check and each call (the suggested-tag one too) are held under the switch's lock, so the switch
+        # cannot land between them.
         changed = None
         with _lock(root_id):
             found = row(db, root_id)
@@ -1059,7 +637,7 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                     "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
                     "AND tail='/status' AND state='waiting'", (doc(found["org"], root_id), key)).fetchone() is None):
                 return {}
-            # A queued renewal can predate a rename. A finish, even after reopening in
+            # A queued renewal can predate the server's suggested tag. A finish, even after reopening in
             # the same channel, must carry only the fields captured when closing.
             current = (found and not found["private"] and found["conv"] and found["conv"] == body.get("conv")
                        and body.get("event") != "finish"
@@ -1149,7 +727,7 @@ def started_before_chat(found: dict[str, Any] | None, org: str, on_since: Any, c
     """Whether a session root made at ``created_at`` started while Team chat was off for ``org`` (before
     its activation ``on_since``) and was neither offered nor shared by the person for that activation since:
     such a session is private without a switch. ``found``: the session's row, as ``row`` reads it."""
-    # A row that was never offered and the person never shared is metadata only (a tag): no consent.
+    # A row that was never offered and the person never shared is metadata only: no consent.
     consent = (found or {}).get("sent", {}).get("shared")
     consented = isinstance(consent, dict) and consent == {"org": org, "on_since": on_since}
     metadata_only = found is None or (not found["org"] and not consented)
@@ -1238,17 +816,11 @@ def finish_retired(db: DB, org: str, retired: list[tuple[str, str]]) -> None:
 
 class Uploader:
     """Follows each offered session: status on start, state, milestone and finish, a renewal every
-    ``RENEW_SECONDS``, and a native session's masked log in batches through the outbox."""
+    ``RENEW_SECONDS``. Nothing of a session's conversation is uploaded."""
 
-    def __init__(self, db_factory: Any = DB, *, live: Callable[[DB], dict[str, Any]] = _live_roots,
-                 holds: Any = None) -> None:
+    def __init__(self, db_factory: Any = DB, *, live: Callable[[DB], dict[str, Any]] = _live_roots) -> None:
         self._db_factory = db_factory
         self._live = live
-        self._holds = holds
-        self._followers: dict[str, Any] = {}
-        # A finishing session's captured end, kept with the (org, conv) of the offer it was captured for, until
-        # its finish is queued: a failed drain is tried again up to that end, never to a later one.
-        self._finish_ends: dict[str, tuple[tuple[Any, Any], int]] = {}
         self.org: str | None = None
         # The person the link runs for (set by it; else the one its first pass finds). A link that outlives its
         # account shares nothing for the next one, who has a link, and an uploader, of their own.
@@ -1274,17 +846,13 @@ class Uploader:
                 db.conn.close()
 
     def _tick(self, db: DB, org: str, now: float, account: Account) -> None:
-        holds = self._holds
-        if holds is None:
-            from brindle.daemon.holds import HOLDS as holds
         live = self._live(db)
         addresses: dict[str, str | None] = {}
         for root_id in live:
             if not _stands(db, account):
                 return
-            self._finish_ends.pop(root_id, None)     # running again: its next finish captures a new end
             try:
-                self._step(db, org, root_id, now, addresses, holds, account)
+                self._step(db, org, root_id, now, addresses, account)
             except Exception:  # noqa: BLE001 - one session's trouble never stops the others
                 log.debug("brindle: a session's chat upload failed", exc_info=True)
         for (root_id,) in db.conn.execute("SELECT root_id FROM chat_sessions WHERE org=? AND conv!=''",
@@ -1293,24 +861,14 @@ class Uploader:
                 return
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
-                    self.drain_log(db, root_id, account)
-                except OSError:     # its transcript can't be read: nothing more is shared, the finish still goes
-                    log.debug("brindle: a finishing session's transcript couldn't be read", exc_info=True)
-                except Exception:  # noqa: BLE001 - the last events couldn't be queued: the offer stays open
-                    # and the next tick tries again, before any finish, so no eligible event is lost.
-                    log.debug("brindle: a finishing session's last log events weren't queued", exc_info=True)
-                    continue
-                try:
                     _finish_offer(db, root_id, now, account)
                 except ValueError:
                     with db.tx() as c:
                         if _stands(db, account):
                             _save(c, root_id, conv="")
-                self._followers.pop(root_id, None)
-                self._finish_ends.pop(root_id, None)
                 tell_session_changed(db, org, root_id)
 
-    def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any,
+    def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict,
               account: Account | None = None) -> None:
         account = account or _account(db, org)
         conv = _context(db, org, root_id, addresses, account)
@@ -1330,7 +888,7 @@ class Uploader:
         address = (addresses.get(ws.repo_root) if ws else None) or ""
         if note_offered(db, root_id, org, conv, address=address, account=account):
             queue_status(db, root_id, "start", now, account=account)
-            tell_session_changed(db, org, root_id)           # offered (again), with a tag that may not change
+            tell_session_changed(db, org, root_id)           # offered (again)
         elif not _stands(db, account):
             return      # refused as stale, not unchanged: the offer there now is another account's
         else:
@@ -1343,85 +901,6 @@ class Uploader:
                 queue_status(db, root_id, "state", now, account=account)
             elif now - float((row(db, root_id) or {}).get("status_at") or 0) >= RENEW_SECONDS:
                 queue_status(db, root_id, "renew", now, account=account)
-        settle_permissions(db, root_id, holds, account)
-        self.upload_log(db, root_id, account=account)
-
-    def drain_log(self, db: DB, root_id: str, account: Account | None = None) -> int:
-        """At a session's finish: every event still to share, through the transcript's end as it stands now,
-        in as many batches as that takes, so nothing written since the last tick is left behind. Each batch
-        is checked as a tick's is: once the session is private or no longer offered, nothing more goes. A drain
-        that failed is tried again up to the end it captured for the same offer, not to the transcript's end then."""
-        found = row(db, root_id) or {}
-        offer = (found.get("org"), found.get("conv"))
-        pending = self._finish_ends.get(root_id)
-        if pending is not None and pending[0] == offer:
-            end = pending[1]
-        else:
-            end = _transcript_end(db, root_id)
-            self._finish_ends[root_id] = (offer, end)
-        queued = 0
-        while True:
-            before = int((row(db, root_id) or {}).get("log_seq") or 0)
-            if before >= end:
-                return queued
-            queued += self.upload_log(db, root_id, until=end, account=account)
-            if int((row(db, root_id) or {}).get("log_seq") or 0) <= before:     # refused or nothing read
-                return queued
-
-    def upload_log(self, db: DB, root_id: str, *, until: int | None = None, account: Account | None = None) -> int:
-        """A native session's new transcript events, queued for its log; a terminal CLI's session has no
-        structured log and uploads status only. ``until``: read no event past this seq. Nothing is queued,
-        and the saved position stays, once ``account`` (when given) no longer stands. How many events were
-        queued."""
-        from brindle.daemon.routes_read import native_events_path
-        from brindle.native import events as native_events
-        from brindle.service.errors import ServiceError
-
-        if not offered(db, root_id):
-            return 0
-        root = db.get_agent(root_id)
-        if root is None or root.provider != "native":
-            return 0
-        try:
-            path = native_events_path(db, root_id)
-        except ServiceError:
-            return 0
-        if not path:
-            return 0
-        found = row(db, root_id) or {}
-        since = int(found.get("log_seq") or 0)
-        follower = self._followers.get(root_id)
-        # A failed outbox transaction leaves the follower ahead of the saved position. Reopening
-        # after privacy can leave it behind. In either case resume from the committed boundary.
-        if follower is None or str(follower.path) != path or follower.seq != since:
-            follower = self._followers[root_id] = native_events.Follower(path, since)
-        if until is not None and since >= until:
-            return 0
-        events = follower.events(LOG_BATCH)
-        cursor = follower.seq
-        if until is not None and cursor > until:
-            # Read past the end (a gap, or events appended since it was captured): those wait, and the follower
-            # is read again from the saved position. Lines come in seq order, so nothing up to ``until`` is left.
-            events = [e for e in events if e["seq"] <= until]
-            cursor = until
-            self._followers.pop(root_id, None)
-        events = [e for e in events if e.get("type") != "delta"]
-        if not events and cursor == since:
-            return 0
-        with _lock(root_id), db.tx() as c:
-            # The batch was read before this lock: the person may have gone private (and reopened, moving the
-            # saved position past what was written meanwhile) since. Such a batch is discarded, never saved
-            # over the newer position; the follower is read again from the saved one.
-            now = row(db, root_id) or {}
-            if (not _stands(db, account) or not offered(db, root_id)
-                    or int(now.get("log_seq") or 0) != since):
-                self._followers.pop(root_id, None)
-                return 0
-            queued = _queue_events(db, root_id, events)
-            _save(c, root_id, log_seq=cursor)
-        if queued:
-            _queued(root_id)
-        return queued
 
 
 # -- a3 ---------------------------------------------------------------------------------------------

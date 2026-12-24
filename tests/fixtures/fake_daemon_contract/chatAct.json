@@ -195,6 +195,12 @@
        "boolean"
       ]
      },
+     "pending_decision": {
+      "optional": false,
+      "types": [
+       "null"
+      ]
+     },
      "preset": {
       "optional": false,
       "types": [
@@ -285,6 +291,12 @@
       "optional": false,
       "types": [
        "number"
+      ]
+     },
+     "via": {
+      "optional": false,
+      "types": [
+       "null"
       ]
      },
      "waited": {

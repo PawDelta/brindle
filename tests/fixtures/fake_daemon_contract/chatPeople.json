@@ -9,10 +9,10 @@
      "kinds": {
       "person": {
        "fields": {
-        "goal": {
+        "ai": {
          "optional": false,
          "types": [
-          "null"
+          "boolean"
          ]
         },
         "handle": {
@@ -39,7 +39,7 @@
           "string"
          ]
         },
-        "owner": {
+        "presence": {
          "optional": false,
          "types": [
           "null"
@@ -56,12 +56,6 @@
          "types": [
           "string"
          ]
-        },
-        "tag": {
-         "optional": false,
-         "types": [
-          "null"
-         ]
         }
        },
        "types": [
@@ -70,10 +64,10 @@
       },
       "team": {
        "fields": {
-        "goal": {
+        "ai": {
          "optional": false,
          "types": [
-          "null"
+          "boolean"
          ]
         },
         "handle": {
@@ -100,7 +94,7 @@
           "string"
          ]
         },
-        "owner": {
+        "presence": {
          "optional": false,
          "types": [
           "null"
@@ -116,12 +110,6 @@
          "optional": false,
          "types": [
           "string"
-         ]
-        },
-        "tag": {
-         "optional": false,
-         "types": [
-          "null"
          ]
         }
        },

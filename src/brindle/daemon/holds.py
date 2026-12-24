@@ -422,11 +422,7 @@ async def register(request: Request) -> JSONResponse:
         if not store.register(*fields, float(hold_until), keepable=False):
             return JSONResponse({"error": {"code": "conflict", "message": "resend wait unavailable"}}, 409)
         return JSONResponse({"held": True})
-    about = body.get("about")
-    # Team chat (s2): the offer an offered session's request may be published to, read off the loop before
-    # the hold exists, so a hold made while private or for another audience is never published.
-    offer = await asyncio.to_thread(_hold_offer, fields[0]) if isinstance(about, dict) else None
-    # Checked last: the awaits above are where the app may have just gone. A request
+    # Checked last: the await above is where the app may have just gone. A request
     # the supervisor answers first needs no app until it is the person's (wait).
     if supervise_until is None and not events.connected:
         return JSONResponse({"error": {"code": "no_app", "message": "no app is connected to answer"}}, 503)
@@ -435,53 +431,7 @@ async def register(request: Request) -> JSONResponse:
                           keepable=body.get("keepable") is not False):
         return JSONResponse({"error": {"code": "conflict", "message": "already held, or too many holds"}}, 409)
     hold = HOLDS.held(fields[0], fields[1])
-    if offer is not None and isinstance(about, dict):
-        # Published to that offer's log after the reply, off the loop, and only if it still stands unbroken;
-        # a failure there changes nothing about the hold, which stays the only authority (spec 5.13).
-        asyncio.get_running_loop().run_in_executor(None, _publish_hold, fields[0], fields[1], dict(about), offer)
     return JSONResponse({"held": True, "joined": bool(hold and hold.joined)})
-
-
-def _hold_offer(agent_id: str) -> tuple[str, tuple] | None:
-    """(the agent's session, the offer a hold made now may be published to: session_log.permission_offer),
-    or None when nothing it holds would be published. Never raises: the hold is made whatever happens here."""
-    db = None
-    try:
-        from brindle import autopilot
-        from brindle.db import DB
-        from brindle.pro import session_log
-
-        db = DB()
-        root_id = autopilot.root_of(db, agent_id)
-        offer = session_log.permission_offer(db, root_id)
-        return (root_id, offer) if offer is not None else None
-    except Exception:  # noqa: BLE001 - publishing is information only; the hold goes on unpublished
-        log.debug("brindle: couldn't read a session's Team chat offer", exc_info=True)
-        return None
-    finally:
-        if db is not None:
-            try:
-                db.conn.close()
-            except Exception:  # noqa: BLE001 - nothing more to read through it
-                log.debug("brindle: couldn't close the offer's database", exc_info=True)
-
-
-def _publish_hold(agent_id: str, request_id: str, about: dict, offer: tuple[str, tuple]) -> None:
-    """A ``permission_request`` for a hold of an offered session's, to the offer ``_hold_offer`` read before
-    the hold was made (session_log.publish_permission)."""
-    from brindle.db import DB
-    from brindle.pro import session_log
-
-    root_id, standing = offer
-    db = DB()
-    try:
-        session_log.publish_permission(db, root_id, {"id": request_id, "agent": agent_id,
-                                                     "tool": str(about.get("tool") or ""),
-                                                     "question": str(about.get("question") or "")}, standing)
-    except Exception:  # noqa: BLE001 - publishing is information only; the hold goes on as it is
-        log.debug("brindle: couldn't publish a permission request to Team chat", exc_info=True)
-    finally:
-        db.conn.close()
 
 
 async def chat_verb(request: Request) -> JSONResponse:
@@ -734,8 +684,6 @@ class Holder:
     """A hook's hold on one request: its nonce stays here, in memory."""
 
     joined = False      # the daemon joined it to the same request waiting on the supervisor (Holds.register)
-    # Team chat (s2): {"tool", "question"}, what an offered session's log shows of the request (never the answer).
-    about: dict | None = None
 
     def __init__(self, agent_id: str, request_id: str, digest: str) -> None:
         self.agent_id, self.request_id, self.digest = agent_id, request_id, digest
@@ -750,8 +698,6 @@ class Holder:
         Holds.register's)."""
         body: dict = {"agent_id": self.agent_id, "request_id": self.request_id, "digest": self.digest,
                       "nonce": self.nonce, "hold_until": hold_until}
-        if self.about:
-            body["about"] = self.about
         if not keepable:
             body["keepable"] = False
         if supervise_until is not None:
@@ -796,15 +742,11 @@ class LocalHolder(Holder):
 
         if supervise_until is None and not events.connected:
             return False
-        # On this holder's own thread, never the loop's: the offer is read before the hold is made.
-        offer = _hold_offer(self.agent_id) if self.about else None
         if not HOLDS.register(self.agent_id, self.request_id, self.digest, self.nonce, hold_until,
                               supervise_until, join_key, keepable=keepable):
             return False
         hold = HOLDS.held(self.agent_id, self.request_id)
         self.joined = bool(hold and hold.joined)
-        if self.about and offer is not None:
-            _publish_hold(self.agent_id, self.request_id, dict(self.about), offer)
         return True
 
     def wait(self, seconds: float) -> tuple[bool, str | None]:
