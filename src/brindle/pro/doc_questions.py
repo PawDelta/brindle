@@ -28,6 +28,42 @@ log = logging.getLogger(__name__)
 UNAVAILABLE = "Your supervisor couldn't answer this question. Check your provider and sign-in, then ask again."
 PANE_OBSERVATION = "doc-question-pane-observation"
 BACKGROUND_WORK = "doc-question-background-work"
+REPLY_TOOL_READY = "doc-question-reply-tool-ready"
+
+
+def _startup_expired(agent: Agent) -> bool:
+    return time.time() - (agent.reopened_at or agent.created_at) >= agents.HOOKS_GRACE
+
+
+def reply_tool_listed(agent: Agent) -> None:
+    """Release durable questions after this launch's MCP tool list was written."""
+    if identity_lock.locked_by(agent.id):
+        return
+    db = DB()
+    try:
+        with db.tx() as c:
+            current = db.get_agent(agent.id)
+            if (current is None or current.mode != "doc_question" or current.provider != agent.provider
+                    or (agent.tmux_window and (current.tmux_window, current.tmux_server)
+                        != (agent.tmux_window, agent.tmux_server))
+                    or current.dismissed_at is not None or current.status in ("failed", "done", "paused")):
+                return
+            if not c.execute("INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) VALUES (?,?,'ready')",
+                             (agent.id, REPLY_TOOL_READY)).rowcount:
+                return
+            rows = c.execute("SELECT doc_id, thread_id, owner, waiting_prompt FROM doc_questions"
+                             " WHERE agent_id=? AND state='waiting' ORDER BY rowid", (agent.id,)).fetchall()
+            queued = []
+            for row in rows:
+                message = agents.queue_system_message(db, current, row["waiting_prompt"], pull=False)
+                c.execute("UPDATE doc_questions SET state='sent', message_id=?, waiting_prompt=NULL"
+                          " WHERE doc_id=? AND thread_id=? AND owner=?",
+                          (message[0], row["doc_id"], row["thread_id"], row["owner"]))
+                queued.append(message)
+        for message in queued:
+            agents.hand_over_system_message(db, current, message)
+    finally:
+        db.conn.close()
 
 
 def remember_session(db: DB, agent: Agent, *, owner: str | None = None) -> None:
@@ -149,7 +185,8 @@ def _target(db: DB, doc_id: str, owner: str, view: dict, repo_root: str | None) 
     for row in db.conn.execute("SELECT DISTINCT agent_id FROM doc_questions WHERE doc_id=? AND owner=?",
                                (doc_id, owner)):
         root = db.get_agent(row["agent_id"]) if row["agent_id"] else None
-        if root and root.mode == "doc_question" and _live(root):
+        if (root and root.mode == "doc_question" and _live(root)
+                and (db.mark(root.id, REPLY_TOOL_READY) or not _startup_expired(root))):
             return root
     return None
 
@@ -249,6 +286,16 @@ def _dispatch(db: DB, doc_id: str, thread_id: int, owner: str, repo_root: str | 
         db.conn.execute("UPDATE doc_questions SET message_id=? WHERE doc_id=? AND thread_id=? AND owner=?",
                         (message_id, doc_id, thread_id, owner))
 
+    def claim_delivery() -> bool:
+        if root.mode == "doc_question" and not db.mark(root.id, REPLY_TOOL_READY):
+            # The claim and a readiness notification serialize on this write
+            # transaction. A waiting question has no deliverable inbox row.
+            if claim(root.id, "waiting"):
+                db.conn.execute("UPDATE doc_questions SET waiting_prompt=? WHERE doc_id=? AND thread_id=? AND owner=?",
+                                (mask(prompt), doc_id, thread_id, owner))
+            return False
+        return claim(root.id, "sent")
+
     try:
         root = _target(db, doc_id, owner, view, repo_root)
         prompt = _prompt(doc_id, thread, question, view)
@@ -260,7 +307,7 @@ def _dispatch(db: DB, doc_id: str, thread_id: int, owner: str, repo_root: str | 
             raise ServiceError("forbidden", "the signed-in account changed", 403)
         # The assignment and its message are stored together: a fast answer finds its
         # assignment, and a daemon that ends here leaves both or neither.
-        agents.send_system_message_once(db, root.id, prompt, lambda: claim(root.id, "sent"),
+        agents.send_system_message_once(db, root.id, prompt, claim_delivery,
                                         track_delivery=track_delivery)
         return _assignment(db, doc_id, thread_id, owner)
     except Exception:  # provider errors can contain credentials; never echo or log them
@@ -462,7 +509,7 @@ def _advance_turn(db: DB, agent: Agent, ended_at: float, failed: bool) -> None:
 def sweep(db: DB, owner: str, client, store) -> None:
     """Recover assignments and pending posts on the shared-plan sync pass."""
     rows = db.conn.execute("SELECT DISTINCT agent_id FROM doc_questions WHERE owner=?"
-                           " AND state IN ('sent','reminded')", (owner,)).fetchall()
+                           " AND state IN ('waiting','sent','reminded')", (owner,)).fetchall()
     for row in rows:
         agent_id = row["agent_id"]
         try:
@@ -482,6 +529,12 @@ def sweep(db: DB, owner: str, client, store) -> None:
 
 def _check_assignee(db: DB, agent_id: str | None, owner: str) -> None:
     agent = db.get_agent(agent_id) if agent_id else None
+    if (agent and agent.mode == "doc_question" and not db.mark(agent.id, REPLY_TOOL_READY)
+            and _startup_expired(agent)):
+        # A tool list can release a waiting row first. Once closed, that
+        # question can't be delivered by a late tool list.
+        db.conn.execute("UPDATE doc_questions SET state='closing', waiting_prompt=NULL"
+                        " WHERE owner=? AND agent_id=? AND state='waiting'", (owner, agent_id))
     if agent is None or agent.dismissed_at is not None or _unreachable(agent):
         if agent is not None and db.get_agent(agent.id) != agent:
             return
@@ -491,17 +544,18 @@ def _check_assignee(db: DB, agent_id: str | None, owner: str) -> None:
                 and agents.is_alive(agent)):
             return
         _close_assigned(db, agent_id, owner)
-    elif not agent.headless and (agent.mode == "doc_question" or
-                                 (agent.mode == "interactive" and
-                                  (agent.status == "idle" or
-                                   (agent.provider == "codex" and agent.status == "processing")))):
+        return
+    if not agent.headless and (agent.mode == "doc_question" or
+                               (agent.mode == "interactive" and
+                                (agent.status == "idle" or
+                                 (agent.provider == "codex" and agent.status == "processing")))):
         with agents.delivery_lock(agent.id):
             _check_idle(db, agent, owner)
 
 
 def _close_assigned(db: DB, agent_id: str | None, owner: str) -> None:
-    db.conn.execute("UPDATE doc_questions SET state='closing' WHERE owner=? AND agent_id IS ?"
-                    " AND state IN ('sent','reminded')", (owner, agent_id))
+    db.conn.execute("UPDATE doc_questions SET state='closing', waiting_prompt=NULL WHERE owner=? AND agent_id IS ?"
+                    " AND state IN ('waiting','sent','reminded')", (owner, agent_id))
 
 
 def _check_idle(db: DB, agent: Agent, owner: str) -> None:
