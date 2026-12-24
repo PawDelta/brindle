@@ -107,6 +107,7 @@ def test_switch_applies_without_an_explicit_task_size(db, routing):
     assert pick(weight=None) == NORMAL
 
 
+@pytest.mark.variant("An unsized task's fallback must apply the per-task budget before token saving picks")
 def test_unsized_fallback_checks_budget_before_saving_tokens(repo, routing, monkeypatch):
     pick, _, _, _ = routing
     config = repo / ".brindle" / "config.json"
