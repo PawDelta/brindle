@@ -134,7 +134,7 @@ def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_
 
 
 @pytest.mark.parametrize("state", [
-    "closed",
+    pytest.param("closed", marks=pytest.mark.variant("A closed session must go even when paused ones are kept forever")),
     pytest.param("paused", marks=pytest.mark.variant("A chat the person left paused stays under the same setting")),
     pytest.param("reopened", marks=pytest.mark.variant("Reopening while the patch is saved cancels removal")),
 ])
