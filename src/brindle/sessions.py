@@ -194,7 +194,11 @@ class LiveSession:
 def goal_line(db: DB, root: Agent) -> str:
     """The session's goal on one line, trimmed for a list."""
     ap = db.get_autopilot(root.id)
-    text = (ap.goal if ap and ap.goal else root.task) or ""
+    return one_line((ap.goal if ap and ap.goal else root.task) or "")
+
+
+def one_line(text: str) -> str:
+    """The first line of ``text`` that says anything, trimmed for a list."""
     line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
     return line if len(line) <= 60 else line[:59] + "…"
 

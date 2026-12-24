@@ -154,6 +154,29 @@ def test_l1_a_status_says_an_autopilot_goal_only_never_the_first_prompt_or_a_que
     assert session_log.status_body(db, "boss", "state")["goal"] == "Cache the search index"
 
 
+def test_l1_a_status_an_earlier_version_left_behind_never_sends_the_first_prompt(db, tmp_path, monkeypatch):
+    chat_cache.save_bootstrap(db, ORG, {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": [ADDRESS]}]})
+    lead(db, tmp_path, monkeypatch, task="fix the login for acme")
+    old = {"repo": ADDRESS, "branch": "main", "tag": "main", "goal": "fix the login for acme", "conv": CONV}
+    doc = session_log.doc(ORG, "boss")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("k_old_status", "/status", {
+        **old, "event": "renew", "state": "idle", "idempotency_key": "k_old_status"}), kind="session")
+    server = SessionServer()
+
+    def deliver() -> None:
+        plan_outbox.deliver_chat(db, "usr_me", doc, lambda tail, body: session_log.send_row(
+            db, server, "boss", tail, body), kind="session")
+
+    deliver()
+    with db.tx() as c:      # what an earlier version remembered the server holds
+        session_log._save(c, "boss", sent={"published": {**old, "org": ORG}})
+    assert session_log.queue_status(db, "boss", "finish")
+    deliver()
+
+    assert [(body["event"], body["goal"]) for _, body in server.got] == [("renew", ""), ("finish", "")]
+
+
 class PresenceApi(FakeApi):
     def __init__(self, features: list[str] | None, **kw) -> None:
         super().__init__(**kw)

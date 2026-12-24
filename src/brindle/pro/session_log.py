@@ -345,6 +345,19 @@ def default_tag(branch: str, repo: str, root_id: str) -> str:
     return "s-" + re.sub(r"[^a-z0-9]", "", root_id.lower())[:14]
 
 
+def _marked(goal: str) -> dict[str, str]:
+    """What keeps an autopilot goal's origin with it, in a queued row and in what is remembered as published.
+    It is never sent."""
+    return {GOAL_SOURCE: "autopilot"} if goal else {}
+
+
+def _kept_goal(stored: dict[str, Any]) -> str:
+    """The goal of a stored status that may leave the machine: an unmarked one is an earlier version's, which
+    took the session's first prompt for want of an autopilot goal."""
+    goal = stored.get("goal")
+    return goal if isinstance(goal, str) and stored.get(GOAL_SOURCE) == "autopilot" else ""
+
+
 def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
     """The status of server.md, "Routes: sessions and Active work (s1)", as ``event`` sends it. The session
     must have a row (``note_offered``) and a repository with an address."""
@@ -362,11 +375,11 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
     tag = found.get("tag") or default_tag(branch, address, root_id)
     # Only facts leave the machine: an autopilot goal, never the session's first prompt or a question it asks.
     ap = db.get_autopilot(root_id)
-    goal = sessions.goal_line(db, root) if ap is not None and ap.goal else ""
+    goal = sessions.one_line(ap.goal) if ap is not None and ap.goal else ""
     # The server's bounds (StatusIn): branch 255, goal 500, milestone 200.
     body: dict[str, Any] = {"repo": address, "branch": branch[:255], "tag": tag,
                             "goal": goal[:500], "conv": found.get("conv") or "",
-                            "event": event}
+                            "event": event, **_marked(goal)}
     if event == "finish":
         body["state"] = "finished"
         return body
@@ -447,6 +460,7 @@ LOG_DELETE = "/log/delete"      # the outbox row that deletes a session's upload
 _DROPPABLE = "kind='session' AND state IN ('waiting','refused') AND tail IN ('/status','/log')"
 # The status fields a delivered status is remembered by (``sent["published"]``), all a private finish repeats.
 PUBLISHED = ("repo", "branch", "tag", "goal", "conv")
+GOAL_SOURCE = "goal_source"
 
 
 def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str, *,
@@ -474,7 +488,7 @@ def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str, *,
     published = before["sent"].get("published")
     if (isinstance(published, dict) and published.get("org") == before["org"]
             and published.get("conv") == conv):
-        base, goal = published, published.get("goal") if isinstance(published.get("goal"), str) else ""
+        base, goal = published, _kept_goal(published)
     else:
         tried = db.conn.execute("SELECT payload FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
                                 "AND tail='/status' AND state='waiting' AND (attempted=1 OR ?) "
@@ -488,7 +502,7 @@ def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str, *,
         return None
     # The server's status still requires a tag; a close is not held back for want of a remembered one.
     fields.setdefault("tag", default_tag(fields["branch"], fields["repo"], root_id))
-    return {**fields, "goal": goal, "event": "finish", "state": "finished"}
+    return {**fields, "goal": goal, "event": "finish", "state": "finished", **_marked(goal)}
 
 
 def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> dict[str, Any]:
@@ -624,7 +638,11 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
     if tail == "/status":
         # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
         key = body.get("idempotency_key")
-        body = {k: v for k, v in body.items() if k not in ("idempotency_key", "blocked_on")}   # an old row's
+        goal = _kept_goal(body)
+        # blocked_on: an old row's.
+        body = {k: v for k, v in body.items() if k not in ("idempotency_key", "blocked_on", GOAL_SOURCE)}
+        if "goal" in body:
+            body["goal"] = goal
         # deliver_chat snapshots waiting rows: the person's switch to private may have dropped this one since
         # (its body would republish the goal). A finish it queued is a row of its own
         # and is still there, so it is sent.
@@ -671,7 +689,7 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                         or (account and _owner(db, account[0]) != account[1])):
                     return reply
                 # What the server now holds of the session, for a private switch's finish to repeat and no more.
-                held = {k: body[k] for k in PUBLISHED if isinstance(body.get(k), str)}
+                held = {**{k: body[k] for k in PUBLISHED if isinstance(body.get(k), str)}, **_marked(goal)}
                 fields["sent"] = {**live["sent"], "published": {**held, "tag": fields.get("tag", held.get("tag")),
                                                                 "org": found["org"]}}
                 if live["tag"] != found["tag"]:

@@ -7,6 +7,7 @@ import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import type { Route } from "../../routes";
+import { useChatFeature } from "../Chat/people";
 import { WorkRequest, useWorkRequest } from "../Chat/WorkRequest";
 import { senderOf } from "./ChatRows";
 import { seenAt } from "./items";
@@ -34,8 +35,8 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
   const request = chat.request ?? "";
   const [open, setOpen] = useState(false);
   const who = senderOf(item);
-  // @brindle passed it on. (The generated DTO gains `via` with the daemon's part of this.)
-  const passed = chat.via === "brindle";
+  // @brindle passed it on, said only where the server offers it.
+  const passed = useChatFeature("brindle") && chat.via === "brindle";
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);

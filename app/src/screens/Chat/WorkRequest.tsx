@@ -12,7 +12,7 @@ import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
-import { personName, usePerson } from "./people";
+import { personName, useChatFeature, usePerson } from "./people";
 
 export interface WorkRequestProps {
   request: ChatRequestDTO;
@@ -67,19 +67,21 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   /* A request @brindle passed on: it goes to the person named, and only they can answer it, since their
      session would run the work. */
   const passed = request.via === "brindle";
-  const me = useSyncExternalStore(store ? store.subscribe : noSubscribe, () => store?.getState().chat.me?.sub);
+  // What says so is shown only where the server offers @brindle; who may answer and where holds either way.
+  const shown = useChatFeature("brindle") && passed;
+  const me =useSyncExternalStore(store ? store.subscribe : noSubscribe, () => store?.getState().chat.me?.sub);
   const mine = request.mine === "assignee" || (!!me && request.to?.sub === me);
   const named = personName(usePerson(request.to?.sub));
   const to = named || "a teammate";
   // In the channel everyone reads where it stands, the addressee by name too; their Inbox shows only its answers.
-  const status = passed && (!mine || !!named);
+  const status = shown && (!mine || !!named);
   const from = usePerson(request.from?.sub);
-  const sender = (passed && personName(from)) || senderName(request.from);
-  const decision = !passed ? null : state === "rejected" ? "rejected" : ["working", "completed", "failed"].includes(state) ? "accepted" : null;
+  const sender = (shown && personName(from)) || senderName(request.from);
+  const decision = !shown ? null :state === "rejected" ? "rejected" : ["working", "completed", "failed"].includes(state) ? "accepted" : null;
   const decidedAt = decision && request.exchange?.find((e) => e.type === decision)?.at;
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
-  const no = passed ? "Decline" : "Reject";
-  const why = passed ? "Why are you declining it?" : "Why are you rejecting it?";
+  const no = shown ? "Decline" : "Reject";
+  const why = shown ?"Why are you declining it?" : "Why are you rejecting it?";
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. What @brindle passes on is
      work, whichever plan it is about. */
@@ -124,7 +126,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       <header className="grid gap-0.5">
         <div className="text-xs text-ink-3">
           <b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}
-          {passed && <span data-via="brindle"> · via @brindle</span>}
+          {shown && <span data-via="brindle"> · via @brindle</span>}
           {(!passed || mine || state !== "submitted") && <> · <span data-request-state={state}>{STATES[state] ?? state}</span></>}
         </div>
         <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
@@ -179,7 +181,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
           <button type="button" className={main} disabled={busy || (chooseCheckout && !repo)}
             onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
           {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
-          {passed && <span className="text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
+          {shown && <span className="text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
       {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}

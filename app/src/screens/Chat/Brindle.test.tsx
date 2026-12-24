@@ -109,9 +109,13 @@ it.each([
 const passed: ChatRequestDTO = { request: "wr_1", kind: "work", state: "submitted", from: { kind: "person", sub: "u_david", handle: "david" },
   to: { sub: "u_sam" }, title: "Cap the queue", about: { plan: "adoc_1" }, exchange: [], version: 1, via: "brindle", actions: ["accept", "reject"] };
 
-it.each([["u_sam", true], ["u_david", false], ["u_maya", false]])("a request passed on by @brindle offers %s Accept: %s", (me, offered) => {
-  render(<WorkRequest request={passed} client={client} repos={["/repos/search", "/repos/ui"]} onDone={vi.fn()} />, { wrapper: within_(chatStore(["brindle"], me)) });
-  expect(document.querySelector('[data-via="brindle"]')).not.toBeNull();
+it.each([
+  ["u_sam", true, ["brindle"]], ["u_david", false, ["brindle"]], ["u_maya", false, ["brindle"]],
+  // A server without @brindle says nothing of it; who may accept, and in which checkout, holds all the same.
+  ["u_sam", true, []], ["u_david", false, []],
+])("a request passed on by @brindle offers %s Accept: %s, on a server with %j", (me, offered, features) => {
+  render(<WorkRequest request={passed} client={client} repos={["/repos/search", "/repos/ui"]} onDone={vi.fn()} />, { wrapper: within_(chatStore(features, me)) });
+  expect(!!document.querySelector('[data-via="brindle"]')).toBe(features.includes("brindle"));
   expect(!!screen.queryByRole("button", { name: "Accept" })).toBe(offered);
   // Accepting it starts a session, so it asks for the checkout, as a plan's answer would not.
   expect(!!screen.queryByRole("combobox")).toBe(offered);

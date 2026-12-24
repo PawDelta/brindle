@@ -4,13 +4,17 @@
 
 import { expect, test, type Page } from "@playwright/test";
 
+type Passed = Record<string, unknown> & { request: string; seq: number; title: string; created_at: number; to: { sub: string };
+  from: Record<string, unknown>; via: string };
 type Fake = {
   chatSent: { conv: string; text: string; mentions: { handle: string; sub: string }[] }[];
   chatArrive(conv: string, message: Record<string, unknown>): void;
-  data: { chat: {
+  publish(type: string, extra: Record<string, unknown>): void;
+  data: { inbox: Record<string, unknown>[]; chat: {
+    state: { me: { sub: string } };
     pending: { client_id: string }[];
     members: Record<string, { sub: string }[]>;
-    requests: { state: string; exchange: { by: { sub: string }; type: string }[] }[];
+    requests: { request: string; exchange: { by: { sub: string }; type: string }[] }[];
   } };
 };
 
@@ -25,7 +29,7 @@ async function general(page: Page, scene = "team-brindle") {
   return channel;
 }
 
-/* Sends `text` in #general, then delivers it back as message 3, with what the server adds to it. */
+/* Sends `text` in #general, then delivers it back as message 2, with what the server adds to it. */
 async function send(page: Page, text: string, added: Record<string, unknown> = {}) {
   const box = page.getByPlaceholder("Message #general");
   await box.fill(text);
@@ -33,10 +37,28 @@ async function send(page: Page, text: string, added: Record<string, unknown> = {
   await expect.poll(() => page.evaluate(() => (window as unknown as { fake: Fake }).fake.chatSent.length)).toBe(1);
   return page.evaluate(([text, added]) => {
     const fake = (window as unknown as { fake: Fake }).fake;
-    fake.chatArrive("c_general", { id: "c_general:3", seq: 3, at: Date.now() / 1000, by: { kind: "person", sub: "u_david", handle: "david" },
-      kind: "message", text, client_id: fake.data.chat.pending[0].client_id, ...(added as Record<string, unknown>) });
-    return fake.chatSent[0].mentions.map((m) => m.sub);
+    const key = fake.data.chat.pending[0].client_id;
+    fake.chatArrive("c_general", { id: "c_general:2", seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_david", handle: "david" },
+      kind: "message", text, client_id: key, ...(added as Record<string, unknown>) });
+    return { key, text: fake.chatSent[0].text, mentions: fake.chatSent[0].mentions.map((m) => m.sub) };
   }, [text, added] as const);
+}
+
+/* What the server and the daemon's chat link deliver when @brindle passes a request on: the request, its card
+   in #general, and for the person it names an Inbox row. */
+async function passOn(page: Page, request: Passed) {
+  await page.evaluate((request) => {
+    const fake = (window as unknown as { fake: Fake }).fake;
+    fake.data.chat.requests.push({ ...request, exchange: [] });
+    fake.chatArrive("c_general", { id: `c_general:${request.seq}`, seq: request.seq, at: request.created_at, by: { kind: "brindle" },
+      kind: "work_request", request: request.request, text: request.title });
+    if (fake.data.chat.state.me.sub !== request.to.sub) return;
+    const key = `chat-req:${request.request}`;
+    fake.data.inbox.push({ kind: "chat_work_request", reason: "Asks for work", inbox_group: "needs_you", read: false, item_key: key,
+      excerpt: request.title, from_person: true, chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: request.seq,
+        request: request.request, waiting: true, sender: request.from, sender_kind: "person", via: request.via } });
+    fake.publish("inbox.changed", {});
+  }, request);
 }
 
 test("asking @brindle gets a labelled answer in a thread, with its sources", async ({ page }) => {
@@ -51,16 +73,16 @@ test("asking @brindle gets a labelled answer in a thread, with its sources", asy
     .toEqual(["@here", "brindle", "u_ana", "u_david", "u_maya", "u_sam"]);
 
   const mentioned = await send(page, "@brindle what is left on the index rebuild?", { replies: 1 });
-  expect(mentioned).toEqual(["brindle"]);
+  expect(mentioned.mentions).toEqual(["brindle"]);
   await page.evaluate((plan) => {
-    (window as unknown as { fake: Fake }).fake.chatArrive("c_general", { id: "c_general:3:1", seq: 1, root: 3, at: Date.now() / 1000,
+    (window as unknown as { fake: Fake }).fake.chatArrive("c_general", { id: "c_general:2:1", seq: 1, root: 2, at: Date.now() / 1000,
       by: { kind: "brindle" }, kind: "brindle_answer", text: "Two milestones are left.", sources: [
         { kind: "plan", id: plan, title: "Search index rebuild", detail: "Building · 3 of 5 milestones", linked: true },
         { kind: "plan", id: "adoc_89abcdef0123456789abcdef", title: "Reindex cut-over runbook", detail: "Not shared with you", linked: false },
       ] });
   }, PLAN);
 
-  await channel.locator('[data-testid="message-row"][data-seq="3"]').getByRole("button", { name: "1 reply" }).click();
+  await channel.locator('[data-testid="message-row"][data-seq="2"]').getByRole("button", { name: "1 reply" }).click();
   const answer = page.getByTestId("thread-panel").getByTestId("message-row").filter({ hasText: "Two milestones are left." });
   await expect(answer.getByTestId("ai-badge")).toBeVisible();
 
@@ -85,22 +107,33 @@ test("mentioning someone outside the channel offers to add them", async ({ page 
 });
 
 test("a work request passed through @brindle reaches Sam's Inbox, and only Sam can accept it", async ({ page }) => {
-  // David, who asked: the mentions go out, and the card has nothing for him to accept.
+  // David asks: nothing is there to answer until @brindle has passed it on.
   const channel = await general(page);
-  expect((await send(page, "@brindle can @sam run this")).sort()).toEqual(["brindle", "u_sam"]);
-  const sent = channel.getByTestId("work-request");
+  await expect(channel.getByTestId("work-request")).toHaveCount(0);
+  const asked = await send(page, "@brindle can @sam run this");
+  expect([...asked.mentions].sort()).toEqual(["brindle", "u_sam"]);
+
+  // The request made from that send, for the person it mentioned.
+  const request: Passed = { request: `wr_${asked.key}`, kind: "work", state: "submitted", seq: 3, conv: "c_general",
+    from: { kind: "person", sub: "u_david", handle: "david" }, to: { sub: asked.mentions.find((sub) => sub !== "brindle")! },
+    title: asked.text, text: asked.text, about: { repo: "github.com/acme/search" }, allow: { write_files: false },
+    created_at: Date.now() / 1000, waited: 0, open_question: false, version: 1, via: "brindle" };
+  await passOn(page, request);
+  const sent = channel.locator(`[data-testid="work-request"][data-request="${request.request}"]`);
   await expect(sent.locator('[data-via="brindle"]')).toBeVisible();
   await expect(sent.locator('[data-state="waiting-for"]')).toContainText("Sam");
   await expect(sent.getByRole("button", { name: "Accept" })).toHaveCount(0);
 
-  // Sam: the Inbox row says who it came through, and the card has Accept.
+  // Sam's Inbox gets the same request, says who it came through, and the card has Accept.
   await page.goto("/shots/preview.html?scene=team-brindle-sam&theme=light&renderer=dom");
   await page.waitForSelector("html[data-ready]");
-  const row = page.locator('[data-testid="chat-row"][data-kind="chat_work_request"]');
+  await passOn(page, request);
+  const row = page.locator(`[data-testid="chat-row"][data-request="${request.request}"]`);
   await expect(row.locator('[data-via="brindle"]')).toBeVisible();
   await row.getByTestId("chat-row-show").click();
   await row.getByTestId("work-request").getByRole("button", { name: "Accept" }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { fake: Fake }).fake.data.chat.requests[0].exchange.map((e) => `${e.type}:${e.by.sub}`)))
+  await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
+    .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}`), request.request))
     .toEqual(["accepted:u_sam"]);
 });
 
@@ -113,7 +146,17 @@ test("Settings has @brindle's Notifications row and, for an admin, its Organizat
   await page.getByRole("tab", { name: "Organization" }).click();
   const brindle = page.getByTestId("org-setting-brindle_in_channels");
   await expect(brindle).toBeVisible();
-  await expect(page.getByTestId("org-setting-git_locations")).toContainText("github.com/acme");
+  // Git locations are one per line; what was saved is what the panel reads back when opened again.
+  const git = page.getByTestId("org-setting-git_locations");
+  await git.getByRole("button", { name: "Change Git locations" }).click();
+  await git.getByRole("textbox", { name: "Git locations" }).fill("github.com/acme\n  gitlab.com/acme-labs  \n\n");
+  await git.getByRole("button", { name: "Save for everyone" }).click();
+  await expect(git).toHaveAttribute("data-state", "reading");
+  await page.getByRole("tab", { name: "Notifications" }).click();
+  await page.getByRole("tab", { name: "Organization" }).click();
+  await git.getByRole("button", { name: "Change Git locations" }).click();
+  await expect(git.getByRole("textbox", { name: "Git locations" })).toHaveValue("github.com/acme\ngitlab.com/acme-labs");
+  await git.getByRole("button", { name: "Cancel" }).click();
 
   // With Team chat off, the settings that depend on it can't be changed.
   const chat = page.getByTestId("org-setting-team_chat");
