@@ -254,3 +254,16 @@ test("a plan's versions: a draft is asked for approval, approved and built, and 
   await expect(shown).toHaveAttribute("data-state", "building");
   await expect(shown).toHaveAttribute("data-version", "1");
 });
+
+test("a long Docs list stays inside the window and scrolls to its last doc", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto("/shots/visuals.html?theme=dark");
+  await page.getByTestId("visuals-button").click();
+  const panel = page.getByTestId("visuals-panel");
+  await panel.locator('[data-testid^="visual-row-"]').first().evaluate((row) => { for (let n = 0; n < 40; n++) row.after(row.cloneNode(true)); });
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await panel.hover();
+  await page.mouse.wheel(0, 5000);
+  await expect(panel.locator("button").last()).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: testInfo.outputPath("long-docs-list.png") });
+});

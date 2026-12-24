@@ -9020,12 +9020,17 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
 
             processes.detach([*brindle_invocation(), "_flush", agent_id, "--delay",
                           str(get_provider(agent.provider).ready_delay)])
-        from brindle import wake
+        if agent.provider == "claude":
+            from brindle import memory_index, wake
 
-        if agent.provider == "claude" and wake.pokeable(agent):
-            # Watched for the session's FileChanged waiter hook (wake.poke).
-            return {"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                           "watchPaths": [str(wake.poke_path(agent_id))]}}
+            output = {"hookEventName": "SessionStart"}
+            if wake.pokeable(agent):
+                # Watched for the session's FileChanged waiter hook (wake.poke).
+                output["watchPaths"] = [str(wake.poke_path(agent_id))]
+            if context := memory_index.hook_context(db, agent, payload):
+                output["additionalContext"] = context
+            if len(output) > 1:
+                return {"hookSpecificOutput": output}
     elif event == "prompt-submit":
         # Queued messages (worker results) are typed into an idle chat too;
         # only a prompt brindle didn't deliver is the user speaking.
