@@ -387,6 +387,7 @@ def handoffs(brindle_home, monkeypatch, spawned):  # noqa: F811 - the imported f
     return ready, spawned
 
 
+@pytest.mark.variant("a declined offer must hold for that limit, yet not block the automatic switch at the next one")
 def test_j8_supervisor_is_asked_then_handed_off(record, db, repo, handoffs):
     ready, spawned = handoffs  # noqa: F811
     with record("J8") as j:
