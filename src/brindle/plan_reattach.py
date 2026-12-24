@@ -15,15 +15,30 @@ def _stopped(db: DB, root: Agent | None) -> bool:
                                  or root.status == "failed" and not plan_find._live(db, root))
 
 
-def _can_continue(db: DB, root: Agent | None, plan_id: str) -> bool:
-    """Whether continuing ``root`` brings this plan back: its worktree is still there, its work
-    didn't move to another session, and this is the plan plans.reopen_with_session reopens."""
-    if not _stopped(db, root) or db.mark(root.id, sessions.TRANSFERRED_TO):
-        return False
-    ws = db.get_workspace(root.workspace_id)
-    newest = db.conn.execute("SELECT id FROM plans WHERE root_id=? ORDER BY created_at DESC LIMIT 1",
-                             (root.id,)).fetchone()
-    return ws is not None and os.path.isdir(ws.path) and newest is not None and newest["id"] == plan_id
+def _rival(db: DB, root_id: str, plan_id: str) -> bool:
+    """Whether session ``root_id`` has, or gets back when continued (plans.reopen_with_session),
+    another plan the person hasn't approved: a session holds one at a time."""
+    rows = db.conn.execute("SELECT id, state FROM plans WHERE root_id=? ORDER BY created_at DESC", (root_id,)).fetchall()
+    return any(r["id"] != plan_id and (r["state"] in plans.HOLDING or i == 0 and r["state"] == plans.CLOSED)
+               for i, r in enumerate(rows))
+
+
+def _owner(db: DB, root: Agent | None, plan_id: str) -> str:
+    """Which session takes the plan: its own, still ``running`` or to be ``continued``, or a
+    ``new`` one. Refused, with nothing started, when its own runs but can't take it."""
+    if root is None:
+        return "new"
+    moved = db.mark(root.id, sessions.TRANSFERRED_TO) is not None
+    free = not moved and not _rival(db, root.id, plan_id)
+    if _stopped(db, root):
+        ws = db.get_workspace(root.workspace_id)
+        return "continued" if free and ws is not None and os.path.isdir(ws.path) else "new"
+    if not plan_find._live(db, root):
+        return "new"
+    if free and root.dismissed_at is None and root.status != "done":
+        return "running"
+    raise ServiceError("plan_live", "This plan's session is still running and can't take it back now: it has another "
+                       "open plan, or is closing. Finish that plan or close the session, then send this back.", 409)
 
 
 def _new_session(db: DB, plan_id: str, repo_root: str) -> None:
@@ -79,20 +94,23 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
         if follow_up and p["owner"] != (shared_docs.account() or ""):
             return body, False      # plan_followup refuses it
         plans._check_version_on_screen(db.conn, p, body.get("on_screen_version", plans.NOT_SAID))
-        plans._feedback(db, p, body.get("picks"), body.get("comments"), body.get("note"))
-        plan_docs._attachments(db, p, body.get("attachments"))
-        if _can_continue(db, root, plan_id):
-            svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
-        else:
-            _new_session(db, plan_id, p["visual"]["repo_root"])
-        rev = p["rev"]
-        if plans.phase(db, plan_id) == plans.P_APPROVED:    # it may ask the Library, and fail: nothing is lost yet
-            rev = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev)["draft_rev"]
-        with db.tx() as c:      # sent back before, to a session that stopped: this verdict replaces that one
-            c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state='redirected'", (plan_id, rev))
-        body = {**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev}
         before = p["decision"] or {}
         again = before.get("approved") is False
         if again:       # the comments on the doc come from plan_docs.pending
-            body |= {k: body.get(k) or before.get(k) for k in ("note", "comments")}
-        return body, again
+            body = {**body, "note": "\n\n".join(n for n in (before.get("note"), body.get("note")) if n) or None,
+                    "comments": [*(before.get("comments") or []), *(body.get("comments") or [])]}
+        plans._feedback(db, p, body.get("picks"), body.get("comments"), body.get("note"))
+        plan_docs._attachments(db, p, body.get("attachments"))
+        owner = _owner(db, root, plan_id)
+        if owner == "continued":
+            svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
+        elif owner == "new":
+            _new_session(db, plan_id, p["visual"]["repo_root"])
+        rev = p["rev"]
+        # This plan, whichever one continuing the session reopened; a verdict sent before is replaced by this one.
+        with db.tx() as c:
+            c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state IN ('redirected',?)",
+                      (plan_id, rev, plans.CLOSED))
+        if plans.phase(db, plan_id) == plans.P_APPROVED:
+            rev = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev)["draft_rev"]
+        return {**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev}, again

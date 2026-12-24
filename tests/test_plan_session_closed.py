@@ -306,7 +306,7 @@ def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, work
         assert sum("Cover migration." in m for m in got) == 1
     if ended in ("closed", "removed", "sent"):      # what it was sent before still reaches it
         assert "Name the owner." in got[-1] and plans.SENT_BACK_BLANK not in got[-1]
-        assert ended != "sent" or "Shorter." in got[-1]
+        assert "Shorter." in got[-1]
     revised = plans.propose(db, supervisor, "# Test plan\n\n## Goal\n\nCover migration.", plan_id=pid)
     assert (revised["rev"], revised["state"]) == (sent.json()["rev"] + 1, "open")
 
@@ -342,3 +342,25 @@ def test_a_refused_send_back_starts_no_session(db, worktree_session, monkeypatch
         got = client.post(f"/v1/plans/{pid}/decide", json={"rev": 1, "approved": False, **refused})
     assert got.status_code in (400, 409)
     assert (plans.get(db, pid)["root_id"], plans.get(db, pid)["state"]) == (root.id, "redirected")
+
+
+@pytest.mark.parametrize("newer", [
+    pytest.param("approved", marks=pytest.mark.variant("review: an older closed plan started a session on every press")),
+    pytest.param("open", marks=pytest.mark.variant("a session never holds two unapproved plans: refused, none started")),
+])
+def test_send_back_on_a_running_sessions_older_closed_plan(db, worktree_session, monkeypatch, newer):
+    root, pid = worktree_session
+    monkeypatch.setattr(plan_ownership, "_start_session", lambda *args: pytest.fail("a session was started"))
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
+    db.conn.execute("UPDATE plans SET state='closed' WHERE id=?", (pid,))
+    db.conn.commit()
+    visual_offers.person_spoke(db, root, "Make a planning doc.")
+    other = plans.propose(db, root, "# Newer plan\n\n## Goal\n\nSomething else.")["id"]
+    if newer == "approved":
+        plans.decide(db, other, 1, True, approval=PERSON_IN_APP, then_build=True)
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        got = client.post(f"/v1/plans/{pid}/decide", json={"rev": 1, "approved": False, "note": "Cover migration."})
+    assert got.status_code == (200 if newer == "approved" else 409), got.text
+    assert plans.get(db, pid)["root_id"] == root.id
+    assert plans.get(db, pid)["state"] == ("redirected" if newer == "approved" else "closed")
