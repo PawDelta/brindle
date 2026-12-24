@@ -898,6 +898,7 @@ export interface ChatInboxDTO {
   key: string;
   org: string;
   request?: string | null;
+  request_role?: ("assignee" | "sender") | null;
   root?: number | null;
   sender?: ChatSenderDTO | null;
   sender_kind?: string | null;

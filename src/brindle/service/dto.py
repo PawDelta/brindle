@@ -329,6 +329,7 @@ class ChatInboxDTO(_DTO):
     count: int = 1
     waiting: bool = False
     request: str | None = None   # a work_request row's request
+    request_role: Literal["assignee", "sender"] | None = None  # the person's side of it (an older server: None)
     via: str | None = None       # a work_request sent through @brindle: "brindle"
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold

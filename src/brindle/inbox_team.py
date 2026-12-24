@@ -127,7 +127,9 @@ def _chat_row(r: dict) -> dict | None:
         session, perm = session or parts[1], perm or parts[2]
     sender = r.get("from") if isinstance(r.get("from"), dict) else {}
     seq, root, reply = r.get("seq"), r.get("root"), r.get("thread_seq")
+    role = r.get("request_role")
     chat = ChatInboxDTO(
+        request_role=role if role in ("assignee", "sender") else None,
         key=key, org=org, conv=conv, conv_name=_text(r.get("conv_name")),
         seq=seq if _int(seq, -1) >= 0 else None, root=root if _int(root) > 0 else None,
         thread_seq=reply if _int(reply) > 0 else None,
@@ -426,8 +428,10 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
         if "chat" in r:
             chat = ChatInboxDTO.model_validate(r["chat"])
             sender = chat.sender
+            # Their own request waits on the person when a question about it is open: asked, not asked for work.
+            said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
             out.append((r["created_at"], InboxItemDTO(
-                kind=CHAT_KINDS[r["kind"]], reason=CHAT_REASON[r["kind"]], inbox_group=group(r["kind"], chat=chat),
+                kind=CHAT_KINDS[r["kind"]], reason=CHAT_REASON[said], inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
             continue

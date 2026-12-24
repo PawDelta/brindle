@@ -648,10 +648,14 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
         _chat_item("chat:c_other:1", "mention", org=None),
         _chat_item("chat:c_general:6", "told", seq=6, via="brindle", root=2, thread_seq=3),   # what @brindle passed on, in a thread
         _chat_item("chat-rule:sg_1:c_general", "rule_suggestion", waiting=True, seq=7, suggestion="sg_1"),
+        # The person's own request, waiting on their answer to a question.
+        _chat_item("chat-req:r_8", "work_request", waiting=True, request="r_8", request_role="sender"),
     ]
     lifecycle._poll_review_queue()
 
     rows = {i["item_key"]: i for i in _inbox(daemon) if i.get("chat")}
+    own = rows.pop("chat-req:r_8")
+    assert own["chat"]["request_role"] == "sender" and own["reason"] != rows["chat-req:r_9"]["reason"]
     rule = rows.pop("chat-rule:sg_1:c_general")
     assert (rule["kind"], rule["inbox_group"], rule["chat"]["suggestion"]) == ("chat_rule_suggestion", "needs_you", "sg_1")
     assert sorted(rows) == ["chat-perm:s_1:p_2", "chat-req:r_9", "chat:c_general:4", "chat:c_general:5", "chat:c_general:6"]

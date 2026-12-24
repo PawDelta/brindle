@@ -44,10 +44,12 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
   };
   // Not waiting: news of a settled request, the person's own or one sent to them.
   const waiting = !!chat.waiting;
-  const what = waiting ? "asks for work" : "· a work request";
+  // The person's own request waits on them when a question about it is open (an older server doesn't say).
+  const asks = !waiting ? undefined : chat.request_role === "sender" ? "question" : "work";
+  const what = asks === "question" ? "asked you a question" : asks ? "asks for work" : "· a work request";
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
-      data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${what}`}>
+      data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-asks={asks} data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${what}`}>
       <div className="iq-r">
         <span className="iq-u" />
         <PersonAvatar name={passed ? "brindle" : chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined}
@@ -55,7 +57,7 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
         <div className="iq-tx">
           <div className="iq-t" data-field="title"><b>{who}</b> <span className="text-ink-2">{what}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
           {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
-          {passed && waiting && <div className="iq-m" data-field="only-you">Only you can accept it: your session would run the work</div>}
+          {passed && asks === "work" && <div className="iq-m" data-field="only-you">Only you can accept it: your session would run the work</div>}
         </div>
         <div className="iq-end">
           {waiting && <span className="iq-pill" data-state="waiting">waiting</span>}

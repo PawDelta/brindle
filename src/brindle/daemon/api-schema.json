@@ -4049,6 +4049,22 @@
           "default": null,
           "title": "Request"
         },
+        "request_role": {
+          "anyOf": [
+            {
+              "enum": [
+                "assignee",
+                "sender"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Role"
+        },
         "root": {
           "anyOf": [
             {
@@ -9732,6 +9748,22 @@
               ],
               "default": null,
               "title": "Request"
+            },
+            "request_role": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "assignee",
+                    "sender"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Request Role"
             },
             "root": {
               "anyOf": [

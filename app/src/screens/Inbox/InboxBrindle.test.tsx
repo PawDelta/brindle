@@ -43,8 +43,15 @@ it.each([
   ["brindle", ["brindle"], true], [undefined, ["brindle"], false], ["brindle", [], false],
 ])("a work request's row says it came via %s, on a server with %j: %s", (via, features, passed) => {
   render(<StoreContext.Provider value={storeWith(features)}>
-    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via })} {...props} />
+    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via, waiting: true })} {...props} />
   </StoreContext.Provider>);
   expect(!!document.querySelector('[data-via="brindle"]')).toBe(passed);
   expect(!!document.querySelector('[data-field="only-you"]')).toBe(passed);
+});
+
+it.each([["sender", "question"], [undefined, "work"]])("a waiting request row whose reader is its %s asks for %s", (request_role, asks) => {
+  render(<StoreContext.Provider value={storeWith([])}>
+    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", waiting: true, request_role })} {...props} />
+  </StoreContext.Provider>);
+  expect(screen.getByTestId("chat-row").dataset.asks).toBe(asks);
 });
