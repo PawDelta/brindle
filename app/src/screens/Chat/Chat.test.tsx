@@ -313,10 +313,39 @@ describe("Chat draft_isolation", () => {
   };
   const press = (card: HTMLElement, name: string) => act(async () => { fireEvent.click(within(card).getByRole("button", { name })); });
 
-  it.each([["a server that says what was decided", false], ["an older server", true]])(
-    "starts a suggestion at its repository, and Undo takes the team rule it added out again (%s)", async (_, older) => {
+  it("a card that couldn't read what was decided offers nothing, and reads again when the link changes", async () => {
     const { store, chat, client } = sender();
-    if (older) client.chatSuggestion = async () => { throw new DaemonError("not_found", "no such route", 404); };
+    const read = client.chatSuggestion.bind(client);
+    client.chatSuggestion = async () => { throw new DaemonError("not_found", "no such route", 404); };
+    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
+    const [card] = await suggested(client, store);
+    expect(card.dataset.state).toBe("unread");
+    expect((within(card).getAllByRole("button") as HTMLButtonElement[]).map((b) => b.disabled)).toEqual([true, true]);
+    client.chatSuggestion = read;
+    act(() => store.dispatch({ type: "chat_state", state: { ...chat.state, link: "offline" } }));
+    await waitFor(() => expect(card.dataset.state).toBe("open"));
+  });
+
+  it("leaving the screen during Undo still takes the decision back", async () => {
+    const { store, chat, daemon, client } = sender();
+    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
+    const [card] = await suggested(client, store);
+    await press(card, "Add as a team rule");
+    const remove = client.chatDeleteRule.bind(client);
+    let release: (() => void) | undefined;
+    client.chatDeleteRule = async (...args) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return remove(...args);
+    };
+    await press(card, "Undo");
+    await waitFor(() => expect(release).toBeDefined());
+    cleanup();
+    await act(async () => release!());
+    await waitFor(() => expect(daemon.chatDecisions.map((d) => d.action)).toEqual(["add", "undo"]));
+  });
+
+  it("starts a suggestion at its repository, and Undo takes the team rule it added out again", async () => {
+    const { store, chat, client } = sender();
     chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1", repo: "github.com/acme/api" } }));
     const [card] = await suggested(client, store);
     const scopes = within(card).getAllByRole("radio") as HTMLInputElement[];
@@ -373,11 +402,17 @@ describe("Chat draft_isolation", () => {
     await press(card, "Undo");
     await waitFor(() => expect(card.dataset.state).toBe("open"));
     expect((await client.chatRules()).rules).toEqual([]);
-    // A teammate gets there first: this press changes nothing, and what they chose is shown.
-    daemon.chatRuled.set("sg_1 c_general", { decision: "not_now", rule: null, committed: null });
+    // A teammate gets there first: this press changes nothing, and what they chose is shown, with the rule
+    // that still stands beside it, which Undo removes.
+    await client.chatPutRule("team/left", { text: "Left behind", scope: { kind: "org" } });
+    daemon.chatRuled.set("sg_1 c_general", { decision: "not_now", rule: "team/left", committed: null });
     await press(card, "Add as a team rule");
     await waitFor(() => expect(card.dataset.state).toBe("not_now"));
     expect(within(card).getByRole("alert")).toBeTruthy();
+    expect((await client.chatRules()).rules.map((r) => r.name)).toEqual(["team/left"]);
+    expect(card.querySelector("[data-remote=rule-text]")?.textContent).toBe("Left behind");
+    await press(card, "Undo");
+    await waitFor(() => expect(card.dataset.state).toBe("open"));
     expect((await client.chatRules()).rules).toEqual([]);
   });
 

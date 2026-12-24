@@ -1740,14 +1740,14 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
 
 
 def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monkeypatch):
-    """A card shows what the server says was decided. A first decision never replaces a colleague's (a server
-    without ``expect_undecided`` is asked without it), this machine's file is named once the rule is in it,
-    and a repo add whose answer was lost is finished by undoing it and adding again."""
-    from brindle import chat_cache
+    """A card shows what the server says was decided. A first decision never replaces a colleague's, this
+    machine's file is named once the rule is in it, a repo add whose answer was lost is finished by undoing
+    it and adding again, and adding again with other text leaves one entry, the new one."""
+    from brindle import chat_cache, learned_rules
 
     api = ProposalsApi()
     signed_in(monkeypatch, api)
-    server = {"knows": False, "decided": None, "lose": False}
+    server = {"decided": None, "lose": False}
 
     def call(method, tail, body=None):
         if method == "GET":
@@ -1757,11 +1757,8 @@ def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monk
                 raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
             server["decided"] = None
             return {"decided": None}
-        if "expect_undecided" in body:
-            if not server["knows"]:
-                raise chat_link.ChatError(422, "invalid_request", "expect_undecided")
-            if server["decided"]:
-                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+        if "expect_undecided" in body and server["decided"]:
+            raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
         server["decided"] = "not_now" if body["action"] == "not_now" else f"add:{body['scope']}"
         if server["lose"]:
             server["lose"] = False
@@ -1786,11 +1783,11 @@ def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monk
         return client.post("/v1/chat/suggestions/sg_1/decide", json={"conv": CONV, **body})
 
     add = {"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True}
-    older = press(action="not_now", expect_undecided=True)
-    assert older.status_code == 200, older.text
+    learned_rules.write_team_rule(db, str(checkout), "sg_0", "Keep this one.")
+    declined = press(action="not_now", expect_undecided=True)
+    assert declined.status_code == 200, declined.text
     assert read() == ("not_now", None)
 
-    server["knows"] = True
     theirs = press(**add)
     assert (theirs.status_code, theirs.json()["error"]["code"]) == (409, "already_decided")
     assert press(action="undo", expect="add:org").status_code == 409       # decided otherwise since
@@ -1805,3 +1802,8 @@ def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monk
     assert added.status_code == 200, added.text
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
     assert read() == ("add:repo", added.json()["committed"])
+    assert press(action="undo", expect="add:repo").status_code == 200
+    assert press(**{**add, "text": "Pin the parser version."}).status_code == 200
+    pack = Path(added.json()["committed"]).read_text()
+    assert (pack.count("; rule sg_1)"), "Pin the parser version." in pack, "Pin the parser. " in pack,
+            "Keep this one." in pack) == (1, True, False, True)

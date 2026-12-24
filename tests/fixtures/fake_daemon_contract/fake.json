@@ -234,7 +234,7 @@
    "body": {
     "decided": "accepted",
     "rule": {
-     "name": "team/sg_1",
+     "name": "team/sg_1-c_general",
      "version": 4
     },
     "committed": null,

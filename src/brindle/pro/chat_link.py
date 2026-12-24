@@ -551,8 +551,7 @@ class ChatApi:
         return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
     def suggestion(self, suggestion: str, conv: str) -> dict:
-        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``. A server from
-        before this route answers 404 or 405."""
+        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``."""
         path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}"
         return self._call("GET", f"{path}?{urllib.parse.urlencode({'conv': conv})}")
 
@@ -560,14 +559,7 @@ class ChatApi:
         """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
         path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
         fields = ("action", "scope", "text", "conv", "expect_undecided", "expect")
-        sent = {k: body[k] for k in fields if body.get(k) is not None}
-        try:
-            return self._call("POST", path, sent)
-        except ChatError as e:
-            # A server that doesn't know the field refuses it: asked without, as before it existed.
-            if "expect_undecided" not in sent or e.status != 422 or e.code != "invalid_request":
-                raise
-            return self._call("POST", path, {k: v for k, v in sent.items() if k != "expect_undecided"})
+        return self._call("POST", path, {k: body[k] for k in fields if body.get(k) is not None})
 
     # a3
     def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:

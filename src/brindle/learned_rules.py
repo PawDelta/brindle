@@ -639,11 +639,14 @@ def write_rule(repo_root: str, r: LearnedRule) -> Path:
         return _write_rule(path, r)
 
 
-def _write_rule(path: Path, r: LearnedRule) -> Path:
+def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> Path:
+    """``replaces``: the rule id whose entry this one takes the place of, in the same write."""
     from brindle.profiles import _frontmatter, _list, _without_comment
 
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
-    eol = "\r\n" if "\r\n" in old else "\n"
+    if replaces:
+        old = re.sub(rf"^- .*; rule {re.escape(replaces)}\)[ \t\r]*(\n|\Z)", "", old, flags=re.M)
+    eol ="\r\n" if "\r\n" in old else "\n"
     meta, body = _frontmatter(old.replace("\r\n", "\n"))
     lists = {k: list(_list(meta.get(k)) or []) for k in CHECK_KEYS}
     new: dict[str, list[str]] = {}
@@ -1035,15 +1038,18 @@ def rules_index(repo_root: str, address: str) -> dict:
 def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
     (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
-    its entry is named by the whole id, and one already in the pack is not added twice (a replay after
-    a stop between the write and the daemon's record of it)."""
+    its entry is named by the whole id. One already in the pack with this text is left as it is (a replay
+    after a stop between the write and the daemon's record of it); with other text (added again after an
+    Undo, or from another channel) it is replaced."""
     now = time.time()
     r = LearnedRule(repo_root=repo_root, key=suggestion, profile="team", title="suggested in Team chat",
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
     with _pack_writer(repo_root) as path:
-        if not written_team_rule(repo_root, suggestion):
-            _write_rule(path, r)
+        written = path.read_text(encoding="utf-8").splitlines() if written_team_rule(repo_root, suggestion) else []
+        same = f"- {_one_line(text)} (learned "
+        if not any(line.startswith(same) and line.endswith(f"; rule {suggestion})") for line in written):
+            _write_rule(path, r, replaces=suggestion)
     push_index_quietly(db, repo_root)
     return path
 
