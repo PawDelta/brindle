@@ -497,12 +497,16 @@ _request_reads: ContextVar[dict | None] = ContextVar("license_request_reads", de
 
 
 @contextmanager
-def reading():
+def reading(*, join: bool = False):
     """Reuse completed licensing evaluations for one routing request.
 
     Credential reads inside an evaluation remain fresh, especially under
-    the refresh lock. The next request starts with an empty view.
+    the refresh lock. The next request starts with an empty view. With
+    ``join``, a view already open is kept.
     """
+    if join and _request_reads.get() is not None:
+        yield
+        return
     token = _request_reads.set({})
     try:
         yield
