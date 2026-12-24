@@ -493,7 +493,7 @@ def _to_local(sub: str, client, store) -> tuple[int, int]:
         return analysis_docs.api(method, path, client=client, store=store)
 
     moved = left = 0
-    query = urlencode({"scope_kind": "user", "scope_id": sub})
+    query = urlencode({"scope_kind": "user", "scope_id": sub, "archived": "1"})    # archived docs move too
     for listed_doc in api("GET", f"/analysis-docs?{query}").get("docs") or []:
         server_id = listed_doc.get("doc_id") if isinstance(listed_doc, dict) else None
         if not isinstance(server_id, str) or not ID_RE.fullmatch(server_id):

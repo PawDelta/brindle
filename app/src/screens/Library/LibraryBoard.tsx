@@ -9,7 +9,7 @@ import { useMemo, type ReactNode } from "react";
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
-import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, Face, PlanArchiveAction,SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
@@ -139,7 +139,7 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, arc
   const parts = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
-    const archive = d.local_plan_id && archiveClient?.archivePlan ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    const archive = archiveCall(d, archiveClient) ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);

@@ -1735,14 +1735,14 @@ def _designs_marked(docs: list) -> list:
             for d in docs]
 
 
-def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
-    """Apply this device's archive to local drafts and their filed or shared copies."""
+def _plans_behind(db: DB, listed: list[dict]) -> list:
+    """The local plan behind each of ``listed`` (Library docs or local drafts), in order: its row
+    (``id``; ``archived``: in this device's archive), or None without one of this account's to show."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
-    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
     if not listed:
-        return [] if archived else docs
+        return []
     sources = {d["doc_id"]: (s["ref"], s["session"]) for d in listed
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
@@ -1760,7 +1760,7 @@ def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
         {"docs": json.dumps([d["doc_id"] for d in listed]), "plans": json.dumps(sorted(plan_ids))},
     ).fetchall()
     if not rows:
-        return [] if archived else docs
+        return [None] * len(listed)
     account = shared_docs.account()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows], account=account)
     by_plan, by_doc = {}, {}
@@ -1775,21 +1775,31 @@ def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
         if row["library_doc_id"] and (row["library_doc_id"] != row["shared_id"] or row["shared_owner"] == account):
             by_doc.setdefault(row["library_doc_id"], row)
 
+    behind = []
+    for doc in listed:
+        doc_id = doc["doc_id"]
+        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
+            behind.append(by_plan.get((doc_id, draft["session"])))
+        else:
+            behind.append(by_doc.get(doc_id) or by_plan.get(sources.get(doc_id)))
+    return behind
+
+
+def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
+    """The Archived view's docs, or the others. A doc is archived if the server says this person
+    archived it (``archived_at``) or its local plan is in this device's archive."""
+    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+    behind = iter(_plans_behind(db, listed))
     out = []
     for doc in docs:
         if not isinstance(doc, dict) or not isinstance(doc.get("doc_id"), str):
             if not archived:
                 out.append(doc)
             continue
-        doc_id = doc["doc_id"]
-        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
-            row = by_plan.get((doc_id, draft["session"]))
-        else:
-            row = by_doc.get(doc_id) or by_plan.get(sources.get(doc_id))
-        if row and bool(row["archived"]) == archived:
-            out.append(dict(doc, local_plan_id=row["id"], **({"archived": True} if archived else {})))
-        elif row is None and not archived:
-            out.append(doc)
+        row = next(behind)
+        if (doc.get("archived_at") is not None or bool(row and row["archived"])) == archived:
+            out.append(dict(doc, **({"local_plan_id": row["id"]} if row else {}),
+                            **({"archived": True} if archived else {})))
     return out
 
 
@@ -1800,7 +1810,7 @@ def _archived_plan_listing(db: DB, docs: list[dict], session: str | None, *, sco
     scope_docs = {d["doc_id"] for d in listed} if scoped else None
     drafts = _local_plan_drafts(db, session, scope_docs, shared, archived=True)
     rows = _archive_listing(db, [*docs, *drafts], True)
-    represented = {d["local_plan_id"] for d in rows if not d.get("draft")}
+    represented = {d.get("local_plan_id") for d in rows if not d.get("draft")}
     return sorted((d for d in rows if not d.get("draft") or d["local_plan_id"] not in represented),
                   key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
 
@@ -1812,12 +1822,14 @@ def analysis_docs(db: DB, request: Request) -> Any:
     team:<id> or org:<id>; none: every scope the person reads, see
     docs_scopes), ``topic``, ``kind`` and ``session``.
     The Library list can also request local plan drafts with ``drafts=true``.
-    ``archived=1`` shows locally archived plans."""
+    ``archived=1`` shows what the person archived, on the server or on this device."""
     from brindle.daemon.routes_actions import refused_for_now
 
     q = request.query_params
     archived = q.get("archived") == "1"
-    query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
+    # Both views read every doc (archived=1) and split here, so a kept listing serves either, and a
+    # plan whose shared copy is archived isn't taken for one the Library doesn't have (a local draft).
+    query = {**{k: q[k] for k in ("topic", "kind", "session") if q.get(k)}, "archived": "1"}
     scope = q.get("scope")
     listing = (scope or "", tuple(sorted(query.items())))
     local_drafts_allowed = not query.get("topic") and query.get("kind", "design") == "design"
@@ -1850,6 +1862,9 @@ def analysis_docs(db: DB, request: Request) -> Any:
         listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
         shared_copies = {d.get("doc_id") for d in docs if isinstance(d, dict) and _listed_plan_shared(d)}
         drafts = _local_plan_drafts(db, query.get("session"), listed, shared_copies)
+        # A draft stands for its private Library copy, so archiving that copy archives the row.
+        copies_archived = {d.get("doc_id") for d in docs if isinstance(d, dict) and d.get("archived_at") is not None}
+        drafts = [d for d in drafts if d.get("private_copy") not in copies_archived]
     if error and not drafts:
         raise error
     docs = _designs_marked(docs)

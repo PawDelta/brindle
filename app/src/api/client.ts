@@ -859,6 +859,7 @@ interface WireListedDoc {
   draft?: LocalPlanDraft;
   local_plan_id?: string;
   archived?: boolean;
+  archived_at?: number | null;
   kept_plan_id?: string;
   plan_repo?: string;
   local_only?: boolean;
@@ -904,6 +905,9 @@ export interface AnalysisDoc {
   /* The plan this device can archive or restore from the Library. */
   local_plan_id?: string;
   archived?: boolean;
+  /* When the person archived it on the server (null: they haven't). Absent for a local draft, a doc
+     kept on this device, and from a server that keeps no archive. */
+  archived_at?: number | null;
   /* The retained local plan this row can delete, including any approval record. */
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
@@ -3124,6 +3128,14 @@ export class DaemonClient {
 
   deleteKeptPlan(id: string) {
     return this.delete<{ deleted: string }>(`/plans/${encodeURIComponent(id)}`, {});
+  }
+
+  archiveDoc(id: string) {
+    return this.post(`/analysis-docs/${encodeURIComponent(id)}/archive`, {});
+  }
+
+  unarchiveDoc(id: string) {
+    return this.post(`/analysis-docs/${encodeURIComponent(id)}/unarchive`, {});
   }
 
   archivePlan(id: string) {

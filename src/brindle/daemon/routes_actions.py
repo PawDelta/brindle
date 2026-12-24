@@ -3341,6 +3341,54 @@ def _doc_has_shares(doc: dict) -> bool:
                for scope in doc.get("scopes") or [])
 
 
+def _server_keeps_no_archive(e: ServiceError) -> bool:
+    """Whether an archive call failed because this server can't archive: it has no such route
+    (an older one; the doc itself was just read) or no archive table. Never a permission or
+    sign-in refusal."""
+    from brindle.pro.analysis_docs import Refused
+
+    refused = e.__cause__
+    return isinstance(refused, Refused) and (refused.status in (404, 405)
+                                             or (refused.status, refused.code) == (503, "service_unavailable"))
+
+
+def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = None) -> dict:
+    """Archive or restore Library doc ``doc_id`` for this person. The server keeps a Library doc's
+    archive; this device's (plans.archive) stands in for a doc with a local plan that the server
+    can't archive or that is kept on this Mac. Restoring clears both."""
+    from brindle import bus, plans
+    from brindle.daemon import routes_read
+    from brindle.pro import local_library
+
+    kept = local_library.get(doc_id)
+    doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
+    [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
+    on_server = False
+    if kept is None:
+        try:
+            docs_api("POST", _doc_path({"id": doc_id}, "archive" if archived else "unarchive"), repo=repo)
+            on_server = True
+        except ServiceError as e:
+            if row is None or not _server_keeps_no_archive(e):
+                raise
+    elif row is None:
+        raise ServiceError("local_only", "This document is kept only on this Mac, so it can't be archived.", 409)
+    if row is not None and not (archived and on_server):
+        (plans.archive if archived else plans.unarchive)(db, row["id"])
+    if on_server:
+        routes_read.forget_listings()     # a kept listing has the old answer
+        bus.publish(db, "library.plan_archive_changed", doc_id=doc_id)
+    return {"doc_id": doc_id, "archived": archived}
+
+
+def archive_doc(db: DB, params: dict, body: Body) -> Any:
+    return set_doc_archived(db, params["id"], True, repo=params.get("repo"))
+
+
+def unarchive_doc(db: DB, params: dict, body: Body) -> Any:
+    return set_doc_archived(db, params["id"], False, repo=params.get("repo"))
+
+
 def archive_plan(db: DB, params: dict, body: Body) -> Any:
     from brindle import plans
 
@@ -3375,7 +3423,7 @@ def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
         if account is not None and (linked or mirrored or save_started or (plan["state"] == "approved" and not local)):
             try:
                 found = docs_api("GET", "/analysis-docs", repo=repo, scope="user",
-                                 query={"session": plan["root_id"]})
+                                 query={"session": plan["root_id"], "archived": "1"})
                 remote = {d["doc_id"]: d for d in found.get("docs") or [] if matches(d)}
             except ServiceError as e:
                 if e.code != "not_entitled":
@@ -4350,6 +4398,8 @@ ROUTES = [
     _post("/analysis-docs/{id}/share", share_doc),
     Route("/v1/analysis-docs/{id}/share", _endpoint(unshare_doc), methods=["DELETE"]),
     _post("/analysis-docs/{id}/export", export_doc),
+    _post("/analysis-docs/{id}/archive", archive_doc),
+    _post("/analysis-docs/{id}/unarchive", unarchive_doc),
     Route("/v1/analysis-docs/{id}", _endpoint(delete_doc), methods=["DELETE"]),
     Route("/v1/plans/{id}", _endpoint(delete_kept_plan), methods=["DELETE"]),
     _post("/plans/{id}/archive", archive_plan),

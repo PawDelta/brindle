@@ -1,10 +1,98 @@
 import pytest
+from typer.testing import CliRunner
 
-from brindle import plan_ownership
+from brindle import cli, plan_ownership
 from brindle.db import Agent, Workspace
-from brindle.pro import license, shared_docs
+from brindle.pro import analysis_docs, license, shared_docs
 from test_plan_library_save import library, new_plan, session  # noqa: F401
 from test_plan_retention_reader import reader
+
+
+@pytest.fixture
+def archiving(library, monkeypatch):  # noqa: F811
+    """The Library with the server's per-person archive (pawdelta-web docs/doc-archive-api.md).
+    ``archive_answer``: what archive and unarchive answer instead of doing it."""
+    library.archive_answer = None
+
+    def call(method, path, body=None, **kwargs):
+        route = path.split("?")[0].split("/")[2:]
+        if method == "GET" and route == []:
+            status, got = library(method, path, body, **kwargs)
+            docs = [dict(d, archived_at=library.docs[d["doc_id"]].get("archived_at")) for d in got["docs"]]
+            return status, {"docs": [d for d in docs if "archived=1" in path or d["archived_at"] is None]}
+        if method == "GET" and len(route) == 1:
+            return 200, {"source": library.docs[route[0]]["source"]}
+        if route[1:] in (["archive"], ["unarchive"]):
+            if library.archive_answer:
+                return library.archive_answer
+            library.docs[route[0]]["archived_at"] = 5 if route[1] == "archive" else None
+            return 200, {"id": route[0]}
+        return library(method, path, body, **kwargs)
+
+    monkeypatch.setattr(analysis_docs, "_call", call)
+    monkeypatch.setattr(license, "current", lambda **kwargs: library.account)
+    return library
+
+
+def listed(app, **query):
+    response = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user", **query})
+    assert response.status_code == 200
+    return {d["doc_id"]: d for d in response.json()["docs"]}
+
+
+def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving):
+    archiving.docs["theirs"] = {"source": None}
+    with reader() as app:
+        assert app.post("/v1/analysis-docs/theirs/archive").status_code == 200
+        assert listed(app) == {}
+        assert set(listed(app, archived="1")) == {"theirs"}
+        assert app.post("/v1/analysis-docs/theirs/unarchive").status_code == 200
+        assert set(listed(app)) == {"theirs"} and listed(app, archived="1") == {}
+
+    def run(*args):
+        result = CliRunner().invoke(cli.app, ["docs", *args])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    run("archive", "theirs")
+    assert "theirs" not in run("list") and "theirs" in run("list", "--archived")
+    run("unarchive", "theirs")
+    assert "theirs" in run("list") and "theirs" not in run("list", "--archived")
+
+
+def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, session, archiving):  # noqa: F811
+    plan = new_plan(db, "v_00000000000a", "Presets per org.")
+    shared_docs.share(db, plan, {"kind": "group", "id": "t_1"})
+    doc = shared_docs.link(db, plan)["doc_id"]
+    archiving.docs[doc]["archived_at"] = 5      # archived from another Mac: only the server knows
+    with reader() as app:
+        assert listed(app) == {}
+        assert listed(app, archived="1")[doc]["local_plan_id"] == plan
+        # An earlier create of the plan is still found, archived, so a share never makes a second one.
+        assert shared_docs._find("me", {"id": plan, "root_id": session}, None, None, design=False) == doc
+        assert app.post(f"/v1/plans/{plan}/archive").status_code == 200
+        assert app.post(f"/v1/analysis-docs/{doc}/unarchive").status_code == 200
+        assert set(listed(app)) == {doc} and listed(app, archived="1") == {}
+
+
+@pytest.mark.parametrize("answer, falls_back", [
+    pytest.param((503, {"error": "service_unavailable"}), True, id="no-archive-table"),
+    pytest.param((403, {"error": "entitlement_required"}), False, id="refused", marks=pytest.mark.variant(
+        "A permission refusal must not be taken for a server that can't archive")),
+])
+def test_library_doc_archive_the_server_will_not_take(db, session, archiving, answer, falls_back):  # noqa: F811
+    plan = new_plan(db, "v_00000000000a", "Presets per org.")
+    shared_docs.share(db, plan, {"kind": "group", "id": "t_1"})
+    doc = shared_docs.link(db, plan)["doc_id"]
+    archiving.docs["theirs"] = {"source": None}
+    archiving.archive_answer = answer
+    with reader() as app:
+        assert app.post("/v1/analysis-docs/theirs/archive").status_code >= 400
+        assert app.post(f"/v1/analysis-docs/{doc}/archive").is_success == falls_back
+        assert set(listed(app, archived="1")) == ({doc} if falls_back else set())
+        assert "theirs" in listed(app)
+        assert app.post(f"/v1/analysis-docs/{doc}/unarchive").is_success == falls_back
+        assert set(listed(app)) == {doc, "theirs"}
 
 
 @pytest.mark.parametrize("shared", [

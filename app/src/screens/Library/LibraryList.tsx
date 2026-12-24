@@ -12,7 +12,7 @@ import { FolderIcon, LockIcon } from "../../components/icons";
 import { alert, button, card, danger, notice, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import { changedAgo, folderTree, isPlanDoc, needsYou, openItems, scopeName, scopeSpec, stageOf, versionLine, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
-import { ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, ArchivedVersions, PlanArchiveAction,scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 
 /* The table's columns: design, stage, sign-offs, open, shared with, changed. */
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
@@ -407,7 +407,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
             {group.docs.map((d) => (
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
                 onOpenVersion={(version) => onOpen(d.id, false, { version, readOnly: true })}
-                archive={d.local_plan_id && (d.archived ? client.unarchivePlan : client.archivePlan) ? <PlanArchiveAction doc={d} client={client} /> : undefined}
+                archive={archiveCall(d, client) ? <PlanArchiveAction doc={d} client={client} /> : undefined}
                 onShare={d.draft ? () => onOpen(d.id, true) : undefined}
                 onDelete={d.kept_plan_id && !sharedWith(d.id).length && client.deleteKeptPlan
                   ? () => client.deleteKeptPlan!(d.kept_plan_id!) : undefined}
