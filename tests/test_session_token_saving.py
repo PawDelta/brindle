@@ -181,21 +181,25 @@ def test_new_cycle_expires_off_choice(db, routing):
     assert pick() == SAVING
 
 
-@pytest.mark.parametrize("five_hour", [
-    pytest.param(40, id="only-the-week-at-its-limit"),
-    pytest.param(98, id="both-at-their-limits", marks=pytest.mark.variant(
+@pytest.mark.parametrize("five_hour,week,back_at_five_hour_reset", [
+    pytest.param(40, 98, False, id="only-the-week-at-its-limit", marks=pytest.mark.variant(
+        "a window below the limit resetting first must not end the choice")),
+    pytest.param(98, 98, False, id="both-at-their-limits", marks=pytest.mark.variant(
         "the earlier of two limits resetting must not end the choice while the later one still holds")),
+    pytest.param(98, 80, True, id="only-the-five-hour-at-its-limit", marks=pytest.mark.variant(
+        "a window below the limit resetting last must not prolong the choice")),
 ])
-def test_off_choice_lasts_until_the_limit_that_turned_saving_on_resets(db, routing, monkeypatch, five_hour):
+def test_off_choice_lasts_until_the_limit_that_turned_saving_on_resets(db, routing, monkeypatch, five_hour, week,
+                                                                       back_at_five_hour_reset):
     _, now, _, _ = routing
     five_reset, week_reset = now[0] + 4 * 3600, now[0] + 3 * 86400
     monkeypatch.setattr(quota, "forecast", REAL_FORECAST)  # both windows are forecast to run short
     monkeypatch.setattr(quota, "get", lambda provider, **kwargs: quota.Quota(provider, [
-        quota.Window(five_hour, five_reset, 300), quota.Window(98, week_reset, 10080),
+        quota.Window(five_hour, five_reset, 300), quota.Window(week, week_reset, 10080),
     ], updated_at=now[0]) if provider == "claude" else None)
     assert put_session_token_saving(db, {"root": "first"}, {"enabled": False})["enabled"] is False
     now[0] = five_reset
-    assert db.session_token_saving("first") is False
+    assert db.session_token_saving("first") is back_at_five_hour_reset
     now[0] = week_reset
     assert db.session_token_saving("first") is True
 
