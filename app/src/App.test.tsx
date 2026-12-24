@@ -185,7 +185,8 @@ describe("App", () => {
     expect(screen.queryByTestId("paused-toggle-proj")).toBeNull();
     expect(row.querySelector('button[aria-expanded][data-state="resuming"]')).toBeTruthy();
     expect(row.querySelector('[data-testid="session-close-sup1"], [data-testid="session-done-sup1"]')).toBeNull();
-    expect(screen.getByTestId("session-bar").querySelector('[data-state="resuming"][data-tone="work"]')).toBeTruthy();
+    const headerStatus = within(screen.getByTestId("session-bar")).getByTestId("session-status");
+    expect(within(headerStatus).getByRole("img")).toBeTruthy();
     expect(screen.getByTestId("state-card").getAttribute("data-kind")).toBe("returning");
     expect(startControls()).toHaveLength(0);
     expect(screen.queryByTestId("agent-menu")).toBeNull();
@@ -2117,10 +2118,10 @@ describe("closing a session", () => {
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO, agent: "sup1" }} />);
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("sup1"));
-    // Finished: the count line is green, with no phase label; Close session sits under the milestone list.
+    // Finished: progress is complete and Close session sits under the milestone list.
     const close = await within(nav()).findByRole("button", { name: "Close session" });
     const context = within(nav()).getByTestId("session-context");
-    expect(within(context).getByTestId("goal-line").className).toContain("text-pass");
+    expect(within(context).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
     expect(within(context).queryByTestId("goal-phase")).toBeNull();
     expect(within(context).getByRole("list", { name: "Milestones" }).compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(sessionRow("sup1")).toBeTruthy();
