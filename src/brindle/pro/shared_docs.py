@@ -131,6 +131,7 @@ THREAD_ACTIONS = {("comment", "resolved"): "resolve", ("comment", "open"): "reop
                   ("suggestion", "rejected"): "reject"}
 DRAFT_ACCEPT = {"action": "accept", "in_draft": True}   # mark it accepted; the Library applies no text
 MAX_CURSOR = 512             # a pulled anchor's Loro cursor, base64
+MAX_NAME = 200               # a pulled author's profile name
 _TOKENS = re.compile(r"\w+|\W")   # words, and each other character: what changes carried over are made of
 _WORD = re.compile(r"\w")
 CONTEXT_WORDS = 2            # words either side a carried change must still have in the draft to be placed
@@ -1426,6 +1427,20 @@ def resolution(thread: dict) -> tuple[str | None, str | None, float | None]:
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None)
 
 
+def written_name(raw: Any) -> str | None:
+    """The author's profile name the Library sends on a thread or reply (absent on older ones)."""
+    return (mask(raw.strip())[:MAX_NAME] or None) if isinstance(raw, str) else None
+
+
+def _write_name(c, local_id: int, raw: Any) -> int:
+    """Keep the Library's name on a teammate's row, also one pulled before it was sent."""
+    name = written_name(raw)
+    if name is None:
+        return 0
+    return c.execute("UPDATE plan_threads SET written_name=? WHERE id=? AND author LIKE ? AND written_name IS NOT ?",
+                     (name, local_id, plan_docs.TEAMMATE + "%", name)).rowcount
+
+
 def _coord(v: Any) -> bool:
     """A pin's x or y the way plan_docs._pin takes one: a finite number within MAX_COORD.
     The bound is checked before finiteness, so a huge integer can't overflow a float."""
@@ -1493,6 +1508,8 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
     by, name, at = resolution(t)
     resolver = plan_docs.PERSON if by == owner else _author(by)
     changes, row = 0, known.get(rid)
+    if row is not None:
+        changes = _write_name(c, row["local_id"], t.get("author_name"))
     if row is None:
         anchor, author = _anchor(t.get("anchor"), cur), _author(t.get("author"))
         text, after = mask(t.get("text") or ""), mask(t.get("after"))
@@ -1504,12 +1521,13 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
                 after=after if kind == "suggestion" else None, status=status, at=_when(t.get("at"), now),
                 resolved_by=resolver, resolved_by_name=name, resolved_at=at)
         changes, row = 1, known[rid]
+        _write_name(c, row["local_id"], t.get("author_name"))
     elif row["status"] != status and status in STATUSES:
         c.execute("UPDATE plan_threads SET status=?, updated_at=?, resolved_by=?, resolved_by_name=?, resolved_at=? WHERE id=?",
                   (status, now, resolver, name, at, row["local_id"]))
         c.execute("UPDATE plan_share_threads SET status=? WHERE plan_id=? AND remote_id=?", (status, plan_id, rid))
         row["status"] = status
-        changes = 1
+        changes += 1
     elif status == "resolved" and (resolver is not None or name is not None or at is not None):
         # Also fill in already-synced resolutions. A pending local reopen still stands.
         changes += c.execute(
@@ -1521,9 +1539,12 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
         author = _author(r.get("author")) if isinstance(r, dict) else None
         text = mask(r.get("text")) if author else None
         if author and isinstance(r.get("id"), int) and r["id"] not in known and isinstance(text, str) and text:
-            _insert(c, plan_id, r["id"], known, parent=row["local_id"], rev=rev, kind="reply", anchor=None,
-                    author=author, text=text, after=None, status="open", at=_when(r.get("at"), now))
+            local = _insert(c, plan_id, r["id"], known, parent=row["local_id"], rev=rev, kind="reply", anchor=None,
+                            author=author, text=text, after=None, status="open", at=_when(r.get("at"), now))
+            _write_name(c, local, r.get("author_name"))
             changes += 1
+        elif author and isinstance(r.get("id"), int) and r["id"] in known:
+            changes += _write_name(c, known[r["id"]]["local_id"], r.get("author_name"))
     from brindle.pro import doc_questions
 
     doc_questions.pull_flags(c, t, known)
