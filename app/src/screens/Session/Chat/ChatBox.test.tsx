@@ -8,7 +8,7 @@ import type { ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO } from "../../
 import { useState } from "react";
 import { nativeChat } from "../Native/chat";
 import { ChatBox, clearChatDrafts } from "./ChatBox";
-import { Composer } from "./Composer";
+import { Composer, useDraftText } from "./Composer";
 import type { MentionScope } from "../Visuals/Mentions";
 
 afterEach(() => {
@@ -382,6 +382,28 @@ describe("ChatBox paste/drop owner", () => {
     fireEvent.change(box, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
     expect(screen.getByTestId("mention-none").dataset.none).toBe("direct");
     expect(screen.queryByTestId("mention-list")).toBeNull();
+  });
+
+  it("Enter on a word that matches only @here sends it as typed, and never picks @here", async () => {
+    const sent: string[] = [];
+    function Box() {
+      const [text, setText] = useDraftText("only-here");       // what the channel's composer keeps its text in
+      return <Composer value={text} onText={setText} onSend={async (m) => { sent.push(m.text); }} placeholder="Message #general" draftKey="only-here" attach={false}
+        people={{ repliesReach: false, here: true, people: [{ key: "u_maya", name: "maya", group: "member" }] }} />;
+    }
+    render(<Box />);
+    const box = screen.getByPlaceholderText("Message #general") as HTMLTextAreaElement;
+    const type = () => fireEvent.change(box, { target: { value: "@all", selectionStart: 4, selectionEnd: 4 } });
+    type();
+    expect(screen.getByRole("option").getAttribute("aria-selected")).toBe("false");
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    expect(sent).toEqual(["@all"]);
+    expect(screen.queryByTestId("mention-list")).toBeNull();
+    // Arrowing to it first is a choice.
+    type();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("@here ");
   });
 
   it("drop screenshot bytes without a path waits for Send", async () => {

@@ -372,7 +372,10 @@ export function useChatMentions({ scope, value, onText, box }: {
   // With @brindle listed, each row says what it is.
   const agents = !!people?.some((p) => p.ai);
   const open = rows.length > 0;
-  const chosen = active === null ? Math.max(rows.findIndex((r) => r.group !== "here" && !r.self), 0) : Math.min(active, rows.length - 1);
+  const someone = rows.findIndex((r) => r.group !== "here" && !r.self);
+  // Nothing starts chosen when only `@here` matches: Enter must not turn a word into a channel-wide mention.
+  const first = someone >= 0 ? someone : rows.findIndex((r) => r.group !== "here");
+  const chosen = active === null ? first : Math.min(active, rows.length - 1);
   // In place of the list: why nobody is offered.
   const none = !token || !people || open || q.includes(" ") ? null
     : elsewhere ? "direct" : q ? "nobody" : null;
@@ -401,10 +404,12 @@ export function useChatMentions({ scope, value, onText, box }: {
       setToken(null);
       return handled();
     }
+    // With nothing chosen, Enter is the box's own: the text goes as typed, and the list with it.
+    if (e.key === "Enter" && chosen < 0) setToken(null);
     if (!open) return false;
     if (e.key === "ArrowDown") { setActive((chosen + 1) % rows.length); return handled(); }
     if (e.key === "ArrowUp") { setActive((chosen - 1 + rows.length) % rows.length); return handled(); }
-    if ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab") { pick(rows[chosen]); return handled(); }
+    if (chosen >= 0 && ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab")) { pick(rows[chosen]); return handled(); }
     return false;
   };
 

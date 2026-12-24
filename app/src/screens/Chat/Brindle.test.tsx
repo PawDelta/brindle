@@ -128,16 +128,3 @@ it.each([
   // Everyone sees that it waits, the assignee or not.
   expect(document.querySelector('[data-state="waiting-for"], [data-request-state="submitted"]')).toBeTruthy();
 });
-
-it("declining a request passed on by @brindle sends the reason back", async () => {
-  const chatAct = vi.fn(async () => ({ pending: false }));
-  const done = vi.fn();
-  render(<WorkRequest request={passed} client={{ chatAct } as unknown as DaemonClient} repos={["/repos/search"]} onDone={done} />,
-    { wrapper: within_(chatStore(["brindle"], "u_sam")) });
-  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
-  const form = within(screen.getByTestId("request-reject"));
-  fireEvent.change(form.getByRole("textbox"), { target: { value: "not this week" } });
-  fireEvent.click(form.getByRole("button", { name: "Decline" }));
-  await waitFor(() => expect(done).toHaveBeenCalled());
-  expect(chatAct).toHaveBeenCalledWith("wr_1", { action: "reject", reason: "not this week" }, expect.anything());
-});

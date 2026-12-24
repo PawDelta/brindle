@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { quiet } from "../../components/ui";
-import { chatDraftKey, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
+import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
 import { saveLastConv } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
@@ -59,6 +59,14 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
       <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
     </div>
   );
+}
+
+/* The footer under a message with replies. The conversation's row holds only when the last one came, so
+   its author is named while the thread's window holds it (a thread counts its replies by thread_seq). */
+function Replies({ conv, root, count, at, onOpen }: { conv: string; root: number; count: number; at?: number | null; onOpen(): void }) {
+  const newest = useAppState((s) => { const rows = chatWindow(s.chat, conv, root)?.messages; return rows?.[rows.length - 1]; });
+  const known = newest && newest.seq >= count && !newest.deleted ? newest : undefined;
+  return <ReplyBox count={count} last={known ?? (at ? { seq: 0, at } : undefined)} onOpen={onOpen} />;
 }
 
 function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
@@ -199,7 +207,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
               onReply={() => openThread(m.seq)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
               onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
-              footer={m.replies ? <ReplyBox count={m.replies} last={m.last_reply_at ? { seq: 0, at: m.last_reply_at } : undefined} onOpen={() => openThread(m.seq)} /> : null} />
+              footer={m.replies ? <Replies conv={conv} root={m.seq} count={m.replies} at={m.last_reply_at} onOpen={() => openThread(m.seq)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
           empty={w && !w.stale && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}

@@ -14,7 +14,7 @@ type Fake = {
     state: { me: { sub: string }; on: boolean };
     pending: { client_id: string; root: number | null }[];
     members: Record<string, { sub: string }[]>;
-    requests: { request: string; exchange: { by: { sub: string }; type: string }[] }[];
+    requests: { request: string; exchange: { by: { sub: string }; type: string; text: string }[] }[];
   } };
 };
 
@@ -162,8 +162,8 @@ test("a work request passed through @brindle reaches Sam's Inbox, and only Sam c
   await declined.getByTestId("request-reject").getByRole("textbox").fill("not this week");
   await declined.locator('[data-action="request-reject-confirm"]').click();
   await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
-    .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}`), second.request))
-    .toEqual(["rejected:u_sam"]);
+    .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}:${e.text}`), second.request))
+    .toEqual(["rejected:u_sam:not this week"]);
 });
 
 test("Settings has @brindle's Notifications row and, for an admin, its Organization rows", async ({ page }) => {

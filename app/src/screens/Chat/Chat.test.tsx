@@ -67,7 +67,7 @@ describe("Chat", () => {
 
   it("c1 a reply opens in the thread panel", async () => {
     const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "the answer", {
-      root: 1, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
+      root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
     }), message(2, "another post")]);
     render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
     fireEvent.click(await screen.findByTestId("reply-box"));
@@ -75,6 +75,8 @@ describe("Chat", () => {
     expect(panel.textContent).toContain("the answer");
     expect(panel.querySelector('[data-notice="not_member"]')).toBeTruthy();
     expect(within(panel).queryByTestId("notice-add")).toBeNull();
+    // The channel's footer names who wrote the last reply, once the thread's rows say.
+    expect(within(screen.getByTestId("reply-box")).getByTestId("ai-badge")).toBeTruthy();
   });
 });
 
