@@ -265,7 +265,9 @@ def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, m
         return real(*a, **kw)
 
     monkeypatch.setattr(po, "_server", while_claiming)
-    refused(code, lambda: po.link_session(db, DOC, "other"))
+    with pytest.raises(ServiceError) as e:
+        po.link_session(db, DOC, "other")
+    assert e.value.code == code and e.value.message.endswith(po.CLAIM_KEPT)    # the claim stays: say so
     assert [tuple(r) for r in db.conn.execute("SELECT root_id, rev FROM plans")] == left
 
 

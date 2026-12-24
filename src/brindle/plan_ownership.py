@@ -49,6 +49,9 @@ LOCAL_ACTIONS = (TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, MOVE)
 # The columns a move names: marked shipped by hand, or moved back.
 COLUMN_APPROVED, COLUMN_SHIPPED = "approved", "shipped"
 SESSION_HAS_PLAN = "session_has_plan"         # local only, 409: link into a session that holds another plan
+# Added to a link's refusal made after the Library accepted its build claim, which stays.
+CLAIM_KEPT = ("The Library already records you as building it: link it again once that is sorted out, or press "
+              "Release on its card in the Library.")
 
 # -- refusals -----------------------------------------------------------------------------
 # The server answers in its one error format, {"error": code, "error_description": text,
@@ -2688,11 +2691,19 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
                 except Exception:  # noqa: BLE001 - the build route answers for itself
                     log.info("brindle: couldn't sign plan %s's approval before linking it", pid, exc_info=True)
         block = _server(BUILD, doc_id, {"rev": view["rev"]}, client=client, store=store)
-        if pid is None:
-            pid = import_plan(db, doc_id, view, block, root_id=root_id, org_id=org, link=True, repo_root=repo_root)
+        imported = pid is None
+        try:
+            if imported:
+                pid = import_plan(db, doc_id, view, block, root_id=root_id, org_id=org, link=True,
+                                  repo_root=repo_root)
+            else:
+                _attach(db, pid, root_id, view=view, block=block)
+        except ServiceError as e:
+            if e.code == CLAIMED:       # another link of this account won: the claim is that session's
+                raise
+            raise ServiceError(e.code, f"{e.message} {CLAIM_KEPT}", e.http_status, **e.extra) from e
+        if imported:
             plans._dispatch_approved_tasks(db, root_id)
-        else:
-            _attach(db, pid, root_id, view=view, block=block)
     return {"plan_id": pid, "rev": view["rev"], "done": _done(db, pid, block), "session": root_id}
 
 
