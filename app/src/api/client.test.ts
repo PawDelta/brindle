@@ -20,7 +20,18 @@ import assignConflict from "../../../tests/fixtures/plan_ownership/local/assign.
 describe("DaemonClient", () => {
   it("sends app debug logs after a late staff grant and stops when switched off", async () => {
     const daemon = new FakeDaemon({ debug: { staff: false, enabled: false } });
-    const client = daemon.client();
+    let finishPut!: () => void;
+    let pendingPut = new Promise<void>((resolve) => { finishPut = resolve; });
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: daemon.token,
+      fetch: async (input, init) => {
+        if (init?.method === "PUT" && new URL(String(input)).pathname === "/v1/debug") {
+          await pendingPut;
+        }
+        return daemon.fetch(input, init);
+      },
+    });
     const sync = startSync({ client, store: createAppStore(), connect: daemon.connect });
     const sent = () => daemon.requests.filter((request) => request.path === "/debug/log").length;
     try {
@@ -38,11 +49,40 @@ describe("DaemonClient", () => {
 
       const switchedOff = setDebugLogging(client, false);
       logDebug("pty_view", "info", "while switch off is saving");
+      daemon.send({ ...grant, debug_enabled: false });
+      await Promise.resolve();
+      daemon.send(grant);
+      await Promise.resolve();
+      logDebug("pty_view", "info", "after liveness changes while switch off is saving");
+      const sentWhileSaving = sent();
+      finishPut();
       await switchedOff;
+      expect(sentWhileSaving).toBe(1);
       daemon.send(grant);
       await Promise.resolve();
       logDebug("pty_view", "info", "after switch off");
       expect(sent()).toBe(1);
+
+      daemon.send({ ...grant, debug_enabled: false });
+      await Promise.resolve();
+      daemon.data.debug = { staff: true, enabled: true };
+      daemon.send(grant);
+      await Promise.resolve();
+      logDebug("pty_view", "info", "after logging is enabled elsewhere");
+      expect(daemon.data.debugLog).toHaveLength(2);
+
+      pendingPut = new Promise<void>((resolve) => { finishPut = resolve; });
+      const switchedOffAgain = setDebugLogging(client, false);
+      daemon.send({ ...grant, debug_enabled: false });
+      await Promise.resolve();
+      finishPut();
+      await switchedOffAgain;
+
+      daemon.data.debug = { staff: true, enabled: true };
+      daemon.send(grant);
+      await Promise.resolve();
+      logDebug("pty_view", "info", "after an off confirmation arrived before the PUT reply");
+      expect(daemon.data.debugLog).toHaveLength(3);
     } finally {
       sync.stop();
     }

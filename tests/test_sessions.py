@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from unittest import mock
 from urllib.parse import quote
 
@@ -142,11 +143,13 @@ def test_continue_backfills_a_live_legacy_root_without_enabling_workers(db, root
     assert db.get_autopilot("w1") is None
 
 
-@pytest.mark.parametrize("own_dirty", [False,
-    pytest.param(True, marks=pytest.mark.variant("Forgetting a session must preserve its own dirty worktree as well as dirty child worktrees")),
+@pytest.mark.parametrize("case", ["clean",
+    pytest.param("dirty", marks=pytest.mark.variant("Forgetting a session must preserve its own dirty worktree as well as dirty child worktrees")),
+    pytest.param("join-during-rescue", marks=pytest.mark.variant("A chat joining during sidebar rescue keeps the clean worktree")),
+    pytest.param("join-before-cascade", marks=pytest.mark.variant("A chat joining after shared-workspace archival keeps its workspace record")),
 ])
 def test_forget_removes_clean_worktrees_keeps_dirty_ones_and_all_branches_and_own_worktree(
-    db, root, repo, own_dirty, tmp_path, tmp_path_factory
+    db, root, repo, case, tmp_path, tmp_path_factory, monkeypatch
 ):
     def build():
         made = tuple(workspaces.create(db, str(repo), b).workspace for b in ("brindle/session-1", "clean-work", "dirty-work"))
@@ -156,15 +159,37 @@ def test_forget_removes_clean_worktrees_keeps_dirty_ones_and_all_branches_and_ow
 
     own, clean, dirty = workspaces_once("sessions:forget", db, tmp_path, tmp_path_factory, build)
     open(os.path.join(dirty.path, "wip.txt"), "w").write("x")  # uncommitted
-    if own_dirty:
+    if case == "dirty":
         open(os.path.join(own.path, "wip.txt"), "w").write("x")
     add(db, own, "boss", since=1)
     add(db, clean, "w1", mode="assign", parent="boss", result="ok")
     add(db, dirty, "w2", mode="assign", parent="boss")
+    joined = case in ("join-during-rescue", "join-before-cascade")
+    if case == "join-during-rescue":
+        rescue = workspaces._rescue_sidebar
+
+        def rescue_and_join(db_, ws):
+            rescue(db_, ws)
+            if ws.id == clean.id:
+                add(db, clean, "new")
+
+        monkeypatch.setattr(workspaces, "_rescue_sidebar", rescue_and_join)
+    if case == "join-before-cascade":
+        db.add_workspace(replace(clean, id="proj/stale", name="stale", tmux_session="stale"))
+        delete = db.delete_workspace
+
+        def join_before_delete(ws_id, **kwargs):
+            if ws_id == clean.id:
+                add(db, clean, "new")
+            return delete(ws_id, **kwargs)
+
+        monkeypatch.setattr(db, "delete_workspace", join_before_delete)
     sessions.enforce(db, root.repo_root, now=8 * 86_400)
     assert db.get_agent("boss") is None and db.get_agent("w1") is None
-    assert not os.path.exists(clean.path) and os.path.exists(dirty.path)
-    assert os.path.exists(own.path) == own_dirty and os.path.exists(root.path)
+    assert (db.get_agent("new") is not None) == joined
+    assert (db.get_workspace(clean.id) is not None) == joined
+    assert os.path.exists(clean.path) == joined and os.path.exists(dirty.path)
+    assert os.path.exists(own.path) == (case == "dirty") and os.path.exists(root.path)
     assert git.branch_exists(str(repo), "clean-work") and git.branch_exists(str(repo), "dirty-work")
     assert git.branch_exists(str(repo), "brindle/session-1")
     assert git.out(["log", "-1", "--format=%s", "main"], str(repo)) == "init"  # nothing merged
@@ -1711,7 +1736,8 @@ def test_dropping_a_session_spares_a_pane_that_now_belongs_to_a_launching_chat(d
     (None, False, True),
     pytest.param('{"paused_session_retention": "30"}', False, False, marks=pytest.mark.variant("A longer choice keeps an eight-day-old session")),
     pytest.param('{"paused_session_retention": "forever"}', False, False, marks=pytest.mark.variant("Keeping paused sessions indefinitely disables their age cleanup")),
-    pytest.param('{"paused_session_retention": "forever"}', True, True, marks=pytest.mark.variant("A closed transferred chat in the main checkout ignores the age limits")),
+    pytest.param('{"paused_session_retention": "forever"}', "paused", True, marks=pytest.mark.variant("A closed transferred chat in the main checkout ignores the age limits")),
+    pytest.param('{"paused_session_retention": "forever"}', "idle", True, marks=pytest.mark.variant("Closing a chat after its pane exits leaves an idle row for cleanup")),
     pytest.param('{"paused_session_retention": []}', False, False, marks=pytest.mark.variant("An invalid setting fails closed")),
     pytest.param('{', False, False, marks=pytest.mark.variant("Malformed config fails closed")),
 ])
@@ -1723,7 +1749,7 @@ def test_retention_uses_age_for_paused_and_moved_sessions(db, root, monkeypatch,
         add(db, root, f"paused{i}", since=now - 100 - i)
         add(db, root, f"moved{i}", since=now - 10 - i)
         db.set_mark(f"moved{i}", sessions.TRANSFERRED_TO, "old")
-    add(db, root, "old", since=now - 8 * 86_400)
+    add(db, root, "old", status=closed or "paused", since=now - 8 * 86_400)
     if closed:
         db.update_agent("old", dismissed_at=now)
     db.set_mark("old", sessions.TRANSFERRED_TO, "paused0")
@@ -1953,6 +1979,8 @@ def test_retention_of_failed_sessions(db, tmp_path, monkeypatch, pane_state):
     session eligible for cleanup: it closed the live chat's window, removed its worktree
     and deleted its records. ``elsewhere``: the chat runs on another tmux
     server, whose pane id this server has given to some other agent."""
+    from contextlib import contextmanager
+
     from brindle import pool
     from brindle.db import Workspace
 
@@ -1980,15 +2008,16 @@ def test_retention_of_failed_sessions(db, tmp_path, monkeypatch, pane_state):
     monkeypatch.setattr(pool, "fill_in_background", lambda repo_root: None)
 
     if pane_state == "reappeared":
-        paused = sessions.paused
+        resume_lock = agents.resume_lock
 
-        def plan(*args, **kwargs):
-            candidates = paused(*args, **kwargs)
-            snaps[server]["%9"] = True
-            snaps[server].tags["%9"] = {agents.AGENT_TAG: "live"}
-            return candidates
+        @contextmanager
+        def pane_returns(*args, **kwargs):
+            with resume_lock(*args, **kwargs):
+                snaps[server]["%9"] = True
+                snaps[server].tags["%9"] = {agents.AGENT_TAG: "live"}
+                yield
 
-        monkeypatch.setattr(sessions, "paused", plan)
+        monkeypatch.setattr(agents, "resume_lock", pane_returns)
     if pane_state == "dead":
         assert sessions.enforce(db, repo, now=8 * 86_400) == 1
         assert db.get_agent("live") is None and killed == []

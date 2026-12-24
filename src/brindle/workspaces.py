@@ -874,11 +874,15 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     the checks force skips are made at the last moments."""
     from brindle import agents, plan_ownership
 
+    expected_agents = {a.id for a in db.list_agents(ws.id)}
+
     def stop_them():
         for a in stop or ():
             agents._stop(db, a)
 
     def guarded() -> None:
+        if any(a.id not in expected_agents for a in db.list_agents(ws.id)):
+            raise WorkspaceError(f"{ws.name} is kept: an agent joined its workspace")
         why_kept = guard() if guard is not None else None
         if why_kept:
             raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
@@ -910,7 +914,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         guarded()
         pipeline.on_workspace_cleanup(db, ws)
         guarded()
-        db.delete_workspace(ws.id)
+        _delete_record(db, ws, expected_agents)
         return Removed(False, "existing checkout left untouched", None)
 
     sharing = db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id)
@@ -935,7 +939,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             settle_landed(db, ws)
             guarded()
             return _forget(db, ws, Removed(
-                False, f"worktree kept (shared with {sharing[0].id})", None))
+                False, f"worktree kept (shared with {sharing[0].id})", None), expected_agents, guarded)
 
     if stop is None:   # its agents as they are now, right before the check and the stop
         stop = [] if keep_session else [a for a in db.list_agents(ws.id) if agents.is_alive(a)]
@@ -981,6 +985,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     in_use()
     if not keep_session:
         _rescue_sidebar(db, ws)
+        guarded()
+        in_use()
         tmux.kill_session(ws.tmux_session)
     entry = None
     if exists:
@@ -1004,7 +1010,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         if tip and cfg.delete_merged_branches and _landed(db, ws):
             try:
                 disk.drop_branch(ws.repo_root, ws.branch, tip)   # restorable from refs/brindle-archive/
-                return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry))
+                return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry),
+                               expected_agents)
             except git.GitError:
                 pass  # checked out in another worktree, or it moved on since
         note = f"branch {ws.branch} kept"
@@ -1012,7 +1019,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         deleted, note = _drop_if_merged(ws, force)
     else:
         note = f"branch {ws.branch} kept"
-    return _forget(db, ws, Removed(deleted, note, teardown, entry))
+    return _forget(db, ws, Removed(deleted, note, teardown, entry), expected_agents)
 
 
 def settle_landed(db: DB, ws: Workspace) -> None:
@@ -1061,16 +1068,28 @@ def _drop_if_merged(ws, force: bool) -> tuple[bool, str | None]:
         return False, f"kept branch {ws.branch}: {e} (use --force to delete anyway)"
 
 
-def _forget(db: DB, ws: Workspace, removed: Removed) -> Removed:
+def _delete_record(db: DB, ws: Workspace, expected_agents: set[str]) -> None:
+    if not db.delete_workspace(ws.id, expected_agents=expected_agents):
+        raise WorkspaceError(f"{ws.name}'s workspace record is kept: an agent joined its workspace")
+
+
+def _forget(db: DB, ws: Workspace, removed: Removed, expected_agents: set[str] | None = None,
+            guard=None) -> Removed:
     from brindle import pipeline
 
+    if expected_agents is None:
+        expected_agents = {a.id for a in db.list_agents(ws.id)}
     git.run(["update-ref", "-d", f"refs/brindle/review-base/{ws.id}"], ws.repo_root, check=False)
     if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
         note = "; ".join(n for n in (removed.branch_note, _UNARCHIVED) if n)
         return replace(removed, branch_note=note)
+    if guard is not None:
+        guard()
     rewind.forget_workspace(db, ws)  # its workers' turn snapshots (before the agents go)
     pipeline.on_workspace_cleanup(db, ws)
-    db.delete_workspace(ws.id)
+    if guard is not None:
+        guard()
+    _delete_record(db, ws, expected_agents)
     return removed
 
 
