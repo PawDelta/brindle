@@ -26,6 +26,8 @@ export interface ModelRow {
 const list = (v: string[] | null | undefined): string[] => v ?? [];
 const ruleKind = (rule: RoutingRule): "none" | "always" | "avoid" => (rule.always ? "always" : list(rule.avoid).length > 0 ? "avoid" : "none");
 
+const backups = (rule: RoutingRule): string[] => (rule.if_busy ? [rule.if_busy, ...list(rule.then)] : []);
+
 /* What the toast says was saved. */
 export function ruleSummary(rule: RoutingRule, info: (id: string) => Choice): string {
   const kind = ruleKind(rule);
@@ -40,7 +42,7 @@ function RuleText({ rule, info }: { rule: RoutingRule; info(id: string): Choice 
     return (
       <>
         <b className="font-semibold">Always</b> {modelLabel(info(rule.always!))}
-        {rule.if_busy && `, then ${modelLabel(info(rule.if_busy))}`}
+        {backups(rule).map((id) => `, then ${modelLabel(info(id))}`).join("")}
       </>
     );
   if (kind === "avoid")
@@ -65,7 +67,7 @@ function why({ pick }: ModelRow, info: (id: string) => Choice): string {
   const lost = rule.always ? pick.skipped.find((s) => s.model === rule.always) : undefined;
   const then = !pick.pick
     ? "Brindle will resume automatically when a model is available"
-    : rule.always && pick.pick !== rule.always && pick.pick !== rule.if_busy
+    : rule.always && pick.pick !== rule.always && !backups(rule).includes(pick.pick)
       ? "Automatic fallback"
       : pick.fallback
         ? `If busy, ${modelLabel(info(pick.fallback))}`
@@ -78,7 +80,7 @@ function why({ pick }: ModelRow, info: (id: string) => Choice): string {
    rule's backup. */
 function Skipped({ pick, info, singleProvider }: { pick: RoutingPickDTO; info(id: string): Choice; singleProvider: boolean }) {
   const shown = pick.skipped.filter(
-    (s) => !(singleProvider && s.model === pick.rule.if_busy) && (info(s.model).blocker !== "not_installed" || s.model === pick.rule.always),
+    (s) => !(singleProvider && backups(pick.rule).includes(s.model)) && (info(s.model).blocker !== "not_installed" || s.model === pick.rule.always),
   );
   if (shown.length === 0) return null;
   return (
@@ -120,10 +122,13 @@ function RulePopover({ name, row, info, onSave, onClose }: {
   const left = ids.filter((id) => !avoid.includes(id));
   const invalid = mode === "avoid" && (avoid.some((id) => pins.has(id)) || left.length === 0);
 
+  /* The rule's later backups stay behind the one chosen here. */
+  const rest = list(rule.then).filter((id) => id !== primary && id !== backup);
+
   const save = async () => {
     const next: RoutingRule =
       mode === "always" && primary
-        ? { always: primary, ...(backup && backup !== primary ? { if_busy: backup } : {}) }
+        ? { always: primary, ...(backup && backup !== primary ? { if_busy: backup, ...(rest.length > 0 ? { then: rest } : {}) } : {}) }
         : mode === "avoid" && avoid.length > 0
           ? { avoid }
           : {};
@@ -196,6 +201,7 @@ function RulePopover({ name, row, info, onSave, onClose }: {
           <option value="">Brindle chooses</option>
           {options(backup)}
         </select>
+        {backup && backup !== primary && rest.length > 0 && <span className="text-xs text-ink-3" data-testid="more-backups">then {rest.map((id) => modelLabel(info(id))).join(", then ")}</span>}
       </div>
       <label className="flex gap-2">
         {radio("avoid", ids.length === 0 && list(rule.avoid).length === 0)}

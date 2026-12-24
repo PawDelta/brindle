@@ -790,7 +790,7 @@ const shaped = <T>(fields: { [K in keyof T]-?: Check }, required: (keyof T & str
   isRecord(v) && required.every((key) => key in v)
   && Object.entries(v).every(([key, value]) => Object.hasOwn(fields, key) && (fields as Record<string, Check>)[key](value));
 
-const isRule = shaped<RoutingRule>({ always: isText, if_busy: isText, avoid: isStrings });
+const isRule = shaped<RoutingRule>({ always: isText, if_busy: isText, then: isStrings, avoid: isStrings });
 const isModelPick = shaped<{ model: string; fallbacks?: string[] }>({ model: isText, fallbacks: isStrings }, ["model"]);
 const isOneOf = (...values: string[]): Check => (v) => values.includes(v as string);
 const listOf = (check: Check): Check => (v) => Array.isArray(v) && v.every(check);
@@ -810,8 +810,8 @@ const BODIES: [method: string, path: RegExp, body: Check][] = [
     repo: isName, definition: isDefinition, expected_version: nullable(isName), source: isOneOf("create", "edit", "import", "update"),
     rules: isStrings, accept_warning: isFlag, dispositions: listOf(isDisposition), restore: isName,
   }, ["repo", "definition", "expected_version", "source", "rules", "accept_warning", "dispositions"])],
-  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null; base?: RoutingRule }>(
-    { repo: isName, scope: isScope, rule: nullable(isRule), base: isRule }, ["repo", "rule"])],
+  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null; base?: RoutingRule; restore?: string }>(
+    { repo: isName, scope: isScope, rule: nullable(isRule), base: isRule, restore: isText }, ["repo", "rule"])],
   ["PUT", /^\/v1\/routing$/, shaped<RoutingPut>({
     repo: isName, scope: isScope, tiers: recordOf(isStrings), reviewer: isText, exclude_providers: isStrings,
     kinds: recordOf(isRecord), agents: recordOf(shaped<{ models: object }>({ models: recordOf(nullable(isModelPick)) }, ["models"])),

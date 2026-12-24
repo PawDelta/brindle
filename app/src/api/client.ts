@@ -3499,8 +3499,8 @@ export class DaemonClient {
   }
 
   /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed. */
-  putRoutingRule(repo: string, size: string, rule: RoutingRule | null, scope?: RoutingScope, base?: RoutingRule) {
-    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base });
+  putRoutingRule(repo: string, size: string, rule: RoutingRule | null, scope?: RoutingScope, base?: RoutingRule, restore?: RoutingRuleUpdateDTO["was"]) {
+    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined });
   }
 
   agentsDoctor(repo: string, scope?: "user") {

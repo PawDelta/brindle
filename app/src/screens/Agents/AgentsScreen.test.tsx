@@ -419,6 +419,22 @@ describe("agents page: plan, token use, models and preference issues", () => {
     );
     expect(await screen.findByTestId(shown)).toBeTruthy();
     expect(screen.getByTestId("preferences-unchecked")).toBeTruthy();
+    // The older engine's saved models show, with nothing to change here.
+    const change = within(await screen.findByTestId("size-medium")).getByRole("button", { name: /rule for/ }) as HTMLButtonElement;
+    expect(size("medium").querySelector<HTMLElement>("[data-pick]")!.dataset.pick).toBeTruthy();
+    expect(change.disabled).toBe(status === 404);
+  });
+
+  it("editing a rule keeps its later backups, which show in the row", async () => {
+    const rule: RoutingRule = { always: "dev.claude-sonnet", if_busy: "dev.gpt", then: ["dev.claude-opus"] };
+    const { writes } = await scenario("plan-pro", (routing) => void (routing.sizes!.medium.rule = rule));
+    await screen.findByTestId("size-medium");
+    expect(ruleCell("medium").textContent!.split(", then ")).toHaveLength(3);
+    const dialog = openRule("medium");
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Primary model" }), { target: { value: "dev.claude-haiku" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect((writes[0].body as { rule: RoutingRule }).rule).toEqual({ ...rule, always: "dev.claude-haiku" });
   });
 
   it("an org's refusal of a rule shows in the popover, with its link opening in the system browser", async () => {

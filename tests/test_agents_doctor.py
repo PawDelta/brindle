@@ -6,7 +6,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import agents, cascade, doctor, git, model_access, paths, profiles, provider_health, quota, routing_rules
+from brindle import agents, cascade, config, doctor, git, keystore, model_access, model_availability, model_catalog, paths, profiles, provider_health, quota, routing_rules
 from brindle.cli import app
 from brindle.daemon.app import build_app
 from brindle.service.errors import ServiceError
@@ -111,6 +111,19 @@ def test_blocked_reviewer_uses_custom_rule_choice(db, routing_setup, fixture_rul
     legacy, = doctor.agent_findings(db, repo).findings
     assert legacy.fallback == {"reviewer": None}
     assert "review.custom" not in legacy.alternatives
+
+
+@pytest.mark.variant("the page asks on every load: a rule must not make it read stored keys or call its model gone")
+def test_checking_a_rule_reads_no_stored_key(db, brindle_home, tmp_path, monkeypatch):
+    config.set_user("routing_rules", {"medium": {"always": "dev.gpt-sol"}})
+    monkeypatch.setattr(provider_health, "check", lambda *a, **kw: provider_health.Health(provider_health.OK, None, ""))
+    monkeypatch.setattr(model_catalog, "newer_versions", lambda model: [model + "-99"])
+    monkeypatch.setattr(agents._model_checker, "check",
+                        lambda *a, **kw: model_availability.Availability("unavailable", "not listed"))
+    asked = []
+    monkeypatch.setattr(keystore, "get_key", asked.append)
+    findings = doctor.agent_findings(db, str(tmp_path), user_only=True).findings
+    assert (asked, findings) == ([], [])
 
 
 def test_worker_findings_respect_weight_ceiling(db, routing_setup, fixture_rules):

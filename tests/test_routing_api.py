@@ -37,6 +37,33 @@ def test_rule_update_and_undo(routing_client, tmp_path):
     assert (restored["pick"], restored["rule"]) == ("dev.claude-opus", initial)
 
 
+@pytest.mark.parametrize("before", [
+    pytest.param({"routing_rules": False}, id="off", marks=pytest.mark.variant("Undo must not leave the rules on")),
+    pytest.param({}, id="unset", marks=pytest.mark.variant("an empty setting overrides a wider scope's, a missing one doesn't")),
+])
+def test_undo_of_the_first_rule_restores_the_setting(routing_client, tmp_path, before):
+    older = {"routing": {"light": ["dev.claude-haiku"]}, "routing_locked": {"light": True}}
+    for key, value in {**older, **before}.items():
+        config.set_user(key, value)
+
+    def put(size, rule, **more):
+        response = routing_client.put(f"/v1/routing/rules/{size}",
+                                      json={"repo": str(tmp_path), "scope": "user", "rule": rule, **more})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    rule = {"avoid": ["dev.gemini"]}
+    saved = put("heavy", rule)
+    assert config.load_repo_config(tmp_path).routing_rules["heavy"] == rule   # saved while off: it applies
+    put("heavy", saved["previous"], base=rule, restore=saved.get("was"))
+    assert {k: v for k, v in config.user_settings().items() if k == "routing_rules"} == before
+    # A rule saved since stays in effect.
+    saved = put("heavy", rule)
+    put("medium", rule)
+    put("heavy", saved["previous"], base=rule, restore=saved.get("was"))
+    assert config.user_settings()["routing_rules"] == {"medium": rule}
+
+
 @pytest.mark.parametrize("stale", [
     pytest.param(None, id="undo", marks=pytest.mark.variant("a stale Undo must not remove a newer rule")),
     pytest.param({"always": "dev.claude-sonnet"}, id="save",

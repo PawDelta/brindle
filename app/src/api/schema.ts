@@ -2334,6 +2334,7 @@ export interface RoutingRule {
   always?: string;
   avoid?: string[];
   if_busy?: string;
+  then?: string[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -2562,6 +2563,7 @@ export interface RoutingPolicyDTO1 {
  */
 export interface RoutingRuleUpdateDTO {
   previous: RoutingRule | null;
+  was?: ("off" | "unset") | null;
 }
 /**
  * A rule pack that can be given to an agent.

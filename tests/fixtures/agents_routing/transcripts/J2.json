@@ -4291,7 +4291,8 @@
     "reply": {
       "status": 200,
       "body": {
-        "previous": null
+        "previous": null,
+        "was": "unset"
       }
     }
   },
@@ -8584,7 +8585,8 @@
         "base": {
           "always": "dev.claude-opus",
           "if_busy": "dev.gpt-sol"
-        }
+        },
+        "restore": "unset"
       }
     },
     "reply": {
@@ -8593,7 +8595,8 @@
         "previous": {
           "always": "dev.claude-opus",
           "if_busy": "dev.gpt-sol"
-        }
+        },
+        "was": null
       }
     }
   },

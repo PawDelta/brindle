@@ -672,6 +672,8 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 migrated = {"always": names[0]}
                 if len(names) > 1:
                     migrated["if_busy"] = names[1]
+                if len(names) > 2:
+                    migrated["then"] = names[2:]
                 cfg.routing_rules[size] = migrated
             else:
                 cfg.routing_rules.pop(size, None)
@@ -914,6 +916,7 @@ def opencode_permission_mode() -> str:
 
 _USER_WRITE = threading.Lock()
 KEEP_SETTING = object()
+DROP_SETTING = object()     # from a ``change``: remove the key
 
 
 def set_user(key: str, value: object) -> Path:
@@ -1130,7 +1133,10 @@ def _update_setting(path: Path, key: str, change, *, lock=None) -> bool:
         value = change(data.get(key))
         if value is KEEP_SETTING:
             return KEEP_SETTING
-        data[key] = value
+        if value is DROP_SETTING:
+            data.pop(key, None)
+        else:
+            data[key] = value
 
     return _change_json(path, apply, lock=lock)
 

@@ -2446,7 +2446,8 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     # environment held it. In memory only, like a stored key; deny still wins.
     carried = {k: v for k, v in (getattr(agent, "_carried_keys", None) or {}).items()
                if k in credentials and k not in no_stored}
-    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **carried, **env, **org_env}
+    stored = keystore.pane_keys(credentials - no_stored, {**env, **org_env}) if keystore.prompts_allowed() else {}
+    env = {**stored, **carried, **env, **org_env}
     # The proxy and certificate settings the daemon read from the person's login
     # shell (it starts without them), only where the pane wouldn't have one anyway.
     # Claude Code's client key is kept past the scrub; `deny` still takes it out.
@@ -2761,6 +2762,9 @@ def model_problem(profile_name: str, ws: Workspace, *, agent: Agent | None = Non
                                   timeout=PROVISIONING_TIMEOUT)
     if result.status != "unavailable":
         return None
+    if (resolve_version and profile.model and not keystore.prompts_allowed()
+            and model_catalog.newer_versions(profile.model)):
+        return None     # a launch may move to a newer version, which isn't looked up here
     route_health.record(ws.repo_root, agent=profile.provider,
                         route=route_health.route_of(profile.provider, effective, m),
                         model=profile.model, outcome="model_unavailable")
