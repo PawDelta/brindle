@@ -56,7 +56,7 @@ from pathlib import Path
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
 from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, quota, session_switch, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
-from brindle.profiles import load_profile, reading_with_entitlement
+from brindle.profiles import load_profile, reading_for_routing
 
 log = logging.getLogger(__name__)
 
@@ -1294,7 +1294,7 @@ def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None]
     return quota.forecast(reading, model=model, now=now)
 
 
-@reading_with_entitlement(join=True)     # every candidate is judged from the same profiles
+@reading_for_routing(join=True)     # every candidate is judged from the same profiles and environment
 def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task: str | None,
                      files: list[str] | None,
                      decision: dict | None = None, gate=None,
@@ -1616,7 +1616,7 @@ def _policy_context(db: DB, caller_id: str, given: dict | None) -> dict:
     return ctx
 
 
-@reading_with_entitlement(join=True)
+@reading_for_routing(join=True)
 def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None = None,
                    task: str | None = None, files: list[str] | None = None,
                    weight: str | None = None, why: list[str] | None = None,

@@ -1277,14 +1277,18 @@ _reading_environment: ContextVar[dict | None] = ContextVar("reading_launch_envir
 
 
 @contextmanager
-def reading_launch_environment():
+def reading_launch_environment(*, join: bool = False):
     """Read provider/model readiness without preparing a worker's git identity.
 
     Settings diagnostics and routing inspect the launch credentials, but do
     not need the author/committer fallback that runs git for every profile.
     Candidates in the same tmux session also share its inherited environment
-    for this read; a later request or real launch reads it again.
+    for this read; a later request or real launch reads it again. With
+    ``join``, a read already open is kept.
     """
+    if join and _reading_environment.get() is not None:
+        yield
+        return
     token = _reading_environment.set({})
     try:
         yield
