@@ -97,8 +97,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const showVia = shown && !inboxShowsBrindle;
   const canAccept = actions.includes("accept") && !rejecting && (!passed || mine);
   const canDelete = actions.includes("delete");
-  const waitingForYou = compact && state === "submitted" && (mine || actions.includes("accept"));
-  const open = waitingForYou ? undefined : onOpen;
+  const waitingInChannel = compact && inboxShowsBrindle === undefined && state === "submitted"
+    && (mine || actions.includes("accept"));
+  const open = waitingInChannel ? undefined : onOpen;
   const title = request.title || "A work request";
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
@@ -135,7 +136,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   return (
     <article className={compact ? "grid gap-[3px]" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
       <header className="grid gap-[3px]">
-        {!waitingForYou && (showSender || showVia || showState) && (
+        {!waitingInChannel && (showSender || showVia || showState) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
             {(showSender || showVia) && <span>
               {showSender && <><b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}</>}
@@ -144,7 +145,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
           </div>
         )}
-        <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
+        <h3 className="break-words text-sm font-semibold text-ink">{waitingInChannel && onOpen
           ? <button type="button" className="max-w-full break-words text-left hover:underline" onClick={onOpen}>{title}</button>
           : title}</h3>
         {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
@@ -183,7 +184,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         </p>
       )}
       {error && <p className={alert} role="alert">{error}</p>}
-      {!waitingForYou && status && state === "submitted" && (
+      {!waitingInChannel && status && state === "submitted" && (
         <p className="flex gap-1 text-xs text-ink-2" data-state="waiting-for"><span aria-hidden="true" className="text-ink-3">↳</span>
           <span>Waiting for {to}, whose session would run the work · it does not expire</span></p>
       )}
@@ -212,7 +213,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
             onClick={() => act({ action: "delete" })}>Delete the request</button>}
           {open && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={open}>Open</button>}
-          {canAccept && showVia && !waitingForYou && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
+          {canAccept && showVia && !waitingInChannel && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
       {rejecting && actions.includes("reject") && (!passed || mine) && (
