@@ -114,7 +114,7 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("status, retention", [
-    ("paused", "forever"),
+    pytest.param("paused", "forever", marks=pytest.mark.variant("The merged-worktree sweep must preserve a chat left paused")),
     pytest.param("failed", "forever", marks=pytest.mark.variant("The merged-worktree sweep must also preserve a failed chat")),
     pytest.param("paused", "7", marks=pytest.mark.variant("The hourly sweep drops expired chats without a new session")),
 ])
