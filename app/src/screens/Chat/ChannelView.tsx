@@ -242,10 +242,10 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           empty={w && !w.stale && !row.behind && <p className="py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
         />
         <div className="w-full max-w-[816px] shrink-0 px-7 pb-5 pt-2">
-          <Composer value={text} onText={setText} onSend={send}
+          <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}${brindle && row.type === "channel" ? " · type @ for a person or @brindle" : ""}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}
-            addSlot={<LibraryLink client={client} conv={conv} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
+            addSlot={(visible, onClose) => <LibraryLink client={client} conv={conv} visible={visible} onClose={onClose} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
