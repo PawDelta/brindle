@@ -11,6 +11,7 @@ import { main, quiet, field, alert, notice } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { libraryChanged } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { personName, useChatFeature, usePerson } from "./people";
 import { StopRequest } from "./StopRequest";
@@ -31,6 +32,16 @@ export function senderName(by?: ChatBy | null): string {
   const agent = (by as ChatBy & { agent?: string }).agent;
   if (by.kind === "agent") return by.name || agent || "An outside agent";
   return by.handle ? `@${by.handle}` : by.name || "Someone";
+}
+
+/* What accepting a request to take a plan does: only a person's own request moves the plan. */
+export function AcceptPlanNote({ request }: { request: ChatRequestDTO }): ReactElement {
+  const moves = request.from?.kind === "person";
+  return (
+    <p className="basis-full text-xs text-ink-3" data-field="accept-plan" data-transfers={moves}>
+      {moves ? "Accepting makes you the plan's owner. Nothing is built until you press Build." : "Accepting sends your answer. The plan's owner does not change."}
+    </p>
+  );
 }
 
 const STATES: Record<string, string> = {
@@ -83,9 +94,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
   const no = shown ? "Decline" : "Reject";
   const why = shown ? "Why are you declining it?" : "Why are you rejecting it?";
-  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
-     starts no session, so there is no checkout to pick and no preset to explain. What @brindle passes on is
-     work, whichever plan it is about. */
+  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49). Accepting a person's makes
+     the accepter the plan's owner (the server moves it); a session's or an outside agent's is the answer only.
+     Neither starts a session, so there is no checkout to pick and no preset to explain. What @brindle passes
+     on is work, whichever plan it is about. */
   const plan = !passed && typeof request.about?.plan === "string" ? request.about.plan : null;
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
   const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
@@ -106,6 +118,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
     setError(null);
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
     result.then(async (acted) => {
+      // The plan may have a new owner: the board and the plan read it again.
+      if (plan && body.action === "accept") libraryChanged();
       if (!fresh()) return;
       let checkout = body.repo;
       if (acted.session && onStarted && target && body.action === "accept") {
@@ -146,7 +160,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       {!plan && request.allow?.write_files && (
         <p className="text-xs text-ink-3">Running the repository's configured checks requires your one-time approval.</p>
       )}
-      {!compact && plan && <p className="text-xs text-ink-3">Accepting sends your answer. The plan's owner does not change.</p>}
+      {!compact && plan && actions.includes("accept") && <AcceptPlanNote request={request} />}
       {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
       {!compact && !!request.exchange?.length && (
         <ol className="grid gap-1.5" data-testid="request-exchange">

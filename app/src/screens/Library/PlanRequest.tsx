@@ -1,5 +1,5 @@
 /* A request to take a plan, on the plan's board card (UC-48, UC-49): yours to Accept or Reject, or your
-   own to Delete. It is the answer only, as on the request's page: the plan's owner does not change. */
+   own to Delete, answered as on the request's page. */
 
 import { useContext, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
@@ -7,8 +7,10 @@ import { ReasonForm } from "../../components/ReasonForm";
 import { alert, main, quiet } from "../../components/ui";
 import type { ChatRequestDTO } from "../../store/chat";
 import { verifiedChatAccount } from "../../store/chatAccount";
+import { libraryChanged } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { personName, usePerson } from "../Chat/people";
+import { AcceptPlanNote } from "../Chat/WorkRequest";
 import { changedAgo } from "./libraryStages";
 
 export type PlanRequestClient = Pick<DaemonClient, "chatAct">;
@@ -33,7 +35,11 @@ export function PlanRequest({ request, client, onDone }: { request: ChatRequestD
     if (!account) return;
     setBusy(true);
     setError(null);
-    client.chatAct(request.request, body, account).then(onDone, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+    client.chatAct(request.request, body, account).then(() => {
+      // The plan may have a new owner: the board and the plan read it again.
+      if (body.action === "accept") libraryChanged();
+      onDone();
+    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
   };
 
@@ -53,9 +59,11 @@ export function PlanRequest({ request, client, onDone }: { request: ChatRequestD
         <>
           <button type="button" className={`${main} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act({ action: "accept" })}>Accept</button>
           {request.actions?.includes("reject") && <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
-          <span className="basis-full text-ink-3">Accepting sends your answer. The plan's owner does not change.</span>
+          <AcceptPlanNote request={request} />
         </>
       )}
+      {/* An answer queued offline that the server then refused. */}
+      {request.refused_action && <p className={alert} role="alert">The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.</p>}
       {error && <p className={alert} role="alert">{error}</p>}
     </div>
   );

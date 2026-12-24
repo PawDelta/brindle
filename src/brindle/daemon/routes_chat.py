@@ -1029,8 +1029,8 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
 
 def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     """Ask a teammate (UC-48): a work request to take a Library plan, sent to ``to`` in this conversation
-    (server.md's ``CreateRequest``, ``about.plan``). Only the message: the plan's owner does not change; their
-    Accept, or Reject with a reason, comes back on the request's card."""
+    (server.md's ``CreateRequest``, ``about.plan``). Their Accept, or Reject with a reason, comes back on the
+    request's card; accepting makes them the plan's owner (the server moves it)."""
     org, sub, link = _expected_account(db, params)
     conv, live = _write_target(db, org, link, params)
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
@@ -2103,8 +2103,8 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if _takes_plan(view):
-            # A teammate's request to take a Library plan (UC-48, UC-49, D-88): the answer only. Accepting
-            # starts no session and needs no checkout; the plan's owner does not change in this build.
+            # A request to take a Library plan (UC-48, UC-49, D-88): the answer only, here. Accepting starts no
+            # session or build and needs no checkout; the server moves the plan for a person's own request.
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)

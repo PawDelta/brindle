@@ -1,7 +1,8 @@
 /* Ask a teammate (Team chat card l2, UC-48; docs/design/team-chat/spec.md, section 2): on a board card's
    footer, beside the plan-ownership controls, a request to take the plan sent to one teammate in a Team chat
-   conversation they share. Only the message: the plan's owner does not change in this build. The request is a
-   work request (about.plan) whose Accept, or Reject with a reason, comes back on its card in that conversation. */
+   conversation they share. The request is a work request (about.plan) whose Accept, or Reject with a reason,
+   comes back on its card in that conversation. Accepting makes them the plan's owner (the server moves it);
+   nothing is built until they press Build. */
 
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
