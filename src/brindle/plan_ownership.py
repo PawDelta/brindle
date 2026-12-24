@@ -108,8 +108,8 @@ REFUSALS: dict[str, tuple[str, ...]] = {
 }
 # Refusals the daemon gives before it calls the server, by local route.
 LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,),
-                                              ASSIGN: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING),
-                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING)}
+                                              ASSIGN: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING, BUILT_ELSEWHERE),
+                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING, BUILT_ELSEWHERE)}
 # What a refusal carries besides its code and text, by code.
 REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), AWAITING_OWNER_SYNC: ("holder",),
                  STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",), CONFLICT: ("ownership",)}
@@ -857,9 +857,17 @@ def _share_owner(db, plan_id: str) -> str | None:
 
 
 def _local(db, doc_id: str) -> str | None:
-    """The local copy of the plan that links ``doc_id`` (the newest), if any."""
-    row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
-                          (doc_id,)).fetchone()
+    """The local copy of the plan that links ``doc_id``, if any: the one that builds the claimed
+    version, else the newest."""
+    from brindle import plan_progress
+
+    states = tuple(plan_progress.BUILDING)
+    row = db.conn.execute(
+        "SELECT p.id FROM plans p WHERE p.library_doc_id=? ORDER BY EXISTS (SELECT 1 FROM plan_shares s"
+        " JOIN plan_versions v ON v.plan_id=s.plan_id WHERE s.plan_id=p.id"
+        f" AND v.state IN ({','.join('?' * len(states))})"
+        " AND v.library_rev=json_extract(s.review, '$.build.rev')) DESC, p.created_at DESC LIMIT 1",
+        (doc_id, *states)).fetchone()
     return row["id"] if row else None
 
 

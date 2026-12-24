@@ -494,6 +494,15 @@ def test_a_release_under_another_versions_claim(db, session, library, checkout, 
             po.release(db, "doc", stop_workers=True, push=False)
         assert e.value.code == po.BUILT_ELSEWHERE and library == []
         assert db.get_workspace(worker.id) and plans.get(db, pid)["state"] == "approved"
+        # That other copy is on this machine, and older: the board's Release is of it.
+        with db.tx() as c:
+            for table, key, change in (("plans", "id", {"created_at": 1}), ("plan_shares", "plan_id", {}),
+                                       ("plan_versions", "plan_id", {"library_rev": 3})):
+                copy = {**dict(c.execute(f"SELECT * FROM {table} WHERE {key}=?", (pid,)).fetchone()), **change,
+                        key: "v_other"}
+                c.execute(f"INSERT INTO {table} ({','.join(copy)}) VALUES ({','.join('?' * len(copy))})",
+                          tuple(copy.values()))
+        assert po._local(db, "doc") == "v_other"
         return
     replay = ad._call
 
