@@ -15,6 +15,7 @@ import type { AgentDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/sche
 import type { SheetRef } from "../../routes";
 import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, FakeSocket, type DaemonData, type Pane } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, root, windowOf, windowed, worker } from "../../test/fixtures";
+import { appThemeSheet, token } from "../../test/themes";
 import { NO_SHELL, NO_WINDOW } from "./ProviderSurface";
 import { SessionScreen } from "./SessionScreen";
 import { agentIds, sessionTree, sessionWork } from "./tree";
@@ -1099,15 +1100,25 @@ describe("SessionScreen", () => {
 
 /* The app's pane view: a real tmux client on a pty, opened through PtyViews (the shell's in the app). */
 describe("SessionScreen, the pty view", () => {
-  it("draws the live pane on the app theme's ground, light palette in light, switching live, dark as before", async () => {
-    document.documentElement.dataset.theme = "light";
-    const { term } = mount({ sup1: live, w1: live });
-    await waitFor(() => expect(surface().dataset.card).toBe("live"));
-    expect(term().options.theme?.background).toBe("#ffffff");
-    expect(screen.getByTestId("terminal-surface").style.background).toBe("rgb(255, 255, 255)");
-    act(() => { document.documentElement.dataset.theme = "dark"; });
-    await waitFor(() => expect(term().options.theme?.background).not.toBe("#ffffff"));
-    expect(screen.getByTestId("terminal-surface").style.background).toBe("");
+  it("draws the live pane on the app canvas and follows a theme switch", async () => {
+    const sheet = appThemeSheet();
+    try {
+      document.documentElement.dataset.theme = "light";
+      const { term } = mount({ sup1: live, w1: live });
+      await waitFor(() => expect(surface().dataset.card).toBe("live"));
+      const canvas = document.createElement("div");
+      canvas.style.background = token("--canvas");
+      const terminalSurface = screen.getByTestId("terminal-surface");
+      const terminal = term();
+      expect(terminal.options.theme?.background).toBe(token("--canvas"));
+      expect(terminalSurface.style.background).toBe(canvas.style.background);
+      act(() => { document.documentElement.dataset.theme = "dark"; });
+      await waitFor(() => expect(terminal.options.theme?.background).toBe(token("--canvas")));
+      expect(term()).toBe(terminal);
+      expect(terminalSurface.style.background).toBe("");
+    } finally {
+      sheet.remove();
+    }
   });
 
   it("replaces a missing pane at launch and follows recovery without applying an old pane check", async () => {
