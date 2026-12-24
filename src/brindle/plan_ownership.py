@@ -1778,7 +1778,7 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
         if hands == MOVED:
             apply_ownership(db, plan_id, block)
             _went_through(db, plans._row(db, plan_id), action, "but its answer never reached brindle")
-            if (_owner_id(block) or None) == (body.get("to") if action == ASSIGN else None):
+            if _landed(block, row["owner"], action, body):
                 # What this press asks is in place: answered as the server answers a repeat.
                 return {**_reply(block), "work_saved": [], "work_trashed": [], "work_trashed_entries": [],
                         "worktrees_left": []}
@@ -1823,8 +1823,11 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
             return refused(e)
         if not isinstance(block, dict) or "owner" not in block:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
-        if not _landed(block, row["owner"], action, body) and (reply := known(block, fresh=True)) is not None:
-            return reply
+        if not _landed(block, row["owner"], action, body):
+            if (reply := known(block, fresh=True)) is not None:
+                return reply
+            apply_ownership(db, plan_id, block)     # the workers' last report goes out under the claim it names
+            row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     try:
         for w in running:
             # Before its workspace goes: its branch, and that this task is handed on, not cancelled.

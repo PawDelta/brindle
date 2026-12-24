@@ -565,6 +565,44 @@ def test_a_build_moved_since_the_last_sync_stops_no_worker(db, session, library,
     assert db.get_workspace(worker.id) and [w["state"] for w in po._work(db, plans._row(db, pid))] == ["working"]
 
 
+def test_a_release_reports_under_the_claim_just_read(db, session, library, checkout, monkeypatch):
+    """This copy's Build of the next version landed with its reply lost: the stopped worker's last report must go
+    out under that claim, or the Library still holds one that shows it running and refuses the release."""
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    db.conn.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
+    db.conn.execute("UPDATE plan_shares SET review=json_set(review, '$.build.rev', 1) WHERE plan_id=?", (pid,))
+    library.clear()
+    replay, block = ad._call, mine(ownership("build"))
+    block["build"] = {**block["build"], "rev": 2, "at": block["build"]["at"] + 60}
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        (200, {"ownership": block}) if path.endswith("/design") else replay(method, path, body, **kw)))
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert [body["claim"] for _, tail, body in library if tail == "progress"] == [block["build"]["at"]]
+
+
+def test_an_admins_release_is_not_taken_for_an_earlier_press(db, session, library, checkout, monkeypatch):
+    """An earlier press stopped one worker and never landed; an admin released the plan and another worker
+    started: answering success would leave that one running."""
+    boss, _ = session
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    launch(db, pid, "a", checkout)
+    replay = ad._call
+
+    def unavailable(method, path, body=None, **kw):
+        return replay(method, path, body, **kw) if path.endswith("/design") else (503, {})
+    monkeypatch.setattr(ad, "_call", unavailable)
+    with pytest.raises(ServiceError):
+        po.release(db, "doc", stop_workers=True, push=False)
+    running = launch(db, pid, "b", checkout)
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        (200, {"ownership": ownership("admin-release")}) if path.endswith("/design") else replay(method, path, body, **kw)))
+    with pytest.raises(ServiceError) as e:
+        po.release(db, "doc", stop_workers=True, push=False)
+    assert e.value.code == po.CONFLICT and db.get_workspace(running.id)
+
+
 def test_a_release_that_already_landed_still_stops_a_worker_started_since(db, session, library, checkout, monkeypatch):
     """Its reply was lost and a worker started: the press again stops it, and the Library answers as a repeat."""
     boss, _ = session
